@@ -487,6 +487,7 @@ pub enum Dialogue {
 pub struct FolderResults {
     /// tree.display(folder). Py: str(d).
     pub folder: String,
+    /// With `Only`, its candidates are the asked ones alone, by their numbers.
     pub manifest: Manifest,
     /// The manifest's main line (empty when none).
     pub main: Fields,
@@ -494,6 +495,7 @@ pub struct FolderResults {
     pub frames: usize,
     /// Fc when main-fc.txt exists and is not all at or below SILENT_DB.
     pub dialogue: Dialogue,
+    /// In the folder's order; with `Only` the asked ones that the folder has, ascending by their numbers.
     pub candidates: Vec<CandidateResult>,
     pub veto: Veto,
 }
@@ -504,12 +506,14 @@ pub struct CandidateResult {
     /// The manifest's cand= value, a string as the Python keeps it.
     pub stream: String,
     pub info: Fields,
-    /// The stream (main= or cand= value) with the same packet MD5, for an exact duplicate.
+    /// The stream (main= or cand= value) with the same packet MD5, for an exact duplicate; also with `Only`. None for
+    /// every track when the checksums do not count (`Only::md5`).
     pub duplicate_of: Option<String>,
-    /// None for a duplicate.
+    /// None for a duplicate: it is not measured, also with `Only`.
     pub measures: Option<Measures>,
     /// The cache key of `measures` (Measured.key).
     pub key: Option<String>,
+    /// `Duplicate` for a duplicate; with `Only` its twin's last verdict, or `Keep` when the twin is the main stream.
     pub verdict: Verdict,
     pub not_judged: String,
     pub cross_language: String,
@@ -570,8 +574,11 @@ pub struct Only {
 pub const OTHER_MAIN: &str = "measured against another track than the one asked for";
 
 /// `results`, given only what `only` names; None is `results`. Err `OTHER_MAIN` when the folder's main is another one.
-/// A candidate that is not asked for is neither a twin nor a peer. With `only`, a copy has its twin's verdict, `Keep`
-/// for a copy of the main track (KP4-E16): the decision reads `Duplicate` as nothing against the track.
+/// An asked candidate that the folder lacks gives no result and no error: the caller compares the results with what it
+/// asked for. A candidate that is not asked for is neither a twin nor a peer. The asked ones are judged ascending by
+/// their numbers, whatever the folder's order, since the first of two copies is the one that is measured (KP4-R6). With
+/// `only`, a copy has its twin's verdict, `Keep` for a copy of the main track (KP4-E16): the decision reads `Duplicate`
+/// as nothing against the track.
 pub fn results_of(
     tree: &dyn Tree,
     folder: &PathKey,
@@ -592,11 +599,13 @@ pub fn results_of(
         }
         let mut asked = Vec::new();
         for c in std::mem::take(&mut manifest.cands) {
-            if only.cands.contains(&int_text(c.get("cand").map(String::as_str))?) {
-                asked.push(c);
+            let stream = int_text(c.get("cand").map(String::as_str))?;
+            if only.cands.contains(&stream) {
+                asked.push((stream, c));
             }
         }
-        manifest.cands = asked;
+        asked.sort_by_key(|(stream, _)| *stream);
+        manifest.cands = asked.into_iter().map(|(_, c)| c).collect();
     }
     let md5_counts = only.map_or(true, |only| only.md5);
     let main = read_levels(tree, &folder.join("main-mix.txt"))?;

@@ -146,8 +146,8 @@ impl Case {
         Case { film, tracks, title, words, answers, facts, packets, heard, veto, another, menu, menu_play }
     }
 
-    /// The tracks that the content rule is given when everything is measured: every one beside the main track that
-    /// nothing marks, that is in a language, and that is in a chosen one or that the user kept.
+    /// The tracks that the content rule is given when everything is measured: every one beside the main track that is
+    /// in a language, and that the user kept or that nothing marks and that is in a chosen one.
     fn candidates(&self) -> Vec<u32> {
         let could_be_one = |sound: &&Sound| {
             matches!(sound.standing, Standing::Open | Standing::Kept)
@@ -216,8 +216,7 @@ impl Case {
     }
 
     /// What is found when every pass runs. A verdict on a track that is no candidate is there too, and must not be
-    /// read. But none is on a marked track that the user kept: it is never measured, and `reference_in_doubt` would
-    /// read it.
+    /// read.
     fn all(&self) -> AudioFacts<'_> {
         let candidates = self.candidates();
         let mut found = self.found(&candidates, true, true);
@@ -225,8 +224,7 @@ impl Case {
             return found;
         };
         for sound in self.facts.sound.iter().filter(|sound| sound.standing != Standing::Simpler) {
-            let never = sound.standing == Standing::Settled && self.words.get(&sound.stream) == Some(&KEEP);
-            if never || [Some(main), self.another].contains(&Some(sound.stream)) || candidates.contains(&sound.stream) {
+            if [Some(main), self.another].contains(&Some(sound.stream)) || candidates.contains(&sound.stream) {
                 continue;
             }
             let verdict = match (self.veto, self.another) {

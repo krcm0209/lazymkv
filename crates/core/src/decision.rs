@@ -12,8 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, Title};
-use crate::keep::{Answers, Keep};
-use crate::lang::wanted_languages;
+use crate::keep::{Answers, Keep, Pass};
+use crate::lang::{wanted_languages, Wanted};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use crate::lookup::REMEMBERED_CONFIDENCE;
 use crate::naming::{edition_label, movie_path, resolution_label, tv_path, NamedPath};
@@ -26,7 +26,7 @@ use crate::remembered::{
     By, Collision, Overrides, Remembered, RememberedTitle, StreamSignature, SubtitleOverride, SubtitleOverrideEntry,
     TitleRole, TrackAnswers,
 };
-use crate::review::{sorted_unique, Noted, ReviewReason};
+use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::settings::{answers_of, configured_root, same_path, Settings};
 use crate::tracks::audio::{decide_audio, AudioDecision, AudioDrop, AudioFacts};
 use crate::tracks::layout::{layout, Layout};
@@ -140,6 +140,10 @@ pub struct DecisionInputs<'a> {
     /// the remembered track overrides, whatever `audio.remembered` and `subtitles.remembered` hold, and raises
     /// `remembered_streams_differ`, so the title is held whatever its confidences are.
     pub remembered_differs: bool,
+    /// The measuring passes that were due for the title and have no result, as far as that leaves something to ask
+    /// (`keep::leaves_a_question`). Each raises a review reason and the note pass_missing (KP4-R7). Empty in the rules
+    /// from before the choices. The what-to-keep design, part 10.
+    pub missing: Vec<Pass>,
     /// Spec 14; `decide` reads auto_threshold, movies_root and tv_root, and hands the rest to the rules it calls.
     pub settings: &'a Settings,
 }
@@ -179,7 +183,8 @@ pub struct FileDecision {
     pub confidences: Confidences,
     /// Sorted and unique (`review::sorted_unique`).
     pub reviews: Vec<ReviewReason>,
-    /// The plan's notes, then the audio decision's, the subtitle decision's and the naming notes, in that order.
+    /// The plan's notes, then the audio decision's, the subtitle decision's, those of the missing passes and the naming
+    /// notes, in that order.
     pub notes: Vec<Noted>,
     /// The rip's read errors, carried unchanged (6.2 step 7).
     pub read_errors: Vec<ReadError>,
@@ -233,8 +238,8 @@ pub const COPY_LABEL_MAX: u32 = 99;
 /// overrides are then set aside before the two rules run, and only the owner's apply) + path_collision when
 /// library.path_collision (and no KeepBoth or Replace answer names the
 /// decision's plain final path, or no path is built) + read_errors
-/// exactly when `read_errors` is not empty, notes likewise, read_errors carried unchanged, disposition; NeedsReview
-/// whenever path is None. Verification lowers no
+/// exactly when `read_errors` is not empty + what each of `missing` raises (`missing_pass`), notes likewise,
+/// read_errors carried unchanged, disposition; NeedsReview whenever path is None. Verification lowers no
 /// confidence: a failed or read-error rip holds the job through its review reason, which has the same effect on the
 /// disposition as a confidence below auto_threshold (8.8). The owner's Assign titles, when it names any title, gives
 /// the role the title is filed under exactly as Task 7's re-plan applies it (Open point 32), and that role chooses
@@ -290,10 +295,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     // language whenever the record is given. The plan's were computed at planning, when the record may not have been in
     // hand (a pending TMDb lookup gives English only) or named another work (the owner's Set identity); for a record
     // present at planning this is the same set (a re-plan with the same overrides computes it too, Open point 32).
-    let wanted = match record {
-        Some(record) => wanted_languages(record.original_language.as_deref()),
-        None => plan.wanted.clone(),
-    };
+    let wanted = wanted_of(plan, record);
     let answers = settings.answers()?;
     let audio = decide_audio(title, &wanted, &audio_facts, &answers);
     let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
@@ -376,9 +378,12 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if !inputs.read_errors.is_empty() {
         reasons.push(ReviewReason::ReadErrors);
     }
+    let missing: Vec<(ReviewReason, Noted)> = inputs.missing.iter().filter_map(|pass| missing_pass(*pass)).collect();
+    reasons.extend(missing.iter().map(|(reason, _)| *reason));
     let reviews = sorted_unique(reasons);
 
     let mut notes: Vec<Noted> = plan.notes.iter().chain(&audio.notes).chain(&subtitles.notes).cloned().collect();
+    notes.extend(missing.into_iter().map(|(_, note)| note));
     notes.extend(path_notes);
 
     // 8.8's disposition; a job with no final path cannot be filed (Open point 38).
@@ -400,6 +405,36 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         read_errors: inputs.read_errors.clone(),
         disposition: outcome,
     })
+}
+
+/// The languages of the work that a title is filed under: from the original language of `record`, the TMDb record that
+/// names the file, else the plan's (R4, 8.6 "Languages"). The table of the measuring passes reads the same ones.
+pub fn wanted_of(plan: &Plan, record: Option<&TmdbRecord>) -> Wanted {
+    match record {
+        Some(record) => wanted_languages(record.original_language.as_deref()),
+        None => plan.wanted.clone(),
+    }
+}
+
+/// What a due pass without a result raises (KP4-R7): the review reason of its tracks and the note that says what nobody
+/// knows. None for the menu map: one that is not made holds no job (KP4-R9).
+fn missing_pass(pass: Pass) -> Option<(ReviewReason, Noted)> {
+    let (reason, detail) = match pass {
+        Pass::Levels => (
+            ReviewReason::AudioReferenceUnclear,
+            "the sound levels were not measured for these tracks, so a commentary could pass for the movie's sound",
+        ),
+        Pass::Checksums => (
+            ReviewReason::AudioReferenceUnclear,
+            "the sound tracks were not compared, so one of them could be there twice",
+        ),
+        Pass::Subtitles => (
+            ReviewReason::SubtitleAmbiguous,
+            "the subtitles were not timed and read, so only their number of lines says what they are",
+        ),
+        Pass::MenuMap => return None,
+    };
+    Some((reason, Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() }))
 }
 
 /// The job-level step after every title of one job is decided (6.4 step 11, before the disposition gate of 6.4 step
@@ -1018,7 +1053,6 @@ mod tests {
         apply_audio, apply_subtitles, apply_titles, matched_titles, stream_list, AudioTrackOverride, CollisionAnswer,
         SubtitleTrackOverride, TitleOverrideEntry,
     };
-    use crate::review::Note;
     use crate::robot::parse;
     use crate::settings::EditionStyle;
     use crate::testsupport::scan_text;
@@ -1392,6 +1426,7 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
             settings,
         }
     }
@@ -1441,6 +1476,45 @@ mod tests {
         assert!(decision.notes.is_empty(), "{:?}", decision.notes);
         assert!(decision.read_errors.is_empty());
         assert_eq!(decision.disposition, Disposition::AutoFile);
+    }
+
+    /// KP4-R7: a pass that was due and has no result is asked about, and its note says what nobody knows.
+    #[test]
+    fn a_missing_pass_is_a_question_and_a_note() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let library = LibraryFacts::default();
+        let settings = settings();
+        let decided = |missing: &[Pass]| {
+            let missing = missing.to_vec();
+            decide(&DecisionInputs { missing, ..inputs(&plan, &disc, 0, Some(&record), &library, &settings) }).unwrap()
+        };
+        let nothing_missing = decided(&[]);
+        assert_eq!(nothing_missing.disposition, Disposition::AutoFile);
+        let levels = "the sound levels were not measured for these tracks, so a commentary could pass for the movie's \
+                      sound";
+        let checksums = "the sound tracks were not compared, so one of them could be there twice";
+        let subtitles = "the subtitles were not timed and read, so only their number of lines says what they are";
+        let cases = [
+            (Pass::Levels, ReviewReason::AudioReferenceUnclear, levels),
+            (Pass::Checksums, ReviewReason::AudioReferenceUnclear, checksums),
+            (Pass::Subtitles, ReviewReason::SubtitleAmbiguous, subtitles),
+        ];
+        let note = |detail: &str| Noted { note: Note::PassMissing, stream: None, detail: detail.to_string() };
+        for (pass, reason, detail) in cases {
+            let decision = decided(&[pass]);
+            assert_eq!(decision.reviews, [reason], "{pass:?}");
+            assert_eq!(decision.notes, [note(detail)], "{pass:?}");
+            assert_eq!(decision.disposition, Disposition::NeedsReview, "{pass:?}");
+            assert_eq!((&decision.audio, &decision.subtitles), (&nothing_missing.audio, &nothing_missing.subtitles));
+            assert_eq!((&decision.layout, &decision.path), (&nothing_missing.layout, &nothing_missing.path));
+        }
+        let all = decided(&cases.map(|(pass, _, _)| pass));
+        assert_eq!(all.reviews, [ReviewReason::AudioReferenceUnclear, ReviewReason::SubtitleAmbiguous]);
+        assert_eq!(all.notes, cases.map(|(_, _, detail)| note(detail)));
+        // KP4-R9: a menu map that is not made holds no job.
+        assert_eq!(decided(&[Pass::MenuMap]), nothing_missing);
     }
 
     /// The answers are those of the settings, and an open question stops the decision (KP3-R1).

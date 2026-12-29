@@ -3367,6 +3367,7 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
             settings: &settings,
         })
         .unwrap();
@@ -3438,6 +3439,7 @@ mod tests {
             read_errors: Vec::new(),
             overrides: None,
             remembered_differs: false,
+            missing: Vec::new(),
             settings: &settings,
         })
         .unwrap();
@@ -5589,6 +5591,7 @@ mod tests {
                 read_errors: Vec::new(),
                 overrides: Some(answers),
                 remembered_differs: false,
+                missing: Vec::new(),
                 settings: &settings,
             })
             .unwrap();
@@ -5662,6 +5665,7 @@ mod tests {
             read_errors: Vec::new(),
             overrides: answers,
             remembered_differs: false,
+            missing: Vec::new(),
             settings,
         })
         .unwrap();

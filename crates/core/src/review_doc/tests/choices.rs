@@ -180,6 +180,7 @@ impl Movie {
             read_errors: Vec::new(),
             overrides: Some(answers),
             remembered_differs: false,
+            missing: Vec::new(),
             settings: &settings,
         })
         .unwrap();
@@ -1188,6 +1189,7 @@ impl TwoVersions {
             read_errors: Vec::new(),
             overrides: answers,
             remembered_differs: false,
+            missing: Vec::new(),
             settings: &self.settings,
         })
         .unwrap();

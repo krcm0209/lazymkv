@@ -417,8 +417,9 @@ fn only_group(groups: &[Vec<u32>], holds: impl Fn(u32) -> bool) -> Option<usize>
 
 pub(crate) use roles::{language_of, place_of};
 pub use roles::{
-    confidence, decide_subtitles, text_disagreements, unread_detail, SubtitleCase, SubtitleDecision, SubtitleTrack,
-    SUBTITLE_ALIGNMENT_CONFIDENCE, SUBTITLE_AMBIGUOUS_CONFIDENCE, SUBTITLE_FLAGS_CONFIDENCE, SUBTITLE_ONE_FULL_CONFIDENCE,
+    confidence, decide_subtitles, settled_by_words, text_disagreements, unread_detail, SubtitleCase, SubtitleDecision,
+    SubtitleTrack, SUBTITLE_ALIGNMENT_CONFIDENCE, SUBTITLE_AMBIGUOUS_CONFIDENCE, SUBTITLE_FLAGS_CONFIDENCE,
+    SUBTITLE_ONE_FULL_CONFIDENCE,
 };
 
 mod roles {
@@ -1238,15 +1239,17 @@ mod roles {
     /// The ordinary track of a dialogue group that was not timed, and the one for the deaf, where the counts alone do
     /// not say it: TheDiscDB calls a track the dialogue, or one has no count to compare (KP4-E14). None where they do.
     /// TheDiscDB's word goes first. Then one without a language stands behind every one that says it is English, since
-    /// nobody read it (KP4-E15). Then the fewest events are ordinary, but a short track stands behind one without a
-    /// count to compare. Without a description only a track with more events than the ordinary one is for the deaf.
-    fn without_times(tracks: &Tracks<'_>, group: &[u32]) -> Option<(Picked, Option<Picked>)> {
+    /// nobody read it (KP4-E15); beside an English one for the deaf alone it is not the ordinary one, so that the
+    /// English one shows. Then the fewest events are ordinary, but a short track stands behind one without a count to
+    /// compare. Without a description only a track with more events than the ordinary one is for the deaf.
+    fn without_times(tracks: &Tracks<'_>, group: &[u32]) -> Option<(Option<Picked>, Option<Picked>)> {
         let says_sdh = |stream: u32| tracks.says(stream, DescriptionKind::Sdh);
         let says_dialogue = |stream: u32| tracks.says(stream, DescriptionKind::Dialogue) && !says_sdh(stream);
         let some_unknown = group.iter().any(|&stream| tracks.comparable(stream).is_none());
         if !some_unknown && !group.iter().any(|&stream| says_dialogue(stream)) {
             return None;
         }
+        let nameless = |stream: u32| language_of(tracks.title, stream).is_none();
         let most = |stream: &u32| (tracks.comparable(*stream), std::cmp::Reverse(*stream));
         let described = group.iter().copied().filter(|&stream| says_sdh(stream)).max_by_key(most);
         let others: Vec<u32> = group.iter().copied().filter(|&stream| Some(stream) != described).collect();
@@ -1257,19 +1260,24 @@ mod roles {
                 Some(_) => 0,
                 None => 1,
             };
-            let nameless = language_of(tracks.title, *stream).is_none();
-            (says_sdh(*stream), !says_dialogue(*stream), nameless, behind, count, *stream)
+            (says_sdh(*stream), !says_dialogue(*stream), nameless(*stream), behind, count, *stream)
         };
         let regular = others.iter().copied().min_by_key(place)?;
+        let described_pick = described.map(|stream| (stream, BY_DESCRIPTION));
+        if nameless(regular) && !says_dialogue(regular) && described.is_some_and(|stream| !nameless(stream)) {
+            return Some((None, described_pick));
+        }
         let fewest = tracks.comparable(regular);
-        let longer = |stream: &u32| fewest.is_some() && tracks.comparable(*stream) > fewest;
+        let longer = |stream: &u32| {
+            fewest.is_some() && tracks.comparable(*stream) > fewest && !says_dialogue(*stream)
+        };
         let by = match fewest {
             _ if says_dialogue(regular) || (described.is_some() && !says_sdh(regular)) => BY_DESCRIPTION,
             Some(_) => BY_COUNT,
             None => BY_NO_MARK,
         };
         let by_count = || others.iter().copied().filter(longer).max_by_key(most).map(|stream| (stream, BY_COUNT));
-        Some(((regular, by), described.map(|stream| (stream, BY_DESCRIPTION)).or_else(by_count)))
+        Some((Some((regular, by)), described_pick.or_else(by_count)))
     }
 
     // ------------------------------------------------------------------ the decision
@@ -1305,7 +1313,7 @@ mod roles {
     /// one of two or more full tracks was not timed, no pair is compared and all of them are one dialogue group
     /// (KP4-R4): the fewest events are regular, the most SDH, the others further tracks. Where TheDiscDB calls one the
     /// dialogue, or one has no count or no language, `without_times` says which is which: the described one is regular,
-    /// one without a language is regular only where no English one is left for it, and one without a count only where
+    /// one without a language is regular only where the group has no English one, and one without a count only where
     /// no English one with 150 events or more is. Neither is SDH but by its description. Since a commentary could be
     /// among them, such a group is a doubt.
     ///
@@ -1472,7 +1480,7 @@ mod roles {
             doubts.push((vec![Kind::Ordinary, Kind::ForDeaf, Kind::Further], group.clone()));
         }
         if let Some((regular_pick, sdh_pick)) = picked {
-            chosen = [Some(regular_pick), sdh_pick].into_iter().flatten().map(|(stream, _)| stream).collect();
+            chosen = [regular_pick, sdh_pick].into_iter().flatten().map(|(stream, _)| stream).collect();
         } else if chosen.len() > 2 {
             let described_sdh: Vec<u32> = chosen.iter().copied().filter(|&stream| says_sdh(stream)).collect();
             let candidates = if described_sdh.is_empty() { &chosen } else { &described_sdh };
@@ -1500,7 +1508,7 @@ mod roles {
             _ if left_to_judge == [stream] && !facts.events.contains_key(&stream) => BY_SINGLE,
             _ => BY_COUNT,
         };
-        let mut regular: Option<Picked> = picked.map(|(regular_pick, _)| regular_pick);
+        let mut regular: Option<Picked> = picked.and_then(|(regular_pick, _)| regular_pick);
         let mut sdh: Option<Picked> = picked.and_then(|(_, sdh_pick)| sdh_pick);
         match chosen.as_slice() {
             _ if picked.is_some() => {}
@@ -1731,7 +1739,7 @@ mod roles {
         // tracks, so coverage never waits for it. A file that settles the title covers it too (KP3-E23). But an answer
         // of this job can bring back a track that has no entry in the file, so then the doubts are judged below.
         let in_file: Vec<u32> = judged.iter().copied().filter(|stream| !facts.removed.contains(stream)).collect();
-        let settled = facts.settled && facts.reviewed.is_none_or(BTreeMap::is_empty);
+        let settled = settled_by_file(facts);
         let covered =
             !in_file.is_empty() && (settled || in_file.iter().all(|stream| overrides.contains_key(stream)));
         let remembered_by = marks_of(title, facts, answers, overrides);
@@ -1877,6 +1885,27 @@ mod roles {
             }
         }
         out
+    }
+
+    /// Whether an earlier rip's file settles the title's subtitles, since this job's review says nothing of them
+    /// (KP3-E23).
+    fn settled_by_file(facts: &SubtitleFacts<'_>) -> bool {
+        facts.settled && facts.reviewed.is_none_or(BTreeMap::is_empty)
+    }
+
+    /// Whether the user has settled every track that the pass of the subtitles would judge, those in English or
+    /// without a language that are in the file: with a word on each, or with the file of an earlier rip. Then it asks
+    /// nothing that the pass has no result (KP4-R7; `keep::leaves_a_question`).
+    pub fn settled_by_words(title: &Title, facts: &SubtitleFacts<'_>, answers: &Answers) -> bool {
+        let words = overrides_of(title, facts, answers);
+        settled_by_file(facts)
+            || title
+                .streams_of(StreamKind::Subtitles)
+                .iter()
+                .filter(|stream| {
+                    english_or_none(stream.language.as_deref()) && !facts.removed.contains(&stream.number)
+                })
+                .all(|stream| words.contains_key(&stream.number))
     }
 
     /// The marks of the remembered entries that count, by stream (`SubtitleDecision.remembered_by`).

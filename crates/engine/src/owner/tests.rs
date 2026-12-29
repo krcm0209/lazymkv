@@ -921,6 +921,7 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         read_errors: vec![],
         overrides: None,
         remembered_differs: false,
+        missing: Vec::new(),
         settings,
     });
     let decision = decision.unwrap();

@@ -634,6 +634,26 @@ fn a_track_that_the_user_settled_is_not_in_doubt() {
 }
 
 /// The user decided on both tracks of a pair in between. The third track of their group is in no doubt.
+/// KP4-R7: what the pass of the subtitles did not find is not asked about where the user has settled the tracks.
+#[test]
+fn the_user_s_words_settle_the_tracks_that_the_pass_would_judge() {
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, GERMAN, ENGLISH]);
+    let answers = everything();
+    let settled = |words: &[u32], facts: SubtitleFacts<'_>| {
+        let keep = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+        let reviewed: BTreeMap<u32, SubtitleOverride> = words.iter().map(|stream| (*stream, keep.clone())).collect();
+        settled_by_words(&title, &SubtitleFacts { reviewed: Some(&reviewed), ..facts }, &answers)
+    };
+    assert!(!settled(&[], SubtitleFacts::default()));
+    assert!(!settled(&[1, 2], SubtitleFacts::default()));
+    assert!(settled(&[1, 2, 4], SubtitleFacts::default()));
+    assert!(settled(&[1, 2], SubtitleFacts { removed: BTreeSet::from([4]), ..SubtitleFacts::default() }));
+    // An earlier rip's file settles them as long as this job's review says nothing (KP3-E23).
+    let by_file = SubtitleFacts { settled: true, ..SubtitleFacts::default() };
+    assert!(settled(&[], by_file.clone()));
+    assert!(!settled(&[1], by_file));
+}
+
 #[test]
 fn a_settled_pair_is_not_asked_about_for_the_rest_of_its_group() {
     let three = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
@@ -1096,6 +1116,47 @@ fn a_track_without_a_language_takes_no_place_by_its_count() {
     let title = bluray(&[VIDEO, NAMELESS, NAMELESS]);
     let expected = [role(1, Regular, "no_mark"), role(2, Further, "no_mark")];
     assert_eq!(untimed_roles(&title, &counted(&[Some(1300), Some(1000)])), expected);
+}
+
+#[test]
+fn a_track_without_a_language_stands_behind_the_one_for_the_deaf() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    // KP4-E15's reason: nobody read it, so the track that says it is English shows by itself, also one that TheDiscDB
+    // calls the one for the deaf.
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, NAMELESS]);
+    let for_deaf = record_of(&title, &[(1, "English SDH")]);
+    for counts in [[Some(1300), Some(1000), Some(1000)], [None, Some(1000), None], [Some(1000), None, Some(1300)]] {
+        let described = SubtitleFacts { discdb: Some(&for_deaf), ..counted(&counts) };
+        let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Further, "no_mark")];
+        assert_eq!(untimed_roles(&title, &described), expected, "{counts:?}");
+        let decision = decide(&title, &described, &everything());
+        assert_eq!(names(&decision), [(1, "English (SDH)"), (2, "English (Other)"), (3, "English (Other)")]);
+    }
+    // TheDiscDB's word on a track goes first, and an English one that it does not describe is the ordinary one.
+    let dialogue = record_of(&title, &[(1, "English SDH"), (3, "Subtitles")]);
+    let described = SubtitleFacts { discdb: Some(&dialogue), ..counted(&[Some(1300), Some(1000), Some(1000)]) };
+    let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Regular, "description")];
+    assert_eq!(untimed_roles(&title, &described), expected);
+    let title = bluray(&[VIDEO, ENGLISH, NAMELESS, ENGLISH]);
+    let for_deaf = record_of(&title, &[(1, "English SDH")]);
+    let described = SubtitleFacts { discdb: Some(&for_deaf), ..counted(&[Some(1300), Some(1000), Some(1400)]) };
+    let expected = [role(1, Sdh, "description"), role(2, Further, "no_mark"), role(3, Regular, "description")];
+    assert_eq!(untimed_roles(&title, &described), expected);
+}
+
+#[test]
+fn a_track_described_as_the_dialogue_is_never_for_the_deaf_by_its_count() {
+    use SubtitleRole::{Further, Regular, Sdh};
+    let title = bluray(&[VIDEO, ENGLISH, ENGLISH, ENGLISH]);
+    let record = record_of(&title, &[(1, "English"), (2, "English")]);
+    let roles = |counts: &[Option<usize>]| {
+        untimed_roles(&title, &SubtitleFacts { discdb: Some(&record), ..counted(counts) })
+    };
+    let regular = role(1, Regular, "description");
+    let expected = [regular.clone(), role(2, Further, "count"), role(3, Sdh, "count")];
+    assert_eq!(roles(&[Some(1000), Some(1400), Some(1300)]), expected);
+    let expected = [regular, role(2, Further, "count"), role(3, Further, "count")];
+    assert_eq!(roles(&[Some(1000), Some(1400), Some(900)]), expected);
 }
 
 #[test]

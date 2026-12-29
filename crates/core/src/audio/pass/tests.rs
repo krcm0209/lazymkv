@@ -493,7 +493,7 @@ fn audio_proxy_json_without_a_proxy_records_both_gains_and_parses_with_dev() {
                Some("add 18 dB in float, convert to the source stream's sample_fmt, then measure (lazymkv-dev levels-from-proxy)"));
 }
 
-/// Four mono and surround streams: a 5.1 main, then three candidates.
+/// Four sound streams: a 5.1 main one, a stereo one, a mono one (the candidate asked for below), and another 5.1 one.
 const FOUR: &str = r#"{"streams": [
   {"index": 1, "codec_type": "audio", "codec_name": "truehd", "channels": 6, "channel_layout": "5.1(side)", "tags": {"language": "eng"}},
   {"index": 2, "codec_type": "audio", "codec_name": "ac3", "channels": 2, "channel_layout": "stereo", "tags": {"language": "eng"}},

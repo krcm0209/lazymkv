@@ -989,18 +989,30 @@ mod only {
     use crate::recording::{MemTree, PathKey};
     use crate::testsupport::level_file_text;
 
-    /// A level folder of main stream `main` (checksum aa) and the candidates `(stream, levels, checksum)`.
+    /// A level folder of an English main stream `main` (checksum aa) and the English stereo candidates `(stream,
+    /// levels, checksum)`.
     fn folder(tree: &mut MemTree, dir: &str, main: i64, cands: &[(i64, &[f64], &str)]) -> PathKey {
+        let english: Vec<_> = cands.iter().map(|&(n, values, md5)| (n, values, 2, md5)).collect();
+        folder_in(tree, dir, (main, "eng"), &english)
+    }
+
+    /// The same with the main stream's language, and with English candidates `(stream, levels, channels, checksum)`.
+    fn folder_in(tree: &mut MemTree, dir: &str, main: (i64, &str), cands: &[(i64, &[f64], u32, &str)]) -> PathKey {
         tree.insert_file(&format!("{dir}/main-mix.txt"), level_file_text(mix()));
         tree.insert_file(&format!("{dir}/main-fc.txt"), level_file_text(centre()));
         let mut lines = vec![
             "# lazymkv audio-levels v2 (experiment 13)".to_string(),
             "file=x.mkv bytes=1 seconds=1 frame_ms=20 band_hz=300-3400".to_string(),
-            format!("main={main} codec=dts profile=DTS-HD_MA channels=6 layout=5.1(side) language=eng fc=yes frames=1 md5=aa"),
+            format!(
+                "main={} codec=dts profile=DTS-HD_MA channels=6 layout=5.1(side) language={} fc=yes frames=1 md5=aa",
+                main.0, main.1
+            ),
         ];
-        for &(n, values, md5) in cands {
+        for &(n, values, channels, md5) in cands {
             tree.insert_file(&format!("{dir}/cand-{n}.txt"), level_file_text(values));
-            lines.push(format!("cand={n} codec=ac3 profile=- channels=2 layout=stereo language=eng frames=1 md5={md5}"));
+            lines.push(format!(
+                "cand={n} codec=ac3 profile=- channels={channels} layout=x language=eng frames=1 md5={md5}"
+            ));
         }
         tree.insert_file(&format!("{dir}/manifest.txt"), lines.join("\n") + "\n");
         PathKey::new(dir)
@@ -1013,6 +1025,10 @@ mod only {
 
     fn verdicts(res: &FolderResults) -> Vec<Verdict> {
         res.candidates.iter().map(|c| c.verdict).collect()
+    }
+
+    fn streams(res: &FolderResults) -> Vec<&str> {
+        res.candidates.iter().map(|c| c.stream.as_str()).collect()
     }
 
     fn copies(res: &FolderResults) -> Vec<Option<&str>> {
@@ -1039,6 +1055,41 @@ mod only {
         let res = run(&tree, &all, Some(&only(1, &[4], true))).expect("analysed");
         assert_eq!(copies(&res), [None]);
         assert_eq!(run(&tree, &all, Some(&only(2, &[3], true))), Err(OTHER_MAIN.to_string()));
+        // one that the folder lacks gives no result and no error
+        let res = run(&tree, &alone, Some(&only(1, &[3, 4], true))).expect("analysed");
+        assert_eq!(streams(&res), ["3"]);
+    }
+
+    #[test]
+    fn the_asked_candidates_are_judged_by_their_numbers_whatever_the_folder_s_order() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 10 and 3 are copies of each other
+        let dir = folder(&mut tree, "d", 1, &[(10, comment(), "cc"), (2, mix(), "bb"), (3, comment(), "cc")]);
+        let res = run(&tree, &dir, Some(&Only { main: 1, cands: vec![10, 3, 2], md5: true })).expect("analysed");
+        assert_eq!(streams(&res), ["2", "3", "10"]);
+        assert_eq!(copies(&res), [None, None, Some("3")]);
+        // without `only` the folder's order stays
+        assert_eq!(copies(&run(&tree, &dir, None).expect("analysed")), [None, None, Some("10")]);
+    }
+
+    #[test]
+    fn an_asked_candidate_has_no_peer_that_is_not_asked_for() {
+        let mut tree = MemTree::new(".", "lazymkv-test");
+        // 3 is an English dub that the levels take for a commentary, 4 follows it, and 5 is a copy of 4
+        let dub = comment();
+        let late: Vec<f64> = [-100.0; 3].iter().copied().chain(dub[..dub.len() - 3].iter().map(|v| v - 6.0)).collect();
+        let cands = [(3, dub, 6, "bb"), (4, &late[..], 2, "cc"), (5, &late[..], 2, "cc")];
+        let dir = folder_in(&mut tree, "d", (1, "spa"), &cands);
+        let asked = |cands: &[i64]| {
+            run(&tree, &dir, Some(&Only { main: 1, cands: cands.to_vec(), md5: true })).expect("analysed")
+        };
+        assert_eq!(verdicts(&asked(&[4])), [Verdict::CommentaryCrossLanguage]);
+        assert_eq!(verdicts(&asked(&[3, 4])), [Verdict::CommentaryCrossLanguage, Verdict::NoteCommentary]);
+        // the copy has the verdict that the peer run changed
+        let res = asked(&[3, 4, 5]);
+        let expected = [Verdict::CommentaryCrossLanguage, Verdict::NoteCommentary, Verdict::NoteCommentary];
+        assert_eq!(verdicts(&res), expected);
+        assert_eq!(copies(&res), [None, None, Some("4")]);
     }
 
     #[test]

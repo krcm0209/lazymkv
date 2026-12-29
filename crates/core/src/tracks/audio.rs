@@ -1533,7 +1533,7 @@ fn add_special(
 /// The language group of a kept stream's attribute 3 (8.6 "Languages"), by the language alone: the original language's
 /// codes, English, another chosen language, or no language (no code, a code naming none, or a code of a language that
 /// is none of these, kept by an override).
-fn group_of(language: Option<&str>, work: &Wanted, languages: &Languages) -> LangGroup {
+pub(crate) fn group_of(language: Option<&str>, work: &Wanted, languages: &Languages) -> LangGroup {
     match language {
         Some(code) if is_no_language(Some(code)) => LangGroup::NoLanguage,
         Some(code) if work.is_original(code) => LangGroup::Original,

@@ -374,7 +374,9 @@ fn the_level_pass_alone_writes_the_same_series_as_the_whole_pass() {
     assert_eq!(alone.series, whole.series);
     assert_eq!(alone.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["main-mix", "main-fc", "cand-3"]);
     for s in &alone.series {
-        let of = |work: &Path| series_file(&read(&work.join(&s.raw)), &s.name, "raw.mkv").unwrap();
+        let raw = |work: &Path| read(&work.join(&s.raw));
+        assert_eq!(raw(&alone_work), raw(&whole_work), "{}", s.name);
+        let of = |work: &Path| series_file(&raw(work), &s.name, "raw.mkv").unwrap();
         assert_eq!(of(&alone_work), of(&whole_work), "{}", s.name);
     }
     let hashes = |work: &Path| parse_streamhash(&read(&work.join("streamhash.txt")), audio.len()).unwrap();
