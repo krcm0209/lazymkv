@@ -69,7 +69,7 @@ held for you, and is not filed until you set a token again.
 
 If you give lazymkv a webhook address, such as Home Assistant's, it sends a short message there when something happens
 to a disc: ripped, already ripped, filed, held for you, waiting, going on again, failed, or not ejected. It also sends
-one when it cannot open your folders after a start. This is a complete example (the film is made up):
+one when it cannot use one of your folders after a start. This is a complete example (the film is made up):
 
 ```json
 {
@@ -86,10 +86,10 @@ one when it cannot open your folders after a start. This is a complete example (
 As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
-the web address of a search with the disc's name in it. A message about folders that do not open can name the computer
-that holds them. Some messages have one more field, with the reason or with the settings of those folders.
+the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
+computer that holds them. Some messages have one more field, with the reason or with the settings of those folders.
 
-**Why:** so that you hear about a disc, or a folder that does not open, without looking at the PC.
+**Why:** so that you hear about a disc, or about a folder that lazymkv cannot use, without looking at the PC.
 
 **When:** at each such event, and when you run `lazymkvctl test-message`, whose message names no disc. A message that
 does not arrive is tried three times. The self-test and `lazymkvctl check-value` only check that the address accepts

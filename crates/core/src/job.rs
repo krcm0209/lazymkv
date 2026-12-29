@@ -433,9 +433,9 @@ pub enum NotifyEvent {
     Failed { class: FailureClass },
     /// The disc should be removed by hand.
     EjectFailed,
-    /// After a start of the engine, folders of the settings did not open, twice in a row; no job sends it. `folders`
-    /// holds their settings, in the order of the message: `movies_root`, `tv_root`, `staging_root`. Def: the desktop
-    /// app's engine part, task 13. Use: the same.
+    /// After a start of the engine, folders of the settings did not open or took no file, twice in a row; no job sends
+    /// it. `folders` holds their settings, in the order of the message: `movies_root`, `tv_root`, `staging_root`. Def:
+    /// the desktop app's engine part, task 13. Use: the same.
     FoldersClosed { folders: Vec<String> },
     /// The owner asked for a test message (`lazymkvctl test-message`); no job sends it.
     Test,

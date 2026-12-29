@@ -31,8 +31,8 @@ pub(crate) struct About<'a> {
     pub disc_out: bool,
     /// The job's kind, when no library folder for that kind is set in the job's settings; else None.
     pub no_folder: Option<Kind>,
-    /// For `folders_closed`: the self-test's rows of the folders that did not open, in the order of the message. Def:
-    /// the desktop app's engine part, task 13. Use: the same.
+    /// For `folders_closed`: the self-test's rows of the folders that lazymkv can't use, in the order of the message.
+    /// Def: the desktop app's engine part, task 13. Use: the same.
     pub folders: &'a [SelfTestCheck],
 }
 
@@ -84,18 +84,22 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     format!("{}: {said}", first_words(Some(event), about))
 }
 
-/// The message of `folders_closed`: which of the three folders lazymkv can't open, then what the self-test says of each
-/// of `rows`, the same text only once. Def: the desktop app's engine part, task 13. Use: the same.
+/// The message of `folders_closed`: which of the three folders lazymkv can't use, then what the self-test says of each
+/// of `rows`, the same text only once. The engine's own text has no full stop and gets one here. Def: the desktop app's
+/// engine part, task 13. Use: the same.
 fn closed_text(rows: &[SelfTestCheck]) -> String {
     let names: Vec<&str> = rows.iter().map(|row| folder_name(&row.name)).collect();
     let mut text = match names.split_last() {
         Some((last, first)) if !first.is_empty() => {
-            format!("lazymkv can't open the folders for {} and {last}.", first.join(", "))
+            format!("lazymkv can't use the folders for {} and {last}.", first.join(", "))
         }
-        _ => format!("lazymkv can't open the folder for {}.", names.concat()),
+        _ => format!("lazymkv can't use the folder for {}.", names.concat()),
     };
     let mut said: Vec<String> = Vec::new();
-    for reason in rows.iter().map(check_text) {
+    for mut reason in rows.iter().map(check_text) {
+        if !reason.ends_with(['.', '?', '!']) {
+            reason.push('.');
+        }
         if !said.contains(&reason) {
             text.push(' ');
             text.push_str(&reason);
@@ -1036,13 +1040,13 @@ mod tests {
     fn a_message_about_closed_folders_names_each_folder() {
         let asks = "This folder asks for a name and a password.";
         for (rows, said) in [
-            (&[0][..], "lazymkv can't open the folder for movies."),
-            (&[1], "lazymkv can't open the folder for TV shows."),
-            (&[2], "lazymkv can't open the folder for work in progress."),
-            (&[0, 1], "lazymkv can't open the folders for movies and TV shows."),
-            (&[0, 2], "lazymkv can't open the folders for movies and work in progress."),
-            (&[1, 2], "lazymkv can't open the folders for TV shows and work in progress."),
-            (&[0, 1, 2], "lazymkv can't open the folders for movies, TV shows and work in progress."),
+            (&[0][..], "lazymkv can't use the folder for movies."),
+            (&[1], "lazymkv can't use the folder for TV shows."),
+            (&[2], "lazymkv can't use the folder for work in progress."),
+            (&[0, 1], "lazymkv can't use the folders for movies and TV shows."),
+            (&[0, 2], "lazymkv can't use the folders for movies and work in progress."),
+            (&[1, 2], "lazymkv can't use the folders for TV shows and work in progress."),
+            (&[0, 1, 2], "lazymkv can't use the folders for movies, TV shows and work in progress."),
         ] {
             let row = |at: &usize| check(FOLDERS[*at], CheckCode::AsksLogin, "the engine's own text".to_string());
             let rows: Vec<SelfTestCheck> = rows.iter().map(row).collect();
@@ -1061,11 +1065,30 @@ mod tests {
                          The computer attic does not answer. Is it switched on?";
         assert_eq!(
             closed(&[row(0, "homeserver"), row(1, "attic")]),
-            format!("lazymkv can't open the folders for movies and TV shows. {computers}")
+            format!("lazymkv can't use the folders for movies and TV shows. {computers}")
         );
         assert_eq!(
             closed(&[row(0, "homeserver"), row(1, "attic"), row(2, "homeserver")]),
-            format!("lazymkv can't open the folders for movies, TV shows and work in progress. {computers}")
+            format!("lazymkv can't use the folders for movies, TV shows and work in progress. {computers}")
+        );
+    }
+
+    /// The engine's own text, which a row without a sentence shows, has no full stop.
+    #[test]
+    fn each_reason_of_a_message_about_closed_folders_is_a_sentence() {
+        let row = |at: usize, code: CheckCode, detail: &str| check(FOLDERS[at], code, detail.to_string());
+        let texts = [("it broke", "it broke."), ("It broke.", "It broke."), ("Why?", "Why?"), ("No!", "No!")];
+        for (detail, said) in texts {
+            assert_eq!(
+                closed(&[row(0, CheckCode::Failed, detail), row(1, CheckCode::Missing, "the engine's own text")]),
+                format!("lazymkv can't use the folders for movies and TV shows. {said} \
+                         This folder does not exist. Choose another one, or make it first.")
+            );
+        }
+        assert_eq!(
+            closed(&[row(2, CheckCode::NoWrite, "the engine's own text")]),
+            "lazymkv can't use the folder for work in progress. lazymkv can open this folder but can't save in it. On \
+             the computer that holds the folder, let your account change files there. Then check again."
         );
     }
 

@@ -641,7 +641,7 @@ fn a_folder_that_stays_closed_gives_one_message() {
     assert_eq!(late.next_notice(), json!({
         "event": "folders_closed", "folders": ["movies_root", "tv_root"],
         "job_id": null, "fingerprint": null, "title": null, "drive": null,
-        "message": "lazymkv can't open the folders for movies and TV shows. \
+        "message": "lazymkv can't use the folders for movies and TV shows. \
                     This folder asks for a name and a password.",
         "time": 1_792_900_000,
     }));
@@ -708,7 +708,7 @@ fn the_second_look_asks_only_for_the_closed_folders() {
     h.fire_timers();
     let notice = c.next_notice();
     assert_eq!(notice["folders"], json!(["movies_root"]));
-    let text = "lazymkv can't open the folder for movies. This drive is not there. Is it plugged in?";
+    let text = "lazymkv can't use the folder for movies. This drive is not there. Is it plugged in?";
     assert_eq!(notice["message"], json!(text));
     assert_eq!(folder_words(&after_the_look(&mut c)), ["no_answer", "ok", "ok"]);
     let second = asked(&h);
