@@ -7,7 +7,8 @@ disc's name. It was built on the branch `claude/lookups-untidy-names-5adeab`, cu
 was built on the branch `claude/label-search-suggestions`, on top of the first. The third part finds a film whose disc
 name ends in marks for the edition and the part. It comes from finding H1 of phase 4b, a real 4K disc. The fourth part
 reads a disc number that is in brackets, a word or a Roman numeral. It was built on the branch
-`claude/disc-number-words`, on top of the third.
+`claude/disc-number-words`, on top of the third. The fifth part keeps a year that is the title's own. It was built on the
+branch `claude/title-year`, cut from main `9342b0a1`.
 
 ## What changed
 
@@ -42,7 +43,8 @@ goes with it (R7).
   dropped. Without that the job would have waited for ever.
 - **R8. A bare year before a phrase stays in the form with the tags.** `Blade Runner 2049 - Ultra HD™` is searched as
   `Blade Runner` and as `Blade Runner 2049`, and a result that equals the longer name wins (ruling H1). A release year
-  costs one more request and nothing else. A year in brackets leaves both forms.
+  costs one more request and nothing else. A year in brackets leaves both forms. The fifth part made this the rule for
+  every name, with or without a phrase.
 
 The season and the disc number are still read from the whole name.
 
@@ -203,7 +205,7 @@ These follow from it, or came from the review:
   it, so `EXAMPLE FILM (Extended) - Disc 1` is found and held as well.
 - **PU14-D6. A year may be the title's own.** `EXAMPLE 2000 (Disc 1)` is searched as `EXAMPLE` and as `EXAMPLE 2000`,
   and the second wins when TMDb has it (as in R8). Without this the disc could file by itself as the film `EXAMPLE`. It
-  covers only the new spellings.
+  covered only the new spellings. The fifth part made it the rule for every name.
 - **PU14-D7. A placeholder with a disc number is still a placeholder.** `Untitled (Disc 1)` is never searched. This
   covers `UNTITLED_DISC_1` too, which was searched as `UNTITLED` before.
 - A show's disc now has its number, so from disc 2 on the sheet asks for the first episode when no earlier disc is known
@@ -233,6 +235,47 @@ request was sent to TMDb.
 
 What this does not show: the data holds the titles, not TMDb's own answers.
 
+## The fifth part: a year that is the title's own
+
+Cleaning drops a year at the end of the name, because it is mostly the year of the release. In `BLADE_RUNNER_2049` it is
+the title's own, and lazymkv took the disc for the film `Blade Runner`. The length of the film was then the only guard.
+A film `EXAMPLE 2000` of 88 minutes could have been filed as a film `EXAMPLE` of 90. The first and the fourth part had
+found this and closed it for their own names only (R8 and D6).
+
+The owner said yes to the fix on 2026-12-29 ("Yes, fix it"):
+
+- **PU14-Y1. With the year first.** Every name that ends in a bare year is searched with the year and without it. A
+  result that equals the name with the year is the only plausible one. When there is none, the name without the year
+  counts, as before. A year in brackets is always the release's.
+- **PU14-Y2. A tag keeps its place.** There are two searches at most. `EXAMPLE_3D_2010` is still searched as `EXAMPLE`
+  and `EXAMPLE 3D`, because the tag may be the title's own. The results of those two are then compared with the form
+  with both (`EXAMPLE 3D 2010`), then with the tag, then with the year (`EXAMPLE 2010`), then with neither. The first
+  form that any result equals decides.
+  R8 and D6 had put the year next to the tag, so `Example 3D 2010 - Blu-ray™` was not found as `Example 3D`. That is
+  mended.
+
+A job from before the new version keeps its answers, and they are compared by the new rule. When its lookups were not
+finished, the second search is asked too. If TMDb cannot be reached then, the job waits for it, as for any lookup. A job
+that is held or filed under another film can therefore change to the right one when the owner answers something else on
+its sheet. It is then held once more, because the record of that film is not in hand.
+
+### The count
+
+Made on 2026-12-29 over the same 5,655 scans, by the disc's own name and by the volume label. No request was sent to
+TMDb.
+
+| Read from | Scans whose name ends in a bare year | Another film before, right now | Right before and now | Nothing |
+|---|---|---|---|---|
+| The disc's name | 22 | 7 | 14 | 1 |
+| The volume label | 33 | 7 | 24 | 2 |
+
+- These are discs of three films, whose titles end in 1984, 2000 and 2049. Their lengths differ enough from the shorter
+  titles that none would have been filed wrongly. The job would have been held, with the wrong film on the sheet.
+- No name that was right before is lost, and nothing else about any of these names changes. Each of them costs one more
+  search, but for one label that has a tag too (Y2).
+
+What this does not show: the data holds the titles, not TMDb's own answers.
+
 ## The reviews
 
 **The first part.** One fresh reviewer read the whole change and ran about 150 difficult names through the old and the
@@ -258,6 +301,12 @@ number (`D2: EXAMPLE FILM`) was held for it (now in D4). A year of the title's o
 found, and file by itself when the lengths are close (now D6). `DISC I-II` was cut after the first numeral (now in D1).
 A placeholder with a disc number was searched (now D7).
 
+**The fifth part.** One fresh reviewer read the change, ran 135 difficult and 60,000 generated names through the old and
+the new code and followed saved and waiting jobs through a restart. The cleaned name, the season and the disc number
+never differ. One fault was found and fixed, test first: a title with a tag word and a year of its own (`EXAMPLE US
+2049`) was not compared whole (now in Y2). A name with a tag, then an edition or part mark, then a year can now find the
+title with the tag, where only the shorter one was compared before. It is held, as every film found without its marks.
+
 ## Tests
 
 **The first part.** Nine new tests: six in `name.rs`, two in `lookup/tests.rs` and one in `chain.rs`. No old test
@@ -282,6 +331,11 @@ pull request's CI does that on three systems.
 Mac, after the review's fixes: all tests of `lazymkv-core` (3,388 unit tests) and `lazymkv-clients` (110) pass, 0
 failed. The whole workspace was not run there. The pull request's CI does that on three systems.
 
+**The fifth part.** Six more tests than before: one in `name.rs` and five in `lookup/tests.rs`. The test of D6 became
+the test of Y1. Of two old lines that pinned `BLADE_RUNNER_2049` without its year, one now expects it and one no longer
+names it. On the Mac, after the review's fix: all tests of `lazymkv-core` (3,394 unit tests) and `lazymkv-clients` (110)
+pass, 0 failed. The whole workspace was not run there. The pull request's CI does that.
+
 ## Limits
 
 - A phrase in the middle of a name stays. Words that are not on the list stay too: `EXAMPLE FILM - Limited Edition
@@ -292,9 +346,12 @@ failed. The whole workspace was not run there. The pull request's CI does that o
 - The label is not searched for a disc whose TheDiscDB entry has a title but no TMDb ID when the label says the same as
   the disc's name. It is not searched either when Windows could not read the label and the disc has no name, although
   MakeMKV's scan may hold one. Both are rare.
-- **Found, not changed:** a plain label that ends in a title's year (`BLADE_RUNNER_2049`) is searched without it, as
-  before (section 8.1), and so is one with `Disc 1` or `D1` after the year. R8 covers only names with a phrase, and D6
-  only the new spellings.
+- A name with a tag and a year is searched with the tag, not with the year (Y2). `EXAMPLE_2049_UHD` finds the film
+  `EXAMPLE 2049` only when TMDb lists it on the first page of its answers for `EXAMPLE` and `EXAMPLE UHD`. If it does
+  not, the disc is read as `EXAMPLE`, as before, and only the length can stop it.
+- When a name ends in the year of the release and TMDb also has a title that is the name with that year (a short film
+  `EXAMPLE 2018` beside the film `EXAMPLE`), that title counts alone. The length then holds the disc, unless it fits,
+  and the sheet lists only that title. How often TMDb has such titles was not checked.
 - **Found, not changed:** when the disc has a name of its own with no disc number, and only the volume label says disc 2,
   the film is not held (D4 reads the name). One film disc of the data is like this, and its length does not fit.
 - An edition with no brackets stays in the name (`EXAMPLE FILM: Extended Edition`).
