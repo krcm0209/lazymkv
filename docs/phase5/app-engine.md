@@ -69,7 +69,7 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | a row of the self-test | – | four new keys, always there, `null` when there is nothing to say: `code` (the result in one word, never `null`), `host` (the computer the row is about), `minimum` (the version asked for), `free_bytes` (the free room of a folder). `detail` and `ok` stay | – |
 | `finished_unix` of the self-test | – | when the last whole self-test ended; `null` before the first one. A check of single rows, a cancelled one and the look after a start leave it as it is | – |
 | `run_selftest` | nothing, `null` or `{"names": []}` for all rows; `{"names": ["tmdb_token"]}` for only these. The other rows stay as they were | `selftest_result` with all rows to every client, then `ok` with the same | `{}` or a misspelt key: ``the run_selftest payload does not fit: missing field `names` ``. An unknown row, and then nothing runs: `the self-test has no row "moon"` |
-| `check_value` | `name` and `value`. The names are `staging_root`, `tuning_root`, `movies_root`, `tv_root`, `tmdb_token`, `ha_webhook_url`, `webhook_url` and `share:\\server\share`, whose value is the user name and the password on two lines | `ok` with one row, only to the client that asked | another name: `moon is not a value that can be checked`. A value that is no text: `the check_value payload does not fit: the value is not a text`. A fault of lazymkv: `the check of tmdb_token failed inside lazymkv` |
+| `check_value` | `name` and `value`. The names are `staging_root`, `tuning_root`, `movies_root`, `tv_root`, `tmdb_token`, `ha_webhook_url`, `webhook_url` and `share:\\server\share`, whose value is the user name and the password on two lines | `ok` with one row, only to the client that asked | another name, which is not said again, since somebody may have put the value there: `no value of that name can be checked; the names are staging_root, tuning_root, movies_root, tv_root, tmdb_token, ha_webhook_url, webhook_url and share:\\server\share`. A value that is no text: `the check_value payload does not fit: the value is not a text`. A fault of lazymkv: `the check of tmdb_token failed inside lazymkv` |
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
@@ -77,8 +77,8 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 ### The rows and their words
 
 These are the eighteen rows in their order. Each can also have `ok`, `not_checked` (it has not run since the engine
-started) and, when the engine stops during the check, `cancelled`. `drive`, `tmdb_token` and the two addresses are never
-`cancelled` in a self-test.
+started) and, when the engine stops during the check, `cancelled`. Only `drive` is never `cancelled` in a self-test. An
+address that is switched off keeps `switched_off`.
 
 | Row | What it looks at | Its other words |
 |---|---|---|
@@ -86,7 +86,7 @@ started) and, when the engine stops during the check, `cancelled`. `drive`, `tmd
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
 | `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
-| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `failed` |
+| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
 | `tmdb_token` | TMDb accepts the key | `not_set`, `key_refused`, `no_answer`, `failed` |
 | `ha_webhook_url`, `webhook_url` | something answers at the address | `not_set`, `switched_off`, `not_an_address`, `no_answer` |
@@ -100,8 +100,8 @@ Rows that only an answer has:
 | a folder in `check_value` | those of its row, and `inside_lazymkv`, `overlaps` |
 | `tmdb_token` in `check_value` | those of its row, and `short_key` |
 | an address in `check_value` | those of its row without `switched_off`: it is tried also while its channel is off |
-| `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines), `login_refused`, `other_login`, `no_answer`, `missing`, `no_access` |
-| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `other_login`, `no_access`, `no_write`, `failed` |
+| `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines, or Windows could not use the login for a reason that only its own text says), `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` |
+| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
 
 **What passes.** `ok`, `session_login`, `little_room`, `switched_off` and `mode_off` pass. `not_set` passes for
 `tv_root`, for the two addresses, and for `tuning_root` while no tuning evidence is kept. Every other word fails its
@@ -139,16 +139,18 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `not_found` | Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead. |
 | | `not_run` | Java is installed, but it does not start. On some discs MakeMKV uses it to tell the real movie from copies made to mislead. |
 | the four folders | `ok` | lazymkv can save here. {room} free. |
+| | `ok`, below 2 GB | lazymkv can save here, but less than 2 GB are free. |
 | | `ok`, room not known | lazymkv can save here. |
 | the four folders, `folder` | `not_set` | Choose a folder first. |
 | `tv_root` | `not_set` | No folder for TV shows yet. A disc with episodes waits until there is one. |
 | `tuning_root` | `not_set`, when it passes | Not needed. |
 | the four folders | `missing` | This folder does not exist. Choose another one, or make it first. |
-| the four folders, `folder` | `not_a_path` | This is not a full name of a folder. A full name starts with a drive letter or with two backslashes. |
+| the four folders, `folder` | `not_a_path` | This is not a full name of a folder. A full name looks like `D:\Movies` or `\\homeserver\media\Movies`. |
 | | `no_answer`, on another computer | The computer {host} does not answer. Is it switched on? |
 | | `no_answer`, on this PC | This drive is not there. Is it plugged in? |
 | | `asks_login` | This folder asks for a name and a password. |
 | | `login_refused` | {host} did not accept this name and password. |
+| | `login_blocked` | {host} knows this name, but its account can't be used now. It may be locked, switched off, or in need of a new password. Look at it on that computer, then check again. |
 | | `other_login` | Windows is already connected to {host} under another name. Restart the PC, then enter the name and password here. |
 | | `session_login` | lazymkv gets in now. To make sure it still does after a restart, enter the name and password you use for {host}. |
 | | `no_access`, on another computer | {host} knows this name, but does not let it open this folder. On that computer, let your account in. Then check again. |
@@ -177,7 +179,7 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `no_task` | Windows does not start lazymkv by itself. Install lazymkv again. Your settings stay. |
 | | `task_off` | The start at sign-in is switched off in Windows' Task Scheduler. Switch it on there. |
 | `share:\\server\share` | `ok` | {host} accepts this name and password. |
-| | `login_refused`, `other_login`, `no_answer`, `missing`, `no_access` | as for a folder on another computer |
+| | `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` | as for a folder on another computer |
 
 ### What changed for today's users
 
@@ -193,7 +195,8 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
   PATH` makes a folder, and `lazymkvctl secret stored NAME` sends `secret_stored`. The first two print the sentence and
   exit with 0 when the row passes and with 1 when not.
 
-The texts in `detail` stay as they were.
+The texts in `detail` stay as they were, but for a stored login that Windows could not use. If Windows gives no known
+reason, its text now follows `Windows could not use this login:`, where `does not answer:` stood.
 
 ### The look at the folders after each start
 
@@ -206,7 +209,16 @@ The result is in the self-test and goes to every client.
   late. It asks only the folders that were closed, with the settings of its own time. A folder that is changed in the
   settings during this look no longer counts.
 - What is still closed then gives one message for all: `lazymkv can't use the folders for movies and TV shows.`, then
-  the sentence of each row, the same one only once. There is no third look. A stop between the two ends it.
+  the reason for each folder, the same one only once. There is no third look. A stop between the two ends it.
+- Most reasons are the sentences above. A login has words of its own, since the message may be read on a phone:
+  - `asks_login`: `homeserver asks for a name and a password.`
+  - `login_refused`: `homeserver did not accept the name and password that lazymkv has.`
+  - `other_login`: `Windows is already connected to homeserver under another name. Restart the ripping PC.`
+- After one of the first two the message ends with what to do, one command for each share: `Enter them on the ripping
+  PC, in a Command Prompt that is not opened as administrator: lazymkvctl share-login \\homeserver\media`. A second
+  command follows after ` and `. A share's name with a space stands in quotation marks.
+- A folder with `failed` reads `lazymkv could not check this folder. Details: ` and Windows' own text, after the reasons
+  of the others and before the command.
 - Like the self-test, a look writes, renames and deletes one small file: in the work folder itself, and in
   `.lazymkv-partial` inside the movies and the TV shows. It makes `.lazymkv-partial` if it is missing, and the work
   folder if only its last folder is missing.
@@ -261,6 +273,7 @@ Windows' Task Scheduler:
 - Whether the app takes over the low memory and disk priority of the engine's task.
 - What happens to the app when somebody ends the engine's task by hand.
 - A real share that asks for a login, refuses one, or answers that Windows is connected under another name (error 1219).
+- Which error Windows gives for a real account that is locked, switched off or expired.
 - Whether Windows checks the password at all while a connection to that computer under the same name is open. If not, a
   wrong password reads as accepted.
 - A drive that Windows has and MakeMKV does not list.
@@ -298,7 +311,7 @@ Windows' Task Scheduler:
 | EP-R21 | A folder that is tried is not changed, except for the one small file. The self-test makes a missing work folder and `.lazymkv-partial`; a tried folder gets neither. | – |
 | EP-R22 | A login that was tried stays open in Windows until the restart, since closing it could cut the share off under a disc in work. A refused one is not remembered: that memory is about the stored login. | After a login under a wrong but valid name, the right one reads "already connected under another name" and needs a restart. |
 | EP-R23 | A channel that is off passes its row with `switched_off`. | – |
-| EP-R24 | The three folders are checked after each start as rows of the self-test, so that a client sees the result, with one message for all that stay closed. | A stored login that is wrong is tried once at each start. |
+| EP-R24 | The three folders are checked after each start as rows of the self-test, so that a client sees the result, with one message for all that stay closed. | A stored login that is wrong is tried at each start, once or a few times (Known small gaps). |
 | EP-R25 | `lazymkvctl` keeps its JSON. `selftest --plain` and `check-value` print the sentences. | – |
 | EP-R26 | `lazymkvctl` says neither `hello` nor `ui_quit`. Both are only for the app. | They are tried only in tests. |
 | EP-R27 | An unset `tuning_root` passes while no tuning evidence is kept. Main had this already, as KP3-E10 of [What to keep](what-to-keep.md), and its text stays. | One row. |
@@ -329,7 +342,7 @@ Windows' Task Scheduler:
 | EP-E17 | A change of the settings takes every disc off the list whose reason it settles, not only those that waited for the answers. Else the `overview` would show the finished set-up beside a disc that waits for it. | A disc that also waits for something else is off the list until the engine has read it again. |
 | EP-E18 | The sentences of the design's pictures hold where the plan's table had others. `not_a_path`, `overlaps`, room below 2 GB, TMDb's other answers, a share's `missing` and `no_access`, and a Java that does not start got clearer texts. The owner reads all of them before pull requests 3 and 4 are merged (TO-6). | A text in one file. |
 | EP-E19 | An `mkvmerge`, `ffprobe` or `ffmpeg` that `tool_paths` names and that is missing, broken or too old is `failed`, since installing lazymkv again would not help. | The user reads the engine's `detail`. |
-| EP-E20 | Error 5 of a share's login is `no_access`, not a wrong password, as Microsoft documents it. A login that was refused is not tried again by itself. After an error 5 each check asks once more, since somebody may have let the account in; so does the second look after a start. | A server that answers 5 to a wrong password gets the wrong sentence. |
+| EP-E20 | Error 5 of a share's login is `no_access`, not a wrong password, as Microsoft documents it. A login that was refused is not tried again by itself. After an error 5, or one of the errors of `login_blocked` (EP-E35), each check asks once more, since somebody may have put the account right; so does the second look after a start. After a wrong name or password (86, 1272, 1326) no check asks again until the stored login changes, since that could lock the account. | A server that answers 5 to a wrong password gets the wrong sentence. |
 | EP-E21 | The row `drive` counts only drives that MakeMKV lists too, when its list ended whole, since Windows also calls a mounted image a drive. | Without a whole list a mounted image counts. |
 | EP-E22 | `no_task` is said only if Task Scheduler itself answers. An answer that cannot be read is `failed`. The engine's own task is asked first: if it is there and off, the row is `task_off`, also while the older one is on. | A task that the engine may not see reads as missing. |
 | EP-E23 | `run_selftest` with `{}` is refused, and `null` means all rows: a misspelt key must not run everything. | A client that sends `{}` gets an error. |
@@ -343,6 +356,10 @@ Windows' Task Scheduler:
 | EP-E31 | The second look asks only the folders that were closed, with the settings of its own time, and counts only a folder that the settings still have at its end. | A folder that closes between the two looks is not in the message. |
 | EP-E32 | A stop does not wait for a folder. The row in work and those after it are `cancelled`; those that are done keep their word. | One more thread for each check. |
 | EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in two cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there at filing, and a lookup that is still open an hour later for another reason. | In these two cases the page and the message say it differently. |
+| EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Three more sentences to keep in step with the form's. |
+| EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
+| EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |
+| EP-E37 | After a stop the self-test asks nobody on the network any more. The rows of the key and the addresses are then `cancelled`. | Nothing: the next self-test asks them. |
 
 ## What pull request 3 takes
 
@@ -394,11 +411,12 @@ From the plan:
 And what the set-up has to know:
 
 - A folder's name with `..` in it is not seen through, neither by the settings nor by `check_value`. Such a folder can
-  lie inside another one without `overlaps` or `inside_lazymkv`.
+  lie inside another one without `overlaps` or `inside_lazymkv`. A dot or a space at the end of a name, a short name
+  such as `MOVIES~1` and a junction are not seen through either.
 - A name and a password for a share that does not exist read "This folder does not exist. Choose another one, or make it
   first."
 - Two folders that are closed for one reason read "This folder" once, such as "lazymkv can't use the folders for movies
-  and TV shows. This folder asks for a name and a password."
+  and TV shows. This folder does not exist. Choose another one, or make it first." A login names the computer instead.
 
 Later: pull request 5 takes the page Help. The installer makes both tasks for real, and the row `start_at_sign_in` then
 no longer needs the older name.
@@ -409,3 +427,10 @@ no longer needs the older name.
 - If a cleanup of old rips ends by such a fault, the engine forgets which tuning recordings it had refreshed.
 - A file call that never comes back keeps the turn of its folder until the engine restarts. Each later check of that
   folder then says `no_answer`.
+- A program that comes with lazymkv reads as "A part of lazymkv is missing" also when it needs more than its two
+  minutes, or when its record cannot be written because the system drive is full.
+- A wrong stored login can be tried a few times at a start and not once, since jobs that go on ask the share at the same
+  moment as the look at the folders.
+- A stored login that is refused reads as `ok` until the restart if a right one was tried before and not saved, since
+  Windows keeps the right one.
+- A program whose own check still runs at a stop gets `stopping` and no answer to its request.

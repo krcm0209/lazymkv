@@ -640,7 +640,7 @@ one.
 | `waiting`, `makemkv` | waiting: makemkv: ... | Casablanca: MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. Details: ... |
 | `waiting`, `network` | waiting: network: ... | Casablanca: MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. Details: ... |
 | `waiting`, `lookup` | waiting: lookup: ... | Casablanca: TheDiscDB or TMDb gave no usable answer. I try again by myself. Details: ... |
-| `waiting`, `tool` | waiting: tool: ... | Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest. I go on by myself once it is there. Details: ... |
+| `waiting`, `tool` | waiting: tool: ... | Casablanca: a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself once it is there. Details: ... |
 | `resumed` | resumed | Casablanca: I am going on again. |
 | `failed`, `MediaReadError` | MESSAGE; try the other drive | Casablanca: the drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If that does not help, try the other drive. Details: ... |
 | `failed`, `DriveIncapable` | MESSAGE | Casablanca: this drive cannot read this kind of disc. Try the other drive. Details: ... |
