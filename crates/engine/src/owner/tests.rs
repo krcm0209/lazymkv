@@ -162,6 +162,20 @@ fn a_paused_token_goes_to_a_check_and_to_no_job() {
     assert!(token.take("a-1"));
 }
 
+/// WR-R18: a stop keeps what waits for the token, but no arrival, since the disc is found in its drive again.
+#[test]
+fn the_tokens_queue_gives_its_events_and_keeps_its_arrivals() {
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Return("c-1".to_string(), Event::NetworkRetry));
+    token.wait(Waiting::Arrival(arrival("tok1", "B")));
+    token.wait(Waiting::Retry("b-1".to_string()));
+    let events = [("c-1".to_string(), Event::NetworkRetry), ("b-1".to_string(), Event::Retry)];
+    assert_eq!(token.take_events(), events);
+    assert_eq!(token.take_events(), []);
+    assert!(token.queued_arrival("tok1"));
+}
+
 /// T36-R16, T36-R23: an extraction runs `makemkvcon`, so a job in Extracting keeps the disc phase's token through its
 /// steps, and a disc that arrives meanwhile waits in the queue. The job gives the token up when it waits, and the
 /// arrival is taken then; it gives it up as well when it leaves Extracting for the file phase or fails.

@@ -107,7 +107,7 @@ use crate::staged;
 use crate::steps::{spawn_round, staged_keys, RealSteps, RoundWait};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::PersistFaults;
-use crate::store::{console_mirror, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
+use crate::store::{console_mirror, KeptAnswer, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
 use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
@@ -1017,6 +1017,20 @@ impl DiscToken {
             Waiting::Retry(id) | Waiting::Return(id, _) => id != job,
             Waiting::Arrival(_) => true,
         });
+    }
+
+    /// Takes every Retry and return out of the queue, in its order, each as its job and the event the job is to be fed;
+    /// an arrival stays. Def and use: the installer's watcher, task 5.
+    pub(crate) fn take_events(&mut self) -> Vec<(String, Event)> {
+        let mut events = Vec::new();
+        for waiting in std::mem::take(&mut self.queue) {
+            match waiting {
+                Waiting::Retry(id) => events.push((id, Event::Retry)),
+                Waiting::Return(id, event) => events.push((id, event)),
+                arrival => self.queue.push_back(arrival),
+            }
+        }
+        events
     }
 
     /// Whether a Retry or return of `job` waits in the queue (design part 5.4). Def: T26. Use: T26.
@@ -2291,8 +2305,9 @@ struct Owner {
     /// Named apart from `shown`, which holds the job records the snapshot shows. Def: phase 4 pull request 3, Task 7.
     sheet_records: BTreeMap<String, Fetched>,
     /// The accepted `refinalise` requests that wait for the file-phase slot with ReFinalise, by job (ruling T33-E19):
-    /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
-    /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
+    /// each is saved and taken at its grant (`grant_next`) or when the engine stops (`keep_waiting_answers`), or taken
+    /// when the wait ends otherwise. Kept in memory only: a crash or a forced shutdown loses the ReFinalise and the
+    /// answers together, and nothing of them was saved.
     refile_saves: BTreeMap<String, PendingRefile>,
     /// The optical drives, disc or not, as the drive thread last listed them. Def: the desktop app's engine part, task
     /// 2.
@@ -2481,7 +2496,8 @@ impl Owner {
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
     /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
-    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions.
+    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions;
+    /// 6. the answers that waited when the engine stopped are given again (`give_kept_answers`, WR-R18).
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
         let mut present = present;
@@ -2620,6 +2636,69 @@ impl Owner {
             }
             self.on_arrival(outcome);
         }
+        self.give_kept_answers();
+    }
+
+    /// Writes what waits for its turn, in the file phase's queue or for the disc phase's token, to `kept-answers.json`,
+    /// for the next engine to give it again (WR-R18), and empties the queues, so that this one never does. First come
+    /// the jobs that have their place in the file phase already, then the file phase's queue, then the token's. The
+    /// answers of a filing again are saved with its job before that, as at its grant. Def: the installer's watcher,
+    /// task 5. Use: `close_and_stop`, and `run` when a part failed.
+    fn keep_waiting_answers(&mut self) {
+        for (id, pending) in std::mem::take(&mut self.refile_saves) {
+            if let Err(error) = self.save_refile(&id, pending) {
+                self.slot_events.remove(&id);
+                self.refile_not_saved(&id, &error);
+            }
+        }
+        let placed = std::mem::take(&mut self.placed);
+        let (mut waiting, for_token): (Vec<_>, Vec<_>) =
+            self.token.take_events().into_iter().partition(|(id, _)| placed.contains(id));
+        let mut for_slot = std::mem::take(&mut self.slot_events);
+        waiting.extend(self.slots.queued().filter_map(|id| for_slot.remove_entry(id)));
+        waiting.extend(for_token);
+        let answers: Vec<KeptAnswer> = waiting.into_iter().map(|(job, event)| KeptAnswer { job, event }).collect();
+        if let Err(error) = self.store.keep_answers(&answers) {
+            self.store.log(&format!("the answers that wait for their turn could not be kept: {error}"));
+        }
+    }
+
+    /// Gives the answers that the last stop kept (`keep_waiting_answers`) again, in their order, each as it was given
+    /// first. One that its job no longer takes is dropped with `deliver`'s line, and one of a job that is not there
+    /// with a line in engine.log. Def: the installer's watcher, task 5. Use: `restart`.
+    fn give_kept_answers(&mut self) {
+        if self.stopping {
+            return;
+        }
+        let kept = match self.store.take_kept_answers() {
+            Ok(kept) => kept,
+            Err(error) => return self.store.log(&format!("the answers of the last stop are not given: {error}")),
+        };
+        for KeptAnswer { job: id, event } in kept {
+            let tag = event_tag(&event);
+            let Some(job) = self.jobs.get(&id) else {
+                self.store.log(&format!("an answer of the last stop, {tag}, is not given: {}", no_job(&id)));
+                continue;
+            };
+            let state = &job.record.state;
+            if reduce(state, &event).is_err() {
+                self.store.job_log(&id, &format!("rejected {tag} in {}", state.as_str()));
+                continue;
+            }
+            let for_slot = match &event {
+                Event::ReviewApproved { .. } | Event::ReFinalise { .. } => true,
+                Event::Retry => !matches!(state, State::Failed { from, .. } if from.is_disc_phase()),
+                _ => false,
+            };
+            if for_slot {
+                self.wait_for_slot(&id, event);
+            } else {
+                self.deliver(&id, event);
+            }
+            if self.stopping {
+                return;
+            }
+        }
     }
 
     /// Step 3's second half (spec 10.3, L1a): in each of the `noted` drives that no job's disc is in, the disc's
@@ -2654,11 +2733,11 @@ impl Owner {
     /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
-    /// begins before the first message (EP-R24). A part that failed also ends the loop, and the clients then hear that
-    /// the engine starts again (WR-R8), or why a stop that waits was asked for. Such a stop ends the loop after the
-    /// message with which the last running step ended (`steps_ended`), or is taken back after the one with which its
-    /// last asker went (`askers_gone`). An engine that follows one that ended by itself says so before the first
-    /// message, so before any client is let in (WR-R10).
+    /// begins before the first message (EP-R24). A part that failed also ends the loop, once the answers that wait for
+    /// their turn are kept (WR-R18), and the clients then hear that the engine starts again (WR-R8), or why a stop that
+    /// waits was asked for. Such a stop ends the loop after the message with which the last running step ended
+    /// (`steps_ended`), or is taken back after the one with which its last asker went (`askers_gone`). An engine that
+    /// follows one that ended by itself says so before the first message, so before any client is let in (WR-R10).
     fn run(mut self, inbox: Receiver<Msg>) {
         let mut reason = StopReason::Stop;
         if self.parts.restarted {
@@ -2686,6 +2765,7 @@ impl Owner {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(Msg::PartFailed(part)) if self.quiet.is_none() => {
                     self.store.log(&format!("{part} failed, so the engine ends"));
+                    self.keep_waiting_answers();
                     reason = StopReason::Restart;
                     break;
                 }
@@ -4067,8 +4147,7 @@ impl Owner {
                 let state = self.jobs.get(&head).map(|job| job.record.state.clone());
                 if state.as_ref().is_some_and(|state| reduce(state, &event).is_ok()) {
                     if let Some(Err(error)) = refile.map(|pending| self.save_refile(&head, pending)) {
-                        self.slots.leave(&head);
-                        self.store.job_log(&head, &format!("refinalise: {error}; the job stays as it is filed"));
+                        self.refile_not_saved(&head, &error);
                         continue;
                     }
                     self.slots.grant(&head);
@@ -6486,6 +6565,12 @@ impl Owner {
         Ok(())
     }
 
+    /// The re-filing of `id`, whose answers `save_refile` could not save, leaves the slot's queue, and job.log says so.
+    fn refile_not_saved(&mut self, id: &str, error: &str) {
+        self.slots.leave(id);
+        self.store.job_log(id, &format!("refinalise: {error}; the job stays as it is filed"));
+    }
+
     /// A forced shutdown drops every re-filing that waits for the slot, with its unsaved answers (ruling T33-E19): it
     /// leaves the queue and `refile_saves`, so nothing of it is saved or fed. Def: T33-E19.
     fn drop_queued_refiles(&mut self) {
@@ -7082,11 +7167,13 @@ impl Owner {
         self.close_and_stop(&quiet.askers, quiet.reason);
     }
 
-    /// The end of every stop that a `shutdown` asked for: gives each of `askers` its `ok`, stops a running command that
-    /// `shutdown` has not stopped (`stop_command`, which gets `askers`), refuses every queued check, closes every
-    /// client after what is queued for it, an overview that is still owed and then `stopping` among it, and stops the
-    /// owner (design part 3.8). The overview goes first: `stop_command` closes the command's client.
+    /// The end of every stop that a `shutdown` asked for: keeps the answers that wait for their turn
+    /// (`keep_waiting_answers`), gives each of `askers` its `ok`, stops a running command that `shutdown` has not
+    /// stopped (`stop_command`, which gets `askers`), refuses every queued check, closes every client after what is
+    /// queued for it, an overview that is still owed and then `stopping` among it, and stops the owner (design part
+    /// 3.8). The overview goes first: `stop_command` closes the command's client.
     fn close_and_stop(&mut self, askers: &[Asker], reason: StopReason) {
+        self.keep_waiting_answers();
         self.answer(askers);
         self.push_overview();
         self.stop_command(askers, reason);

@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use lazymkv_core::folders::FolderHow;
-use lazymkv_core::job::State;
+use lazymkv_core::job::{Event, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
@@ -34,6 +34,9 @@ pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 pub(crate) const DRIVES_FILE: &str = "drives.json";
 /// The library folder of each film and show that has been filed (LF-R12).
 pub(crate) const FOLDERS_FILE: &str = "folders.json";
+/// The answers that waited for their turn when the engine stopped (WR-R18), and its format.
+pub(crate) const KEPT_ANSWERS_FILE: &str = "kept-answers.json";
+const KEPT_ANSWERS_FORMAT: &str = "lazymkv kept answers v1";
 /// The engine's settings (design parts 3.5, 7.4).
 pub(crate) const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
@@ -144,6 +147,25 @@ impl StoredFolder {
     }
 }
 
+/// An answer to a job that waited for its turn when the engine stopped, or the return of a job that waited for
+/// something else (WR-R18). Def and use: the installer's watcher, task 5.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptAnswer {
+    /// The job's ID, as the file has it: nothing says that there is such a job.
+    pub job: String,
+    /// What the job is given when its turn comes.
+    pub event: Event,
+}
+
+/// `<data>/kept-answers.json`. Def: the installer's watcher, task 5.
+#[derive(Serialize, Deserialize)]
+struct KeptAnswersFile {
+    /// `KEPT_ANSWERS_FORMAT`.
+    format: String,
+    /// In the order in which they are given.
+    answers: Vec<KeptAnswer>,
+}
+
 /// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct StoredSessions {
@@ -155,9 +177,9 @@ pub(crate) struct StoredSessions {
 
 /// The data folder's persisted files (design parts 3.5, 7.3, 7.4): `<data>/jobs/<id>/state.json` and
 /// `transitions.jsonl`, `<data>/drives.json`, `<data>/folders.json`, `<data>/remembered/<fingerprint>.json`,
-/// `<data>/settings.json`, `<data>/sessions/<show>-s<NN>.json` (phase 4) and `<data>/engine.log`. It is the one writer
-/// of each path, as `write_atomic` assumes: its writes take one lock, so two threads never write one file at once. It
-/// holds no record in memory. Def: T21. Use: T22 to T26.
+/// `<data>/settings.json`, `<data>/sessions/<show>-s<NN>.json` (phase 4), `<data>/kept-answers.json` and
+/// `<data>/engine.log`. It is the one writer of each path, as `write_atomic` assumes: its writes take one lock, so two
+/// threads never write one file at once. It holds no record in memory. Def: T21. Use: T22 to T26.
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
@@ -400,6 +422,36 @@ impl Store {
         let path = self.data.join(FOLDERS_FILE);
         let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
         written.map_err(|error| located(&path, error))
+    }
+
+    /// Replaces `<data>/kept-answers.json` with `answers`, or deletes it when there are none. Each error names the
+    /// file. Def and use: the installer's watcher, task 5.
+    pub(crate) fn keep_answers(&self, answers: &[KeptAnswer]) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.data.join(KEPT_ANSWERS_FILE);
+        if answers.is_empty() {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(located(&path, error)),
+                _ => Ok(()),
+            };
+        }
+        let file = KeptAnswersFile { format: KEPT_ANSWERS_FORMAT.to_string(), answers: answers.to_vec() };
+        let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
+        written.map_err(|error| located(&path, error))
+    }
+
+    /// The answers in `<data>/kept-answers.json`, which is deleted first, so none is ever given twice (WR-R19): an
+    /// engine that ends, or whose start fails, before a job has taken its answer has lost it. No file gives none. An
+    /// Err is "<path>: <reason>": a file that cannot be read or deleted stays and gives nothing, and one that is
+    /// damaged or has another format is gone too. Def and use: the installer's watcher, task 5.
+    pub(crate) fn take_kept_answers(&self) -> Result<Vec<KeptAnswer>, String> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.data.join(KEPT_ANSWERS_FILE);
+        let Some(bytes) = read_existing(&path).map_err(|error| at(&path, error))? else {
+            return Ok(Vec::new());
+        };
+        fs::remove_file(&path).map_err(|error| at(&path, error))?;
+        decoded::<KeptAnswersFile>(&path, &bytes, KEPT_ANSWERS_FORMAT).map(|file| file.answers)
     }
 
     /// `<data>/remembered/<fingerprint>.json` through `remembered_file` (design part 7.4), with the file's bytes for
@@ -906,18 +958,23 @@ fn pretty<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The versioned file at `path` (design part 7.4): Ok(None) when absent; else its bytes read as JSON, passed through
-/// `check_format(format)` and read into `T`, with the bytes. Every Err is "<path>: <reason>".
+/// The versioned file at `path` (design part 7.4): Ok(None) when absent; else `decoded`, with the bytes. Every Err is
+/// "<path>: <reason>".
 fn read_checked<T: DeserializeOwned>(path: &Path, format: &str) -> Result<Option<(T, Vec<u8>)>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(at(path, error)),
     };
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| at(path, error))?;
+    Ok(Some((decoded(path, &bytes, format)?, bytes)))
+}
+
+/// The bytes of the versioned file at `path` read as JSON, passed through `check_format(format)` and read into `T`. An
+/// Err is "<path>: <reason>".
+fn decoded<T: DeserializeOwned>(path: &Path, bytes: &[u8], format: &str) -> Result<T, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| at(path, error))?;
     check_format(&value, format).map_err(|error| at(path, error))?;
-    let read = serde_json::from_value(value).map_err(|error| at(path, error))?;
-    Ok(Some((read, bytes)))
+    serde_json::from_value(value).map_err(|error| at(path, error))
 }
 
 /// A remembered-decisions file at `path` through `check_format(REMEMBERED_FORMAT)` (design part 7.4), refused when its
@@ -1366,6 +1423,75 @@ mod tests {
         assert!(error.contains("lazymkv drives v2"), "{error}");
         assert_eq!(store.write_drives(&empty_drives()).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(tmp.0.join("drives.json")).unwrap(), text);
+    }
+
+    /// An approval that waits for a place in the file phase, and a Retry that waits for the token.
+    fn two_answers() -> Vec<KeptAnswer> {
+        let approved_reasons = vec![lazymkv_core::review::ReviewReason::IdentityUnknown];
+        let approval = Event::ReviewApproved { overrides: Default::default(), approved_reasons };
+        vec![
+            KeptAnswer { job: "b-1".to_string(), event: approval },
+            KeptAnswer { job: "a-1".to_string(), event: Event::Retry },
+        ]
+    }
+
+    #[test]
+    fn kept_answers_are_given_once_and_in_their_order() {
+        let tmp = Temp::new("kept");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        assert_eq!(store.take_kept_answers(), Ok(vec![]), "no file gives none");
+        store.keep_answers(&two_answers()).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["format"], json!("lazymkv kept answers v1"));
+        assert_eq!(value["answers"][1], json!({"job": "a-1", "event": {"event": "Retry"}}));
+        assert_eq!(store.take_kept_answers(), Ok(two_answers()));
+        assert!(!path.exists());
+        assert_eq!(store.take_kept_answers(), Ok(vec![]));
+    }
+
+    #[test]
+    fn no_answers_leave_no_file() {
+        let tmp = Temp::new("kept-none");
+        let store = store_in(&tmp.0);
+        store.keep_answers(&[]).unwrap();
+        store.keep_answers(&two_answers()).unwrap();
+        store.keep_answers(&[]).unwrap();
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_damaged_file_of_kept_answers_is_named_and_does_not_come_back() {
+        let tmp = Temp::new("kept-damaged");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        for (text, reason) in [
+            ("{", "EOF"),
+            (r#"{"format": "lazymkv kept answers v2", "answers": []}"#, "lazymkv kept answers v2"),
+            (r#"{"format": "lazymkv kept answers v1", "answers": [{"job": "a-1"}]}"#, "event"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let error = store.take_kept_answers().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())) && error.contains(reason), "{error}");
+            assert_eq!(store.take_kept_answers(), Ok(vec![]), "{text}");
+        }
+    }
+
+    /// WR-R19: else the next start would give them a second time.
+    #[cfg(unix)]
+    #[test]
+    fn kept_answers_whose_file_cannot_be_deleted_are_not_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = Temp::new("kept-stays");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        store.keep_answers(&two_answers()).unwrap();
+        let mode = |mode| fs::set_permissions(&tmp.0, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let taken = store.take_kept_answers();
+        mode(0o755);
+        assert!(taken.unwrap_err().starts_with(&format!("{}: ", path.display())));
+        assert!(path.exists());
     }
 
     fn stored_folder(tmdb_id: i64, folder: Option<&str>) -> StoredFolder {

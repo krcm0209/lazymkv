@@ -1,9 +1,12 @@
 //! A `shutdown` with `wait` over the in-memory transport and scripted steps (the installer's design, part 5.5; WR-R12
-//! to WR-R17): it lets the running steps end, starts none after them, and is taken back when nobody waits any more.
+//! to WR-R17): it lets the running steps end, starts none after them, and is taken back when nobody waits any more. And
+//! the answers that wait for their turn when the engine stops (WR-R18, WR-R19).
 
 mod common;
 
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -11,6 +14,7 @@ use common::{Client, WAIT};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::job::{Event, Failure, FailureClass, State};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::Mode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
@@ -20,6 +24,7 @@ use serde_json::{json, Value};
 
 const DISC_A: &str = "movie-direct";
 const DISC_B: &str = "disc-b";
+const DISC_C: &str = "disc-c";
 
 /// The lines of engine.log that say when a wait begins and when it is taken back (WR-R21).
 const WAITS: &str = "a stop waits for the running steps of ";
@@ -560,4 +565,340 @@ fn a_part_that_fails_after_a_stop_was_taken_back_ends_the_engine_unasked() {
     all_dealt_with(&mut client(&h));
     h.fail_drives();
     assert!(!h.ended().0);
+}
+
+// ---- Answers that wait for their turn (WR-R18, WR-R19) ----
+
+/// The main line up to its first `tag`, which ends with `end`.
+fn up_to(tag: &'static str, end: Event) -> Script {
+    let mut script: Script = main_line().into_iter().take_while(|(entry, _)| *entry != tag).collect();
+    script.push((tag, step(end)));
+    script
+}
+
+/// The main line from its first `tag` on: what is left to a job that `up_to` stopped there.
+fn rest_from(tag: &str) -> Script {
+    main_line().into_iter().skip_while(|(entry, _)| *entry != tag).collect()
+}
+
+/// The main line up to a decision that holds the job.
+fn up_to_a_hold() -> Script {
+    let reasons = vec![ReviewReason::IdentityUnknown];
+    up_to("Decide", Event::DecisionDone { disposition: Disposition::NeedsReview, reasons, has_path: true })
+}
+
+fn failure(class: FailureClass) -> Failure { Failure { class, output: None } }
+
+/// Disc A's job plays `first`, which leaves it in `state`; then disc B's plays `busy`, until its step `tag` runs;
+/// `rest` is what is left to A's. The harness and the IDs of both jobs.
+fn beside(first: Script, state: &str, busy: Script, tag: &str, rest: Script) -> (Harness, String, String) {
+    let h = scripted(first.into_iter().chain(busy).chain(rest).collect());
+    h.insert("tok0", DISC_A);
+    let a = id_of(&h, DISC_A);
+    h.wait("A's job stops", |h| h.state_of(&a) == state);
+    let before = count(&h, tag);
+    h.insert("tok1", DISC_B);
+    wait_for_call(&h, tag, before + 1);
+    let b = id_of(&h, DISC_B);
+    (h, a, b)
+}
+
+/// Disc A's job is held for review, and disc B's has the file phase's place while its slow step `tag` runs.
+fn held_and_busy(tag: &str) -> (Harness, String, String) {
+    beside(up_to_a_hold(), "NeedsReview", slow_at(tag, 0), tag, rest_from("Decide"))
+}
+
+fn approve(c: &mut Client, job: &str) {
+    assert_eq!(c.ok("review_action", json!({"job": job, "action": "approve"})), Value::Null);
+}
+
+/// The file with the answers that a stop keeps.
+fn kept_file(h: &Harness) -> std::path::PathBuf {
+    h.data().join("kept-answers.json")
+}
+
+/// The jobs whose answers the last stop kept, in the file's order.
+fn kept_jobs(h: &Harness) -> Vec<String> {
+    let kept: Value = serde_json::from_slice(&fs::read(kept_file(h)).unwrap()).unwrap();
+    kept["answers"].as_array().unwrap().iter().map(|answer| answer["job"].as_str().unwrap().to_string()).collect()
+}
+
+/// How many of the job's transitions came from an event like `wanted`.
+fn given(h: &Harness, id: &str, wanted: fn(&Event) -> bool) -> usize {
+    h.transitions(id).iter().filter(|line| line.event.as_ref().is_some_and(wanted)).count()
+}
+
+fn is_approval(event: &Event) -> bool { matches!(event, Event::ReviewApproved { .. }) }
+fn is_retry(event: &Event) -> bool { matches!(event, Event::Retry | Event::NetworkRetry) }
+fn is_filing_again(event: &Event) -> bool { matches!(event, Event::ReFinalise { .. }) }
+
+#[test]
+fn an_approval_given_while_it_waits_counts_after_the_restart() {
+    let (h, a, _) = held_and_busy("Remux");
+    let (c, id) = ask(&h);
+    let mut other = Client::open(&h);
+    other.snapshot();
+    other.ok("review_action", json!({"job": a, "action": "approve"}));
+    stopped(c, id);
+    assert_eq!(h.state_of(&a), "NeedsReview", "it waited for its turn");
+    assert!(h.data().join("kept-answers.json").exists());
+    h.restart();
+    h.wait("the approved job is filed", |h| h.state_of(&a) == "Filed");
+    assert!(!h.data().join("kept-answers.json").exists());
+    let approvals = |h: &Harness| h.transitions(&a).iter()
+        .filter(|line| matches!(line.event, Some(Event::ReviewApproved { .. }))).count();
+    assert_eq!(approvals(&h), 1);
+    h.restart();
+    assert_eq!(approvals(&h), 1, "an answer is given once");
+}
+
+/// Disc A's job, still in its drive, stopped at its step `tag` as `first` says. It is told to go on while the engine
+/// waits for disc B's step of that name; after the restart it plays `rest`, whose `tag` is called. The harness and the
+/// IDs of both jobs.
+fn told_to_go_on(tag: &str, first: Script, state: &str, busy: Script, rest: Script) -> (Harness, String, String) {
+    let (h, a, b) = beside(first, state, busy, tag, rest);
+    let (c, id) = ask(&h);
+    client(&h).ok("retry", json!({"job": a}));
+    stopped(c, id);
+    assert_eq!((h.state_of(&a).as_str(), count(&h, tag)), (state, 2), "it waited for its turn");
+    assert_eq!(kept_jobs(&h), [a.as_str()]);
+    h.restart();
+    wait_for_call(&h, tag, 3);
+    assert_eq!(given(&h, &a, is_retry), 1);
+    assert!(!kept_file(&h).exists());
+    (h, a, b)
+}
+
+#[test]
+fn a_retry_given_while_it_waits_counts_after_the_restart() {
+    let mut busy = slow_at("Remux", 0);
+    // After the restart B's job files for a while, in the place that A's has to wait for.
+    busy.iter_mut().find(|(entry, _)| *entry == "File").unwrap().1 = slow(Event::FileDone);
+    let failed = up_to("Remux", Event::RemuxFailed { failure: failure(FailureClass::Unknown) });
+    let (h, a, b) = told_to_go_on("Remux", failed, "Failed", busy, rest_from("Remux"));
+    assert_eq!(h.state_of(&b), "Filed", "A's job waited for its place again");
+    h.wait("the job is filed", |h| h.state_of(&a) == "Filed");
+}
+
+/// The Retry of a disc phase's step waits for the token, and so does the return of a job that waited for the network.
+/// Neither takes a place in the file phase: disc B's job is filed while A's still scans.
+#[test]
+fn a_job_that_waits_for_the_token_goes_on_after_the_restart() {
+    for (class, state) in [(FailureClass::Unknown, "Failed"), (FailureClass::NeedsNetwork, "AwaitingNetwork")] {
+        let failed = up_to("RunScan", Event::ScanFailed { failure: failure(class) });
+        let hang = vec![("RunScan", StepScript::Hang)];
+        let (h, a, b) = told_to_go_on("RunScan", failed, state, slow_at("RunScan", 0), hang);
+        h.wait("disc B's job is filed", |h| h.state_of(&b) == "Filed");
+        assert_eq!(h.state_of(&a), "Fingerprinted", "{state}");
+    }
+}
+
+/// The approval of a whole disc's copy leads to `makemkvcon`, so it has its place in the file phase and waits for the
+/// token of the disc phase, which the copy of disc B has.
+#[test]
+fn an_approval_that_waits_for_the_token_counts_after_the_restart() {
+    let stack = [DISC_A, "movie-direct-copy-plan", "movie-direct-copy"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &stack, common::copy_only());
+    let a = common::held_after_copy(&h, DISC_A);
+    let copy = common::ProbeHold::on(&h, &["backup"]);
+    h.scan_waits_for_lookups(false);
+    h.remove("tok0");
+    h.insert("tok0", DISC_B);
+    h.deliver();
+    assert!(copy.wait_reached(), "disc B's copy never started");
+    let mut other = client(&h);
+    common::approve_titles(&mut other, &a, 0);
+    all_dealt_with(&mut other);
+    let (c, id) = waiting(&h);
+    copy.release();
+    stopped(c, id);
+    assert_eq!(h.state_of(&a), "NeedsReview", "it waited for its turn");
+    assert_eq!(kept_jobs(&h), [a.as_str()], "once, though it is in both queues");
+    h.restart();
+    h.wait("the approved job is filed", |h| h.state_of(&a) == "Filed");
+    assert_eq!(given(&h, &a, is_approval), 1);
+}
+
+/// The one with the higher ID is approved first, so this is not the order of the IDs. B's remux ends only when it is
+/// cancelled, so the stop is a forced one.
+#[test]
+fn answers_keep_the_order_in_which_they_were_given() {
+    let mut script = up_to_a_hold();
+    script.extend(up_to_a_hold());
+    script.extend(main_line_with("Remux", StepScript::Hang));
+    script.extend(rest_from("Decide"));
+    script.extend(rest_from("Decide"));
+    let h = scripted(script);
+    for (drive, disc) in [("tok0", DISC_A), ("tok2", DISC_C)] {
+        h.insert(drive, disc);
+        h.wait("the job is held", |h| h.state_of(&id_of(h, disc)) == "NeedsReview");
+    }
+    h.insert("tok1", DISC_B);
+    wait_for_call(&h, "Remux", 1);
+    let mut held = [id_of(&h, DISC_A), id_of(&h, DISC_C)];
+    held.sort_by(|a, b| b.cmp(a));
+    let mut other = client(&h);
+    for job in &held {
+        approve(&mut other, job);
+    }
+    let id = other.send("shutdown", json!({"force": true, "reason": "update"}));
+    stopped(other, id);
+    assert_eq!(kept_jobs(&h), held);
+    h.restart();
+    h.wait("both are filed", |h| held.iter().all(|job| h.state_of(job) == "Filed"));
+}
+
+#[test]
+fn a_stop_that_is_taken_back_keeps_no_answer() {
+    let (h, a, _) = held_and_busy("Remux");
+    let (c, _) = waiting(&h);
+    approve(&mut client(&h), &a);
+    drop(c);
+    h.wait("the stop is taken back", |h| h.engine_log().contains(TAKEN_BACK));
+    assert!(!kept_file(&h).exists());
+    h.wait("the approved job is filed", |h| h.state_of(&a) == "Filed");
+    let (c, id) = ask(&h);
+    stopped(c, id);
+    assert!(!kept_file(&h).exists(), "nothing waits any more");
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    assert_eq!(given(&h, &a, is_approval), 1);
+}
+
+#[test]
+fn a_part_that_fails_keeps_what_waits() {
+    let mut busy = main_line_with("Remux", StepScript::Hang);
+    busy.push(("Remux", step(Event::RemuxDone)));
+    let (h, a, _) = beside(up_to_a_hold(), "NeedsReview", busy, "Remux", rest_from("Decide"));
+    approve(&mut client(&h), &a);
+    h.fail_drives();
+    assert!(!h.ended().0, "nobody asked for this stop");
+    assert_eq!(h.state_of(&a), "NeedsReview");
+    assert_eq!(kept_jobs(&h), [a.as_str()]);
+    h.restart();
+    h.wait("the approved job is filed", |h| h.state_of(&a) == "Filed");
+    assert_eq!(given(&h, &a, is_approval), 1);
+}
+
+/// `kept-answers.json` with an approval of each of `jobs`.
+fn keep_approvals(h: &Harness, jobs: &[&str]) {
+    let event = Event::ReviewApproved { overrides: Default::default(), approved_reasons: vec![] };
+    let answers: Vec<Value> = jobs.iter().map(|job| json!({"job": job, "event": event})).collect();
+    fs::write(kept_file(h), json!({"format": "lazymkv kept answers v1", "answers": answers}).to_string()).unwrap();
+}
+
+#[test]
+fn an_answer_the_job_no_longer_takes_is_dropped() {
+    let h = scripted(up_to_a_hold());
+    h.insert("tok0", DISC_A);
+    let a = id_of(&h, DISC_A);
+    h.wait("the job is held", |h| h.state_of(&a) == "NeedsReview");
+    client(&h).ok("discard", json!({"job": a}));
+    h.wait("the pass's end", |h| !h.busy());
+    let (lines, calls) = (h.transitions(&a).len(), h.steps().calls());
+    keep_approvals(&h, &[a.as_str(), "no-such-job-1"]);
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    let log = fs::read_to_string(h.job_dir(&a).join("job.log")).unwrap();
+    assert!(log.contains("rejected ReviewApproved in Discarded"), "{log}");
+    assert!(h.engine_log().contains("no-such-job-1"), "{}", h.engine_log());
+    assert_eq!((h.state_of(&a).as_str(), h.transitions(&a).len()), ("Discarded", lines));
+    assert_eq!((h.job_ids(), h.steps().calls()), (vec![a], calls));
+    assert!(!h.job_dir("no-such-job-1").exists());
+    assert!(!kept_file(&h).exists());
+}
+
+#[test]
+fn a_damaged_file_does_not_stop_the_start() {
+    let h = scripted(vec![]);
+    fs::write(kept_file(&h), "{").unwrap();
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    let named = |h: &Harness| h.engine_log().matches("kept-answers.json").count();
+    assert_eq!(named(&h), 1, "{}", h.engine_log());
+    assert!(!kept_file(&h).exists());
+    h.restart();
+    all_dealt_with(&mut client(&h));
+    assert_eq!(named(&h), 1, "it is told once: {}", h.engine_log());
+}
+
+/// A harness with the stand-in tools, and its job of `movie-direct` filed with both its subtitle tracks.
+fn filed_with_two() -> (Harness, String) {
+    let scenarios = [DISC_A, "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings());
+    let id = common::filed_with_both_subtitles(&h);
+    (h, id)
+}
+
+/// The labels in the job's review-labels.json; none when it is not there.
+fn labels_of(h: &Harness, id: &str) -> usize {
+    let Ok(text) = fs::read(h.job_dir(id).join("review-labels.json")) else { return 0 };
+    serde_json::from_slice::<Value>(&text).unwrap()["labels"].as_array().unwrap().len()
+}
+
+#[test]
+fn a_filing_again_given_while_it_waits_is_carried_out() {
+    let (h, a) = filed_with_two();
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &a);
+    let (c, id) = waiting(&h);
+    let mut other = client(&h);
+    let answer = common::refinalise_with_a_label(&h, &mut other, &a);
+    common::file_with_one_subtitle(&h, &a);
+    other.ok("review_action", answer);
+    hold.release();
+    stopped(c, id);
+    assert_eq!((h.state_of(&a).as_str(), given(&h, &a, is_filing_again)), ("Filed", 0), "it waited for its turn");
+    assert_eq!(kept_jobs(&h), [a.as_str()]);
+    h.restart();
+    assert_eq!(common::refiling_end(&h, &a, 1), "Filed", "{:?}", h.record(&a).message);
+    assert_eq!(h.record(&a).titles[0].decision.clone().unwrap().subtitles.kept.len(), 1);
+    assert_eq!(labels_of(&h, &a), 1);
+    assert!(!kept_file(&h).exists());
+}
+
+/// After the restart the new film's record is in the job's folder alone.
+#[test]
+fn a_filing_again_as_another_film_is_carried_out() {
+    let (h, a) = filed_with_two();
+    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900003 };
+    let record = common::film_record(film.id, "Another Made Up Film", 119);
+    h.http().answer(&lazymkv_clients::record_url(film), 200, &record);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &a);
+    let (c, id) = waiting(&h);
+    let named = json!({"identity": {"kind": "movie", "id": film.id}});
+    client(&h).ok("review_action", json!({"job": a, "action": "refinalise", "overrides": named}));
+    hold.release();
+    stopped(c, id);
+    h.restart();
+    assert_eq!(common::refiling_end(&h, &a, 1), "Filed", "{:?}", h.record(&a).message);
+    let moved = "Another Made Up Film (1999) {tmdb-900003}/Another Made Up Film (1999) {tmdb-900003} - 1080p.mkv";
+    assert!(h.library().join(moved).is_file(), "{:?}", h.record(&a).titles[0].in_library);
+    assert!(!h.library().join(common::FINAL).exists());
+}
+
+/// Of the same disc: a filed job, a held one, and one whose Probe has the file phase's place.
+#[test]
+fn a_forced_stop_keeps_the_approval_and_drops_the_filing_again() {
+    let (h, filed) = filed_with_two();
+    let mut other = client(&h);
+    other.ok("rip_again", json!({"job": filed}));
+    h.remove("tok0");
+    h.insert("tok0", DISC_A);
+    let held = filed.replace("-1", "-2");
+    h.wait("the second job is held", |h| h.state_of(&held) == "NeedsReview");
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &held);
+    let answer = common::refinalise_with_a_label(&h, &mut other, &filed);
+    other.ok("review_action", answer);
+    approve(&mut other, &held);
+    h.shutdown_handle().shutdown(true);
+    // The handle's request reaches the owner before this one, so the forced stop already waits for the Probe.
+    assert_eq!(other.err("review", json!({"job": held})), "the engine is stopping (design part 3.8)");
+    hold.release();
+    assert!(h.ended().0);
+    assert_eq!(kept_jobs(&h), [held.as_str()]);
+    h.restart();
+    h.wait("the approval is given", |h| given(h, &held, is_approval) == 1);
+    all_dealt_with(&mut client(&h));
+    assert_eq!((h.state_of(&filed).as_str(), given(&h, &filed, is_filing_again)), ("Filed", 0));
+    assert_eq!(labels_of(&h, &filed), 0);
 }

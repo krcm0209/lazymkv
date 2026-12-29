@@ -2535,18 +2535,36 @@ fn a_plain_approval_with_an_unreadable_review_json_is_refused() {
     assert_eq!(common::decided_reasons(&h, &id).len(), 1, "nothing was delivered");
 }
 
-/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The waiting approval is
-/// lost and its saved answers are not, so a plain approval to the engine that starts again does not approve that film's
-/// length.
-#[test]
-fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+/// Forces the engine to stop while the approval that named another film (`another_film_waits_for_the_slot`) waits for
+/// the slot: the harness, with no engine, and the job.
+fn stopped_while_another_film_waits() -> (Harness, String) {
     let (h, mut c, id, hold) = another_film_waits_for_the_slot();
     h.shutdown_handle().shutdown(true);
     // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
     assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
     hold.release();
     assert!(h.wait_for_exit(WAIT * ci_factor()), "the forced shutdown never ended");
-    drop(c);
+    (h, id)
+}
+
+/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The next engine gives the
+/// approval again (WR-R18), and it still does not approve that film's length.
+#[test]
+fn a_waiting_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, id) = stopped_while_another_film_waits();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: the same with an engine that crashed. The waiting approval is lost and its saved answers are not, so a plain
+/// approval to the engine that starts again does not approve that film's length.
+#[test]
+fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, id) = stopped_while_another_film_waits();
+    // A crash keeps no answer.
+    fs::remove_file(h.data().join("kept-answers.json")).unwrap();
     h.restart();
     another_film_is_saved_and_not_planned(&h, &id);
     assert_eq!(common::decided_reasons(&h, &id).len(), 1, "the waiting approval was not delivered");
