@@ -83,7 +83,15 @@ pub(super) fn away(link: &Link, now: Now) -> Front {
         Link::Starting => moment(Running::Starting, words::TITLE_STARTING, words::LINE_STARTING),
         Link::Looking | Link::Live => moment(Running::NotConnected, words::NAME, words::LINE_LOOKING),
         Link::Updating => moment(Running::NotConnected, words::TITLE_UPDATING, words::LINE_UPDATING),
-        Link::OtherVersion { .. } => moment(Running::NotConnected, words::TITLE_UPDATED, words::LINE_UPDATED),
+        Link::OtherVersion { asked, hopeless, .. } => {
+            // As the card below it says (SP-E77).
+            let line = match (hopeless, asked) {
+                (true, _) => words::UPDATE_RESTART_PC,
+                (false, true) => words::LINE_NO_DISC,
+                (false, false) => words::LINE_UPDATED,
+            };
+            moment(Running::NotConnected, words::TITLE_UPDATED, line)
+        }
     };
     let mut front = Front::of(lines, digits);
     if let Link::NotRunning { stopped: Some(stopped), .. } = link {

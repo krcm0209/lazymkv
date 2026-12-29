@@ -285,6 +285,17 @@ fn every_link_has_its_sign() {
             ["One moment", "lazymkv was updated", "Start it again to finish", "Soon"],
             Running::NotConnected,
         ),
+        // SP-E77: as the card below it says.
+        (
+            other(true, false),
+            ["One moment", "lazymkv was updated", "lazymkv does the rest", "Soon"],
+            Running::NotConnected,
+        ),
+        (
+            other(false, true),
+            ["One moment", "lazymkv was updated", "Restart the PC to finish the update.", "Soon"],
+            Running::NotConnected,
+        ),
     ];
     for (link, expected, running) in table {
         let page = page_of(&link, &Picture::new());
@@ -1510,6 +1521,8 @@ fn every_sign_has_a_sample() {
         ["Closed", "Another Windows user may be running it"],
         ["One moment", "This takes about a minute"],
         ["One moment", "Start it again to finish"],
+        ["One moment", "lazymkv does the rest"],
+        ["One moment", "Restart the PC to finish the update."],
         ["Intermission", "Waiting for your answers"],
         ["Intermission", "Waiting for a setting"],
     ] {

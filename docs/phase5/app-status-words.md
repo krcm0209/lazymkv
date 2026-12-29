@@ -50,7 +50,7 @@ These stand in its place:
 
 | Text | When |
 |---|---|
-| lazymkv does the rest | no disc is in the drive |
+| lazymkv does the rest | no disc is in the drive; also after an update, once you asked for the restart and a disc is still in work |
 | Reading the disc | the disc is read |
 | Copying from the disc | the disc is copied |
 | You can put the next one in | the disc is copied, and the work on the copy goes on |
@@ -71,6 +71,7 @@ These stand in its place:
 | Another Windows user may be running it | lazymkv can't be reached |
 | This takes about a minute | lazymkv is being updated |
 | Start it again to finish | lazymkv was updated |
+| Restart the PC to finish the update. | the same, when nothing else helps |
 
 What a disc waits for:
 
