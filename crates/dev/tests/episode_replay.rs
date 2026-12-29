@@ -5,11 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::disc;
-use lazymkv_core::lookup::name::disc_name;
+use lazymkv_core::lookup::name::{disc_name, DiscName};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::plan::movie::LibraryFacts;
-use lazymkv_core::plan::tv::{assign, DiscFormat, SeasonSession};
+use lazymkv_core::plan::tv::{assign, first_unknown, DiscFormat, SeasonSession};
 use lazymkv_core::plan::{plan, PlanInputs, PlannedRole};
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::remembered::Overrides;
@@ -166,7 +166,9 @@ fn pinned() -> PathBuf {
 
 /// The numbers the command counts are the planner's own: for the pinned discs and a Blu-ray with a play-all and an
 /// extra, with nothing known and with a session, `plan::plan` for the same show and season suggests the same numbers
-/// for the same titles.
+/// for the same titles. The command numbers every disc, and the planner suggests no number on a later disc with no
+/// earlier one known (PU-15), so the planner is asked with the disc's number taken off its name; with the number, it
+/// suggests the same titles and no number just where the first episode is not known.
 #[test]
 fn the_counted_suggestions_are_the_planners() {
     let settings = Settings::default();
@@ -175,7 +177,7 @@ fn the_counted_suggestions_are_the_planners() {
     let owner = Overrides { identity: Some(show), season: Some(1), ..Overrides::default() };
     let mut held = SeasonSession::new(1, 1, None);
     assign(&mut held, "earlier", &[(1, 0), (2, 0), (3, 0)]);
-    let mut compared = 0;
+    let (mut compared, mut asked) = (0, 0);
     let read = |path: &'static str| (path, fs::read_to_string(pinned().join(path)).unwrap());
     for (path, log) in [
         read("Firefly (2002)/2003-dvd-the-complete-series/disc01.txt"),
@@ -186,37 +188,47 @@ fn the_counted_suggestions_are_the_planners() {
     ] {
         let scanned = disc(&parse(&text_mode(&log))).unwrap();
         let name = disc_name(None, scanned.volume_label.as_deref());
+        let numberless = name.clone().map(|name| DiscName { disc: None, ..name });
         for sessions in [vec![], vec![held.clone()]] {
-            let inputs = PlanInputs {
-                disc: &scanned,
-                fingerprint: None,
-                disc_id: None,
-                lookups: LookupInputs { name: name.as_ref(), ..LookupInputs::default() },
-                remembered: None,
-                overrides: Some(&owner),
-                earlier: None,
-                sessions: &sessions,
-                library: &library,
-                settings: &settings,
+            let planned = |name: Option<&DiscName>| {
+                let inputs = PlanInputs {
+                    disc: &scanned,
+                    fingerprint: None,
+                    disc_id: None,
+                    lookups: LookupInputs { name, ..LookupInputs::default() },
+                    remembered: None,
+                    overrides: Some(&owner),
+                    earlier: None,
+                    sessions: &sessions,
+                    library: &library,
+                    settings: &settings,
+                };
+                let mut planned: Vec<(u32, Vec<u32>)> = plan(&inputs)
+                    .unwrap()
+                    .titles
+                    .iter()
+                    .map(|title| match &title.role {
+                        PlannedRole::Episode(episode) if title.suggested => (title.title, episode.episodes.clone()),
+                        other => panic!("{path}: {other:?}"),
+                    })
+                    .collect();
+                planned.sort();
+                planned
             };
-            let mut planned: Vec<(u32, Vec<u32>)> = plan(&inputs)
-                .unwrap()
-                .titles
-                .iter()
-                .map(|title| match &title.role {
-                    PlannedRole::Episode(episode) if title.suggested => (title.title, episode.episodes.clone()),
-                    other => panic!("{path}: {other:?}"),
-                })
-                .collect();
-            planned.sort();
             let mut counted = suggested_numbers(&scanned, 1, None, sessions.first());
             counted.sort();
             assert!(!counted.is_empty(), "{path}");
-            assert_eq!(counted, planned, "{path}");
+            assert_eq!(counted, planned(numberless.as_ref()), "{path}");
             compared += 1;
+            if first_unknown(name.as_ref().and_then(|name| name.disc), sessions.first()).is_some() {
+                counted.iter_mut().for_each(|(_, numbers)| numbers.clear());
+                asked += 1;
+            }
+            assert_eq!(counted, planned(name.as_ref()), "{path}");
         }
     }
-    assert_eq!(compared, 10);
+    // Both later discs say their number in their name; with the session, neither is asked for its first episode.
+    assert_eq!((compared, asked), (10, 2));
 }
 
 fn call(args: &[&str]) -> (i32, String, String) {

@@ -160,16 +160,16 @@ fn suggest_by_label(job: &ReviewJob, scanned: &Disc, doc: &mut ReviewDoc) {
 }
 
 /// The record the sheet is built with (phase 4 design, part 8.2; Z4-31, T43-R14, T43-R22). With neither an identity
-/// nor a season in `with`, the job's own (`read.tmdb`) and nothing is fetched. Otherwise the identity is `with`'s,
-/// else the plan's; with none, the job's own. The season is `with`'s, else the one the sheet finds (`show_block`'s,
-/// from a first build with what is in hand); a film has none. The record is the job's lookup book's when the book
-/// holds that identity's record and that season, else `held`'s when it does, else it is fetched (`fetch_or_missed`,
-/// with `Seasons::Chain` of the season and, when the identity is the plan's show, the plan's seasons, or
-/// `Seasons::None` for a film or a show whose season is not known). A fetch that fails gives the reason for sentence
-/// 13 and the book's record when it is the identity's.
+/// nor a season in `with`, whether or not it gives a first episode (PU-15), the job's own (`read.tmdb`) and nothing is
+/// fetched. Otherwise the identity is `with`'s, else the plan's; with none, the job's own. The season is `with`'s, else
+/// the one the sheet finds (`show_block`'s, from a first build with what is in hand); a film has none. The record is
+/// the job's lookup book's when the book holds that identity's record and that season, else `held`'s when it does, else
+/// it is fetched (`fetch_or_missed`, with `Seasons::Chain` of the season and, when the identity is the plan's show, the
+/// plan's seasons, or `Seasons::None` for a film or a show whose season is not known). A fetch that fails gives the
+/// reason for sentence 13 and the book's record when it is the identity's.
 fn sheet_record(job: &ReviewJob, scanned: &Disc, read: &Read) -> SheetRecord {
     let own = SheetRecord { tmdb: read.tmdb.clone(), missing: None, fetched: None };
-    if job.with == ReviewWith::default() {
+    if job.with.identity.is_none() && job.with.season.is_none() {
         return own;
     }
     let plan = job.context.record.plan.as_ref();
@@ -457,7 +457,10 @@ fn collision_files(job: &JobContext, shares: &dyn ShareConnector) -> (BTreeMap<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lazymkv_clients::LookupBook;
+    use lazymkv_clients::{record_url, LookupBook, RecordedTransport};
+    use lazymkv_core::lookup::tmdb::TmdbIdentity;
+    use lazymkv_core::lookup::Kind;
+    use lazymkv_core::plan::{plan, PlanInputs};
     use lazymkv_core::profile::JOB_PROFILE_FILE;
     use lazymkv_core::record::{TitleRecord, JOB_FORMAT};
     use lazymkv_core::robot::parse;
@@ -533,5 +536,38 @@ mod tests {
         assert!(read.unread.is_empty() && read.lines.is_empty(), "nothing is read at a hold after the copy");
         let dvd = read_evidence(&job, &scanned(true), &shares, 1);
         assert!(dvd.staged.is_empty(), "{:?}", dvd.staged);
+    }
+
+    /// PU-15: a sheet asked for with a first episode alone is built with the job's own record, as one asked for with
+    /// nothing is; one asked for with a season asks TMDb.
+    #[test]
+    fn a_sheet_asked_with_a_first_episode_alone_fetches_nothing() {
+        let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
+        let disc = scanned(false);
+        let mut planned = plan(&PlanInputs {
+            disc: &disc, fingerprint: None, disc_id: None, lookups: Default::default(), remembered: None,
+            overrides: None, earlier: None, sessions: &[], library: &Default::default(),
+            settings: &Settings::default(),
+        })
+        .unwrap();
+        planned.kind = Kind::Tv;
+        planned.identity.tmdb = Some(show);
+        let mut context = context(Path::new("made-up-job"));
+        context.record.plan = Some(planned);
+        let http = Arc::new(RecordedTransport::new());
+        let mut job = ReviewJob {
+            context, with: ReviewWith::default(), all: false, sessions: vec![], session_order: vec![], held: None,
+            http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
+            today: "2026-12-28".to_string(),
+        };
+        for first in [None, Some(9)] {
+            job.with.first = first;
+            let sheet = sheet_record(&job, &disc, &Read::default());
+            assert!(sheet.tmdb.is_none() && sheet.missing.is_none() && sheet.fetched.is_none(), "{first:?}");
+            assert!(http.requests().is_empty(), "{first:?}: {:?}", http.requests());
+        }
+        job.with.season = Some(1);
+        assert!(sheet_record(&job, &disc, &Read::default()).missing.is_some());
+        assert_eq!(http.requests()[0].0, record_url(show));
     }
 }

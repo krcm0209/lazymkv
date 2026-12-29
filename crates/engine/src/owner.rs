@@ -1260,9 +1260,10 @@ fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<Rev
 }
 
 /// The identity and season a document checked against `answers` is built for (phase 4 design, part 8.6): the
-/// answers' own, each None standing as the job has it. Def: phase 4 pull request 3, Task 7.
+/// answers' own, each None standing as the job has it. The disc's first episode is no answer: the answers give each
+/// title its numbers (PU-15). Def: phase 4 pull request 3, Task 7.
 fn answered_with(answers: &Overrides) -> ReviewWith {
-    ReviewWith { identity: answers.identity, season: answers.season }
+    ReviewWith { identity: answers.identity, season: answers.season, first: None }
 }
 
 /// The reasons an approval or a re-filing approves (PU-1, PU-2): `shown`, the reasons of the sheet it answers, without
