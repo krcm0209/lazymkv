@@ -6,10 +6,11 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{files_under, logged_state, stopped_after, wait_filed, Client, FINAL};
-use lazymkv_clients::record_url;
+use lazymkv_clients::{record_url, season_url};
 use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, FailureClass, State};
@@ -1001,6 +1002,72 @@ fn a_disc_that_was_answered_already_keeps_its_own_answer() {
     assert_eq!(entries(&h), [json!(["tv", 900201, null, "answer", second])]);
 }
 
+/// LF-R13: two discs were both answered with a folder that was renamed before they were filed, so each asks again. The
+/// second one's own answer counts before what is remembered: decided again it would only ask once more. So it waits for
+/// its own next answer.
+#[test]
+fn a_disc_with_an_answer_of_its_own_is_not_freed() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
+    fs::rename(h.shows().join(SHOW), h.shows().join(RENAMED)).unwrap();
+    for id in [&first, &second] {
+        approve_using(&h, id, SHOW);
+        assert_eq!(stopped_after(&h, id, 2), "NeedsReview", "{:?}", h.record(id).message);
+        h.settle();
+        assert_eq!(folder_json(&h, id)["gone"], SHOW);
+    }
+    let (lines, sent) = (h.transitions(&second).len(), h.notifications().len());
+    approve_using(&h, &first, RENAMED);
+    wait_filed(&h, &first);
+    h.settle();
+    assert_eq!(entries(&h), [json!(["tv", 900201, RENAMED, "answer", first])]);
+    assert_eq!((logged_state(&h, &second).as_str(), h.transitions(&second).len()), ("NeedsReview", lines));
+    assert_eq!(h.notifications().len(), sent + 1, "for the filed job alone: {:?}", h.notifications());
+    assert!(!said(&h, &second).contains(&KNOWN_NOW.to_string()));
+
+    approve_using(&h, &second, RENAMED);
+    wait_filed(&h, &second);
+    h.settle();
+    assert_eq!(names_in(&h.shows()), set(&[RENAMED]));
+    assert_eq!(entries(&h), [json!(["tv", 900201, RENAMED, "answer", second])]);
+}
+
+/// The show's season 2: four episodes of 44 minutes.
+const SEASON_TWO: &str = r#"{"season_number":2,"episodes":[
+    {"episode_number":1,"name":"Later One","runtime":44},{"episode_number":2,"name":"Later Two","runtime":44},
+    {"episode_number":3,"name":"Later Three","runtime":44},{"episode_number":4,"name":"Later Four","runtime":44}]}"#;
+
+/// LF-R13: the second disc is answered while the first is filed, and TMDb is still asked for that answer's season. The
+/// disc is not decided again without it: the answer is taken once TMDb has given the season.
+#[test]
+fn a_disc_that_is_being_answered_is_not_freed() {
+    let h = two_discs_and_a_folder(|answer| answer);
+    let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
+    let season = season_url(900201, 2);
+    h.http().answer(&season, 200, SEASON_TWO.as_bytes());
+    let gate = h.http().gate(&season);
+    let titles = [common::episodes(0, 2, &[1]), common::episodes(1, 2, &[2, 3]), common::episodes(2, 2, &[4])];
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let answer = json!({"job": second, "action": "approve", "overrides": {"titles": titles}});
+    let asked = c.send("review_action", answer);
+    h.wait("TMDb asked for the season", |h| h.http().requests().iter().any(|(url, _)| *url == season));
+    let lines = h.transitions(&second).len();
+    approve_using(&h, &first, SHOW);
+    wait_filed(&h, &first);
+    h.settle();
+    assert_eq!((logged_state(&h, &second).as_str(), h.transitions(&second).len()), ("NeedsReview", lines));
+    assert!(!said(&h, &second).contains(&KNOWN_NOW.to_string()));
+
+    gate.open();
+    let (_, reply) = c.reply_to(asked);
+    assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+    wait_filed(&h, &second);
+    h.settle();
+    let later = ["S02E01 - Later One", "S02E02-E03", "S02E04 - Later Four"];
+    assert_eq!(episodes_in(&h, SHOW), &episodes(&FIRST_DISC) | &episodes(&later));
+}
+
 /// Files the show's job again without the title `title`, and waits for the end of its `rounds`-th re-filing.
 fn filed_again_without(h: &Harness, id: &str, title: u32, rounds: usize) {
     let mut c = Client::open(h);
@@ -1103,12 +1170,56 @@ fn a_first_filing_that_was_cut_short_is_remembered_when_it_goes_on() {
     assert_eq!(entries(&h), [json!(["tv", 900201, SHOW, "answer", id])]);
 }
 
-/// Files movie-direct's job again with `overrides` and waits for its end, which must be Filed.
-fn filed_again(h: &Harness, id: &str, overrides: Value) {
+/// LF-R12: a show that moves to a new folder is cut short between two of its files. Once the filing goes on, the new
+/// folder is what the job says: also when all that it had filed before had moved and only a title that is new was
+/// left, and when some of it had not moved yet and the earlier entry was forgotten.
+#[test]
+fn a_move_that_was_cut_short_is_remembered_when_it_goes_on() {
+    let namers = format!("{SHOW} {{tmdb-900201}}");
+    for (moved, forgotten) in [(2, false), (1, true)] {
+        let h = Harness::with_shows(fake_tool(), &["movie-direct", "tv-mapped-season"], json!({}));
+        fs::create_dir(h.shows().join(SHOW)).unwrap();
+        let id = held_for_the_folder(&h);
+        approve(&h, &id, json!({"folder": {"use": SHOW}, "titles": [common::not_wanted(2)]}));
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(episodes_in(&h, SHOW), episodes(&FIRST_DISC[..2]));
+        assert_eq!(entries(&h), [json!(["tv", 900201, SHOW, "answer", id])]);
+        if forgotten {
+            write_entries(&h, &[]);
+        }
+
+        let renames = AtomicUsize::new(0);
+        h.file_rename_with(move |_, _| {
+            let cut = renames.fetch_add(1, Ordering::SeqCst) == moved;
+            cut.then(|| Err(std::io::Error::other("the share hiccuped")))
+        });
+        h.restart();
+        let mut c = Client::open(&h);
+        c.snapshot();
+        let overrides = json!({"folder": "new", "titles": [common::episodes(2, 1, &[4])]});
+        c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+        assert_eq!(common::refiling_end(&h, &id, 1), "Failed");
+        h.settle();
+        assert_eq!(episodes_in(&h, &namers), episodes(&FIRST_DISC[..moved]));
+        let before = if forgotten { vec![] } else { vec![json!(["tv", 900201, SHOW, "answer", id])] };
+        assert_eq!(entries(&h), before, "nothing is said until every title is filed");
+
+        c.ok("retry", json!({"job": id}));
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!((names_in(&h.shows()), episodes_in(&h, &namers)), (set(&[&namers]), episodes(&FIRST_DISC)));
+        assert_eq!(entries(&h), [json!(["tv", 900201, null, "answer", id])], "{moved} moved before the cut");
+    }
+}
+
+/// Files movie-direct's job again with `overrides` and waits for the end of its `rounds`-th re-filing, which must be
+/// Filed.
+fn filed_again(h: &Harness, id: &str, overrides: Value, rounds: usize) {
     let mut c = Client::open(h);
     c.snapshot();
     c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
-    assert_eq!(common::refiling_end(h, id, 1), "Filed", "{:?}", h.record(id).message);
+    assert_eq!(common::refiling_end(h, id, rounds), "Filed", "{:?}", h.record(id).message);
     h.settle();
 }
 
@@ -1132,7 +1243,7 @@ fn a_film_filed_again_as_another_leaves_no_folder_behind() {
         if with_a_folder {
             overrides["folder"] = json!({"use": ANOTHERS});
         }
-        filed_again(&h, &id, overrides);
+        filed_again(&h, &id, overrides, 1);
         assert_eq!(h.record(&id).plan.unwrap().identity.tmdb, Some(ANOTHER));
         let mut left = vec![json!(["movie", 900003, "Third", "answer", "another-1"])];
         if with_a_folder {
@@ -1151,7 +1262,7 @@ fn a_film_corrected_within_its_folder_is_remembered_as_the_other_film() {
     approve_using(&h, &id, BY_HAND);
     wait_filed(&h, &id);
     h.settle();
-    filed_again(&h, &id, json!({"identity": ANOTHER, "folder": {"use": BY_HAND}}));
+    filed_again(&h, &id, json!({"identity": ANOTHER, "folder": {"use": BY_HAND}}), 1);
     assert_eq!(movies(&h), set(&[BY_HAND]));
     assert_eq!(entries(&h), [json!(["movie", 900002, BY_HAND, "answer", id])]);
 }
@@ -1169,7 +1280,7 @@ fn a_filed_film_moves_to_a_new_folder_when_told() {
         if beside {
             fs::write(h.library().join(BY_HAND).join("notes.txt"), b"by hand").unwrap();
         }
-        filed_again(&h, &id, json!({"folder": "new"}));
+        filed_again(&h, &id, json!({"folder": "new"}), 1);
         assert_eq!(fs::read(h.library().join(FINAL)).unwrap(), FILM);
         assert!(!film_in(&h, BY_HAND).exists());
         if beside {
@@ -1194,6 +1305,27 @@ fn a_filed_film_moves_to_a_new_folder_when_told() {
         assert_eq!(common::decided_reasons(&h, &next), [[ReviewReason::PathCollision]], "not asked for the folder");
         assert_eq!(h.shares().listings(&library_text(&h)), 1, "only the first decision listed the library");
     }
+}
+
+/// LF-R12 and LF-R14: a film that was moved to a new folder is moved back. Each time the latest answer is remembered.
+#[test]
+fn a_film_moved_to_a_new_folder_and_back_is_remembered_where_it_is() {
+    let h = movies_with(&[], &[BY_HAND]);
+    let id = held_for_the_folder(&h);
+    approve_using(&h, &id, BY_HAND);
+    wait_filed(&h, &id);
+    h.settle();
+    fs::write(h.library().join(BY_HAND).join("notes.txt"), b"by hand").unwrap();
+    for (rounds, answer, film, folder) in [
+        (1, json!("new"), h.library().join(FINAL), Value::Null),
+        (2, json!({"use": BY_HAND}), film_in(&h, BY_HAND), json!(BY_HAND)),
+    ] {
+        filed_again(&h, &id, json!({"folder": answer}), rounds);
+        assert_eq!(fs::read(&film).unwrap(), FILM);
+        assert_eq!(entries(&h), [json!(["movie", 900001, folder, "answer", id])]);
+    }
+    assert_eq!(movies(&h), set(&[BY_HAND]), "the new folder was left empty");
+    assert_eq!(names_in(&h.library().join(BY_HAND)).len(), 2, "the film beside the notes");
 }
 
 /// LF-R14: `folders` lists the entries that count, by title and then ID, and `folder_action` forgets one, listed or

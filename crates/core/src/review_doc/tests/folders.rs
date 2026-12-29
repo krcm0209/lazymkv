@@ -569,8 +569,9 @@ fn a_sheet_for_another_film_has_that_films_folders() {
 }
 
 /// A look that settles the other film's folder by itself, by its ID or as remembered, asks nothing: a filed job's sheet
-/// shows the point closed, and a held one's has none without `--all`. Naming that folder is an answer on a held job; on
-/// a filed one it adds nothing to the film's own answer, whose look gives the same folder.
+/// shows the point closed, and a held one's has none without `--all`. Naming that folder is an answer on either: the
+/// job is not filed as that film, so nothing stands for it yet. The document says so, and that of the job's own film,
+/// also when it is asked for by name, does not hold the key.
 #[test]
 fn the_settled_folder_of_another_film_asks_nothing() {
     let disc = film_disc();
@@ -585,12 +586,25 @@ fn the_settled_folder_of_another_film_asks_nothing() {
         let text = render(&filed);
         assert!(text.contains(" Nothing is open.\n"), "{text}");
         assert!(text.contains("\n   As it stands: the folder F (2000).\n"), "{text}");
-        assert_eq!(answer(&filed, "1"), Ok(None));
+        assert_eq!(answer(&filed, "1"), using(named));
         assert_eq!(answer(&filed, "2"), using("F"));
+        assert_eq!(answer(&filed, "new"), Ok(Some(FolderAnswer::New)));
         let held = sheet_of(&held_for_the_folder(&disc));
         assert_eq!(folder_point(&held), None);
         assert_eq!(answer(&held, "1"), using(named));
         assert_eq!(answer(&held, "2"), using("F"));
+        for doc in [filed, held] {
+            let saved = serde_json::to_value(&doc).unwrap();
+            assert_eq!(saved["folder"].get("another"), Some(&serde_json::json!(true)));
+            assert_eq!(serde_json::from_value::<ReviewDoc>(saved).unwrap(), doc);
+        }
+    }
+    let own = answered(Some(BY_HAND), &[BY_HAND]);
+    for identity in [None, Some(film(900001))] {
+        let with = ReviewWith { identity, ..ReviewWith::default() };
+        let filed = sheet_for_another(&filed_job(&disc), &disc, &own, with);
+        assert_eq!(answer(&filed, "1"), Ok(None), "{identity:?}");
+        assert_eq!(serde_json::to_value(&filed).unwrap()["folder"].get("another"), None, "{identity:?}");
     }
 }
 

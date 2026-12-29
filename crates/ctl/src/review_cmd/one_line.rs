@@ -6,6 +6,7 @@ use lazymkv_core::review_tv;
 use serde_json::{json, Value};
 
 use crate::argument_error;
+use crate::engine_cmds::print_refusal;
 
 use super::identity::kind_word;
 use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
@@ -13,8 +14,10 @@ use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
 impl Session<'_> {
     /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet
     /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
-    /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet.
-    /// Without `--yes` the answers are then shown, with the one line that sends them, and nothing is sent.
+    /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet. A
+    /// filed job whose new sheet says that it cannot be filed again is sent nothing: that sentence is the answer, with
+    /// the exit code of a re-filing that the engine refuses. Without `--yes` the answers are then shown, with the one
+    /// line that sends them, and nothing is sent.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
         let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
             Ok(given) => given,
@@ -32,6 +35,13 @@ impl Session<'_> {
             if !options.yes {
                 self.print_sheet();
             }
+            if let Some(reason) = self.doc.cannot_refile.as_deref().filter(|_| self.filed()) {
+                // The sheet that was just printed ends with it.
+                if options.yes {
+                    print_refusal(self.err, reason, &[]);
+                }
+                return 1;
+            }
         }
         // An identity given as a number of the list is sent as the film or show it named on the first sheet.
         let named = |id: &str, word: &str| match (id == IDENTITY_ID, identity) {
@@ -47,6 +57,7 @@ impl Session<'_> {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
+        self.folder = answers.overrides.folder.clone();
         if !options.yes {
             match one_line(&self.job_again(), &words) {
                 Some(line) => {

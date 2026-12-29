@@ -1411,7 +1411,8 @@ fn a_rooms_hold_keeps_its_two_facts_apart() {
 }
 
 /// LF-R13: which jobs a filing decides again, all in one. `busy` keeps the slot until every answer waits for it: that
-/// of the job that is filed, then `granted`'s and `queued`'s own.
+/// of the job that is filed, then `granted`'s and `queued`'s own. `picked` and `new` were answered before and asked
+/// again since.
 #[test]
 fn a_filing_frees_the_jobs_that_wait_for_the_folder_alone() {
     let found = vec![ReviewReason::FolderFound];
@@ -1447,8 +1448,12 @@ fn a_filing_frees_the_jobs_that_wait_for_the_folder_alone() {
         decision.confidences = lazymkv_core::decision::Confidences { identity: 1.0, title: sure, track: 1.0 };
         fs::write(h.job_dir(id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
     };
-    for id in ["busy-1", "filed-1", "granted-1", "queued-1", "waits-1", "unread-1"] {
+    for id in ["busy-1", "filed-1", "granted-1", "queued-1", "waits-1", "unread-1", "picked-1", "new-1"] {
         write(id, 900001, None, 1.0, &own);
+    }
+    for (id, folder) in [("picked-1", json!({"use": "Renamed Since"})), ("new-1", json!("new"))] {
+        let review = json!({"format": "lazymkv review v1", "overrides": {"folder": folder}, "reviews": []});
+        fs::write(h.job_dir(id).join("review.json"), review.to_string()).unwrap();
     }
     write("doubt-1", 900001, Some(ReviewReason::CommentaryDetected), 1.0, &own);
     write("unsure-1", 900001, None, 0.5, &own);
@@ -1492,7 +1497,7 @@ fn a_filing_frees_the_jobs_that_wait_for_the_folder_alone() {
         assert_eq!((approvals(id), known_now(id)), (vec![(Some(FolderAnswer::New), found.clone())], 0), "{id}");
     }
     assert_eq!((approvals("waits-1"), known_now("waits-1")), (vec![(None, vec![])], 1));
-    for id in ["doubt-1", "unsure-1", "another-1", "elsewhere-1", "unread-1"] {
+    for id in ["doubt-1", "unsure-1", "another-1", "elsewhere-1", "unread-1", "picked-1", "new-1"] {
         assert_eq!((approvals(id), known_now(id), decisions(id)), (vec![], 0, 0), "{id}");
     }
     let said = h.engine_log();

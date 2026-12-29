@@ -212,8 +212,8 @@ struct Session<'a> {
     /// The season the owner answered in this run (the season question, Enter on its standing season included, or
     /// `--answer season=`): what a show's approval carries (T43-E47).
     season_given: Option<u32>,
-    /// The folder the owner answered at the folder question in this run, Enter on the one it takes included; None
-    /// also for the folder a filed job is in.
+    /// The folder the owner answered in this run, at the folder question (Enter on the one it takes included) or with
+    /// `--answer folder=`; None also for the folder a filed job is in.
     folder: Option<FolderAnswer>,
     /// The IDs whose word Enter gave, or the sheet without a question: they are sent as answers, and the user named
     /// nothing by them (KP3-E1).
@@ -324,8 +324,12 @@ impl Session<'_> {
     }
 
     /// The path, as the terminal shows it, of each collision item the sheet asks about that `words` leave unanswered:
-    /// approving without an answer for it holds the job again (ruling T32-E26).
+    /// approving without an answer for it holds the job again (ruling T32-E26). None once a folder is answered that
+    /// the sheet's paths are not in (`leaves_its_paths`): nothing is filed at them then.
     fn unanswered_collisions(&self, words: &[(String, String)]) -> Vec<String> {
+        if self.leaves_its_paths() {
+            return Vec::new();
+        }
         let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
         let dropped = self.not_wanted_keys(words);
         self.questions()

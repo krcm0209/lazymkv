@@ -101,6 +101,12 @@ impl Session<'_> {
             None => false,
         }
     }
+
+    /// Whether the job leaves the paths the sheet shows for it once the folder answered is used: it is another one than
+    /// theirs, or one for another film or show than the job's own, whose paths they are.
+    pub(super) fn leaves_its_paths(&self) -> bool {
+        self.folder_moved() || (self.folder.is_some() && self.built.identity != self.doc.identity.tmdb)
+    }
 }
 
 /// The last part of `path`, which the engine may have written with either separator.

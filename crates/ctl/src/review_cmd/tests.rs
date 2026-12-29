@@ -1914,7 +1914,8 @@ fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_
 fn a_known_film_without_a_path_for_its_folder_is_not_said_to_be_unanswered() {
     let mut doc = identity_doc(three_listed());
     doc.titles[0].final_path = None;
-    doc.folder = Some(DocFolder { found: vec![], using: None, new: "Made Up (2000) {tmdb-11}".to_string() });
+    let new = "Made Up (2000) {tmdb-11}".to_string();
+    doc.folder = Some(DocFolder { found: vec![], using: None, new, another: false });
     let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
     assert_eq!(code, 0);
     assert!(!out.contains("which film this is"), "{out}");
@@ -3888,7 +3889,8 @@ fn with_folders(mut doc: ReviewDoc, found: &[&str], open: bool, using: Option<&s
     let at = doc.points.iter().filter(|point| point.kind == PointKind::Identity).count();
     doc.points.insert(at, point);
     let found = found.iter().map(|name| FoundFolder { name: name.to_string(), used_for: None }).collect();
-    doc.folder = Some(DocFolder { found, using: using.map(str::to_string), new: NAMERS.to_string() });
+    let (using, new) = (using.map(str::to_string), NAMERS.to_string());
+    doc.folder = Some(DocFolder { found, using, new, another: false });
     doc
 }
 
@@ -4215,6 +4217,125 @@ fn another_film_picked_at_a_filed_job_asks_the_sheet_again_for_it() {
         let (code, out, _, requests) = review(&["review", JOB], &first, then, "3\n", true);
         assert_eq!((code, kinds(&requests)), (0, vec!["review", "review"]), "{out}");
         assert!(out.ends_with(&format!("{QUESTION_4_AS_IT_IS}\n\n{}\n", review_doc::render(&too_late))), "{out}");
+    }
+}
+
+/// `folder_doc`'s sheet of a filed job for a film that is not the job's own, whose look settled the folder `using`.
+fn filed_as_another(using: &str, found: &[&str]) -> ReviewDoc {
+    let mut doc = with_folders(identity_doc(three_listed()), found, false, Some(using));
+    doc.held = HeldAs::Filed;
+    doc.folder.as_mut().unwrap().another = true;
+    doc
+}
+
+/// The folder that the look for the other film settled is no answer of the job's, which is not filed as that film. So
+/// it is one when it is typed: listed, sent, in the line that gives the answers again, and in the one-line form.
+#[test]
+fn the_settled_folder_of_another_film_is_an_answer_when_it_is_typed() {
+    let mut first = with_folders(identity_doc(three_listed()), &[BY_HAND], false, Some(BY_HAND));
+    first.held = HeldAs::Filed;
+    let again = filed_as_another("Made Up Three", &["Made Up Three", "Made-Up Three (1999)"]);
+    let then = || vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &first, then(), "3\n1\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let listed = "Your answers:\n  the film: Made Up Three, TMDb 33\n  the folder: Made Up Three\n";
+    assert!(out.contains(listed), "{out}");
+    let both = |request: &Value| (identity_in_action(request), folder_in(request));
+    assert_eq!(both(&requests[2]), (the_film(33), using("Made Up Three")));
+    let line = "--answer \"identity=movie 33\" --answer \"folder=1\" --yes";
+    assert!(printed_line(&out).contains(line), "{out}");
+    assert_eq!(but_for_named(&copied_line_request(&out, &first, then())), but_for_named(&requests[2]));
+
+    // Enter names no folder: the film alone is sent, whose look gives it again.
+    let (code, out, _, requests) = review(&["review", JOB], &first, then(), "3\n\ny\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&format!("{WHICH_FOLDER}{LEAVES_IT}")) && !out.contains("  the folder: "), "{out}");
+    assert_eq!(both(&requests[2]), (the_film(33), None));
+}
+
+/// Enter takes the one folder of another film's sheet, as on the job's own. The titles' lines leave out the names of
+/// the files, which are the job's own film's, and the user named the film and not the folder (KP3-E1).
+#[test]
+fn enter_takes_the_only_folder_of_another_films_sheet() {
+    let mut first = asking(two_titles_doc(), &[BY_HAND]);
+    first.points.insert(0, identity_point());
+    first.identity.candidates = three_listed();
+    let mut again = asking(two_titles_doc(), &["Made Up Three"]);
+    again.folder.as_mut().unwrap().another = true;
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &first, then, "3\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let heads: Vec<&str> = out.lines().filter(|line| line.starts_with("Title ")).collect();
+    assert_eq!(heads, ["Title t00-00801:", "Title t01-00802:", "Title t00-00801:"]);
+    assert!(out.contains(&format!("{WHICH_FOLDER}{TAKES_1}")), "{out}");
+    let listed = "Your answers:\n  the film: Made Up Three, TMDb 33\n  the folder: Made Up Three\nTitle t00-00801:\n";
+    assert!(out.contains(listed), "{out}");
+    let answers = answers_in(&requests[2]).0;
+    assert_eq!((answers.identity, answers.folder), (the_film(33), using("Made Up Three")));
+    let named: Vec<String> = named_in(&requests[2]).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(named, ["identity", "t00-00801 sub 9"]);
+}
+
+/// A filed job whose rip is gone when the sheet is asked again: the one-line form says why in the sheet's words, sends
+/// nothing, and ends with the code of a re-filing that the engine refuses.
+#[test]
+fn a_line_that_comes_too_late_for_another_film_says_why() {
+    let mut first = with_folders(identity_doc(three_listed()), &[BY_HAND], false, Some(BY_HAND));
+    first.held = HeldAs::Filed;
+    let mut too_late = identity_doc(three_listed());
+    (too_late.held, too_late.cannot_refile) = (HeldAs::Filed, Some(CANNOT_REFILE.to_string()));
+    let shown = format!("{}\n", review_doc::render(&too_late));
+    assert!(shown.trim_end().ends_with(CANNOT_REFILE), "{shown}");
+    for answers in [vec!["identity=3", "folder=1"], vec!["identity=3", "folder=new"], vec!["identity=2"]] {
+        let mut argv = vec!["review", JOB];
+        argv.extend(answers.iter().flat_map(|answer| ["--answer", *answer]));
+        for yes in [true, false] {
+            argv.extend(yes.then_some("--yes"));
+            let (code, out, err, requests) = review(&argv, &first, vec![Say::Ok(value_of(&too_late))], "", false);
+            let refusal = format!("lazymkvctl: {CANNOT_REFILE}\n");
+            let expected = if yes { (1, "", refusal.as_str()) } else { (1, shown.as_str(), "") };
+            assert_eq!((code, out.as_str(), err.as_str()), expected, "{argv:?}");
+            assert_eq!(kinds(&requests), ["review", "review"], "{argv:?}");
+            argv.truncate(2 + 2 * answers.len());
+        }
+    }
+}
+
+/// A collision is at a path in the folder the sheet was made with. Once another folder is picked nothing is filed
+/// there, so it is not said to be unanswered, before or after the approval.
+#[test]
+fn a_collision_in_a_folder_that_is_left_is_not_said_to_be_open() {
+    let settled = with_folders(collision_doc(), &["Made Up (2000)", A_YEAR_OFF], false, Some("Made Up (2000)"));
+    let open = asking(collision_doc(), &[BY_HAND, A_YEAR_OFF]);
+    let before = format!("Not answered: the file at {FINAL}. Filing now would hold the job again.\n");
+    let after = format!("Accepted. The job will be held again until the file at {FINAL} is answered.\n");
+    let accepted = format!("{ACCEPTED}\n");
+    // While the question is open the paths are in the namer's own folder.
+    let cases = [(&settled, "1", true), (&settled, "2", false), (&settled, "new", false), (&open, "1", false),
+                 (&open, "2", false), (&open, "new", true)];
+    for (doc, folder, said) in cases {
+        let last = if said { &after } else { &accepted };
+        let stdin = format!("{folder}\n\ny\n");
+        let (code, out, err, _) = review(&["review", JOB], doc, vec![Say::Ok(Value::Null)], &stdin, true);
+        assert_eq!((code, err.as_str(), out.contains(&before)), (0, "", said), "{folder:?}: {out}");
+        assert!(out.ends_with(last), "{folder:?}: {out}");
+        let answer = format!("folder={folder}");
+        let argv = ["review", JOB, "--answer", &answer, "--yes"];
+        let (code, out, _, _) = review(&argv, doc, vec![Say::Ok(Value::Null)], "", false);
+        assert_eq!((code, &out), (0, last), "{folder:?}");
+    }
+    // The paths of a sheet for another film are the job's own film's, whichever folder is answered.
+    let mut first = open.clone();
+    first.points.insert(0, identity_point());
+    first.identity.candidates = three_listed();
+    for folder in ["1", "new"] {
+        let then = || vec![Say::Ok(value_of(&open)), Say::Ok(Value::Null)];
+        let (code, out, _, _) = review(&["review", JOB], &first, then(), &format!("3\n{folder}\n\ny\n"), true);
+        assert_eq!((code, out.contains(&before), out.ends_with(&accepted)), (0, false, true), "{folder:?}: {out}");
+        let answer = format!("folder={folder}");
+        let argv = ["review", JOB, "--answer", "identity=3", "--answer", &answer, "--yes"];
+        let (code, out, _, _) = review(&argv, &first, then(), "", false);
+        assert_eq!((code, &out), (0, &accepted), "{folder:?}");
     }
 }
 

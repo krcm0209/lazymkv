@@ -254,7 +254,8 @@ impl Library {
 /// for another film or show, which it was corrected from, goes. `entry` is the folder the job was filed in when that is
 /// to be remembered; it takes the place of the work's one entry, whatever root that was for. With `again` the job was
 /// filed in that folder before, so what was remembered or forgotten since is newer and stays, unless the job said it of
-/// the other work until now. An entry that already says `new` stays with the job that wrote it.
+/// the other work until now, or its own entry is for another folder: a filing that was cut short after its files had
+/// moved goes on so. An entry that already says `new` stays with the job that wrote it.
 pub(crate) fn note_filing(
     entries: &mut Vec<StoredFolder>,
     job: &str,
@@ -265,7 +266,12 @@ pub(crate) fn note_filing(
     let before = entries.len();
     entries.retain(|entry| entry.job != job || Some(entry.work()) == work);
     let corrected = entries.len() < before;
-    let Some(entry) = entry.filter(|_| corrected || !again) else { return };
+    let Some(entry) = entry else { return };
+    let same_place = |old: &StoredFolder| old.folder == entry.folder && same_path(&old.root, &entry.root);
+    let has_left = entries.iter().any(|old| old.job == job && old.work() == entry.work() && !same_place(old));
+    if again && !corrected && !has_left {
+        return;
+    }
     let says_new = |old: &StoredFolder| old.folder.is_none() && same_path(&old.root, &entry.root);
     if entry.folder.is_none() && entries.iter().any(|old| old.work() == entry.work() && says_new(old)) {
         return;
@@ -842,11 +848,33 @@ mod tests {
         }
     }
 
+    /// A filing in another folder that was cut short goes on with every earlier file moved already. What the job said
+    /// of the folder it has left is then replaced. What it said of this one stays as it is, and so does another job's
+    /// entry.
+    #[test]
+    fn a_job_filed_again_replaces_what_it_said_of_a_folder_it_has_left() {
+        let root = Library::with(&[]).root();
+        let said_by = |job: &str, folder| StoredFolder { root: root.clone(), ..by(job, 900001, folder) };
+        let elsewhere = StoredFolder { root: "/srv/other".to_string(), ..said_by("abc-1", None) };
+        let new = StoredFolder { time_unix: 9, ..said_by("abc-1", None) };
+        for left in [said_by("abc-1", Some(BY_HAND)), elsewhere] {
+            let mut entries = vec![left];
+            note_filing(&mut entries, "abc-1", work(900001), Some(new.clone()), true);
+            assert_eq!(entries, [new.clone()]);
+        }
+        for stays in [said_by("abc-1", None), said_by("def-1", Some(BY_HAND))] {
+            let mut entries = vec![stays.clone()];
+            note_filing(&mut entries, "abc-1", work(900001), Some(new.clone()), true);
+            assert_eq!(entries, [stays]);
+        }
+    }
+
     #[test]
     fn two_files_are_in_one_folder_as_a_share_takes_names() {
         let root = r"\\media-host\share\Movies";
         let same = |a: &str, b: &str| in_one_folder(root, &format!(r"{root}\{a}"), &format!(r"{root}\{b}"));
         assert!(same(r"Synthetic Movie (2001)\a.mkv", r"synthetic movie (2001)\b.mkv"));
+        assert!(same(r"SYNTHÈSE ÉTÉ (2001)\a.mkv", r"Synthèse été (2001)\b.mkv"), "not only A to Z");
         assert!(same(r"Stand-in Show\Season 01\a.mkv", r"Stand-in Show\Specials\b.mkv"));
         assert!(same(r"Synthetic Movie\a.mkv", r"Synthetic Movie {edition-Long Cut}\b.mkv"));
         assert!(!same(r"Synthetic Movie (2001)\a.mkv", r"Synthetic Movie\a.mkv"));

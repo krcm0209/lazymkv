@@ -194,11 +194,9 @@ impl Session<'_> {
 
     /// The line that names title `key` before its questions: the key the sheet's points are made from, and the file
     /// name of the `Files as:` line the sheet shows for it. A film's file is named after its folder (LF-R9), so its
-    /// name is left out once a folder is answered that the sheet's paths are not in: another one than theirs, or one
-    /// for another film than the job's own, whose paths they are.
+    /// name is left out once a folder is answered that the sheet's paths are not in (`leaves_its_paths`).
     pub(super) fn title_line(&self, key: &str) -> String {
-        let another_film = self.folder.is_some() && self.built.identity != self.doc.identity.tmdb;
-        let renamed = self.doc.show.is_none() && (self.folder_moved() || another_film);
+        let renamed = self.doc.show.is_none() && self.leaves_its_paths();
         let title = self.doc.titles.iter().find(|title| title.key == key);
         let path = title.and_then(|title| title.final_path.as_deref()).filter(|_| !renamed);
         let file = path.map(file_name);

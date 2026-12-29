@@ -190,6 +190,11 @@ pub struct DocFolder {
     pub using: Option<String>,
     /// The name of the namer's own folder (`naming::work_folder`), which the answer `new` takes.
     pub new: String,
+    /// Whether the sheet is built for another film or show than the job's own, which `DocIdentity` still names. No
+    /// folder stands for the job then, `using` neither: any one is an answer. Left out when false, so the document of
+    /// the job's own film or show is saved as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub another: bool,
 }
 
 /// Whether `n` is 0, so that a count of nothing is left out of the JSON.
@@ -2108,7 +2113,8 @@ fn doc_folder(inputs: &DocInputs<'_>, plan: &Plan, folder: &WorkFolder, open: bo
         return None;
     }
     let work = review_tv::work_of(inputs, plan, folder.identity)?;
-    Some(DocFolder { found, using: folder.using.clone(), new: work_folder(&work, inputs.settings) })
+    let another = !review_tv::own_identity(plan, &inputs.with);
+    Some(DocFolder { found, using: folder.using.clone(), new: work_folder(&work, inputs.settings), another })
 }
 
 /// The job's folder point (LF-R6), with sentence 1 of the library folders plan while the question is open: the folder
@@ -2596,7 +2602,8 @@ pub fn answers_given(
 
 /// What `word` answers for the folder: `new`, or the place of a folder in the list, from 1. None when it is what stands
 /// already on a filed job, whose question is closed: the folder that is used, or the namer's own. On a held job that is
-/// an answer too: it may have been approved with another folder and still wait to be filed.
+/// an answer too: it may have been approved with another folder and still wait to be filed. So it is on a sheet built
+/// for another film or show, as which the job is not filed.
 fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, String> {
     let answer = if word == FOLDER_NEW {
         FolderAnswer::New
@@ -2611,7 +2618,7 @@ fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Opti
         FolderAnswer::Use(name) => folder.using.as_ref() == Some(name),
         FolderAnswer::New => folder.using.is_none(),
     };
-    let nothing_new = stands && doc.held == HeldAs::Filed && !folder_is_open(doc);
+    let nothing_new = stands && !folder.another && doc.held == HeldAs::Filed && !folder_is_open(doc);
     Ok(Some(answer).filter(|_| !nothing_new))
 }
 

@@ -3501,9 +3501,11 @@ impl Owner {
     /// library folder are decided again when folders.json has that answer, whichever job wrote it. Each gets an
     /// approval through the slot's queue, with the answers of its own review.json and no approved reason, so whatever
     /// is left holds it again, a folder that is gone among it. Nobody reviewed the job, so review.json gets no line,
-    /// and job.log says why it goes on. A job that waits for the slot already has its own answer. This runs once for
-    /// each filing, so a job that is held again waits for the next one. A folders.json or review.json that does not
-    /// read is one engine.log line and frees nothing. Use: `commit`.
+    /// and job.log says why it goes on. A job that waits for the slot already has its own answer, and so has one whose
+    /// review.json names a folder or `new`: that answer counts before folders.json, whose entry can then not settle
+    /// the job's question, so the job would be held and announced once more. It waits for its own next answer. This
+    /// runs once for each filing, so a job that is held again waits for the next one. A folders.json or review.json
+    /// that does not read is one engine.log line and frees nothing. Use: `commit`.
     fn free_the_waiting_for_a_folder(&mut self, filed: &str) {
         let Some(work) = self.jobs.get(filed).and_then(|job| planned_film(&job.record)) else { return };
         let waits = |id: &String, job: &Job| id != filed && planned_film(&job.record) == Some(work);
@@ -3540,6 +3542,9 @@ impl Owner {
                     continue;
                 }
             };
+            if overrides.folder.is_some() {
+                continue;
+            }
             self.store.job_log(&id, FOLDER_KNOWN);
             self.wait_for_slot(&id, Event::ReviewApproved { overrides, approved_reasons: Vec::new() });
         }
