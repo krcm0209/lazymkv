@@ -15,7 +15,7 @@ use crate::keep::{self, Key, Languages, MissingPass, SubtitleLanguages};
 use crate::lang::{is_english, is_no_language, language_name};
 use crate::lookup::name::{evenly_equal, DiscName};
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult};
-use crate::lookup::{DescriptionKind, Kind};
+use crate::lookup::{only_without_marks, DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::naming::{cut_name, edition_label, is_hiding_mark, is_season_folder, work_folder, EDITION_MAX_CHARS};
 use crate::plan::guards::{OffLength, ShortFilm};
@@ -57,7 +57,8 @@ pub const FOLDER_ID: &str = "folder";
 /// The answer that takes the namer's own folder.
 const FOLDER_NEW: &str = "new";
 
-/// The most results of the saved search the identity's list shows when none of them is plausible (T34-R12).
+/// The most results of the saved search the identity's list shows when none of them is plausible (T34-R12), or when
+/// only the disc's name without its marks finds one.
 const CANDIDATES_MAX: usize = 5;
 
 /// The job folder's file of the owner's answers, which `lazymkv-dev`'s `--overrides FILE` also reads (phase 3 design,
@@ -1668,9 +1669,11 @@ fn shared_paths(record: &JobRecord, plan: &Plan, moved: impl Fn(&str) -> bool) -
 }
 
 /// The identity's list (T34-R12): the results of `search` whose identity `plan` holds as plausible, in the search's
-/// order; when none is, its first `CANDIDATES_MAX` results; empty with no search. A show of the list whose ID is in
-/// `session_order` (of several, the earliest there) moves to the front and is the show of the last disc filed (Z4-7):
-/// its index, 0, is returned as the default.
+/// order; when none is, its first `CANDIDATES_MAX` results; empty with no search. When only the disc's name without its
+/// edition and part marks found the plausible ones (`only_without_marks`), the search's other results follow them, up
+/// to `CANDIDATES_MAX` in all, since the shorter name may be another film's. A show of the list, but not of those that
+/// follow, whose ID is in `session_order` (of several, the earliest there) moves to the front and is the show of the
+/// last disc filed (Z4-7): its index, 0, is returned as the default.
 fn candidates(
     plan: &Plan,
     search: Option<&TmdbSearch>,
@@ -1685,15 +1688,25 @@ fn candidates(
         plan.identity.plausible.contains(&TmdbIdentity { kind: each.kind, id: each.id })
     };
     let chosen: Vec<IdentityCandidate> = found.iter().filter(plausible).cloned().collect();
+    let shorter = search.zip(plan.evidence.name.as_ref()).map(|(search, name)| only_without_marks(search, name));
+    let by_shorter = !chosen.is_empty() && shorter.as_ref() == Some(&plan.identity.plausible);
+    let others: Vec<IdentityCandidate> = found
+        .iter()
+        .filter(|each| by_shorter && !plausible(each))
+        .take(CANDIDATES_MAX.saturating_sub(chosen.len()))
+        .cloned()
+        .collect();
     let mut chosen = if chosen.is_empty() { found.into_iter().take(CANDIDATES_MAX).collect() } else { chosen };
     let filed = session_order
         .iter()
         .find_map(|id| chosen.iter().position(|each| each.kind == TmdbKind::Tv && each.id == *id));
-    let Some(at) = filed else { return (chosen, None) };
-    let mut first = chosen.remove(at);
-    first.last_filed = true;
-    chosen.insert(0, first);
-    (chosen, Some(0))
+    if let Some(at) = filed {
+        let mut first = chosen.remove(at);
+        first.last_filed = true;
+        chosen.insert(0, first);
+    }
+    chosen.extend(others);
+    (chosen, filed.map(|_| 0))
 }
 
 /// A title's sorted reasons: its rip's and its decision's.
@@ -3643,6 +3656,7 @@ mod tests {
     use crate::disc::{disc, Disc};
     use crate::job::{Held, State};
     use crate::lang::wanted_languages;
+    use crate::lookup::name::disc_name;
     use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
     use crate::naming::NamedPath;
@@ -5993,6 +6007,27 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let known = built(&record(&disc), &disc, false, &BTreeMap::new(), Some(&found));
         assert_eq!(known.identity.tmdb, Some(film(1)));
         assert_eq!(built(&held, &disc, false, &BTreeMap::new(), None).identity.tmdb, None);
+    }
+
+    #[test]
+    fn a_film_found_without_the_marks_of_the_name_is_listed_first_and_the_other_results_after_it() {
+        // Finding H1 of phase 4b: the shorter name may find the wrong film, so the sheet hides no other result.
+        let disc = film_disc();
+        let found = six_results();
+        let mut held = unknown(&disc);
+        let mut ids = |raw: &str, plausible: &[i64]| -> Vec<i64> {
+            let plan = held.plan.as_mut().unwrap();
+            plan.evidence.name = disc_name(Some(raw), None);
+            plan.identity.plausible =
+                plausible.iter().map(|id| TmdbIdentity { kind: TmdbKind::Movie, id: *id }).collect();
+            let doc = built(&held, &disc, false, &BTreeMap::new(), Some(&found));
+            doc.identity.candidates.iter().map(|each| each.id).collect()
+        };
+        assert_eq!(ids("Made Up Four (Extended)", &[900004]), [900004, 900001, 900002, 900003, 900005]);
+        // The whole name finds it: as before, only the plausible ones.
+        assert_eq!(ids("Made Up Four", &[900004]), [900004]);
+        // The plan's plausible result came from another search than the name's.
+        assert_eq!(ids("Made Up Four (Extended)", &[900003]), [900003]);
     }
 
     /// A TV job is no longer only kept or discarded: each ripped title has an episode item in place of its title

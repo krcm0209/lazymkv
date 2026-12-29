@@ -12,7 +12,8 @@
 //! marker, so the `S` and the `D` of the format tag `S3D` (stereoscopic 3D) start none (spec 8.2, ruling OR6). Cleaning
 //! drops a part whose every piece belongs to a marker, and the region and format tags; the name with its tags kept
 //! (`tagged`, ruling H1) drops the same parts but keeps the tags. Both drop a trailing format phrase, such as
-//! `- Ultra HD Blu-ray™` (PU-14).
+//! `- Ultra HD Blu-ray™` (PU-14). When no search result has the cleaned name, it is compared once more without a part
+//! mark and a bracketed edition mark at its end, such as `(EXT.) PT. 1` (`without_marks`).
 
 use std::collections::BTreeSet;
 
@@ -380,6 +381,142 @@ pub fn fold_name(text: &str) -> String {
 pub fn plausible(result: &TmdbSearchResult, cleaned: &str) -> bool {
     let wanted = fold_name(cleaned);
     !wanted.is_empty() && (fold_name(result.display_title()) == wanted || fold_name(result.original()) == wanted)
+}
+
+/// The words that start a part mark, folded (finding H1 of phase 4b).
+const PART_WORDS: [&str; 2] = ["pt", "part"];
+/// The numbers a part mark carries beside one or two digits, folded.
+const PART_NUMBERS: [&str; 20] = [
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "i", "ii", "iii", "iv", "v", "vi",
+    "vii", "viii", "ix", "x",
+];
+/// The words that are an edition mark alone, folded: `(EXT.)`, `(Remastered)`.
+const EDITION_WORDS: [&str; 7] =
+    ["ext", "extended", "unrated", "uncut", "theatrical", "remastered", "restored"];
+/// The words that are one only before a word of `EDITION_NOUNS`: `(Final Cut)`, but not `(Special)`.
+const EDITION_WORDS_WITH_NOUN: [&str; 5] = ["directors", "special", "final", "ultimate", "international"];
+const EDITION_NOUNS: [&str; 4] = ["cut", "edition", "version", "release"];
+
+/// A disc's name without the marks for the part and the edition at its end (`without_marks`). Def: finding H1 of phase
+/// 4b. Use: `lookup::found_by_name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithoutMarks {
+    /// The names to compare, at least one, the one that keeps the most first.
+    pub forms: Vec<String>,
+    /// Whether a part mark went, which a title may own (`Example Film: Part Two`): `names_a_part` then decides.
+    pub part: bool,
+}
+
+/// Whether `text` is one or two digits.
+fn is_part_digits(text: &str) -> bool {
+    matches!(text.len(), 1 | 2) && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether the lower-case `word` is a part word and its digits in one: `pt1`, `pt.1`, `part12`.
+fn is_part_in_one(word: &str) -> bool {
+    let numbers = PART_WORDS.iter().filter_map(|part| word.strip_prefix(*part));
+    numbers.map(|number| number.strip_prefix('.').unwrap_or(number)).any(is_part_digits)
+}
+
+/// How many tokens at the end of `tokens` are a part mark: `PT. 1`, `Part One`, `(Part II)` are two, `PT1` is one, and
+/// 0 is no mark. A Roman number needs its own token, so a word such as `Partii` is none, and neither are two parts
+/// (`Part 1&2`).
+fn part_mark(tokens: &[String]) -> usize {
+    let word = |token: &String| token.trim_matches(|character: char| !character.is_alphanumeric()).to_lowercase();
+    let Some(last) = tokens.last().map(word) else { return 0 };
+    if is_part_in_one(&last) {
+        return 1;
+    }
+    let before = tokens.len().checked_sub(2).map(|index| word(&tokens[index])).unwrap_or_default();
+    let numbered = is_part_digits(&last) || PART_NUMBERS.contains(&last.as_str());
+    if numbered && PART_WORDS.contains(&before.as_str()) {
+        2
+    } else {
+        0
+    }
+}
+
+/// How many tokens at the end of `tokens` are an edition mark in round or square brackets: `(EXT.)`, `[Extended Cut]`,
+/// `(Director's Cut)`; 0 is none.
+fn edition_mark(tokens: &[String]) -> usize {
+    if !tokens.last().is_some_and(|token| token.ends_with([')', ']'])) {
+        return 0;
+    }
+    let Some(start) = tokens.iter().rposition(|token| token.starts_with(['(', '['])) else { return 0 };
+    let words: Vec<String> = tokens[start..].iter().map(|token| fold_name(token)).collect();
+    let (marks, noun) = match words.split_last() {
+        Some((last, before)) if EDITION_NOUNS.contains(&last.as_str()) => (before, true),
+        _ => (words.as_slice(), false),
+    };
+    let is_mark = |word: &String| {
+        EDITION_WORDS.contains(&word.as_str()) || (noun && EDITION_WORDS_WITH_NOUN.contains(&word.as_str()))
+    };
+    if !marks.is_empty() && marks.iter().all(is_mark) {
+        words.len()
+    } else {
+        0
+    }
+}
+
+/// Drops the mark that `mark` counts at the end of `tokens`, with the separators before it. Whether there was one.
+fn drop_mark(tokens: &mut Vec<String>, mark: fn(&[String]) -> usize) -> bool {
+    let count = mark(tokens);
+    if count == 0 {
+        return false;
+    }
+    tokens.truncate(tokens.len() - count);
+    while tokens.last().is_some_and(|token| is_separator(token)) {
+        tokens.pop();
+    }
+    true
+}
+
+/// The disc's name without a part mark at its end and then without an edition mark in brackets at its end, each with
+/// the separators before it: `EXAMPLE FILM (EXT.) - PT. 1` gives `EXAMPLE FILM`. A tag or a year may be the title's own
+/// (ruling H1), so the forms are, those that say the same once: the name with its tags kept, the cleaned name, and what
+/// cleaning leaves of the first, which drops a year that a mark hid (`Example 2049 (Extended)` gives `Example 2049`,
+/// then `Example`). None when the name ends in neither mark, and when what is left would never be searched
+/// (`is_generic`: `1917 Part 2`, `Untitled (Extended)`, `Part 2` alone). A name found only this way never files by
+/// itself, and a title may own its part (`names_a_part`). Pure. Def: finding H1 of phase 4b. Use:
+/// `lookup::found_by_name`.
+pub fn without_marks(name: &DiscName) -> Option<WithoutMarks> {
+    let mut part = false;
+    let mut left: Vec<String> = Vec::new();
+    for whole in [&name.tagged, &name.cleaned] {
+        let mut tokens = tokens(whole);
+        let without_part = drop_mark(&mut tokens, part_mark);
+        if drop_mark(&mut tokens, edition_mark) || without_part {
+            part |= without_part;
+            left.push(tokens.join(" "));
+        }
+    }
+    let first = left.first()?;
+    let shortest = clean(first);
+    if is_generic(first, &shortest) {
+        return None;
+    }
+    left.push(shortest);
+    let mut seen = BTreeSet::from([String::new()]);
+    left.retain(|form| seen.insert(fold_name(form)));
+    Some(WithoutMarks { forms: left, part })
+}
+
+/// Whether `result` is itself called a part of the film or show named `short`: its title or original title is `short`,
+/// then `Part` or `Pt` and a word (`Example Film: Part III`, `Example Film Part VI: The Return`) or both in one
+/// (`Example Film Part2`). A dash, a colon or a dot counts as a space too (`Example Film-Part 2`, `Pt.2`). The part
+/// mark of a disc's name may then be its title's, however it writes the number. Pure. Def: finding H1 of phase 4b. Use:
+/// `lookup::found_by_name`.
+pub fn names_a_part(result: &TmdbSearchResult, short: &str) -> bool {
+    let spaced = |text: &str| fold_name(&text.replace(['-', '\u{2013}', '\u{2014}', ':', '|', '/', ',', '.'], " "));
+    let is_part = |title: String, short: String| {
+        let rest = title.strip_prefix(short.as_str()).and_then(|rest| rest.strip_prefix(' ')).unwrap_or_default();
+        let mut words = rest.split(' ');
+        let word = words.next().unwrap_or_default();
+        is_part_in_one(word) || (PART_WORDS.contains(&word) && words.next().is_some())
+    };
+    [result.display_title(), result.original()]
+        .iter()
+        .any(|title| is_part(fold_name(title), fold_name(short)) || is_part(spaced(title), spaced(short)))
 }
 
 /// `text` with "&" read as "and" and its letters without their accents: `fold_name` of the rest (PU-14, ruling B2 of
@@ -1046,6 +1183,140 @@ mod tests {
         punctuation.cleaned = "Piranha (US)".to_string();
         punctuation.tagged = "Piranha US".to_string();
         assert!(!punctuation.has_tagged_form());
+    }
+
+    /// `without_marks` of a disc named `raw`: its last form, the shortest, and whether a part mark went.
+    fn short(raw: &str) -> Option<(String, bool)> {
+        let left = without_marks(&disc_name(Some(raw), None).unwrap())?;
+        Some((left.forms.last().unwrap().clone(), left.part))
+    }
+
+    /// The forms of a disc named `raw` without its marks, in the order they are compared.
+    fn forms(raw: &str) -> Vec<String> {
+        without_marks(&disc_name(Some(raw), None).unwrap()).map(|left| left.forms).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_forms_that_keep_a_tag_or_a_year_come_first() {
+        // Ruling H1: a tag or a year may be the title's own, so the name that keeps it is compared first.
+        assert_eq!(forms("Example 3D (Unrated)"), ["Example 3D", "Example"]);
+        assert_eq!(forms("The Last of Us (Extended)"), ["The Last of Us", "The Last of"]);
+        assert_eq!(forms("EXAMPLE_FILM_2049_PART_1"), ["EXAMPLE FILM 2049", "EXAMPLE FILM"]);
+        assert_eq!(forms("Example Film (EXT.) PT. 1"), ["Example Film"]);
+        // The tag after the marks hides them from the form that keeps it.
+        assert_eq!(forms("Example Film (Extended) UHD"), ["Example Film"]);
+    }
+
+    #[test]
+    fn a_part_mark_and_a_bracketed_edition_mark_at_the_end_are_dropped_together() {
+        for raw in [
+            "Example Film (EXT.) PT. 1",
+            "Example Film (EXT.) - PT. 2",
+            "Example Film [Extended Edition] (Part 1)",
+            "Example Film (Extended) Part Two UHD",
+        ] {
+            assert_eq!(short(raw), Some(("Example Film".to_string(), true)), "{raw}");
+        }
+        assert_eq!(short("THE EXAMPLE SAGA: FIRST (EXT.) PT. 1"), Some(("THE EXAMPLE SAGA: FIRST".to_string(), true)));
+    }
+
+    #[test]
+    fn a_part_mark_at_the_end_is_dropped_in_each_of_its_spellings() {
+        for mark in ["PT. 1", "PT 1", "PT1", "PT.1", "PART 12", "part1", "Part One", "PART TEN", "Part II", "(Part 1)", "[Pt. 2]"] {
+            assert_eq!(short(&format!("Example Film {mark}")), Some(("Example Film".to_string(), true)), "{mark}");
+            assert_eq!(short(&format!("Example Film - {mark}")), Some(("Example Film".to_string(), true)), "- {mark}");
+        }
+        assert_eq!(short("EXAMPLE_FILM_PART_1"), Some(("EXAMPLE FILM".to_string(), true)));
+        assert_eq!(short("Example Show Season 6 Part 1 Disc 2"), Some(("Example Show".to_string(), true)));
+    }
+
+    #[test]
+    fn an_edition_mark_is_dropped_only_in_brackets() {
+        for mark in [
+            "EXT.", "Extended", "Extended Cut", "Unrated", "Unrated Cut", "Uncut", "Theatrical", "Theatrical Cut",
+            "Remastered", "Restored Version", "Director's Cut", "Director’s Cut", "Special Edition", "Final Cut",
+            "Extended Director's Cut",
+        ] {
+            assert_eq!(short(&format!("Example Film ({mark})")), Some(("Example Film".to_string(), false)), "{mark}");
+            assert_eq!(short(&format!("Example Film [{mark}]")), Some(("Example Film".to_string(), false)), "[{mark}]");
+            assert_eq!(short(&format!("Example Film {mark}")), None, "{mark} without brackets");
+        }
+    }
+
+    #[test]
+    fn a_name_without_such_a_mark_at_its_end_has_no_shorter_form() {
+        for raw in [
+            "Example Film",
+            "Example Film 2",
+            "Example Film (Live Action)",
+            "Example Film (Cut)",
+            "Example Film (Special)",
+            "Example Film ()",
+            "Example Film (Extended",
+            "Example Film Extended)",
+            "Example Film (Extended) Bonus",
+            "Part One: Example Film",
+            "Example Film Part",
+            "Example Film Part 123",
+            "Example Film Partii",
+            "Example Counterpart 2",
+            "Example Film Volume 1",
+            "Example Film Part 1&2",
+            "Example Film Part 1-2",
+        ] {
+            assert_eq!(short(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_marks_alone_or_of_a_placeholder_and_marks_has_no_shorter_form() {
+        for raw in ["Part 2", "PT. 1", "(EXT.) PT. 1", "(Extended)", "1917 Part 2", "Untitled (Extended)", "- Part 1", "DVD_VIDEO_PART_1"] {
+            assert_eq!(short(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_year_the_marks_hid_goes_as_cleaning_removes_it() {
+        assert_eq!(short("Example Film (1959) Part 1"), Some(("Example Film".to_string(), true)));
+        assert_eq!(short("EXAMPLE_FILM_1959_PART_2"), Some(("EXAMPLE FILM".to_string(), true)));
+    }
+
+    #[test]
+    fn a_part_before_the_edition_mark_stays_the_titles() {
+        assert_eq!(short("Example Film Part 1 (Extended)"), Some(("Example Film Part 1".to_string(), false)));
+    }
+
+    #[test]
+    fn a_result_named_as_a_part_of_the_shorter_name_is_told_from_one_that_is_not() {
+        for title in [
+            "Example Film: Part III",
+            "Example Film Part 2",
+            "Example Film Part VI: The Return",
+            "Example Film, Pt. 2",
+            "Example Film Part Deux",
+            "Example Film Pt.2",
+            "Example Film Part2: The Return",
+            "Example Film-Part 2",
+            "Example Film – Part Two",
+        ] {
+            assert!(names_a_part(&movie_result(1, title, title), "EXAMPLE FILM"), "{title}");
+            assert!(names_a_part(&movie_result(1, "Anders", title), "EXAMPLE FILM"), "{title} as the original title");
+            assert!(names_a_part(&tv_result(1, title, title), "EXAMPLE FILM"), "{title} as a show");
+        }
+        for title in [
+            "Example Film",
+            "Example Film 2",
+            "Example Film Party",
+            "Example Film: Part",
+            "Example Filming Part 2",
+            "Another Example Film Part 2",
+        ] {
+            assert!(!names_a_part(&movie_result(1, title, title), "EXAMPLE FILM"), "{title}");
+        }
+        // A hyphen inside the name is no word of its own on either side.
+        for title in ["Exa-Man Part 2", "Exa-Man-Part 2", "Exa Man Part 2"] {
+            assert!(names_a_part(&movie_result(1, title, title), "Exa-Man"), "{title}");
+        }
     }
 
     #[test]
