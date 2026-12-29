@@ -147,7 +147,8 @@ pub struct ReviewDoc {
     pub notes: Vec<Noted>,
     /// The points, in spec 8.8's order of reasons, then by title key.
     pub points: Vec<Point>,
-    /// Every ripped title, by key; at a hold after the copy, every title the plan offers.
+    /// Every ripped title, by key; at a hold after the copy, every title the plan offers. An extra of a film has its
+    /// line only where `lists_extra` says so.
     pub titles: Vec<DocTitle>,
     /// Why a filed job cannot be filed again, as a sentence (T33-R13); None when it can, and always None for a held
     /// job. A document without the key reads as one that can be filed again.
@@ -180,6 +181,15 @@ pub struct ReviewDoc {
     /// choose, and at a hold after the copy. Left out when None, so the document of any other job is saved as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<DocFolder>,
+    /// Whether the user keeps the disc's extras (the what-to-keep design, 5.3). Then a title takes the word `extra`
+    /// too, on a film's sheet and on a show's. Left out of the document when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extras_kept: bool,
+    /// The scan titles that go beside the film as extras and have no line here, by title key: the sheet only counts
+    /// them, and they take no answer (KP6-R12). One that was not copied from the disc is not among them. Left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<u32>,
 }
 
 /// The library's folders for the film or show of a sheet (LF-R6, LF-R14), from what a look at the library gave
@@ -377,8 +387,13 @@ pub struct DocTitle {
     /// On a sheet after the extraction (not the hold after the copy) of a job whose plan is in copy mode, a title whose
     /// record has no `rip_index`: it was never extracted from the copy, so it has no staged file and cannot be given a
     /// role (T36-R21, T36-E21, sentences 14 and 23). Not written when false.
+    /// So is an extra that was left out (`left_out`), whatever the plan's mode: it has no file either.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_extracted: bool,
+    /// Why this extra was not copied from the disc (`TitleRecord.left_out`): it takes no role but `extra` and not
+    /// wanted, since it has no file. Left out when None. Def: what-to-keep plan 6, T7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
     /// The title has a sound track that was left out for its language, and this sheet does not list it: it would with
     /// `--all`. The refusal of a title without sound says so (`check_sound`). Only for a job with the answers on what
     /// to keep. Not written when false. The what-to-keep design, plan 3, KP3-E24.
@@ -387,9 +402,9 @@ pub struct DocTitle {
     /// The decision's final path as it stands. None for a title held for `episode_misnumbered`, which does not take the
     /// path of its wrong number (PU-2), and for one whose path is in a library folder that is gone (LF-R6).
     pub final_path: Option<String>,
-    /// The role as it stands, in the answers' own words: `not_wanted`, `episode`, `cut <name>` for a feature with an
-    /// edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`. Empty at a
-    /// hold after the copy, where nothing stands until the owner answers (T36-R28).
+    /// The role as it stands, in the answers' own words: `not_wanted`, `extra`, `episode`, `cut <name>` for a feature
+    /// with an edition name that is not the theatrical cut (the decision's name, else the plan's), else `feature`.
+    /// Empty at a hold after the copy, where nothing stands until the owner answers (T36-R28).
     pub role: String,
     /// The title's items: a film's title item (a show's episode item) first, then its audio items by stream, its
     /// subtitle items by stream, then its collision item. A title that is not wanted has only its title item.
@@ -502,6 +517,10 @@ pub struct EpisodeLine {
     /// Left out of the document when None, so a document without it reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOut>,
+    /// Whether the title is shown as an extra: as one that the plan found, or, with `suggested`, as the sheet's own
+    /// suggestion in place of not wanted (`tv::suggested_as_extras`, KP6-R12). Left out of the document when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra: bool,
 }
 
 /// One thing the owner can answer: a title, a track or a collision (phase 3 design, part 6.2; rulings T32-R2, T32-R3,
@@ -662,6 +681,10 @@ const SUBTITLE_ANSWERS: [&str; 5] = ["regular", "sdh", "forced", "commentary", "
 const COLLISION_ANSWERS: [&str; 2] = ["keep_both", "replace"];
 /// What a title item offers (T34-R8): `cut` is given with its name.
 const TITLE_ANSWERS: [&str; 3] = ["feature", "cut", "not_wanted"];
+/// The same while extras are kept (KP6-R12).
+const TITLE_ANSWERS_WITH_EXTRAS: [&str; 4] = ["feature", "cut", review_tv::EXTRA, "not_wanted"];
+/// What the item of a title that was not copied from the disc offers, on either sheet.
+const LEFT_OUT_ANSWERS: [&str; 2] = [review_tv::EXTRA, "not_wanted"];
 
 // One sentence per review reason: what is open, then why lazymkv cannot settle it. `point_sentence` puts the point's
 // label before them.
@@ -829,6 +852,50 @@ fn only_special_sound(key: &str) -> String {
 /// the command, since it is also read after one that has no `--all`.
 fn sound_in_other_languages(job: &str) -> String {
     format!(" To see its sound tracks in other languages too: lazymkvctl review {job} --all")
+}
+
+/// The refusal of an answer for an extra that has no line on the sheet (what-to-keep plan 6, T7).
+fn extra_takes_no_answer(title: u32) -> String {
+    format!("title {title} is an extra and takes no answer here")
+}
+
+/// The refusal of a role for an extra that was left out for `why`: it has no file to be the film or an episode. Use:
+/// `not_copied_for`, `check_titles`, `review_tv::check_episodes`, the engine's Decide.
+pub fn not_copied(title: u32, why: &str) -> String {
+    format!("title {title} was not copied from the disc: {}. Rip the disc again to have it.", shown_text(why))
+}
+
+/// The refusal of `role` for `title` when the title has no file: a title of a copy job that was never extracted takes
+/// no role (T36-R21, T36-E21: sentence 14 on a filed job, sentence 23 at a hold after the extraction), and an extra
+/// that was left out can still be one. None when nothing is refused. Use: `check_titles`, `review_tv::check_episodes`.
+pub(crate) fn has_no_file(doc: &ReviewDoc, title: &DocTitle, role: &TitleRole) -> Option<String> {
+    let is_out = match role {
+        TitleRole::Ignored => true,
+        TitleRole::Extra => title.left_out.is_some(),
+        TitleRole::Feature | TitleRole::Cut { .. } | TitleRole::Episodes { .. } => false,
+    };
+    (title.not_extracted && !is_out).then(|| match (&title.left_out, doc.held) {
+        (Some(why), _) => not_copied(title.scan_title, why),
+        (None, HeldAs::Filed) => not_extracted(title.scan_title),
+        (None, _) => not_extracted_at_hold(title.scan_title),
+    })
+}
+
+/// `not_copied` when `title` was left out and `word` calls it anything but an extra or not wanted.
+fn not_copied_for(title: &DocTitle, word: &str) -> Option<String> {
+    let why = title.left_out.as_ref()?;
+    let said = review_tv::episode_answer(&title.key, word, None, true);
+    let is_out = matches!(said, Ok(TitleRole::Ignored | TitleRole::Extra));
+    (!is_out).then(|| not_copied(title.scan_title, why))
+}
+
+/// How many extras go beside the film without a line of their own; None for none.
+fn extras_line(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 extra goes beside the movie. It needs no answer.".to_string()),
+        n => Some(format!("{n} extras go beside the movie. They need no answer.")),
+    }
 }
 
 /// The sentence of `reason`.
@@ -1239,6 +1306,19 @@ impl WhatToKeep {
         self.given() && self.answers.keeps(key) == Some(true)
     }
 
+    /// What the item of a film's title offers, and the item of a show's: `extra` only while extras are kept, and
+    /// neither the film nor an episode for a title that was left out.
+    fn title_answers(&self, title: &TitleRecord, kind: ItemKind) -> Vec<String> {
+        let offered: &[&str] = match (title.left_out.is_some(), self.keeps(Key::Extras), kind) {
+            (true, _, _) => &LEFT_OUT_ANSWERS,
+            (false, true, ItemKind::Episode) => &EPISODE_ANSWERS_WITH_EXTRAS,
+            (false, false, ItemKind::Episode) => &EPISODE_ANSWERS,
+            (false, true, _) => &TITLE_ANSWERS_WITH_EXTRAS,
+            (false, false, _) => &TITLE_ANSWERS,
+        };
+        offered.iter().map(|answer| answer.to_string()).collect()
+    }
+
     /// What a kept sound track is, when it is not the movie's own sound.
     fn special(&self, kind: Option<SoundKind>) -> Option<SoundKind> {
         kind.filter(|_| self.given())
@@ -1552,13 +1632,14 @@ fn menu_on_the_main_track(audio: &AudioDecision) -> &'static str {
 
 /// Marks every title and episode item of a titles point as asked about, when one of `raised` is a reason of the point
 /// and `settings`, the job's own, have the answers on what to keep (KP3-R13). A job from before the questions keeps
-/// its document as it was.
+/// its document as it was. A title that stands as an extra is not among them: nothing is asked about it.
 fn ask_about_titles(titles: &mut [DocTitle], raised: &[ReviewReason], settings: &Settings) {
     if raised.is_empty() || settings.keep.is_none() {
         return;
     }
     for item in titles.iter_mut().flat_map(|title| &mut title.items) {
-        item.in_doubt |= matches!(item.kind, ItemKind::Title | ItemKind::Episode);
+        item.in_doubt |=
+            matches!(item.kind, ItemKind::Title | ItemKind::Episode) && item.stands != review_tv::EXTRA;
     }
 }
 
@@ -1623,8 +1704,9 @@ fn title_facts(scanned: &Title) -> String {
     facts.join("   ")
 }
 
-/// A film's title item (T34-R8): its role as it stands, its facts, and its staged file to watch.
-fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -> Item {
+/// A film's title item (T34-R8): its role as it stands, its facts, its staged file to watch, and the `answers` it
+/// offers (`WhatToKeep::title_answers`).
+fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str, answers: Vec<String>) -> Item {
     Item {
         id: format!("{key} title"),
         kind: ItemKind::Title,
@@ -1634,7 +1716,7 @@ fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -
         describe: title_facts(scanned),
         stands: role.to_string(),
         order_if_kept: None,
-        answers: TITLE_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
+        answers,
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
@@ -1695,6 +1777,14 @@ fn candidates(
     first.last_filed = true;
     chosen.insert(0, first);
     (chosen, Some(0))
+}
+
+/// Whether an extra of a film has its line on the sheet of `plan`, which is a show's with `tv` (KP6-R12). A film's
+/// sheet only counts the extras, so that nothing is asked about them, but for one among `long`, the titles that the
+/// sheet calls long enough to be the film. A disc that was planned as a show may have the film among its extras, so its
+/// film's sheet lists them, as a show's sheet always does. One that was `left_out` can be neither.
+fn lists_extra(plan: &Plan, title: &TitleRecord, tv: bool, long: &[u32]) -> bool {
+    tv || plan.kind == Kind::Tv || (title.left_out.is_none() && long.contains(&title.scan_title))
 }
 
 /// A title's sorted reasons: its rip's and its decision's.
@@ -1760,8 +1850,10 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// sound tracks left out for their language (KP3-E24). The folder point (LF-R6) is the job's, from `inputs.folder`'s
 /// look at the library for the sheet's film or show (`folder_point`): open while that look has no answer or a title is
 /// held for folder_found, on a sheet built for another film or show for the look alone; else shown closed, with `all`
-/// or for a filed job, when it has a folder to choose. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4
-/// pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b, PU-1 and PU-2; the library folders plan, Task 4.
+/// or for a filed job, when it has a folder to choose. An extra has no reasons, whatever the drive said of it, and it
+/// asks nothing: a show's sheet has its line, a film's counts it (`lists_extra`, `ReviewDoc.extras`). Def: P3-T4. Use:
+/// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b,
+/// PU-1 and PU-2; the library folders plan, Task 4.
 pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
     document(inputs, inputs.all)
 }
@@ -1824,8 +1916,22 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     let mut job_reasons = if filed { Vec::new() } else { plan.reviews.clone() };
     let mut points = Vec::new();
     let mut titles = Vec::new();
+    let extras_kept = to_keep.keeps(Key::Extras);
+    // PU-1: the titles that the sheet of a film that is too short calls long enough to be it.
+    let short = record.titles.iter().filter(|_| !filed && other.is_none()).find_map(|title| {
+        let decision = title.decision.as_ref()?;
+        decision.short.filter(|_| decision.reviews.contains(&ReviewReason::FilmTooShort))
+    });
+    let long = short.map(|short| review_cuts::long_enough(inputs.disc, inputs.settings, short.runtime_min));
+    let mut extras = Vec::new();
     for title in ordered {
-        let reasons = title_reasons(title);
+        let is_extra = plan.is_extra(&title.key);
+        if extras_kept && is_extra && !lists_extra(plan, title, tv, long.as_deref().unwrap_or_default()) {
+            extras.extend(title.left_out.is_none().then_some(title.scan_title));
+            continue;
+        }
+        // An extra holds no job, whatever the drive said of it.
+        let reasons = if is_extra { Vec::new() } else { title_reasons(title) };
         if !filed {
             job_reasons.extend(reasons.iter().copied());
         }
@@ -1833,11 +1939,17 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         let planned = plan.titles.iter().find(|planned| planned.key == title.key);
         let role = role_of(planned, title.decision.as_ref());
         let line = lines.remove(&title.key);
-        let staged = inputs.staged.get(&title.key);
+        let staged = inputs.staged.get(&title.key).filter(|_| title.left_out.is_none());
         let mut items = Vec::new();
         match (&show, &line) {
-            (Some(show), Some(line)) => items.push(episode_item(&title.key, scanned, staged, line, show, &role)),
-            _ if !tv => items.push(title_item(&title.key, scanned, staged, &role)),
+            (Some(show), Some(line)) => {
+                let answers = to_keep.title_answers(title, ItemKind::Episode);
+                items.push(episode_item(&title.key, scanned, staged, line, show, &role, answers));
+            }
+            _ if !tv => {
+                let answers = to_keep.title_answers(title, ItemKind::Title);
+                items.push(title_item(&title.key, scanned, staged, &role, answers));
+            }
             _ => {}
         }
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
@@ -1928,7 +2040,8 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
             segments: None,
             staged_path: staged.cloned(),
             missing_from_copy: false,
-            not_extracted: plan.mode == Mode::Copy && title.rip_index.is_none(),
+            not_extracted: (plan.mode == Mode::Copy && title.rip_index.is_none()) || title.left_out.is_some(),
+            left_out: title.left_out.clone(),
             sound_not_listed: !not_listed.is_empty(),
             final_path: title
                 .decision
@@ -2129,6 +2242,8 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         with_choices: to_keep.given(),
         no_library_folder: nowhere,
         folder,
+        extras_kept,
+        extras,
     })
 }
 
@@ -2221,11 +2336,13 @@ fn doc_notes(record: &JobRecord, plan: &Plan, to_keep: &WhatToKeep) -> Vec<Noted
 
 /// What a show's episode item offers (T43-R7): `episode` is given with its numbers.
 const EPISODE_ANSWERS: [&str; 2] = ["episode", "not_wanted"];
+/// The same while extras are kept (KP6-R12).
+const EPISODE_ANSWERS_WITH_EXTRAS: [&str; 3] = ["episode", review_tv::EXTRA, "not_wanted"];
 
 /// A show's title's episode item (T43-R7): `<key> episode`, its facts, its staged file to watch, and what its line
-/// stands as (`review_tv::line_word`).
-/// A title whose role stands as not wanted stands as `not_wanted`, the answer's own word, so nothing waits for it. So
-/// does an extra until the sheets know extras (what-to-keep plan 6, T7).
+/// stands as (`review_tv::line_word`), with the `answers` it offers (`WhatToKeep::title_answers`).
+/// A title whose role stands as not wanted stands as `not_wanted`, the answer's own word, so nothing waits for it, and
+/// one that stands as an extra as `extra`.
 fn episode_item(
     key: &str,
     scanned: &Title,
@@ -2233,9 +2350,12 @@ fn episode_item(
     line: &EpisodeLine,
     show: &DocShow,
     role: &str,
+    answers: Vec<String>,
 ) -> Item {
     let stands = match role {
-        review_tv::NOT_WANTED | review_tv::EXTRA if line.episodes.is_empty() => review_tv::NOT_WANTED.to_string(),
+        review_tv::NOT_WANTED if line.episodes.is_empty() => role.to_string(),
+        // A film's extra that is suggested an episode does not stand.
+        review_tv::EXTRA if line.extra && !line.suggested => role.to_string(),
         _ => review_tv::line_word(line, show.season),
     };
     Item {
@@ -2247,7 +2367,7 @@ fn episode_item(
         describe: title_facts(scanned),
         stands,
         order_if_kept: None,
-        answers: EPISODE_ANSWERS.iter().map(|answer| answer.to_string()).collect(),
+        answers,
         evidence: Vec::new(),
         proposed: None,
         tmdb_diff: None,
@@ -2286,7 +2406,8 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 /// titles point, whose reasons are the job's titles reasons and copy_hash_errors when a title carries it (T36-R13),
 /// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`).
 /// No track, collision or rip point: nothing is extracted yet. The titles are asked about as at the gate
-/// (`ask_about_titles`). Changed: phase 4 pull request 4, Task 7.
+/// (`ask_about_titles`). A film's extras that the copy holds are counted as at the gate, those it lacks are not.
+/// Changed: phase 4 pull request 4, Task 7; what-to-keep plan 6, T7.
 fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Result<ReviewDoc, String> {
     let record = inputs.record;
     let tv = review_tv::sheet_kind(plan, &inputs.with) == Kind::Tv;
@@ -2301,15 +2422,27 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
     let mut job_reasons = plan.reviews.clone();
     let mut titles = Vec::new();
+    let extras_kept = to_keep.keeps(Key::Extras);
+    let mut extras = Vec::new();
     for title in ordered {
-        job_reasons.extend(title_reasons(title));
+        let missing = title.copy_index.is_none();
+        let is_extra = plan.is_extra(&title.key);
+        if extras_kept && is_extra && !lists_extra(plan, title, tv, &[]) {
+            extras.extend((!missing).then_some(title.scan_title));
+            continue;
+        }
+        if !is_extra {
+            job_reasons.extend(title_reasons(title));
+        }
         let scanned = inputs.disc.title(title.scan_title)?;
         let staged = inputs.staged.get(&title.key);
-        let missing = title.copy_index.is_none();
         let line = lines.remove(&title.key);
         let mut item = match (&show, &line) {
-            (Some(show), Some(line)) => episode_item(&title.key, scanned, staged, line, show, ""),
-            _ => title_item(&title.key, scanned, staged, ""),
+            (Some(show), Some(line)) => {
+                let answers = to_keep.title_answers(title, ItemKind::Episode);
+                episode_item(&title.key, scanned, staged, line, show, "", answers)
+            }
+            _ => title_item(&title.key, scanned, staged, "", to_keep.title_answers(title, ItemKind::Title)),
         };
         if missing {
             item.evidence.push(evidence("note", NOT_IN_COPY));
@@ -2324,6 +2457,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
             staged_path: staged.cloned(),
             missing_from_copy: missing,
             not_extracted: false,
+            left_out: title.left_out.clone(),
             sound_not_listed: false,
             final_path: None,
             role: String::new(),
@@ -2409,6 +2543,8 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         with_choices: to_keep.given(),
         no_library_folder: false,
         folder: None,
+        extras_kept,
+        extras,
     })
 }
 
@@ -2532,8 +2668,9 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// T32-R3). `default` and `keep` keep an audio track at its `order_if_kept`, `commentary` marks it as commentary with a
 /// label; a subtitle role keeps the track in that role with a label, a subtitle `commentary` marks it as commentary
 /// with a label, `drop` drops it with none; `keep_both` and `replace` answer the collision of the item's path. A title
-/// item takes `feature`, `not_wanted` (the role `ignored`) or `cut <name>` (the name sanitised by `naming::cut_name`; a
-/// name that has none is refused with `title <n>'s cut needs a name of 1 to 32 characters`); once one title is given a
+/// item takes `feature`, `not_wanted` (the role `ignored`), while extras are kept `extra`, or `cut <name>` (the name
+/// sanitised by `naming::cut_name`; a name that has none is refused with `title <n>'s cut needs a name of 1 to 32
+/// characters`), and one that was not copied from the disc only `extra` and `not_wanted`; once one title is given a
 /// word that differs from its role, every other title of the sheet is added with its role as it stands (T34-R8), but
 /// not at a hold after the copy, where nothing stands (`naming_every_title` names them there). The ID
 /// `IDENTITY_ID` takes `movie <id>`, `tv <id>` or a number of `DocIdentity.candidates` counted from 1 (T34-R11,
@@ -2585,7 +2722,12 @@ pub fn answers_given(
             library_folder = folder_answer(doc, folder, word)?;
             continue;
         }
-        let item = items_of(doc).find(|item| item.id == *id).ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+        let found =
+            doc.titles.iter().find_map(|title| Some((title, title.items.iter().find(|item| item.id == *id)?)));
+        let (title, item) = found.ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+        if let Some(refused) = not_copied_for(title, word) {
+            return Err(refused);
+        }
         if item.kind != ItemKind::Episode {
             offered(doc, id, word)?;
         }
@@ -2636,6 +2778,7 @@ pub fn answers_given(
                 let role = match word {
                     "feature" => TitleRole::Feature,
                     "not_wanted" => TitleRole::Ignored,
+                    review_tv::EXTRA => TitleRole::Extra,
                     _ => {
                         let typed = cut_word(word).unwrap_or_default();
                         TitleRole::Cut { edition: cut_name(typed).map_err(|_| cut_needs_name(item.title))? }
@@ -2645,7 +2788,7 @@ pub fn answers_given(
                 overrides.titles.push(TitleOverrideEntry { title: item.title, role });
             }
             ItemKind::Episode => {
-                let role = review_tv::episode_answer(&item.id, word, read_in)?;
+                let role = review_tv::episode_answer(&item.id, word, read_in, doc.extras_kept)?;
                 // Beside a season answer, a line kept in another season is sent, so it is not left out (T43-E62).
                 let elsewhere = matches!(&role, TitleRole::Episodes { season: own, .. }
                     if season.is_some_and(|answered| answered != *own));
@@ -2742,6 +2885,20 @@ fn track_id(doc: &ReviewDoc, title: u32, word: &str, stream: u32) -> String {
     }
 }
 
+/// Ok unless `entries` call a title an extra whose item does not offer the word, as on the sheet of a job that keeps
+/// none; a title that stands as one may be named so. The refusal is that of the word (`offered`).
+fn extras_are_kept(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
+    for entry in entries.iter().filter(|entry| entry.role == TitleRole::Extra) {
+        let its_own = |item: &&Item| {
+            item.title == entry.title && matches!(item.kind, ItemKind::Title | ItemKind::Episode)
+        };
+        if let Some(item) = items_of(doc).find(its_own).filter(|item| item.stands != review_tv::EXTRA) {
+            offered(doc, &item.id, review_tv::EXTRA)?;
+        }
+    }
+    Ok(())
+}
+
 /// One title's role for the refusal of two titles that would be one file.
 enum Filed {
     Film,
@@ -2759,7 +2916,8 @@ enum Filed {
 /// hold (pull request 6's sentence 13) and answers that want no title (its sentence 12), and a title the sheet lacks is
 /// one it does not offer. On a copy job's sheet after the extraction a role other than not wanted for a title never
 /// extracted is refused, with sentence 14 when filed and sentence 23 at a hold (T36-R21, T36-E21), after the title is
-/// known to the sheet and named once.
+/// known to the sheet and named once; so is one but `extra` for an extra that was left out (`has_no_file`). An extra
+/// that the sheet only counts takes no answer at all (`ReviewDoc.extras`), and extras alone leave no title to file.
 fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
@@ -2773,6 +2931,9 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
     let after_copy = doc.held == HeldAs::AfterCopy;
     for entry in entries {
+        if doc.extras.contains(&entry.title) {
+            return Err(extra_takes_no_answer(entry.title));
+        }
         if !shown.iter().any(|(number, _)| *number == entry.title) {
             if after_copy {
                 return Err(not_offered(entry.title));
@@ -2787,21 +2948,17 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             return Err(named_twice(&format!("{key} title")));
         }
     }
-    // A title of a copy job that was never extracted takes no role (T36-R21, T36-E21): sentence 14 on a filed job,
-    // sentence 23 at a hold after the extraction.
-    let never = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.not_extracted);
-    if let Some(entry) = entries.iter().find(|entry| entry.role != TitleRole::Ignored && never(entry.title)) {
-        return Err(match doc.held {
-            HeldAs::Filed => not_extracted(entry.title),
-            _ => not_extracted_at_hold(entry.title),
-        });
+    let titled = |entry: &TitleOverrideEntry| doc.titles.iter().find(|shown| shown.scan_title == entry.title);
+    if let Some(refused) = entries.iter().find_map(|entry| has_no_file(doc, titled(entry)?, &entry.role)) {
+        return Err(refused);
     }
     // An extra is not the film, so it is no title to file by itself.
     let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
     if after_copy {
-        // A title the answers do not name is not wanted (T36-R9), and a title the copy does not hold takes no role.
+        // A title the answers do not name is not wanted (T36-R9), and a title the copy does not hold takes no role: an
+        // extra that is not there is left out.
         let missing = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.missing_from_copy);
-        if let Some(entry) = entries.iter().find(|entry| entry.role != TitleRole::Ignored && missing(entry.title)) {
+        if let Some(entry) = entries.iter().find(|entry| !is_left(entry) && missing(entry.title)) {
             return Err(not_in_copy(entry.title));
         }
         if entries.iter().all(is_left) {
@@ -2855,16 +3012,17 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// `review_tv::check_episodes` says on a show's sheet (design part 8.6, with sentence 24 for no title answer while a
 /// line has no number that stands, T43-R12), else, with no title answer while a title stands as an episode (a TV
 /// plan answered as a film, T43-E61), with `job <job> has no title that is the film yet. Answer the titles with:
-/// lazymkvctl review <job>`, else as `check_titles` says. Two entries for one item (the same track, or
-/// two paths of the same collision) are refused with `the answers name <item id> twice`, since the first would
-/// otherwise win silently (P3-T8), and two `default` answers for one title's audio with `the answers make both <first
-/// id> and <second id> the default; a title has one default track` (final review, K-I1). At a hold after the copy
-/// (T36-R10) a track or collision answer is refused (pull request 6's sentence 15), then answers with no
-/// title answer (its sentence 11), before `check_titles`; on a show's sheet there they are refused before anything
-/// else, and then as `review_tv::check_episodes` says for a hold after the copy (T44-R20). Last, answers that leave a
-/// wanted title without sound are refused (`check_sound`). Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8,
-/// P3-T9, P3-T14, phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull request
-/// 3, Task 5; pull request 4, Task 7; the what-to-keep design's plan 3, Task 7.
+/// lazymkvctl review <job>`, else as `check_titles` says. Then `extra` for a title whose item does not offer the word
+/// is refused as such a word is (`extras_are_kept`). Two entries for one item (the same track, or two paths of the same
+/// collision) are refused with `the answers name <item id> twice`, since the first would otherwise win silently
+/// (P3-T8), and two `default` answers for one title's audio with `the answers make both <first id> and <second id> the
+/// default; a title has one default track` (final review, K-I1). At a hold after the copy (T36-R10) a track or
+/// collision answer is refused (pull request 6's sentence 15), then answers with no title answer (its sentence 11),
+/// before `check_titles`; on a show's sheet there they are refused before anything else, and then as
+/// `review_tv::check_episodes` says for a hold after the copy (T44-R20). Last, answers that leave a wanted title
+/// without sound are refused (`check_sound`). Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14,
+/// phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull request 3, Task 5; pull
+/// request 4, Task 7; the what-to-keep design's plan 3, Task 7.
 pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
     check_after(doc, &Overrides::default(), overrides)
 }
@@ -2899,6 +3057,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
         }
         false => check_titles(doc, &overrides.titles)?,
     }
+    extras_are_kept(doc, &overrides.titles)?;
     let mut named: BTreeSet<String> = BTreeSet::new();
     let mut once = |id: &str| if named.insert(id.to_string()) { Ok(()) } else { Err(named_twice(id)) };
     // The `default` answer of each title so far: a second one for the same title is refused (final review, K-I1).
@@ -3037,18 +3196,22 @@ fn no_film_yet(job: &str) -> String {
 }
 
 /// The answers that are saved at a hold after the copy (T36-R9), on a film's sheet and a show's alike (T44-R19):
-/// `overrides` with a not-wanted entry added for every title of `doc` they do not name, sorted by title number. On a
-/// show's sheet elsewhere with one title named, every other ripped title is named as it stands
-/// (`review_tv::named_as_shown`: not wanted, or numbers that stand), and a title whose line is a suggestion or shows
-/// nothing is left for `check` to refuse (sentence 20, T43-E55). On any other document, `overrides` unchanged. Def:
-/// phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7. Changed: phase 4 pull request 3, Task
-/// 5; pull request 4, Task 7.
+/// `overrides` with a not-wanted entry added for every title of `doc` they do not name, sorted by title number. While
+/// extras are kept none is added: the plan made again settles the titles that are not named, each as an extra or as
+/// not wanted (KP6-E3, `plan::made_again`). On a show's sheet elsewhere with one title named, every other ripped title
+/// is named as it stands (`review_tv::named_as_shown`: not wanted, an extra, or numbers that stand), and a title whose
+/// line is a suggestion or shows nothing is left for `check` to refuse (sentence 20, T43-E55). On any other document,
+/// `overrides` unchanged. Def: phase 3 pull request 6, Task 4. Use: Task 9, phase 4 pull request 3 Task 7. Changed:
+/// phase 4 pull request 3, Task 5; pull request 4, Task 7.
 pub fn naming_every_title(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {
     if doc.held != HeldAs::AfterCopy {
         return match doc.show.is_some() {
             true => review_tv::named_as_shown(doc, overrides),
             false => overrides,
         };
+    }
+    if doc.extras_kept {
+        return overrides;
     }
     for title in &doc.titles {
         if !overrides.titles.iter().any(|entry| entry.title == title.scan_title) {
@@ -3126,8 +3289,12 @@ const SUBTITLE_CHOICES: [Choice; 7] = [
 const COLLISION_CHOICES: [Choice; 2] = [("k", "keep_both", "keep both"), ("r", "replace", "replace the existing file")];
 /// A title's choices (sentence 5). `c` has no word of its own: the name of the cut follows it, and the answer is `cut
 /// <name>`.
-const TITLE_CHOICES: [Choice; 3] =
-    [("f", "feature", "the film"), ("c", "cut", "a named cut"), ("n", "not_wanted", "not wanted")];
+const TITLE_CHOICES: [Choice; 4] = [
+    ("f", "feature", "the film"),
+    ("c", "cut", "a named cut"),
+    ("x", review_tv::EXTRA, "an extra"),
+    ("n", "not_wanted", "not wanted"),
+];
 
 /// The choices an item of this kind can offer, in the order of ruling T32-R3.
 fn choices(kind: ItemKind) -> &'static [Choice] {
@@ -3416,8 +3583,8 @@ fn named_first(body: &str) -> (&str, &str) {
 /// list with its marks and no line of what stands, the show block and one line per title on its episodes point
 /// (`review_tv::show_rows`), and sentence 18's `Files as:` line. A sheet for another film than the job's own shows no
 /// path, since the document's are the job's own (`files_as_another`); a show's files are named for the sheet's show.
-/// Before the paths stand the notes on titles that were left out (`is_on_the_sheet`), each as a sentence. A folder
-/// point's rows are the library's folders (`folder_rows`).
+/// Before the paths stand the notes on titles that were left out (`is_on_the_sheet`), each as a sentence, and how many
+/// extras go beside the film (`ReviewDoc.extras`). A folder point's rows are the library's folders (`folder_rows`).
 /// Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed: phase 4 pull request 3, Task 4.
 pub fn render(doc: &ReviewDoc) -> String {
     let when = day_month(doc.since_unix);
@@ -3477,7 +3644,9 @@ pub fn render(doc: &ReviewDoc) -> String {
     if !left_out.is_empty() {
         out.push('\n');
         for noted in left_out {
-            out.push_str(&format!("{}.\n", capitalised(&shown_text(&noted.detail))));
+            let detail = shown_text(&noted.detail);
+            let said = if starts_with_a_key(&detail) { detail } else { capitalised(&detail) };
+            out.push_str(&format!("{said}.\n"));
         }
     }
     let files: Vec<String> = match &doc.show {
@@ -3488,9 +3657,10 @@ pub fn render(doc: &ReviewDoc) -> String {
             finals.map(|path| format!("Files as: {}", shown_text(path))).collect()
         }
     };
-    if !files.is_empty() {
+    let last: Vec<String> = extras_line(doc.extras.len()).into_iter().chain(files).collect();
+    if !last.is_empty() {
         out.push('\n');
-        for line in files {
+        for line in last {
             out.push_str(&line);
             out.push('\n');
         }
@@ -3503,10 +3673,16 @@ pub fn render(doc: &ReviewDoc) -> String {
     out
 }
 
-/// Whether the sheet says a note of the document: what the plan left out, and a label that names an unlisted cut
-/// (`ipc::notes_on_titles`). The document holds them only for a job with answers on what to keep.
+/// Whether the sheet says a note of the document: what the plan left out, an extra that was not copied, and a label
+/// that names an unlisted cut (`ipc::notes_on_titles`). The document holds them only for a job with answers on what to
+/// keep.
 fn is_on_the_sheet(noted: &Noted) -> bool {
-    matches!(noted.note, Note::TitleLeftOut | Note::UnlistedLabelCut)
+    matches!(noted.note, Note::TitleLeftOut | Note::UnlistedLabelCut | Note::ExtraLeftOut)
+}
+
+/// Whether a note's text starts with a title's key (`t03-00804`), which keeps its small letter.
+fn starts_with_a_key(text: &str) -> bool {
+    text.strip_prefix('t').is_some_and(|rest| rest.starts_with(|next: char| next.is_ascii_digit()))
 }
 
 /// A track or collision point's rows: each item's name and description with its evidence, the file to watch first,
@@ -3592,9 +3768,10 @@ fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
 }
 
 /// A titles point's rows (sentence 1): each title's key, facts and role (`the film?` or `a named cut?` for a proposal),
-/// TMDb's difference when it has one, and its path to watch; then the roles as they stand. A point with no title item
-/// has none. At a hold after the copy, where nothing stands, a title's row gives its segment map and sentence 17 where
-/// it applies in place of its role, then its file of the copy to play.
+/// TMDb's difference when it has one, and its path to watch; then the roles as they stand. An extra that was not copied
+/// from the disc says why. A point with no title item has none. At a hold after the copy, where nothing stands, a
+/// title's row gives its segment map and sentence 17 where it applies in place of its role, then its file of the copy
+/// to play.
 fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) {
     if items.is_empty() {
         return;
@@ -3620,8 +3797,15 @@ fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) 
         return;
     }
     // A proposal's words in place of the role, and TMDb's difference after the roles, in one column (T44-R6).
-    let shown =
-        |item: &Item| review_cuts::proposal_words(item).map_or_else(|| role_words(&item.stands), str::to_string);
+    let why = |item: &Item| {
+        let title = doc.titles.iter().find(|title| title.scan_title == item.title)?;
+        title.left_out.as_ref().filter(|_| item.stands == review_tv::EXTRA)
+    };
+    let shown = |item: &Item| match (review_cuts::proposal_words(item), why(item)) {
+        (Some(words), _) => words.to_string(),
+        (None, Some(why)) => format!("{}   {}", review_tv::EXTRA_NOT_COPIED, shown_text(why)),
+        (None, None) => role_words(&item.stands),
+    };
     let width = items.iter().filter(|item| item.tmdb_diff.is_some()).map(|item| shown(item).chars().count()).max();
     for item in items {
         let (key, role) = (title_key_of(item), shown(item));
@@ -3642,6 +3826,7 @@ fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) 
 #[cfg(test)]
 mod tests {
     mod choices;
+    mod extras;
     mod folders;
 
     use super::*;
@@ -6110,7 +6295,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(built(&two, &disc, true, &BTreeMap::new(), None).titles[0].role, "feature");
     }
 
-    /// Until the sheets know extras (what-to-keep plan 6, T7), one that the sheet shows is never taken for the film.
+    /// An extra is never taken for the film, also on the sheet of a job without the answers, which has a line for it.
     #[test]
     fn an_extra_is_never_sent_as_the_film() {
         let disc = rival_disc();

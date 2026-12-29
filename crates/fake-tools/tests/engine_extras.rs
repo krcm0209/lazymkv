@@ -13,11 +13,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_number, change_answer, collision_item, episodes, extracted_keys, files_under, held, held_after_copy,
-    hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, put, refiling_end, remuxes_of, rips,
-    run_job, title, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
+    answer_number, approve_titles, change_answer, collision_item, episodes, extracted_keys, files_under, held,
+    held_after_copy, hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, put,
+    refiling_end, remuxes_of, rips, run_job, title, wait_filed, wait_taken, Client, ProbeHold, FINAL, WAIT,
 };
-use lazymkv_clients::{dischash_url, record_url, HttpTransport};
+use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport};
 use lazymkv_core::ipc::{Notification, CANCELLED};
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -459,35 +459,19 @@ fn what_fails_on_the_film_acts_as_before() {
     }
 }
 
-/// Approves the film of a job held after its copy, with the extras left out of the saved answers. The approval still
-/// saves every title it does not name as not wanted (what-to-keep plan 6, T7 changes that), so the engine is stopped
-/// once it is persisted, those answers are taken out of `review.json`, and the engine starts again.
-fn approve_the_film_alone(h: &Harness, id: &str) {
-    let mut c = Client::open(h);
-    c.snapshot();
-    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
-    let overrides = json!({"titles": [{"title": 0, "role": "feature"}]});
-    c.send("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
-    h.stopped_at_event("ReviewApproved");
-    drop(c);
-    let path = h.job_dir(id).join("review.json");
-    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let titles = saved["overrides"]["titles"].as_array_mut().unwrap();
-    assert_eq!(titles.len(), 4, "{titles:?}");
-    titles.retain(|title| title["role"] != "ignored");
-    put(&path, &serde_json::to_vec(&saved).unwrap());
-    h.restart();
-}
-
 /// The scan of the copy lists the film and titles 1 and 3. The film and those two are extracted. No database knows the
-/// disc, so the film is chosen at 0.85, and with 0.86 asked for the whole disc is copied.
+/// disc, so the film is chosen at 0.85, and with 0.86 asked for the whole disc is copied. The approval names the film
+/// alone: the other titles stay extras (KP6-E3).
 #[test]
 fn an_extra_missing_from_the_copy_is_left_out() {
     let settings = json!({"direct_candidates_max": 0, "auto_threshold": 0.86, "keep": {"extras": "keep"}});
     let scenarios = ["movie-direct", "movie-extras", "movie-extras-copy"];
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
     let id = held_after_copy(&h, DISC);
-    approve_the_film_alone(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    approve_titles(&mut c, &id, 0);
+    drop(c);
     wait_filed(&h, &id);
     h.settle();
     assert_eq!(extracted_keys(&h), [FILM, EXTRAS[0], EXTRAS[2]]);
@@ -1485,10 +1469,19 @@ fn an_old_extra_stays_when_every_name_is_taken() {
     assert_eq!((&teaser.filed, &teaser.in_library), (&old, &old));
 }
 
-/// The answer that title 0 is the film, title 1 is `first`, and the two others are extras.
-fn the_film_and(first: &str) -> Value {
-    let role = |title: u32, role: &str| json!({"title": title, "role": role});
-    json!({"titles": [role(0, "feature"), role(1, first), role(2, "extra"), role(3, "extra")]})
+/// The answer that title 0 is the film. The others stay the extras they are: a film's sheet takes no answer for one.
+fn the_film_again() -> Value {
+    json!({"titles": [{"title": 0, "role": "feature"}]})
+}
+
+/// Makes the title `key` one that the job's plan does not want, as an answer on a show's sheet can. The engine is
+/// stopped.
+fn no_longer_wanted(h: &Harness, id: &str, key: &str) {
+    let path = h.job_dir(id).join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let planned = state["plan"]["titles"].as_array_mut().unwrap().iter_mut().find(|title| title["key"] == key).unwrap();
+    planned["role"] = json!({"role": "not_wanted"});
+    put(&path, &serde_json::to_vec(&state).unwrap());
 }
 
 /// Changes the paths that the job's record has for the title `key`'s file as `change` says. The engine is stopped.
@@ -1515,7 +1508,7 @@ fn a_name_in_letters_of_another_case_is_the_extra_s_own_file() {
         header_of(&h, "\u{e9}.mkv", "partial-ident-01.json");
         let id = run_job(&h, "tok0", DISC);
         recorded(&h, &id, FOLDER, [Some(new_name), Some(TEASER), Some(UNNAMED)]);
-        stopped_before_the_next_filing(&h, &id, the_film_and("extra"));
+        stopped_before_the_next_filing(&h, &id, the_film_again());
         let [old, new] = [old_name, new_name].map(|name| h.library().join(FOLDER).join(name));
         fs::rename(&new, new.with_extension("aside")).unwrap();
         fs::rename(new.with_extension("aside"), &old).unwrap();
@@ -1557,7 +1550,7 @@ fn an_extra_that_the_user_has_changed_is_left_as_it_is() {
     let old = title(&h.record(&id), EXTRAS[1]).in_library.clone();
     let changed = h.library().join(FOLDER).join(TEASER);
     fs::write(&changed, THEIRS).unwrap();
-    review(&h, &id, "refinalise", the_film_and("extra"));
+    review(&h, &id, "refinalise", the_film_again());
     assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
     h.settle();
     assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
@@ -1584,11 +1577,14 @@ fn no_file_of_another_extra_is_deleted() {
         let mut second = first.clone();
         second.path = second.path.replace('\u{e9}', "\u{c9}");
         assert_eq!(second != first, in_other_letters);
-        let mut answers = the_film_and(if wanted { "extra" } else { "ignored" });
+        let mut answers = the_film_again();
         if wanted {
             answers["identity"] = another_film(&h)["identity"].take();
         }
         stopped_before_the_next_filing(&h, &id, answers);
+        if !wanted {
+            no_longer_wanted(&h, &id, EXTRAS[0]);
+        }
         put(&h.job_dir(&id).join("filing.json"), &serde_json::to_vec(&json!({ EXTRAS[1]: second })).unwrap());
         h.restart();
         assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
@@ -1797,4 +1793,146 @@ fn a_left_out_extra_whose_name_went_to_an_episode_has_no_file() {
     assert_eq!((&title(&record, "t00-00801").filed, &title(&record, "t00-00801").in_library), (&None, &None));
     let episode = title(&record, "t03-00810").in_library.clone().unwrap();
     assert_eq!(PathBuf::from(episode.path), h.shows().join(SHOW).join(FIRST));
+}
+
+// ---- The sheets (what-to-keep plan 6, T7) ----
+
+/// The show that the name of `tv-direct-unmapped-extra`'s disc finds, and its folder.
+const UNMAPPED_SHOW: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Tv, id: 900301 };
+const UNMAPPED: &str = "Synthetic Movie (2011) {tmdb-900301}";
+/// The disc's title of 9 minutes, beside three of 44. It is too short to be suggested as an episode.
+const SHORT: &str = "t03-00803";
+
+/// The disc of `tv-direct-unmapped-extra`, whose episodes nobody knows, for a job that keeps extras.
+fn an_unmapped_show() -> Harness {
+    let scenarios = ["movie-direct", "tv-direct-unmapped", "tv-name-show-and-film", "tv-direct-unmapped-extra"];
+    let settings = json!({"keep": {"extras": "keep"}});
+    let h = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    let answer = |url: String, file: &str| h.http().answer(&url, 200, &fs::read(h.tools().join(file)).unwrap());
+    answer(record_url(UNMAPPED_SHOW), "tmdb-tv-answer.json");
+    answer(season_url(UNMAPPED_SHOW.id, 1), "tmdb-season-answer.json");
+    h
+}
+
+/// The answers that make the short title the first episode, titles 0 and 1 the next two, and title 2 not wanted.
+fn the_short_one_is_the_first() -> Value {
+    json!({"titles": [episodes(0, 1, &[2]), episodes(1, 1, &[3]), not_wanted(2), episodes(3, 1, &[1])]})
+}
+
+/// How often ffprobe read the streams of the short title's rip.
+fn reads_of_the_short_one(h: &Harness) -> usize {
+    let names = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
+    let is_read = |args: &[String]| names(args, "-show_streams") && names(args, "title_t03.mkv");
+    h.spawns().iter().filter(|spawn| is_read(&spawn.args)).count()
+}
+
+/// The files in the Shows folder once `the_short_one_is_the_first` is filed.
+fn three_episodes() -> BTreeSet<String> {
+    let file = |of: &str| format!("{UNMAPPED}/Season 01/Synthetic Movie (2011) - {of}.mkv");
+    ["S01E01 - One", "S01E02 - Two", "S01E03 - Three"].map(file).into()
+}
+
+/// An extra is not read before its job is held. The answer that makes one an episode has it read and measured then.
+#[test]
+fn an_extra_named_an_episode_is_read_and_filed_as_one() {
+    let h = an_unmapped_show();
+    let id = held(&h, DISC);
+    h.settle();
+    let is_extra = |h: &Harness| h.record(&id).plan.unwrap().is_extra(SHORT);
+    let file = |name: &str| h.job_dir(&id).join(SHORT).join(name);
+    assert!(is_extra(&h) && title(&h.record(&id), SHORT).verified, "{:?}", h.record(&id).plan);
+    assert_eq!(reads_of_the_short_one(&h), 0);
+    assert!(!file("ffprobe-streams.json").exists() && !file("passes.json").exists());
+    review(&h, &id, "approve", the_short_one_is_the_first());
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(reads_of_the_short_one(&h), 1);
+    assert!(["ffprobe-streams.json", "passes.json", "decide.json"].iter().all(|name| file(name).is_file()));
+    assert!(!is_extra(&h));
+    assert_eq!(files_under(&h.shows()), three_episodes());
+    let first = title(&h.record(&id), SHORT).filed.clone().expect("the short title is filed");
+    assert!(first.path.ends_with("S01E01 - One.mkv"), "{first:?}");
+}
+
+/// A share that is lost while the title is read makes the job wait, and the plan in the record still says what the
+/// title was, so the next try reads it from the start.
+#[test]
+fn a_share_lost_while_a_named_extra_is_read_reads_it_again() {
+    let h = an_unmapped_show();
+    let id = held(&h, DISC);
+    h.settle();
+    let staging = h.staging().to_str().unwrap().to_string();
+    let good = fs::read(h.tools().join("ffprobe.json")).unwrap();
+    change_answer(&h, "ffprobe.json", &["-show_streams"], |read| read["exit_code"] = json!(1));
+    let read = ProbeHold::on(&h, &["-show_streams", "title_t03.mkv"]);
+    review(&h, &id, "approve", the_short_one_is_the_first());
+    assert!(read.wait_reached(), "the title was never read");
+    h.shares().set_reach(&staging, Reach::Unreachable("gone".to_string()));
+    read.release();
+    h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+    h.settle();
+    assert!(h.record(&id).plan.unwrap().is_extra(SHORT));
+    put(&h.tools().join("ffprobe.json"), &good);
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(reads_of_the_short_one(&h), 2);
+    assert_eq!(files_under(&h.shows()), three_episodes());
+}
+
+/// An extra that could not be read from the disc has no file, so it cannot be named an episode. Nothing tries to read
+/// it, and the job is filed without it.
+#[test]
+fn an_extra_that_was_left_out_cannot_be_named_an_episode() {
+    let h = an_unmapped_show();
+    rip_goes_as(&h, SHORT, READ_ERRORS);
+    let id = held(&h, DISC);
+    h.settle();
+    assert_eq!(left_out(&h, &id), because(&[SHORT], "it could not be read"));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let refused = c.err("review_action", json!({
+        "job": id, "action": "approve", "overrides": the_short_one_is_the_first()
+    }));
+    let said = "title 3 was not copied from the disc: it could not be read. Rip the disc again to have it.";
+    assert_eq!(refused, said);
+    drop(c);
+    let titles = [episodes(0, 1, &[1]), episodes(1, 1, &[2]), episodes(2, 1, &[3])];
+    review(&h, &id, "approve", json!({ "titles": titles }));
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(files_under(&h.shows()), three_episodes());
+    assert_eq!(reads_of_the_short_one(&h), 0);
+}
+
+/// A plan that is made anew by itself, as after a late lookup, can call an extra without a file an episode. The job
+/// then fails with the sentence that a sheet's refusal has, and nothing looks for the file. The saved answers are
+/// changed here to make such a plan.
+#[test]
+fn a_plan_that_calls_a_left_out_extra_an_episode_says_that_it_was_not_copied() {
+    let h = an_unmapped_show();
+    rip_goes_as(&h, SHORT, READ_ERRORS);
+    let id = held(&h, DISC);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.stop_at_event(|event| matches!(event, Event::ReviewApproved { .. }));
+    let overrides = json!({"titles": [episodes(0, 1, &[1]), episodes(1, 1, &[2]), not_wanted(2)]});
+    c.send("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
+    h.stopped_at_event("ReviewApproved");
+    drop(c);
+    let path = h.job_dir(&id).join("review.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let titles = saved["overrides"]["titles"].as_array_mut().unwrap();
+    // The title that was not named is saved as the extra it is.
+    assert_eq!(titles[3], json!({"title": 3, "role": "extra"}));
+    titles[3] = episodes(3, 1, &[3]);
+    put(&path, &serde_json::to_vec(&saved).unwrap());
+    h.restart();
+    h.wait("the job fails", |h| logged_state(h, &id) == "Failed");
+    h.settle();
+    let said = "title 3 was not copied from the disc: it could not be read. Rip the disc again to have it.";
+    assert_eq!(h.record(&id).message.as_deref(), Some(said));
+    assert_eq!(reads_of_the_short_one(&h), 0);
+    assert_eq!(files_under(&h.shows()), BTreeSet::new());
 }

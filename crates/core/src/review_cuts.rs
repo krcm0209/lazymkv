@@ -34,13 +34,15 @@ pub(crate) fn film_runtime(record: Option<&TmdbRecord>, film: Option<TmdbIdentit
 }
 
 /// The title item of `title` when it is a ripped title whose role is not settled (T44-R2): it stands as the film or as
-/// an episode. A title never extracted is no ripped title.
-fn unsettled(title: &mut DocTitle) -> Option<&mut Item> {
+/// an episode. So is an extra on the sheet that is as long as the film (`fits`), since the film may be among them
+/// (KP6-R12); any other extra is settled. A title never extracted is no ripped title.
+fn unsettled(title: &mut DocTitle, fits: bool) -> Option<&mut Item> {
     if title.not_extracted {
         return None;
     }
     let item = title.items.iter_mut().find(|item| item.kind == ItemKind::Title)?;
-    matches!(item.stands.as_str(), "feature" | "episode").then_some(item)
+    let is_open = matches!(item.stands.as_str(), "feature" | "episode") || (fits && item.stands == EXTRA);
+    is_open.then_some(item)
 }
 
 /// Fills `proposed` and `tmdb_diff` on the title items of `titles` that have no settled role (T44-R2, R4, R5) and gives
@@ -48,17 +50,17 @@ fn unsettled(title: &mut DocTitle) -> Option<&mut Item> {
 /// length has no difference, and then nothing is proposed. Def: phase 4 pull request 4, Task 1.
 pub(crate) fn propose(titles: &mut [DocTitle], runtime_min: u32) -> Option<String> {
     let target = i64::from(runtime_min) * 60;
+    let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
     let mut open: Vec<(String, Option<u32>, &mut Item)> = titles
         .iter_mut()
         .filter_map(|title| {
             let (key, seconds) = (title.key.clone(), title.seconds);
-            unsettled(title).map(|item| (key, seconds, item))
+            unsettled(title, seconds.is_some_and(fits)).map(|item| (key, seconds, item))
         })
         .collect();
     if open.len() < 2 {
         return None;
     }
-    let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
     let no_length = open.iter().any(|(_, seconds, _)| seconds.is_none());
     let fitting: Vec<usize> = (0..open.len()).filter(|at| open[*at].1.is_some_and(fits)).collect();
     let chosen = match fitting.as_slice() {
@@ -215,6 +217,7 @@ mod tests {
             staged_path: None,
             missing_from_copy: false,
             not_extracted: false,
+            left_out: None,
             sound_not_listed: false,
             final_path: None,
             role: stands.to_string(),

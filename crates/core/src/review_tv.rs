@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::decision::MisnumberedEpisode;
 use crate::disc::{Disc, StreamKind};
 use crate::job::State;
+use crate::keep::Key;
 use crate::lookup::tmdb::{TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, Work};
 use crate::lookup::{IdentityStep, Kind};
 use crate::naming::tv_path_in;
@@ -21,10 +22,10 @@ use crate::record::TitleRecord;
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
-    did_not_rip, identity_standing, in_a_folder_that_is_gone, label_unanswered_line, library_folder, listed_row,
-    named_twice, not_in_copy, not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming, DocShow, DocTitle,
-    EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, SeasonFrom,
-    NOTHING_TO_EXTRACT, NOT_IN_COPY,
+    did_not_rip, has_no_file, identity_standing, in_a_folder_that_is_gone, label_unanswered_line, library_folder,
+    listed_row, named_twice, not_in_copy, not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming,
+    DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith,
+    SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -43,17 +44,26 @@ const NO_MOVIES_FOLDER: &str = "Nothing was filed: no Movies folder is set. Set 
 
 /// The role word, and the answer word, of a title that is not wanted.
 pub(crate) const NOT_WANTED: &str = "not_wanted";
-/// The role word of an extra (`DocTitle.role`, a title item's `stands`). Def: what-to-keep plan 6, T3.
+/// The role word, and the answer word, of an extra (`DocTitle.role`, a title item's `stands`). Def: what-to-keep plan
+/// 6, T3.
 pub(crate) const EXTRA: &str = "extra";
+/// The row of an extra that was left out (`DocTitle.left_out`); its reason follows (what-to-keep plan 6, T7).
+pub(crate) const EXTRA_NOT_COPIED: &str = "an extra, not copied";
 
-/// Sentence 12: what each episode line takes.
+/// Sentence 12: what each episode line takes. `lazymkvctl review` has its own copy of this text and the next three.
 const EACH_TITLE: &str =
     "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
+/// `EACH_TITLE` while extras are kept (KP6-R12).
+const EACH_TITLE_WITH_EXTRAS: &str = "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another \
+     season   x an extra   n not wanted";
 
 /// What each episode line takes at a hold after the copy, where a title the answers do not name is not wanted (T44-R19;
 /// the plan's "New sentences").
 const EACH_TITLE_AFTER_COPY: &str = "Each title:  Enter = as shown, or not wanted where nothing is shown   a number, \
      or 12-13 for two   s2e5 for another season   n not wanted";
+/// `EACH_TITLE_AFTER_COPY` while extras are kept: the plan made again settles a title the answers do not name (KP6-E3).
+const EACH_TITLE_AFTER_COPY_WITH_EXTRAS: &str = "Each title:  Enter = as shown, or lazymkv decides where nothing is \
+     shown   a number, or 12-13 for two   s2e5 for another season   x an extra   n not wanted";
 
 /// Sentence 16 for a show (the plan's "New sentences"): the titles point of a show held after its copy, after its
 /// reasons. Def: phase 4 pull request 4, Task 7. Use: Tasks 8 and 9.
@@ -84,21 +94,52 @@ fn show_of(plan: &Plan, with: &ReviewWith) -> Option<TmdbIdentity> {
 enum Stands {
     /// An episode role with numbers that is not a suggestion: its season, its numbers and the plan's own name.
     Episode { season: Option<u32>, episodes: Vec<u32>, name: Option<String> },
-    /// A title the plan does not want (planned or remembered): it gets no number and is not suggested one. An extra
-    /// stands so too until the sheets know extras (what-to-keep plan 6, T7).
+    /// A title the plan does not want (planned or remembered): it gets no number and is not suggested one.
     NotWanted,
+    /// An extra: it gets no number either (what-to-keep plan 6, T7).
+    Extra,
 }
 
 /// What `planned` stands as, if anything (`Stands`).
 fn standing(planned: Option<&PlannedTitle>) -> Option<Stands> {
     let planned = planned?;
     match &planned.role {
-        PlannedRole::NotWanted | PlannedRole::Extra { .. } => Some(Stands::NotWanted),
+        PlannedRole::NotWanted => Some(Stands::NotWanted),
+        PlannedRole::Extra { .. } => Some(Stands::Extra),
         PlannedRole::Episode(episode) if !planned.suggested && !episode.episodes.is_empty() => {
             let (season, episodes, name) = (episode.season, episode.episodes.clone(), episode.name.clone());
             Some(Stands::Episode { season, episodes, name })
         }
         _ => None,
+    }
+}
+
+/// Whether `title`, planned as an extra, may be an episode on a show's sheet: the disc was planned as a film, so
+/// nothing looked for episodes yet, and it is of episode length. Not when the user called it an extra, nor when it was
+/// left out, since it has no file then.
+fn may_be_an_episode(plan: &Plan, title: &TitleRecord) -> bool {
+    let planned = plan.titles.iter().find(|planned| planned.key == title.key && planned.role.is_extra());
+    plan.kind == Kind::Movie
+        && title.left_out.is_none()
+        && planned.is_some_and(|planned| !planned.remembered && planned.seconds.is_some_and(is_long))
+}
+
+/// Whether a title of `seconds` is of episode length (`kind::is_episode_length`, for one title).
+fn is_long(seconds: u32) -> bool {
+    (EPISODE_MIN_S..=EPISODE_MAX_S).contains(&seconds)
+}
+
+/// Whether the job keeps the disc's extras.
+fn keeps_extras(settings: &Settings) -> bool {
+    settings.answers().is_ok_and(|answers| !answers.before_choices && answers.keeps(Key::Extras) == Some(true))
+}
+
+/// Of the titles that `suggestions` leave out, those that the sheet suggests as extras (`tv::suggested_as_extras`),
+/// beside the titles that stand as episodes; none for a job that keeps no extras.
+fn as_extras(inputs: &DocInputs<'_>, suggestions: &[tv::Suggested], standing: &[u32]) -> BTreeSet<u32> {
+    match keeps_extras(inputs.settings) {
+        true => tv::suggested_as_extras(inputs.disc, suggestions, standing),
+        false => BTreeSet::new(),
     }
 }
 
@@ -313,7 +354,7 @@ fn block_of(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, Vec<TmdbEpisode>, 
 /// Whether `line` wants a number the sheet cannot suggest, since the disc's first episode is not known (PU-15). Def:
 /// PU-15. Use: `settle_first`, `numbers_words`, `item_order`, ctl's `as_shown`.
 pub fn wants_a_number(line: &EpisodeLine) -> bool {
-    line.suggested && line.episodes.is_empty() && line.left_out.is_none()
+    line.suggested && line.episodes.is_empty() && line.left_out.is_none() && !line.extra
 }
 
 /// Takes the question for the first episode off `block` when none of `lines` wants a number (PU-15).
@@ -363,7 +404,8 @@ fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Optio
         Some(suggestion) => (suggestion.episodes.clone(), true, suggestion.left_out),
         None => (Vec::new(), false, None),
     };
-    let mut line = EpisodeLine { season: block.season, episodes, suggested, fits: None, file: None, left_out };
+    let season = block.season;
+    let mut line = EpisodeLine { season, episodes, suggested, fits: None, file: None, left_out, extra: false };
     line.fits = fits(block, &line, seconds);
     line.file = episode_path(block, line.season, &line.episodes);
     line
@@ -371,20 +413,21 @@ fn open_line(block: &DocShow, suggestion: Option<&tv::Suggested>, seconds: Optio
 
 /// The show block and one line per ripped title, keyed by title key, for a sheet whose kind is TV (design part 8.3,
 /// Z4-3). The season is `sheet_season`'s. A ripped title whose planned role is an episode that is not suggested keeps
-/// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion. Every other
-/// ripped title of episode length is suggested (`suggestions`): an episode another disc or a standing line holds is
-/// skipped, and a title the picture rule leaves out gets no numbers and `left_out`, its reason (LO-R7); when the disc's
-/// first episode is not known, a suggestion has no numbers (PU-15). A ripped title of no episode length gets an empty
-/// line. A title held for `episode_misnumbered` (`misnumbered`) is none of
-/// these: its number does not stand, and its line is a suggestion of the numbers its name fits (`fitting_numbers`,
-/// also when another disc holds one, as for a number that stands), which the other suggestions skip, or empty.
-/// `fits` is `tv::fits` over TMDb's running times of the line's episodes of the sheet's season. `file` is what
-/// approving files (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's
-/// decision's path but for one in a folder that is gone (LF-R6), else the path named with the plan's own episode name
-/// first (`named_path`); for a suggestion, or on
-/// a sheet built for another identity, `episode_path`'s. The folder to play from is the staged files' (`play_from`).
-/// Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7. Changed: pull request 4, Task 7 (its parts shared with
-/// `show_block_after_copy`); phase 4b, PU-2.
+/// its numbers: they stand. A ripped title the plan does not want gets an empty line and no suggestion, and so does an
+/// extra, whose line says that it is one (`EpisodeLine.extra`), but for one that a film's plan took for an extra and
+/// that may be an episode (`may_be_an_episode`). Every other ripped title of episode length is suggested
+/// (`suggestions`): an episode another disc or a standing line holds is skipped, and a title the picture rule leaves
+/// out gets no numbers and `left_out`, its reason (LO-R7), suggested as an extra where the job keeps them
+/// (`as_extras`); when the disc's first episode is not known, a suggestion has no numbers (PU-15). A ripped title of no
+/// episode length gets an empty line. A title held for `episode_misnumbered` (`misnumbered`) is none of these: its
+/// number does not stand, and its line is a suggestion of the numbers its name fits (`fitting_numbers`, also when
+/// another disc holds one, as for a number that stands), which the other suggestions skip, or empty. `fits` is
+/// `tv::fits` over TMDb's running times of the line's episodes of the sheet's season. `file` is what approving files
+/// (T43-E17): for numbers that stand, on a sheet built for the plan's own identity, the title's decision's path but for
+/// one in a folder that is gone (LF-R6), else the path named with the plan's own episode name first (`named_path`); for
+/// a suggestion, or on a sheet built for another identity, `episode_path`'s. The folder to play from is the staged
+/// files' (`play_from`). Def: phase 4 pull request 3, Task 4. Use: Tasks 5, 7. Changed: pull request 4, Task 7 (its
+/// parts shared with `show_block_after_copy`); phase 4b, PU-2.
 pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
     let record = inputs.record;
     let (mut block, episodes, session) = block_of(inputs, plan);
@@ -394,17 +437,21 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
     let is_misnumbered = |title: &TitleRecord| misnumbered.iter().any(|(held, _)| held.key == title.key);
     let stands = |title: &TitleRecord| {
         let planned = plan.titles.iter().find(|planned| planned.key == title.key);
-        standing(planned).filter(|_| !is_misnumbered(title))
+        standing(planned).filter(|_| !is_misnumbered(title) && !may_be_an_episode(plan, title))
     };
     // The episodes taken: the session's, those that stand on this sheet in its season, and those proposed on it.
     let mut taken = taken_of(session, plan, &inputs.with);
     let mut numbers_standing: Vec<u32> = Vec::new();
+    let mut titles_standing: Vec<u32> = misnumbered.iter().map(|(title, _)| title.scan_title).collect();
     let mut to_suggest: Vec<u32> = Vec::new();
     let mut take = |title: u32, episodes: &[u32]| {
         let pairs: Vec<(u32, u32)> = episodes.iter().map(|number| (*number, title)).collect();
         tv::assign(&mut taken, "", &pairs);
     };
     for title in &record.titles {
+        if matches!(stands(title), Some(Stands::Episode { .. })) {
+            titles_standing.push(title.scan_title);
+        }
         match stands(title) {
             Some(Stands::Episode { season: stood, episodes, .. }) if stood.or(season) == season => {
                 take(title.scan_title, &episodes);
@@ -420,6 +467,7 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
         take(fitting.title, &fitting.episodes);
     }
     suggested.extend(suggestions(inputs, &block, &episodes, to_suggest, &taken));
+    let as_extras = as_extras(inputs, &suggested, &titles_standing);
     // The decisions' paths and the plan's episode names are for the plan's own identity only.
     let own_identity = own_identity(plan, &inputs.with);
     let mut lines = BTreeMap::new();
@@ -429,8 +477,8 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
         let line = match stands(title) {
             Some(Stands::Episode { season: stood, episodes, name }) => {
                 let season = stood.or(season);
-                let mut line =
-                    EpisodeLine { season, episodes, suggested: false, fits: None, file: None, left_out: None };
+                let (suggested, left_out, extra) = (false, None, false);
+                let mut line = EpisodeLine { season, episodes, suggested, fits: None, file: None, left_out, extra };
                 line.fits = fits(&block, &line, seconds);
                 line.file = match own_identity {
                     true => {
@@ -444,7 +492,11 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
                 line
             }
             Some(Stands::NotWanted) => open_line(&block, None, seconds),
-            None => open_line(&block, suggestion, seconds),
+            Some(Stands::Extra) => EpisodeLine { extra: true, ..open_line(&block, None, seconds) },
+            None => {
+                let extra = as_extras.contains(&title.scan_title);
+                EpisodeLine { extra, ..open_line(&block, suggestion, seconds) }
+            }
         };
         lines.insert(title.key.clone(), line);
     }
@@ -460,16 +512,19 @@ pub fn show_block(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<Str
 /// groups of episode length (`tv::without_play_all` over those groups only, T44-E6, which amends T44-R18): a TV plan
 /// has no title exactly when each episode-length group was dropped as a play-all of shorter clips, so those groups
 /// are what is left to suggest, but a play-all of them is no episode. Every other offered title, a play-all dropped
-/// here included, gets an empty line. Def: phase 4 pull request 4, Task 7. Use: Task 8. Changed: the fix wave (T44-E6).
+/// here included, gets an empty line. An extra of the plan is suggested no number, unless it may be an episode
+/// (`may_be_an_episode`), and its line says that it is one, though nothing stands; `as_extras` acts as in
+/// `show_block`. Def: phase 4 pull request 4, Task 7. Use: Task 8. Changed: the fix wave (T44-E6).
 pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (DocShow, BTreeMap<String, EpisodeLine>) {
     let record = inputs.record;
     let (mut block, episodes, session) = block_of(inputs, plan);
     let taken = taken_of(session, plan, &inputs.with);
     let passing = candidate_filter(inputs.disc, inputs.settings);
+    let is_extra = |title: &TitleRecord| plan.is_extra(&title.key) && !may_be_an_episode(plan, title);
     let mut to_suggest: Vec<u32> = record
         .titles
         .iter()
-        .filter(|title| title.copy_index.is_some() && passing.contains(&title.scan_title))
+        .filter(|title| title.copy_index.is_some() && passing.contains(&title.scan_title) && !is_extra(title))
         .map(|title| title.scan_title)
         .collect();
     // A play-all of episodes that is itself of episode length is dropped among the groups of episode length only
@@ -479,11 +534,13 @@ pub(crate) fn show_block_after_copy(inputs: &DocInputs<'_>, plan: &Plan) -> (Doc
     let (_, play_all) = tv::without_play_all(&lengthy, inputs.disc.is_dvd);
     to_suggest.retain(|number| !play_all.contains(number));
     let suggested = suggestions(inputs, &block, &episodes, to_suggest, &taken);
+    let as_extras = as_extras(inputs, &suggested, &[]);
     let mut lines = BTreeMap::new();
     for title in &record.titles {
         let suggestion = suggested.iter().find(|suggested| suggested.title == title.scan_title);
         let seconds = inputs.disc.titles.get(&title.scan_title).and_then(|scanned| scanned.seconds);
-        lines.insert(title.key.clone(), open_line(&block, suggestion, seconds));
+        let extra = is_extra(title) || as_extras.contains(&title.scan_title);
+        lines.insert(title.key.clone(), EpisodeLine { extra, ..open_line(&block, suggestion, seconds) });
     }
     settle_first(&mut block, &lines);
     (block, lines)
@@ -605,8 +662,10 @@ pub(crate) fn line_word(line: &EpisodeLine, season: Option<u32>) -> String {
 
 /// The columns of a title's row (sentence 11): `title <n>`, its length, its numbers, TMDb's names in quotes, TMDb's
 /// running times, the mark. A title whose role stands as not wanted reads `not wanted` in place of its numbers; a title
-/// the suggestions leave out reads `not wanted?` and its reason (`left_out_words`) in place of TMDb's names (LO-R7). At
-/// a hold after the copy a title the copy's scan lacks has sentence 17 for its mark.
+/// the suggestions leave out reads `not wanted?` and its reason (`left_out_words`) in place of TMDb's names (LO-R7).
+/// While extras are kept such a title reads `an extra?` when it is suggested as one, an extra of the plan reads `an
+/// extra`, and one that was not copied from the disc `an extra, not copied` and why (KP6-R12). At a hold after the copy
+/// a title the copy's scan lacks has sentence 17 for its mark.
 fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     let empty = EpisodeLine {
         season: show.season,
@@ -615,6 +674,7 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
         fits: None,
         file: None,
         left_out: None,
+        extra: false,
     };
     let line = title.episode.as_ref().unwrap_or(&empty);
     let own = line.season == show.season;
@@ -636,10 +696,17 @@ fn row_parts(title: &DocTitle, show: &DocShow) -> [String; 6] {
     };
     let shown = format!("title {}", title.scan_title);
     let (numbers, names) = match (line.left_out, title.role.as_str()) {
-        // `show_block` sets `left_out` only on a line whose role does not stand, so this arm cannot shadow a standing
+        // `show_block` sets `left_out` only on a line whose role does not stand, so these arms cannot shadow a standing
         // not wanted.
-        (Some(why), _) => ("not wanted?".to_string(), tv::left_out_words(why).to_string()),
-        (None, NOT_WANTED | EXTRA) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
+        (Some(why), _) => {
+            let suggested = if line.extra { "an extra?" } else { "not wanted?" };
+            (suggested.to_string(), tv::left_out_words(why).to_string())
+        }
+        (None, _) if line.extra => match &title.left_out {
+            Some(why) => (EXTRA_NOT_COPIED.to_string(), shown_text(why)),
+            None => ("an extra".to_string(), String::new()),
+        },
+        (None, NOT_WANTED) if line.episodes.is_empty() => ("not wanted".to_string(), names.join(" / ")),
         (None, _) => (numbers_words(line, show), names.join(" / ")),
     };
     [shown, length(title.seconds), numbers, names, tmdb, mark]
@@ -893,7 +960,7 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         .iter()
         .filter_map(|id| doc.titles.iter().find(|title| title.items.iter().any(|item| &item.id == id)))
         .collect();
-    // Why each title is suggested as not wanted (LO-R7), if it is.
+    // Why each title is suggested as not wanted (LO-R7), or as an extra (KP6-R12), if it is.
     let reasons: Vec<Option<tv::LeftOut>> =
         titles.iter().map(|title| title.episode.as_ref().and_then(|line| line.left_out)).collect();
     // A plan TheDiscDB maps suggests no title in the disc's order, so the suggestions there are the fitting numbers.
@@ -947,18 +1014,27 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         }
         // A DVD's play-all (PU-16) repeats other titles, so it is counted apart from the special features.
         let play_alls = reasons.iter().filter(|reason| **reason == Some(tv::LeftOut::PlayAll)).count();
-        let specials = reasons.iter().flatten().count() - play_alls;
+        let suggested_extra = |title: &&&DocTitle| {
+            title.episode.as_ref().is_some_and(|line| line.extra && line.left_out.is_some())
+        };
+        let extras = titles.iter().filter(suggested_extra).count();
+        let specials = reasons.iter().flatten().count() - play_alls - extras;
         let special = match specials {
             0 => None,
             1 => Some("1 title looks like a special feature and is suggested as not wanted.".to_string()),
             n => Some(format!("{n} titles look like special features and are suggested as not wanted.")),
+        };
+        let extra = match extras {
+            0 => None,
+            1 => Some("1 title looks like a special feature and is suggested as an extra.".to_string()),
+            n => Some(format!("{n} titles look like special features and are suggested as extras.")),
         };
         let play_all = match play_alls {
             0 => None,
             1 => Some("1 title looks like a play-all of other titles and is suggested as not wanted.".to_string()),
             n => Some(format!("{n} titles look like play-alls of other titles and are suggested as not wanted.")),
         };
-        for count in [special, play_all].into_iter().flatten() {
+        for count in [special, extra, play_all].into_iter().flatten() {
             out.push_str(&format!("{indent}{count}\n"));
         }
     }
@@ -978,10 +1054,13 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
     }
     let rows: Vec<[String; 6]> = titles.iter().map(|title| row_parts(title, show)).collect();
     // The title, length, numbers and names columns are padded to their widest; an empty column is left out. The
-    // reason of a title left out stands in the names column but does not widen it: it ends its row.
+    // reason of a title left out stands in the names column but does not widen it: it ends its row. So does the reason
+    // of an extra that was not copied.
+    let ends = |title: &DocTitle, reason: &Option<tv::LeftOut>| reason.is_some() || title.left_out.is_some();
+    let ends: Vec<bool> = titles.iter().zip(&reasons).map(|(title, reason)| ends(title, reason)).collect();
     let widths: Vec<usize> = (0..4)
         .map(|column| {
-            let shown = rows.iter().zip(&reasons).filter(|(_, reason)| column != 3 || reason.is_none());
+            let shown = rows.iter().zip(&ends).filter(|(_, ends)| column != 3 || !**ends);
             shown.map(|(row, _)| row[column].chars().count()).max().unwrap_or(0)
         })
         .collect();
@@ -1003,7 +1082,12 @@ pub(crate) fn show_rows(out: &mut String, indent: &str, doc: &ReviewDoc, show: &
         }
     }
     if point.answerable {
-        let each = if doc.held == HeldAs::AfterCopy { EACH_TITLE_AFTER_COPY } else { EACH_TITLE };
+        let each = match (doc.held == HeldAs::AfterCopy, doc.extras_kept) {
+            (true, true) => EACH_TITLE_AFTER_COPY_WITH_EXTRAS,
+            (true, false) => EACH_TITLE_AFTER_COPY,
+            (false, true) => EACH_TITLE_WITH_EXTRAS,
+            (false, false) => EACH_TITLE,
+        };
         out.push_str(&format!("{indent}{each}\n"));
     }
 }
@@ -1201,9 +1285,10 @@ const NOT_A_SEASON: &str = "Not a season. Type a number, or 0 for the specials."
 /// The first episode on a disc is no whole number from 1 (PU-15).
 const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.";
 
-/// Sentence 26 for `word`.
-fn not_an_episode(word: &str) -> String {
-    format!("\"{word}\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, or n.")
+/// Sentence 26 for `word`, with the word for an extra while `extras` are kept.
+fn not_an_episode(word: &str, extras: bool) -> String {
+    let or_else = if extras { ", x for an extra, or n." } else { ", or n." };
+    format!("\"{word}\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season{or_else}")
 }
 
 /// A whole number written in digits alone (no sign, no space); None for anything else or a number past `u32`.
@@ -1228,21 +1313,25 @@ fn episode_numbers(text: &str) -> Option<Vec<u32>> {
 
 /// T43-R7: "14", "12-13", "s2e5", "s0e3-4", "n", "not_wanted". `season` is the sheet's; a plain number with no
 /// season is sentence 25. Anything else is sentence 26. Letters are read in either case and spaces around the word are
-/// not part of it. Def: phase 4 pull request 3, Task 5. Use: Tasks 7, 10.
-pub fn episode_answer(id: &str, word: &str, season: Option<u32>) -> Result<TitleRole, String> {
+/// not part of it. "x" and "extra" are answers only while `extras` are kept (`ReviewDoc.extras_kept`). Def: phase 4
+/// pull request 3, Task 5. Use: Tasks 7, 10. Changed: what-to-keep plan 6, T7.
+pub fn episode_answer(id: &str, word: &str, season: Option<u32>, extras: bool) -> Result<TitleRole, String> {
     let typed = word.trim();
     let lower = typed.to_ascii_lowercase();
     if lower == "n" || lower == NOT_WANTED {
         return Ok(TitleRole::Ignored);
     }
+    if extras && (lower == "x" || lower == EXTRA) {
+        return Ok(TitleRole::Extra);
+    }
     if let Some(rest) = lower.strip_prefix('s') {
         let (season, episodes) = rest
             .split_once('e')
             .and_then(|(season, numbers)| Some((whole(season)?, episode_numbers(numbers)?)))
-            .ok_or_else(|| not_an_episode(word))?;
+            .ok_or_else(|| not_an_episode(word, extras))?;
         return Ok(TitleRole::Episodes { season, episodes });
     }
-    let episodes = episode_numbers(&lower).ok_or_else(|| not_an_episode(word))?;
+    let episodes = episode_numbers(&lower).ok_or_else(|| not_an_episode(word, extras))?;
     match season {
         Some(season) => Ok(TitleRole::Episodes { season, episodes }),
         None => Err(format!("\"{id}={typed}\" needs a season. Add --answer season=N, or write sNe{typed}.")),
@@ -1328,23 +1417,26 @@ fn episode_item_of(title: &DocTitle) -> Option<&Item> {
     title.items.iter().find(|item| item.kind == ItemKind::Episode)
 }
 
-/// What a title's episode item stands as, as a role: not wanted, or its line's numbers in its line's season when they
-/// stand (never read from the `stands` word, which shows a pair that is no run with a comma); None for a suggestion,
-/// an empty line, or a line with no season. Def: phase 4 pull request 3, Task 5.
+/// What a title's episode item stands as, as a role: not wanted, an extra, or its line's numbers in its line's season
+/// when they stand (never read from the `stands` word, which shows a pair that is no run with a comma); None for a
+/// suggestion, an empty line, or a line with no season. Def: phase 4 pull request 3, Task 5.
 pub(crate) fn standing_episodes(title: &DocTitle, item: &Item) -> Option<TitleRole> {
     if item.stands == NOT_WANTED {
         return Some(TitleRole::Ignored);
+    }
+    if item.stands == EXTRA {
+        return Some(TitleRole::Extra);
     }
     let line = title.episode.as_ref().filter(|line| !item.stands.is_empty() && !line.episodes.is_empty())?;
     Some(TitleRole::Episodes { season: line.season?, episodes: line.episodes.clone() })
 }
 
 /// A show's sheet's answers with every other title named as it stands, once one title is named (T34-R8, T43-R11):
-/// not wanted for a title that stands so, else the numbers that stand in their line's season, or in the answered
-/// season when the line has none. A title whose line is a suggestion or shows nothing, or stands with no season to
-/// give it, is left out, and `check_episodes` refuses it: the engine files only numbers it was sent, a database gave
-/// or a remembered decision holds (design part 8.3, T43-E55). Sorted by title number. Def: phase 4 pull request 3,
-/// Task 5. Changed: the final review's fix wave.
+/// not wanted or an extra for a title that stands so, else the numbers that stand in their line's season, or in the
+/// answered season when the line has none. A title whose line is a suggestion or shows nothing, or stands with no
+/// season to give it, is left out, and `check_episodes` refuses it: the engine files only numbers it was sent, a
+/// database gave or a remembered decision holds (design part 8.3, T43-E55). Sorted by title number. Def: phase 4 pull
+/// request 3, Task 5. Changed: the final review's fix wave.
 pub(crate) fn named_as_shown(doc: &ReviewDoc, mut overrides: Overrides) -> Overrides {
     if overrides.titles.is_empty() {
         return overrides;
@@ -1412,7 +1504,8 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
 
 /// Design 8.6 for a show's sheet: sentences 20 to 23. Called by `check`. Refused in this order: a film given as the
 /// identity (sentence 23's other form); film roles beside episodes (22); a film role (23); a title the job did not rip
-/// and a title named twice, in `check_titles`' words; a season answer beside a title the answers leave out whose
+/// and a title named twice, in `check_titles`' words; an extra that was left out called an episode (`has_no_file`,
+/// what-to-keep plan 6, T7), in title answers' order; a season answer beside a title the answers leave out whose
 /// numbers stand in another season (T43-E56), the first in title order; with no title answered, a wanted title whose
 /// line has no number that stands (24, T43-R12); else, with every other title named as it stands
 /// (`every_title_named`), a title with no episode (20) or with numbers and no season, answers that want no title, and
@@ -1443,6 +1536,11 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         };
         if !named.insert(entry.title) {
             return Err(named_twice(&format!("{} episode", title.key)));
+        }
+        // Numbers for a title of a copy job that was never extracted are not refused here, as before.
+        let numbered = title.left_out.is_none() && matches!(entry.role, TitleRole::Episodes { .. });
+        if let Some(refused) = has_no_file(doc, title, &entry.role).filter(|_| !numbered) {
+            return Err(refused);
         }
     }
     if let Some(answered) = overrides.season {
@@ -1475,7 +1573,7 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
             return Err(no_episode(job, *title));
         }
         let missing = |number: u32| shown.iter().any(|title| title.scan_title == number && title.missing_from_copy);
-        let wanted = |entry: &&TitleOverrideEntry| entry.role != TitleRole::Ignored;
+        let wanted = |entry: &&TitleOverrideEntry| !is_left(entry);
         if let Some(entry) = overrides.titles.iter().filter(wanted).find(|entry| missing(entry.title)) {
             return Err(not_in_copy(entry.title));
         }
@@ -1516,6 +1614,7 @@ mod tests {
     use crate::disc::{disc, Disc, StreamKind};
     use crate::folders::{FolderHow, FoundFolder, WorkFolder, WORK_FOLDER_FORMAT};
     use crate::job::{Held, State};
+    use crate::keep::{todays_answers, Keep, KeepOrLeave};
     use crate::naming::{tv_path, NamedPath};
     use crate::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
     use crate::tracks::layout::Layout;
@@ -4040,7 +4139,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
 
     #[test]
     fn an_episode_answer_reads_each_form() {
-        let role = |word, season| episode_answer("t00-00801 episode", word, season);
+        let role = |word, season| episode_answer("t00-00801 episode", word, season, false);
         assert_eq!(role("14", Some(3)), Ok(TitleRole::Episodes { season: 3, episodes: vec![14] }));
         assert_eq!(role("12-13", Some(3)), Ok(TitleRole::Episodes { season: 3, episodes: vec![12, 13] }));
         assert_eq!(role("s2e5", Some(3)), Ok(TitleRole::Episodes { season: 2, episodes: vec![5] }));
@@ -4055,11 +4154,11 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     #[test]
     fn a_number_with_no_season_is_refused_with_the_way_to_give_one() {
         assert_eq!(
-            episode_answer("t01-00802 episode", "14", None),
+            episode_answer("t01-00802 episode", "14", None, false),
             Err("\"t01-00802 episode=14\" needs a season. Add --answer season=N, or write sNe14.".to_string())
         );
         assert_eq!(
-            episode_answer("t01-00802 episode", "12-13", None),
+            episode_answer("t01-00802 episode", "12-13", None, false),
             Err("\"t01-00802 episode=12-13\" needs a season. Add --answer season=N, or write sNe12-13.".to_string())
         );
     }
@@ -4069,10 +4168,11 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let words = ["1x4", "13-12", "0", "", "s2", "e5", "0-3", "s2e0", "-1", "+5", "s-1e2", "se5", "s2e", "4-"];
         let words = words.into_iter().chain(["1-1001", "no"]);
         for word in words {
-            assert_eq!(episode_answer("t00-00801 episode", word, Some(3)), Err(not_an_episode(word)), "{word:?}");
+            let refused = Err(not_an_episode(word));
+            assert_eq!(episode_answer("t00-00801 episode", word, Some(3), false), refused, "{word:?}");
         }
         // A range of a thousand episodes is the longest taken.
-        let long = episode_answer("t00-00801 episode", "1-1000", Some(3)).unwrap();
+        let long = episode_answer("t00-00801 episode", "1-1000", Some(3), false).unwrap();
         assert!(matches!(long, TitleRole::Episodes { ref episodes, .. } if episodes.len() == 1000));
     }
 
@@ -4440,23 +4540,412 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(check(&doc, &extras_alone), Err(refused.to_string()));
     }
 
-    /// Until the sheets know extras (what-to-keep plan 6, T7), one stands as not wanted: it is suggested no episode
-    /// number and waits for no answer.
+    /// `given` for a job that keeps its extras (what-to-keep plan 6).
+    fn keeping_extras(given: Given) -> Given {
+        let keep = Keep { extras: Some(KeepOrLeave::Keep), ..todays_answers() };
+        Given { settings: Settings { keep: Some(keep), ..given.settings }, ..given }
+    }
+
+    fn an_extra() -> PlannedRole {
+        PlannedRole::Extra { kind: ExtraKind::Other, name: None }
+    }
+
+    /// Three episodes of 22 minutes, titles 0 to 2, suggested as 1 to 3, and two extras the plan found: title 3 of
+    /// 22 minutes and title 4 of nine.
+    fn three_and_two_extras() -> (Disc, JobRecord) {
+        let disc = bluray(&[
+            (0, "0:22:00", 1),
+            (1, "0:22:00", 2),
+            (2, "0:22:00", 3),
+            (3, "0:22:00", 4),
+            (4, "0:09:00", 5),
+        ]);
+        let mut ripped: Vec<(u32, PlannedRole, bool)> =
+            (0..3).map(|number| (number, suggestion(Some(3), vec![number + 1]), true)).collect();
+        ripped.extend([(3, an_extra(), false), (4, an_extra(), false)]);
+        let mut planned = plan(&disc, Kind::Tv, &ripped, Some("MADE_UP_S3_D1"));
+        planned.reviews = vec![ReviewReason::TvUnmapped];
+        let record = held(&disc, planned);
+        (disc, record)
+    }
+
+    /// What each title's item of `doc` stands as.
+    fn standing_words(doc: &ReviewDoc) -> Vec<&str> {
+        doc.titles.iter().map(|title| title.items[0].stands.as_str()).collect()
+    }
+
+    /// The refusal of any other role for a title that was left out.
+    fn not_copied_words(title: u32, why: &str) -> String {
+        format!("title {title} was not copied from the disc: {why}. Rip the disc again to have it.")
+    }
+
+    /// An extra that the plan found stands as one: it is suggested no episode number and waits for no answer, and it
+    /// stays one when the user names the other titles.
     #[test]
-    fn an_extra_is_suggested_no_number() {
-        let (disc, mut record) = three();
-        let extra = &mut record.plan.as_mut().unwrap().titles[1];
-        (extra.role, extra.suggested) = (PlannedRole::Extra { kind: ExtraKind::Other, name: None }, false);
-        let doc = sheet(&record, &disc, &Given::default());
-        let stands: Vec<&str> = doc.titles.iter().map(|title| title.items[0].stands.as_str()).collect();
-        assert_eq!(stands, ["", NOT_WANTED, ""]);
-        assert_eq!(row_parts(&doc.titles[1], doc.show.as_ref().unwrap())[2], "not wanted");
-        let named = answers_of(&doc, &words(&[("t00-00001 episode", "1"), ("t02-00003 episode", "2")])).unwrap();
-        assert_eq!(every_title_named(&doc, &named.overrides), Ok(()));
-        assert_eq!(check(&doc, &named.overrides), Ok(()));
-        let numbers: Vec<usize> =
-            doc.titles.iter().map(|title| title.episode.as_ref().map_or(0, |line| line.episodes.len())).collect();
-        assert_eq!(numbers, [1, 0, 1]);
+    fn a_show_s_sheet_has_a_row_for_each_extra() {
+        let (disc, mut record) = three_and_two_extras();
+        record.titles[4].rip_reviews = vec![ReviewReason::ReadErrors];
+        let doc = sheet(&record, &disc, &keeping_extras(Given::default()));
+        assert!(doc.extras_kept && doc.extras.is_empty());
+        assert_eq!(standing_words(&doc), ["", "", "", EXTRA, EXTRA]);
+        assert_eq!(lines(&doc), vec![vec![1], vec![2], vec![3], vec![], vec![]]);
+        assert!(doc.titles[3..].iter().all(|title| !waits_for_an_answer(&title.items[0])));
+        assert!(doc.titles.iter().all(|title| title.items[0].answers == ["episode", EXTRA, NOT_WANTED]));
+        // What the drive said of an extra is no reason of the job.
+        assert_eq!(doc.reasons, [ReviewReason::TvUnmapped]);
+        assert!(doc.points.iter().all(|point| point.kind != PointKind::Rip), "{:?}", doc.points);
+        let text = render(&doc);
+        assert_eq!(title_rows(&text)[3..], ["title 3   22:00   an extra", "title 4   9:00    an extra"], "{text}");
+        let each = "   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   \
+                    x an extra   n not wanted\n";
+        assert!(text.contains(each), "{text}");
+        assert!(!text.contains("special feature") && !text.contains("beside the movie"), "{text}");
+
+        let numbers = [("t00-00001 episode", "1"), ("t01-00002 episode", "x"), ("t02-00003 episode", "2")];
+        let extra = || TitleRole::Extra;
+        let expected = vec![(0, episodes(3, &[1])), (1, extra()), (2, episodes(3, &[2])), (3, extra()), (4, extra())];
+        assert_eq!(named(&doc, &numbers), expected);
+        let answers = answers_of(&doc, &words(&numbers)).unwrap().overrides;
+        assert_eq!(every_title_named(&doc, &answers), Ok(()));
+        assert_eq!(check(&doc, &answers), Ok(()));
+        // The word of what stands is no answer, and an extra takes a number.
+        assert!(answers_of(&doc, &words(&[("t03-00004 episode", "extra")])).unwrap().overrides.titles.is_empty());
+        let numbered = [("t02-00003 episode", "3"), ("t03-00004 episode", "4")];
+        let numbered = answers_of(&doc, &words(&[&numbers[..2], &numbered[..]].concat())).unwrap().overrides;
+        assert_eq!(numbered.titles[3], TitleOverrideEntry { title: 3, role: episodes(3, &[4]) });
+        assert_eq!(check(&doc, &numbered), Ok(()));
+        // Extras alone are nothing to file.
+        let alone = [("t00-00001 episode", "x"), ("t01-00002 episode", "n"), ("t02-00003 episode", "extra")];
+        let alone = answers_of(&doc, &words(&alone)).unwrap().overrides;
+        assert_eq!(check(&doc, &alone), Err(nothing_to_file("job-1")));
+    }
+
+    /// The same through the plans: a disc that no database knows, whose episodes the user names on the sheet. The extra
+    /// that the first plan found is one in the plan made again, and so is the title that the user calls one.
+    #[test]
+    fn an_extra_the_user_did_not_name_is_one_in_the_plan_made_again() {
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "0:09:00", 4)]);
+        let given = keeping_extras(season_1());
+        let planned = |answers: Option<&Overrides>, earlier: Option<&Plan>| {
+            crate::plan::plan(&PlanInputs {
+                disc: &disc,
+                fingerprint: Some(FINGERPRINT),
+                disc_id: None,
+                lookups: LookupInputs::default(),
+                remembered: None,
+                overrides: answers,
+                earlier,
+                sessions: &[],
+                library: &LibraryFacts::default(),
+                settings: &given.settings,
+            })
+            .unwrap()
+        };
+        let roles = |plan: &Plan| plan.titles.iter().map(|title| title.role.clone()).collect::<Vec<PlannedRole>>();
+        let first = planned(None, None);
+        assert_eq!((first.kind, first.titles.len(), &first.titles[3].role), (Kind::Tv, 4, &an_extra()));
+        let doc = sheet(&held(&disc, first.clone()), &disc, &given);
+        let pairs = [("t00-00001 episode", "1"), ("t01-00002 episode", "2"), ("t02-00003 episode", "x")];
+        let mut answers = answers_of(&doc, &words(&pairs)).unwrap().overrides;
+        (answers.identity, answers.season) = (Some(show_identity()), Some(1));
+        let answers = naming_every_title(&doc, answers);
+        assert_eq!(check(&doc, &answers), Ok(()));
+        let again = planned(Some(&answers), Some(&first));
+        let episode = |number: u32| suggestion(Some(1), vec![number]);
+        assert_eq!(roles(&again), [episode(1), episode(2), an_extra(), an_extra()]);
+    }
+
+    /// A disc planned as a film that is a show after all: what the plan took for extras may be its episodes, so a title
+    /// of episode length is suggested a number, and a shorter one stands as an extra.
+    #[test]
+    fn a_film_that_turns_out_to_be_a_show_suggests_numbers_for_its_extras() {
+        let looks = [
+            (0, "0:46:00", 1, VIDEO, "1000000000"),
+            (1, "0:44:00", 2, VIDEO, "1000000000"),
+            (2, "0:44:00", 3, VIDEO, "1000000000"),
+            (3, "0:44:00", 4, VIDEO, "1000000000"),
+            (4, "0:09:00", 5, VIDEO, "200000000"),
+        ];
+        let disc = pictured(&looks);
+        let feature = PlannedRole::Feature { edition: None, theatrical: true };
+        let mut ripped = vec![(0, feature, false)];
+        ripped.extend((1..5).map(|number| (number, an_extra(), false)));
+        let mut record = held(&disc, plan(&disc, Kind::Movie, &ripped, None));
+        let given = keeping_extras(Given { tmdb: None, ..season_1() });
+        let doc = sheet(&record, &disc, &given);
+        assert!(doc.tv && doc.extras.is_empty());
+        assert_eq!(lines(&doc), vec![vec![1], vec![2], vec![3], vec![4], vec![]]);
+        assert_eq!(standing_words(&doc), ["", "", "", "", EXTRA]);
+        assert_eq!(doc.not_ripped, 0);
+        let text = render(&doc);
+        assert_eq!(title_rows(&text)[3..], ["title 3   44:00   episode 4", "title 4   9:00    an extra"], "{text}");
+
+        // One that the user called an extra stays one, and one that was not copied has no file to be an episode.
+        record.plan.as_mut().unwrap().titles[1].remembered = true;
+        record.titles[2].left_out = Some("it could not be read".to_string());
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(lines(&doc), vec![vec![1], vec![], vec![], vec![2], vec![]]);
+        assert_eq!(standing_words(&doc), ["", EXTRA, EXTRA, "", EXTRA]);
+        let text = render(&doc);
+        assert!(text.contains("\n   title 2   44:00   an extra, not copied   it could not be read\n"), "{text}");
+    }
+
+    /// The other way round (KP6-R12): the film may be among what the plan of a show took for extras, so each has its
+    /// line on the film's sheet, and stays an extra when it is not named.
+    #[test]
+    fn a_show_that_turns_out_to_be_a_film_lists_its_extras() {
+        let (disc, mut record) = three_and_two_extras();
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let given = keeping_extras(Given { with, tmdb: None, ..Given::default() });
+        let doc = sheet(&record, &disc, &given);
+        assert!(!doc.tv && doc.extras_kept && doc.extras.is_empty());
+        assert_eq!(standing_words(&doc), ["episode", "episode", "episode", EXTRA, EXTRA]);
+        assert!(doc.titles.iter().all(|title| title.items[0].answers == ["feature", "cut", EXTRA, NOT_WANTED]));
+        let text = render(&doc);
+        assert!(text.contains("title t04-00005   0:09:00   1 chapter   1.0 GB   an extra\n"), "{text}");
+        assert!(!text.contains("beside the movie"), "{text}");
+        let pairs = [("t00-00001 title", "not_wanted"), ("t01-00002 title", "extra"), ("t02-00003 title", "feature")];
+        let answers = answers_of(&doc, &words(&pairs)).unwrap().overrides;
+        let roles: Vec<&TitleRole> = answers.titles.iter().map(|entry| &entry.role).collect();
+        let extra = &TitleRole::Extra;
+        assert_eq!(roles, [&TitleRole::Ignored, extra, &TitleRole::Feature, extra, extra]);
+        assert_eq!(check(&doc, &answers), Ok(()));
+
+        // One that was not copied from the disc is no film either.
+        record.titles[4].left_out = Some("there was no room for it".to_string());
+        let doc = sheet(&record, &disc, &given);
+        let refused = not_copied_words(4, "there was no room for it");
+        let title = &doc.titles[4];
+        assert!(title.not_extracted && title.items[0].path.is_none());
+        assert_eq!(title.items[0].answers, [EXTRA, NOT_WANTED]);
+        for word in ["feature", "cut Extended Cut", "cut"] {
+            assert_eq!(answers_of(&doc, &words(&[("t04-00005 title", word)])), Err(refused.clone()), "{word}");
+        }
+        let mut film = answers.clone();
+        film.titles[4].role = TitleRole::Feature;
+        assert_eq!(check(&doc, &film), Err(refused));
+        assert_eq!(check(&doc, &answers), Ok(()));
+        let text = render(&doc);
+        assert!(text.contains("1.0 GB   an extra, not copied   there was no room for it\n"), "{text}");
+    }
+
+    /// The film of a disc that was planned as a show can be one of its extras: the lengths that TMDb gives are held
+    /// against them too, so the sheet does not say that no title fits. A shorter extra is no cut of the film.
+    #[test]
+    fn an_extra_as_long_as_the_film_is_suggested_as_it() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:09:00", 3), (3, "2:10:00", 4)]);
+        let ripped = [
+            (0, suggestion(Some(3), vec![1]), true),
+            (1, suggestion(Some(3), vec![2]), true),
+            (2, an_extra(), false),
+            (3, an_extra(), false),
+        ];
+        let record = held(&disc, plan(&disc, Kind::Tv, &ripped, None));
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let doc = sheet(&record, &disc, &keeping_extras(Given { with, tmdb: Some(tmdb), ..Given::default() }));
+        let proposed: Vec<Option<&str>> = doc.titles.iter().map(|title| title.items[0].proposed.as_deref()).collect();
+        assert_eq!(proposed, [Some("cut"), Some("cut"), None, Some("feature")]);
+        let text = render(&doc);
+        assert!(text.contains("Title t03-00004 fits it and is suggested as the film;"), "{text}");
+        assert_eq!((doc.not_ripped, doc.identity.short), (0, None));
+    }
+
+    /// PU-15: where the disc's first episode is asked for, an extra wants no number and stands after the titles that
+    /// do.
+    #[test]
+    fn an_extra_wants_no_number_beside_the_question_for_the_first_episode() {
+        let (disc, mut record) = three_and_two_extras();
+        record.plan.as_mut().unwrap().evidence.name = disc_name(None, Some("MADE_UP_S3_D2"));
+        let doc = sheet(&record, &disc, &keeping_extras(Given::default()));
+        assert_eq!(doc.show.as_ref().unwrap().first, Some(FirstEpisode::Ask(2)));
+        let text = render(&doc);
+        let expected = [
+            "title 0   22:00   ?",
+            "title 1   22:00   ?",
+            "title 2   22:00   ?",
+            "title 3   22:00   an extra",
+            "title 4   9:00    an extra",
+        ];
+        assert_eq!(title_rows(&text), expected, "{text}");
+    }
+
+    /// While extras are kept, a title that looks like a special feature is suggested as an extra, with today's reason.
+    #[test]
+    fn a_title_that_looks_like_a_special_feature_is_suggested_as_an_extra() {
+        let (disc, record, given) = held_pictured(&feature_and_three_episodes());
+        let doc = sheet(&record, &disc, &keeping_extras(given));
+        let expected = r#"Episodes: 4 titles are long enough to be episodes.
+   The disc's name says season 1.
+   The suggestions follow the order of the disc's playlists
+   and start at episode 1: no earlier disc of this season is known.
+   1 title looks like a special feature and is suggested as an extra.
+   To check one, play it from: S:\staging\job-1\rip
+
+   Season?     [Enter = 1]
+   title 7   35:00   an extra?   smaller picture than the other titles
+   title 1   42:00   episode 1   "Made Up One"     TMDb 42 min
+   title 2   33:20   episode 2   "Made Up Two"     TMDb 33 min
+   title 3   31:00   episode 3   "Made Up Three"   TMDb 31 min
+   Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   x an extra   n not wanted"#;
+        let text = render(&doc);
+        assert_eq!(episodes_point(&text), expected, "\n{text}");
+        // It is a suggestion, so the title still waits for its answer.
+        let title = doc.titles.iter().find(|title| title.scan_title == 7).unwrap();
+        let line = title.episode.as_ref().unwrap();
+        assert_eq!((line.extra, line.suggested, line.left_out), (true, true, Some(LeftOut::Picture)));
+        assert!(waits_for_an_answer(&title.items[0]) && !wants_a_number(line));
+        let kept = [("t01-00002 episode", "1"), ("t02-00003 episode", "2"), ("t03-00004 episode", "3")];
+        let answers = answers_of(&doc, &words(&kept)).unwrap().overrides;
+        assert_eq!(check(&doc, &answers), Err(no_episode("job-1", 7)));
+
+        // Two are counted in the plural.
+        let looks = [
+            (8, "0:36:00", 1, VIDEO, "1000000000"),
+            (7, "0:35:00", 2, VIDEO, "1000000000"),
+            (1, "0:42:00", 3, VIDEO_UHD, "1000000000"),
+            (2, "0:33:20", 4, VIDEO_UHD, "1000000000"),
+        ];
+        let (disc, record, given) = held_pictured(&looks);
+        let text = render(&sheet(&record, &disc, &keeping_extras(given)));
+        assert!(text.contains("\n   2 titles look like special features and are suggested as extras.\n"), "{text}");
+        assert!(!text.contains("not wanted?"), "{text}");
+    }
+
+    /// PU-16 beside extras: a play-all repeats other titles, so it is no extra, and it is counted by itself.
+    #[test]
+    fn a_play_all_stays_not_wanted_on_the_sheet() {
+        let looks = [
+            (0, "0:35:00", 1, VIDEO, "1000000000"),
+            (1, "1:28:00", 2, VIDEO, "2000000000"),
+            (2, "0:44:00", 3, VIDEO, "1000000000"),
+            (3, "0:44:00", 4, VIDEO, "1000000000"),
+        ];
+        let (disc, record, mut given) = held_dvd(&looks);
+        let listed = &mut given.tmdb.as_mut().unwrap().seasons[0].episodes;
+        for (episode, minutes) in listed.iter_mut().zip([44, 44, 35]) {
+            episode.runtime = Some(minutes);
+        }
+        let doc = sheet(&record, &disc, &keeping_extras(given));
+        let text = render(&doc);
+        let point = episodes_point(&text);
+        let count = "   1 title looks like a special feature and is suggested as an extra.\n   \
+                     1 title looks like a play-all of other titles and is suggested as not wanted.\n   To check one";
+        assert!(point.contains(count), "{point}");
+        let row = |number: u32| {
+            let title = doc.titles.iter().find(|title| title.scan_title == number).unwrap();
+            episode_row(title, doc.show.as_ref().unwrap())
+        };
+        assert_eq!(row(0), "title 0   35:00   an extra?   the other titles fit TMDb's running times without it");
+        assert_eq!(row(1), "title 1   1:28:00   not wanted?   a play-all: as long as other titles in a row");
+    }
+
+    /// An extra that was left out has no file, on the sheet of a job that was not copied whole too: it can be an extra
+    /// or not wanted, and nothing else.
+    #[test]
+    fn an_extra_that_was_left_out_takes_no_other_role() {
+        let (disc, mut record) = three_and_two_extras();
+        record.titles[4].left_out = Some("it could not be read".to_string());
+        let doc = sheet(&record, &disc, &keeping_extras(Given::default()));
+        let title = &doc.titles[4];
+        assert_eq!(title.left_out.as_deref(), Some("it could not be read"));
+        assert!(title.not_extracted && title.staged_path.is_none());
+        assert_eq!((title.items[0].stands.as_str(), title.items[0].path.as_ref()), (EXTRA, None));
+        assert_eq!(title.items[0].answers, [EXTRA, NOT_WANTED]);
+        let text = render(&doc);
+        assert!(text.contains("\n   title 4   9:00    an extra, not copied   it could not be read\n"), "{text}");
+        let refused = not_copied_words(4, "it could not be read");
+        for word in ["4", "s1e4", "episode", "4-5"] {
+            assert_eq!(answers_of(&doc, &words(&[("t04-00005 episode", word)])), Err(refused.clone()), "{word}");
+        }
+        let numbers = |last: TitleRole| {
+            let of = |title: u32| (title, episodes(3, &[title + 1]));
+            given(&[of(0), of(1), of(2), (3, TitleRole::Extra), (4, last)])
+        };
+        assert_eq!(check(&doc, &numbers(episodes(3, &[4]))), Err(refused));
+        for role in [TitleRole::Extra, TitleRole::Ignored] {
+            assert_eq!(check(&doc, &numbers(role)), Ok(()));
+        }
+        let unwanted = answers_of(&doc, &words(&[("t04-00005 episode", "n")])).unwrap().overrides;
+        assert_eq!(unwanted, given(&[(4, TitleRole::Ignored)]));
+
+        // Said to be not wanted, it still has no file.
+        record.plan.as_mut().unwrap().titles[4].role = PlannedRole::NotWanted;
+        let doc = sheet(&record, &disc, &keeping_extras(Given::default()));
+        assert_eq!(episode_row(&doc.titles[4], doc.show.as_ref().unwrap()), "title 4   9:00   not wanted");
+        assert!(answers_of(&doc, &words(&[("t04-00005 episode", "4")])).is_err());
+    }
+
+    /// After a copy with the extras kept, a title that the user leaves open is not called unwanted: the answers do not
+    /// name it, and the plan made again finds the extras among those titles (KP6-E3).
+    #[test]
+    fn a_title_left_open_after_a_copy_is_not_called_unwanted() {
+        let mut titles = COPIED.to_vec();
+        titles.push(MENU_LOOP);
+        let disc = copied_disc(&titles);
+        let mut record = copy_hold(&disc, &[LACKING]);
+        // An extra that the plan found already shows so, though nothing stands.
+        record.plan.as_mut().unwrap().titles[4].role = an_extra();
+        let given_with = keeping_extras(season_1());
+        let doc = copy_sheet(&record, &given_with, &disc);
+        assert!(standing_words(&doc).iter().all(|stands| stands.is_empty()));
+        let text = render(&doc);
+        assert!(text.contains(&format!("\n   title 4   11:00   an extra\n   To play: {}\n", stream_file(4))), "{text}");
+        assert!(text.contains("\n   title 3   11:00   no suggestion\n"), "{text}");
+        let each = "   Each title:  Enter = as shown, or lazymkv decides where nothing is shown   a number, or 12-13 \
+                    for two   s2e5 for another season   x an extra   n not wanted\n";
+        assert!(text.contains(each), "{text}");
+
+        let named = given(&[(1, episodes(1, &[1])), (2, episodes(1, &[2]))]);
+        assert_eq!(naming_every_title(&doc, named.clone()), named);
+        assert_eq!(check(&doc, &named), Ok(()));
+        let answers = Overrides { identity: Some(show_identity()), season: Some(1), ..named };
+        let again = crate::plan::plan(&PlanInputs {
+            disc: &disc,
+            fingerprint: Some(FINGERPRINT),
+            disc_id: None,
+            lookups: LookupInputs::default(),
+            remembered: None,
+            overrides: Some(&answers),
+            earlier: record.plan.as_ref(),
+            sessions: &[],
+            library: &LibraryFacts::default(),
+            settings: &given_with.settings,
+        })
+        .unwrap();
+        let role = |number: u32| again.titles.iter().find(|title| title.title == number).unwrap().role.clone();
+        assert_eq!(role(1), suggestion(Some(1), vec![1]));
+        // Titles 3 and 4 are no part of the episodes named, so they are extras. Title 0, which plays both, is none, nor
+        // are the clips of an episode and a loop.
+        assert_eq!((role(3), role(4)), (an_extra(), an_extra()));
+        assert!([0, 5, 6, 7, 9].into_iter().all(|number| role(number) == PlannedRole::NotWanted));
+
+        // A title that the copy lacks can be called an extra, which is then left out, and no episode.
+        let lacking = |role: TitleRole| given(&[(1, episodes(1, &[1])), (LACKING, role)]);
+        assert_eq!(check(&doc, &lacking(TitleRole::Extra)), Ok(()));
+        assert_eq!(check(&doc, &lacking(episodes(1, &[2]))), Err(not_in_copy(LACKING)));
+        assert_eq!(check(&doc, &given(&[(1, TitleRole::Extra)])), Err(NOTHING_TO_EXTRACT.to_string()));
+    }
+
+    /// Without extras a show's sheet has none of their words and keys, and refuses the word in today's sentence.
+    #[test]
+    fn without_extras_a_show_s_sheet_is_as_before() {
+        let (disc, record, mut given) = held_pictured(&feature_and_three_episodes());
+        let today = render(&sheet(&record, &disc, &given));
+        given.settings.keep = Some(Keep { extras: Some(KeepOrLeave::LeaveOut), ..todays_answers() });
+        let doc = sheet(&record, &disc, &given);
+        assert_eq!(render(&doc), today);
+        let written = serde_json::to_string(&doc).unwrap();
+        assert!(!written.contains("extra"), "{written}");
+        let refused = "\"x\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, or n.";
+        assert_eq!(answers_of(&doc, &words(&[("t01-00002 episode", "x")])), Err(refused.to_string()));
+        // While extras are kept the refusal names the word for one.
+        let refused = "\"y\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, x for \
+                       an extra, or n.";
+        let doc = sheet(&record, &disc, &keeping_extras(given));
+        assert_eq!(answers_of(&doc, &words(&[("t01-00002 episode", "y")])), Err(refused.to_string()));
     }
 
     #[test]

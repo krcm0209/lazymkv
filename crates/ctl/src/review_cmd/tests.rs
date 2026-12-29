@@ -105,6 +105,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             staged_path: Some("S:/made-up/title.mkv".to_string()),
             missing_from_copy: false,
             not_extracted: false,
+            left_out: None,
             sound_not_listed: false,
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
@@ -117,7 +118,8 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         not_ripped: 0,
         with_choices: false,
         no_library_folder: false,
-        folder: None,
+        folder: None,        extras_kept: false,
+        extras: Vec::new(),
     }
 }
 
@@ -2503,6 +2505,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         fits: Some(true),
         file,
         left_out: None,
+        extra: false,
     };
     DocTitle {
         key: key.to_string(),
@@ -2514,6 +2517,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         staged_path: Some(format!("S:/staging/made-up-1/rip/{key}/title.mkv")),
         missing_from_copy: false,
         not_extracted: false,
+        left_out: None,
         sound_not_listed: false,
         final_path: None,
         role: "episode".to_string(),
@@ -3667,6 +3671,139 @@ fn a_number_typed_on_a_line_suggested_as_not_wanted_is_sent() {
     let roles = vec![(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[1]))];
     assert_eq!(episodes_in(&requests[1]).2, roles);
     assert!(printed_line(&out).contains("--answer \"t00-00801 episode=1\""), "{out}");
+}
+
+/// Sentence 12 while extras are kept, at the gate and at a copy hold (KP6-R12).
+const EACH_TITLE_WITH_EXTRAS: &str = "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another \
+                                      season   x an extra   n not wanted";
+const EACH_TITLE_AFTER_COPY_WITH_EXTRAS: &str =
+    "Each title:  Enter = as shown, or lazymkv decides where nothing is shown   a number, or 12-13 for two   s2e5 for \
+     another season   x an extra   n not wanted";
+
+/// `doc`, a show's sheet, for a job that keeps extras: each line takes `extra` too.
+fn keeping_extras(mut doc: ReviewDoc) -> ReviewDoc {
+    doc.extras_kept = true;
+    for title in &mut doc.titles {
+        title.items[0].answers = ["episode", "extra", "not_wanted"].map(str::to_string).to_vec();
+    }
+    doc
+}
+
+/// `grouped_doc` for a job that keeps extras, with one extra that the plan found (title 1), and one that the sheet
+/// suggests (title 2, a special feature by its length). Title 3 is suggested as an episode.
+fn extras_doc() -> ReviewDoc {
+    let mut doc = keeping_extras(grouped_doc());
+    for title in &mut doc.titles[1..] {
+        let line = title.episode.as_mut().unwrap();
+        (line.episodes, line.fits, line.file, line.extra) = (Vec::new(), None, None, true);
+    }
+    doc.titles[1].episode.as_mut().unwrap().left_out = Some(lazymkv_core::plan::tv::LeftOut::Lengths);
+    let planned = &mut doc.titles[2];
+    planned.episode.as_mut().unwrap().suggested = false;
+    planned.role = "extra".to_string();
+    planned.items[0].stands = "extra".to_string();
+    doc
+}
+
+/// Enter on a line that stands or is suggested as an extra sends `extra`, and so does a typed `x`; none of its tracks
+/// is asked. The printed line gives the same answers again.
+#[test]
+fn enter_and_x_give_extra() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = extras_doc();
+    let (code, out, err, entered) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    // The sheet says what each line takes, and the questions say the same words.
+    assert_eq!(out.matches(EACH_TITLE_WITH_EXTRAS).count(), 2, "{out}");
+    let roles = vec![(1, TitleRole::Extra), (2, TitleRole::Extra), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&entered[1]), (Some(SHOW), Some(3), roles.clone()));
+    // Only the episode's track gets the group's answer.
+    assert_eq!(subtitles_in(&entered[1]), vec![(3, 4, SubtitleOverride::Keep { role: SubtitleRole::Sdh })]);
+    let line = printed_line(&out);
+    for given in ["t01-00802 episode=extra", "t02-00803 episode=extra"] {
+        assert!(line.contains(&format!("--answer \"{given}\"")), "{line}");
+    }
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (_, _, _, again) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!(but_for_named(&again[1]), but_for_named(&entered[1]), "{line}");
+
+    let (code, out, err, typed) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nx\nX\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(but_for_named(&typed[1]), but_for_named(&entered[1]));
+    // On a line that shows an episode too.
+    let (code, out, err, typed) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nx\n14\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(1, TitleRole::Extra), (2, episodes_of(3, &[14])), (3, TitleRole::Extra)];
+    assert_eq!(episodes_in(&typed[1]).2, roles);
+
+    // For a job that keeps no extras `x` is no answer, as before.
+    let (_, out, _, _) = review(&["review", JOB], &show_doc(), vec![], "\n\nx\n", true);
+    let refused = "\"x\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, or n.\n";
+    assert!(out.contains(refused), "{out}");
+    let (_, out, _, _) = review(&["review", JOB], &doc, vec![], "\n\ny\n", true);
+    let refused = "\"y\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, x for an \
+                   extra, or n.\n";
+    assert!(out.contains(refused), "{out}");
+}
+
+/// `n` on an extra's line, planned or suggested, is not wanted as on any line.
+#[test]
+fn n_still_gives_not_wanted() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = extras_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nn\nn\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(1, TitleRole::Ignored), (2, TitleRole::Ignored), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+    assert!(printed_line(&out).contains("--answer \"t02-00803 episode=not_wanted\""), "{out}");
+}
+
+/// At a copy hold Enter on a line that shows nothing sends nothing for it while extras are kept: lazymkv decides
+/// (KP6-E3). A line that shows an extra sends it. With no episode among the answers nothing is sent at all.
+#[test]
+fn a_copied_shows_empty_line_is_left_to_lazymkv_while_extras_are_kept() {
+    use lazymkv_core::remembered::TitleRole;
+    let mut doc = keeping_extras(copied(show_doc()));
+    let shown = doc.titles[1].episode.as_mut().unwrap();
+    (shown.episodes, shown.suggested, shown.fits, shown.file, shown.extra) = (Vec::new(), false, None, None, true);
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(2, TitleRole::Extra), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), roles));
+    assert_eq!(out.matches(EACH_TITLE_AFTER_COPY_WITH_EXTRAS).count(), 2, "{out}");
+    assert!(!out.contains(EACH_TITLE_AFTER_COPY) && !printed_line(&out).contains("t02-00803"), "{out}");
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+    for stdin in ["\n\nn\n\n\n", "\n\nx\nx\nn\n"] {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], stdin, true);
+        assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]), "{stdin:?}: {out}");
+        assert!(out.ends_with(&format!("{NO_EPISODE_ANSWERED}\n")), "{stdin:?}: {out}");
+    }
+}
+
+/// On a film's sheet a title's question offers an extra while extras are kept, and its tracks are then not asked.
+#[test]
+fn a_title_called_an_extra_is_not_asked_its_tracks() {
+    use lazymkv_core::remembered::TitleRole;
+    let mut doc = two_titles_with_tracks();
+    doc.extras_kept = true;
+    for title in &mut doc.titles {
+        title.items[0].answers = ["feature", "cut", "extra", "not_wanted"].map(str::to_string).to_vec();
+    }
+    let track = review_doc::question(&doc.titles[0].items[1]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "x\n\nd\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches(&track).count(), 1, "{out}");
+    let roles: Vec<(u32, TitleRole)> =
+        answers_in(&requests[1]).0.titles.iter().map(|each| (each.title, each.role.clone())).collect();
+    assert_eq!(roles, vec![(2, TitleRole::Extra), (3, TitleRole::Feature)]);
+    assert!(out.contains("title t00-00801: an extra"), "{out}");
+    assert!(printed_line(&out).contains(&format!("--answer \"{KEY} title=extra\"")), "{out}");
 }
 
 /// A line with neither numbers nor `left_out` still has no Enter (sentence 11's last form), beside a line suggested

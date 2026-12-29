@@ -13,6 +13,7 @@ use crate::keep::{Governs, Key};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
+use crate::plan::extras;
 use crate::plan::kind::{episode_length_groups, play_all, play_all_by_length, Group};
 use crate::review::{sorted_unique, ReviewReason};
 
@@ -371,6 +372,18 @@ pub fn suggest_titles(
         .collect()
 }
 
+/// Of `suggestions`, the titles to suggest as extras while the user keeps them (KP6-R12): the ones left out that do not
+/// only repeat the others (`extras::suggested`), with the titles suggested as episodes and the `episodes` that stand
+/// already as what is filed. A play-all by length (PU-16) is never one (KP6-E16). For the plan's evidence and the
+/// review sheet. Def: what-to-keep plan 6, T7.
+pub fn suggested_as_extras(disc: &Disc, suggestions: &[Suggested], episodes: &[u32]) -> BTreeSet<u32> {
+    let kept = suggestions.iter().filter(|one| one.left_out.is_none()).map(|one| one.title);
+    let numbered: Vec<u32> = episodes.iter().copied().chain(kept).collect();
+    let is_open = |one: &&Suggested| one.left_out.is_some_and(|why| why != LeftOut::PlayAll);
+    let open: Vec<u32> = suggestions.iter().filter(is_open).map(|one| one.title).collect();
+    extras::suggested(disc, &numbered, &open)
+}
+
 /// Whether one episode of `episodes` that `session` does not hold fits a title of `seconds` by itself (`fits`): such a
 /// title is not suggested as a play-all (PU-16). An episode without a running time fits nothing.
 fn one_episode_fits(seconds: u32, episodes: &[TmdbEpisode], session: Option<&SeasonSession>) -> bool {
@@ -636,8 +649,8 @@ pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) 
 /// suggestion never names an episode another disc holds; review confirms every suggestion (0.60, tv_unmapped). A
 /// suggestion's name is TMDb's episode name, a two-episode suggestion's names joined with " / ". With no `start`
 /// (`first_unknown`, PU-15) every title is an episode with no numbers, and the caller says why. With `extras` (the user
-/// keeps them) a title left out that is no repeat of the others (`extras::suggested`) is `suggested as an extra` in its
-/// sentence, and nothing else changes: the review asks for it as before (KP6-R12).
+/// keeps them) a title left out that is no repeat of the others (`suggested_as_extras`) is `suggested as an extra` in
+/// its sentence, and nothing else changes: the review asks for it as before (KP6-R12).
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
 /// out by plan::plan (`without_play_all`) before this is called; a DVD's play-all by length is passed in, and one of
 /// episode length is suggested as not wanted unless one free episode fits it by itself (PU-16; a longer one is no
@@ -678,14 +691,7 @@ pub fn unmapped(
     if season.is_none() {
         evidence.push("season unknown: review asks for it (8.5)".to_string());
     }
-    let as_extras = if extras {
-        let of = |open: bool| -> Vec<u32> {
-            suggestions.iter().filter(|one| one.left_out.is_some() == open).map(|one| one.title).collect()
-        };
-        crate::plan::extras::suggested(disc, &of(false), &of(true))
-    } else {
-        BTreeSet::new()
-    };
+    let as_extras = if extras { suggested_as_extras(disc, &suggestions, &[]) } else { BTreeSet::new() };
     let mut titles = Vec::with_capacity(suggestions.len());
     for Suggested { title, episodes: numbers, left_out } in suggestions {
         if let Some(why) = left_out {
@@ -904,8 +910,8 @@ mod tests {
     use crate::lookup::discdb::{match_titles, parse_dischash};
     use crate::lookup::tmdb::parse_tv;
     use crate::plan::fixtures::{
-        api_record, pinned, CHERNOBYL_1, CHERNOBYL_1_API, CHERNOBYL_2, CHERNOBYL_2_API, ENG_AC3_2CH, FIREFLY_1,
-        FIREFLY_1_API, FIREFLY_2, FIREFLY_2_API,
+        api_record, disc_of, pinned, CHERNOBYL_1, CHERNOBYL_1_API, CHERNOBYL_2, CHERNOBYL_2_API, DVD, DVD_VIDEO,
+        ENG_AC3, ENG_AC3_2CH, FIREFLY_1, FIREFLY_1_API, FIREFLY_2, FIREFLY_2_API,
     };
     use crate::plan::kind::{candidate_filter, groups};
     use crate::robot::parse;
@@ -2331,6 +2337,23 @@ mod tests {
         assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
         assert_eq!(serde_json::to_value(LeftOut::PlayAll).unwrap(), json!("play_all"));
         assert_eq!(LeftOut::PlayAll.choice(), Governs::Fact("it repeats them"));
+    }
+
+    #[test]
+    fn a_dvds_play_all_of_two_episodes_is_not_suggested_as_an_extra() {
+        // Four episodes, a title that plays the first two in a row, and one of ten minutes, which is no episode.
+        let rows = [("01", "0:22:00"), ("02", "0:22:00"), ("03", "0:23:00"), ("04", "0:23:00")];
+        let rows = [rows.as_slice(), &[("05", "0:44:00"), ("06", "0:10:00")]].concat();
+        let attrs: Vec<[(u32, &str); 4]> =
+            rows.iter().map(|(number, length)| [(8, "4"), (9, *length), (24, *number), (26, "1")]).collect();
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            (0..).zip(&attrs).map(|(number, attrs)| (number, attrs.as_slice(), streams)).collect();
+        let scanned = disc_of(&scan_text(DVD, &titles));
+        let groups = planner_groups(&scanned);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None, true);
+        let sentence = "title 4 suggested as not wanted: a play-all: as long as other titles in a row";
+        assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
     }
 
     #[test]

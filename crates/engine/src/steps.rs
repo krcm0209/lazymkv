@@ -47,7 +47,7 @@ use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORM
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
 use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
-use lazymkv_core::review_doc::FOLDER_ID;
+use lazymkv_core::review_doc::{not_copied, FOLDER_ID};
 use lazymkv_core::robot::lines::{Call, LineReader, RunSummary};
 use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::{configured_root, path_inside, same_path, version_triple};
@@ -3331,10 +3331,19 @@ impl Step<'_> {
                 _ => {}
             }
         }
+        let titles: Vec<&PlannedTitle> = staged_titles(plan).collect();
+        self.probe_titles(&titles, failed)?;
+        Ok(event(Event::ProbeDone))
+    }
+
+    /// Probe's runs for `titles`, in their order: `probe` for the titles the passes read, and Decide for one that was
+    /// an extra until an answer (`read_named_extras`). What goes wrong is `failed`, or ToolMissing. Def: what-to-keep
+    /// plan 6, T7.
+    fn probe_titles(&self, titles: &[&PlannedTitle], failed: fn(Failure) -> Event) -> Result<(), StepResult> {
         let ffprobe = self.usable(Tool::Ffprobe)?;
         let staging = [self.job.settings.staging_root.as_deref()];
         let mut probed = Vec::new();
-        for planned in staged_titles(plan) {
+        for planned in titles {
             let key = planned.key.as_str();
             let raw = self.staged_file(key).map_err(|error| self.unlisted(failed, &staging, error))?;
             let out = self.job.job_dir.join(key).join("ffprobe-streams.json");
@@ -3349,9 +3358,9 @@ impl Step<'_> {
             self.check_cancel()?;
             match read {
                 Ok(Ok(streams)) => probed.push((key.to_string(), streams)),
-                Ok(Err(message)) => return Ok(self.share_or_unknown(failed, &staging, message)),
+                Ok(Err(message)) => return Err(self.share_or_unknown(failed, &staging, message)),
                 Err(error) => {
-                    return Ok(self.share_or_unknown(failed, &staging, format!("ffprobe could not run: {error}")));
+                    return Err(self.share_or_unknown(failed, &staging, format!("ffprobe could not run: {error}")));
                 }
             }
         }
@@ -3359,7 +3368,7 @@ impl Step<'_> {
         for (key, streams) in probed {
             probes.insert((self.id.to_string(), key), streams);
         }
-        Ok(event(Event::ProbeDone))
+        Ok(())
     }
 
     /// ExtractSubtitleEvidence (design part 5.7 steps 10 and 10a, PF-6; the what-to-keep design, part 10): what the
@@ -3382,18 +3391,27 @@ impl Step<'_> {
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
+        let titles: Vec<&PlannedTitle> = staged_titles(plan).collect();
+        self.evidence_of(&titles, plan, &self.plan_to_decide_with(plan))?;
+        Ok(StepResult { event: None, message: None })
+    }
+
+    /// ExtractSubtitleEvidence's work for `titles` of `plan`, their passes fixed for `decides` (`title_runs`):
+    /// `extract_subtitle_evidence` for the titles the passes read, and Decide for one that was an extra until an answer
+    /// (`read_named_extras`). No other title is measured again. Def: what-to-keep plan 6, T7.
+    fn evidence_of(&self, titles: &[&PlannedTitle], plan: &Plan, decides: &Plan) -> Result<(), StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
         let (scan, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(|| unknown(failed, "staging_root is unset"))?;
-        let decides = self.plan_to_decide_with(plan);
-        let mut titles = Vec::new();
-        for planned in staged_titles(plan) {
-            titles.push(self.title_runs(&scan, &typed, plan, &decides, planned, staging)?);
+        let mut to_run = Vec::new();
+        for planned in titles {
+            to_run.push(self.title_runs(&scan, &typed, plan, decides, planned, staging)?);
         }
-        let due = |tool: Tool| titles.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
+        let due = |tool: Tool| to_run.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
         // A tool is asked for only where a title still has a run that starts it (KP4-R8).
         let asked = |tool: Tool| if due(tool) { self.usable(tool) } else { Ok(PathBuf::new()) };
         let (ffmpeg, ffprobe, mkvmerge) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?, asked(Tool::Mkvmerge)?);
-        for TitleRuns { planned, raw, runs, state } in &titles {
+        for TitleRuns { planned, raw, runs, state } in &to_run {
             let key = planned.key.as_str();
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
@@ -3413,7 +3431,7 @@ impl Step<'_> {
             }
             if runs.step10 {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
-                    return Ok(unknown(failed, OCR_MISSING));
+                    return Err(unknown(failed, OCR_MISSING));
                 };
                 let ident = self.staged_ident(key).map_err(|error| unknown(failed, error))?;
                 let evidence = evidence_file(staging, self.id, key);
@@ -3424,7 +3442,7 @@ impl Step<'_> {
                 self.check_cancel()?;
                 let extracted = match extracted {
                     Ok(extracted) => extracted,
-                    Err(error) => return Ok(self.unit_end(error)),
+                    Err(error) => return Err(self.unit_end(error)),
                 };
                 let title_work = work_dir(&self.steps.work_root, "ocr", self.id, key);
                 let over = self.steps.ocr_cap_override;
@@ -3436,7 +3454,7 @@ impl Step<'_> {
                 });
                 self.check_cancel()?;
                 if let Err(error) = read {
-                    return Ok(self.unit_end(error));
+                    return Err(self.unit_end(error));
                 }
             }
             let title_work = work_dir(&self.steps.work_root, WORK_KIND, self.id, key);
@@ -3464,10 +3482,10 @@ impl Step<'_> {
                 Ok(PassEnd::Streamhash) => self.log(&format!("{key}: step 10a wrote streamhash.txt")),
                 Ok(PassEnd::NoAudio) => self.log(&format!("{key}: {NO_AUDIO}")),
                 Ok(PassEnd::Nothing) => {}
-                Err(error) => return Ok(self.unit_end(error)),
+                Err(error) => return Err(self.unit_end(error)),
             }
         }
-        Ok(StepResult { event: None, message: None })
+        Ok(())
     }
 
     /// The plan that Decide would use now: `plan` made again when the saved answers change it (`planned_again`), and
@@ -3941,6 +3959,31 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// Reads what Probe and ExtractSubtitleEvidence passed over (the what-to-keep design, part 9.5): each main title of
+    /// `plan`, the plan made again or refreshed, that is an extra in the record's plan or has no
+    /// `<key>/ffprobe-streams.json`, as one that was an extra and then not wanted. `staged_state` skips the runs that
+    /// an earlier Decide finished. One that was left out has no file, and the step fails with `not_copied`: the user
+    /// cannot name it a main title, but a plan refreshed with a late lookup can hold it as one. Def: what-to-keep plan
+    /// 6, T7.
+    fn read_named_extras(&self, plan: &Plan) -> Result<(), StepResult> {
+        let failed = |failure| Event::DecisionFailed { failure };
+        let before = self.job_plan(failed)?;
+        let was_read = |key: &str| self.job.job_dir.join(key).join("ffprobe-streams.json").is_file();
+        let is_unread = |title: &&PlannedTitle| before.is_extra(&title.key) || !was_read(&title.key);
+        let titles: Vec<&PlannedTitle> = plan.main_titles().filter(is_unread).collect();
+        if titles.is_empty() {
+            return Ok(());
+        }
+        let left_out = self.job.record.titles.iter().filter_map(|title| Some((title, title.left_out.as_deref()?)));
+        for (title, why) in left_out {
+            if titles.iter().any(|planned| planned.key == title.key) {
+                return Err(unknown(failed, not_copied(title.scan_title, why)));
+            }
+        }
+        self.probe_titles(&titles, failed)?;
+        self.evidence_of(&titles, plan, plan)
+    }
+
     /// Each title `plan` does not want (T34-R5): the `<key>/decide.json` an earlier Decide wrote for it removed, and
     /// one line written in job.log: sentence 22, `<key>: not wanted; nothing is filed for it and its rip is kept`, or
     /// for a title whose record shows no finished rip or extraction (`attempts` 0) `NEVER_EXTRACTED_LINE` (OR-11). Its
@@ -3977,14 +4020,15 @@ impl Step<'_> {
     /// cannot be fetched, or a season still owed (`for_decide`, Ruling RR1-R2a), gives LookupPending in Inspecting and
     /// DecisionFailed { Unknown } otherwise, with `refetch_stale`'s sentences); then the plan made again from the saved
     /// answers when they change it (`planned_again`, T34-R6); the plan refreshed from the saved answers while it is
-    /// lookup-pending (R24.2); a plan that wants no title fails with `no title of this job is wanted`; a plan made
-    /// again or refreshed posted to the record with no decision for a title it does not want (`post_plan`), persisted
-    /// with Decide's own transition; each title not wanted left out (`leave_out_not_wanted`: its decide.json removed
-    /// and sentence 22 in job.log); each wanted title's `title_doc`; `same_path_reviews` and `copy_hash_reviews` over
-    /// the titles' decisions, written back into their documents; each `<key>/decide.json`; the decisions and the
-    /// colliding paths [ENG-22] recorded; then `decision_done`. A failure gives DecisionFailed { Unknown } with its
-    /// sentence. A title whose step 10 ran decides only when its staged text can be reached: an unreachable staging
-    /// share waits for the share, as a failed staged write does (T5-R56; Task 15's review round 1).
+    /// lookup-pending (R24.2); a plan that wants no title fails with `no title of this job is wanted`; for a plan made
+    /// again or refreshed each title that was an extra before is read (`read_named_extras`), and the plan is posted to
+    /// the record with no decision for a title it does not want (`post_plan`), persisted with Decide's own transition;
+    /// each title not wanted left out (`leave_out_not_wanted`: its decide.json removed and sentence 22 in job.log);
+    /// each wanted title's `title_doc`; `same_path_reviews` and `copy_hash_reviews` over the titles' decisions, written
+    /// back into their documents; each `<key>/decide.json`; the decisions and the colliding paths [ENG-22] recorded;
+    /// then `decision_done`. A failure gives DecisionFailed { Unknown } with its sentence. A title whose step 10 ran
+    /// decides only when its staged text can be reached: an unreachable staging share waits for the share, as a failed
+    /// staged write does (T5-R56; Task 15's review round 1).
     ///
     /// Before anything else it asks `reach` of the plan kind's library root, when that root is set, as File does
     /// (Ruling W22, review round 1's V7): a root that does not answer gives ShareLost (T35-R14) with `the library
@@ -4041,6 +4085,9 @@ impl Step<'_> {
             return Ok(unknown(failed, NOTHING_WANTED));
         }
         if made_again || refreshed {
+            // Before the plan is posted: a step that ends here leaves the title an extra in the record, so the next
+            // Decide reads it again.
+            self.read_named_extras(&plan)?;
             self.post_plan(&plan)?;
         }
         if let Err(error) = self.leave_out_not_wanted(&plan) {
