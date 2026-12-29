@@ -447,6 +447,9 @@ mod tests {
             struggling: false,
             filed_unix: None,
             sentence: None,
+            expected_disc_out_unix: None,
+            expected_in_library_unix: None,
+            expected: None,
         }
     }
 
@@ -468,7 +471,15 @@ mod tests {
     }
 
     fn progress(id: &str, step: &str, overall: Option<f64>) -> Incoming {
-        Incoming::Progress(Progress { job: id.into(), step: step.into(), title: None, fraction: 0.5, overall })
+        Incoming::Progress(Progress {
+            job: id.into(),
+            step: step.into(),
+            title: None,
+            fraction: 0.5,
+            overall,
+            part: None,
+            limit_s: None,
+        })
     }
 
     /// A message of the engine about the disc in drive E:.

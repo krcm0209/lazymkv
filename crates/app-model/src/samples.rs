@@ -114,8 +114,15 @@ impl Story {
 
     /// The copy of the job `id` moves on.
     pub(crate) fn copied(mut self, now: u64, id: &str, share: f64) -> Story {
-        let progress =
-            Progress { job: id.into(), step: "RipTitle".into(), title: None, fraction: share, overall: Some(share) };
+        let progress = Progress {
+            job: id.into(),
+            step: "RipTitle".into(),
+            title: None,
+            fraction: share,
+            overall: Some(share),
+            part: None,
+            limit_s: None,
+        };
         self.picture.take(Incoming::Progress(progress), now);
         self
     }
@@ -213,6 +220,9 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         struggling: false,
         filed_unix: None,
         sentence: None,
+        expected_disc_out_unix: None,
+        expected_in_library_unix: None,
+        expected: None,
     }
 }
 

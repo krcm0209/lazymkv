@@ -189,6 +189,9 @@ mod tests {
             struggling: false,
             filed_unix: None,
             sentence: None,
+            expected_disc_out_unix: None,
+            expected_in_library_unix: None,
+            expected: None,
         }
     }
 
@@ -289,27 +292,40 @@ mod tests {
             job["expected_disc_out_unix"] = json!(100);
             job["expected_in_library_unix"] = json!(200);
         };
-        let sent = snapshot(OWN, jobs.clone());
-        let bare = line(Push::Snapshot(sent.clone()));
+        let expects = |disc_out, in_library| JobSummary {
+            expected_disc_out_unix: disc_out,
+            expected_in_library_unix: in_library,
+            ..jobs[0].clone()
+        };
+        let bare = line(Push::Snapshot(snapshot(OWN, jobs.clone())));
         let told = changed(&bare, |message| with_times(&mut message["payload"]["jobs"][0]));
         let times = BTreeMap::from([("a".to_string(), both), ("b".to_string(), Times::default())]);
-        assert_eq!(incoming(&told, OWN), Incoming::Snapshot(Box::new(sent), times));
+        let read = snapshot(OWN, vec![expects(Some(100), Some(200)), jobs[1].clone()]);
+        assert_eq!(incoming(&told, OWN), Incoming::Snapshot(Box::new(read), times));
 
         let update = JobUpdate { summary: jobs[0].clone(), plan: None, collisions: None };
         let bare = line(Push::JobUpdate(update.clone()));
         assert_eq!(incoming(&bare, OWN), Incoming::Job(Box::new(update.clone()), Times::default()));
         let told = changed(&bare, |message| with_times(&mut message["payload"]));
-        assert_eq!(incoming(&told, OWN), Incoming::Job(Box::new(update.clone()), both));
+        let read = |summary| Box::new(JobUpdate { summary, ..update.clone() });
+        assert_eq!(incoming(&told, OWN), Incoming::Job(read(expects(Some(100), Some(200))), both));
         // Without an estimate the engine may write `null`.
         let one = changed(&told, |message| message["payload"]["expected_disc_out_unix"] = Value::Null);
         let library = Times { disc_out: None, in_library: Some(200) };
-        assert_eq!(incoming(&one, OWN), Incoming::Job(Box::new(update), library));
+        assert_eq!(incoming(&one, OWN), Incoming::Job(read(expects(None, Some(200))), library));
     }
 
     #[test]
     fn every_other_message_of_our_engine_is_read() {
-        let progress =
-            Progress { job: "a".into(), step: "RipTitle".into(), title: None, fraction: 0.5, overall: Some(0.25) };
+        let progress = Progress {
+            job: "a".into(),
+            step: "RipTitle".into(),
+            title: None,
+            fraction: 0.5,
+            overall: Some(0.25),
+            part: None,
+            limit_s: None,
+        };
         let check = SelfTestCheck {
             name: "makemkv".into(),
             ok: true,

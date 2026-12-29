@@ -4,8 +4,8 @@ mod common;
 
 use common::{
     ctl_as, file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
-    hold_two_subs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held, FINAL,
-    SKETCHES,
+    hold_two_subs, hold_without_watchdogs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held,
+    with_pace, FINAL, SKETCHES, START,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review::ReviewReason;
@@ -795,6 +795,26 @@ fn status_and_watch_show_struggling_over_the_test_pipe() {
         let shown = struggling_lines(&out.text(), &id);
         assert!(shown.iter().all(|job| job["state"] == json!({"state": "Ripping"})), "{shown:?}");
     });
+}
+
+/// `lazymkvctl status` prints when the disc of a job is out and when its movie is in the library, and the words for it.
+/// No pass is due on the movie's one sound track, so its times are the rip's hour and the remux's half hour.
+#[test]
+fn status_carries_the_expected_times() {
+    let harness = engine_over(&["movie-direct", "movie-direct-hang"]);
+    hold_without_watchdogs(&harness);
+    with_pace(&harness);
+    harness.insert("tok0", "movie-direct");
+    let id = format!("{}-1", harness.fingerprint("movie-direct").to_ascii_lowercase());
+    harness.wait("Ripping", |h| h.state_of(&id) == "Ripping");
+    let (code, out, err) = ctl(&harness, &["status"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let job = &json_of(&out)["jobs"][0];
+    assert_eq!(job["id"], json!(id));
+    assert_eq!(job["expected_disc_out_unix"], json!(START + 3600));
+    assert_eq!(job["expected_in_library_unix"], json!(START + 3600 + 1800));
+    let words = "Disc out at about 01:00. In the library at about 01:30, if nothing has to be asked.";
+    assert_eq!(job["expected"], json!(words));
 }
 
 /// The show `tv-unknown-season`'s disc is held for, and its folder under the Shows folder.

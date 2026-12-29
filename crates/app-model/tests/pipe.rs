@@ -82,7 +82,15 @@ fn nothing_more(told: &Receiver<PipeEvent>) {
 }
 
 fn progress(fraction: f64) -> Progress {
-    Progress { job: "a".into(), step: "RipTitle".into(), title: None, fraction, overall: None }
+    Progress {
+        job: "a".into(),
+        step: "RipTitle".into(),
+        title: None,
+        fraction,
+        overall: None,
+        part: None,
+        limit_s: None,
+    }
 }
 
 /// A connector whose `connect` waits for a permit, as the real one waits for a busy pipe.
