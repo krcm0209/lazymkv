@@ -291,6 +291,8 @@ mod tests {
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         }
     }
 
@@ -326,6 +328,9 @@ mod tests {
             confidence: 0.85,
             notes: Vec::new(),
             reviews: Vec::new(),
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         }
     }
 

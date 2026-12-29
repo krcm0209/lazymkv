@@ -12,6 +12,7 @@ use common::Client;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
+use lazymkv_core::plan::guards::ShortFilm;
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder, DecideInputs, DecisionEntry};
 use lazymkv_dev::cmd::plan::PlanOptions;
@@ -360,6 +361,48 @@ fn a_partial_answer_is_saved_and_the_job_keeps_waiting() {
     let last = h.transitions(&id).pop().unwrap();
     assert_eq!((last.event, last.actions), (Some(Event::LookupPending), vec![Action::StartTimer { minutes: 60 }]));
     assert_eq!(h.timers().pending(), vec![60]);
+}
+
+// ---- A film far shorter than TMDb's running time (phase 4b, PU-1) ----
+
+/// PU-1: a disc whose main title TheDiscDB names holds 1 h 59 min of a film that TMDb says runs 2 h 59 min. The job is
+/// held for that alone, with nothing in the library, and an approval files it.
+#[test]
+fn a_half_of_a_film_is_held_and_approve_files_it() {
+    let h = harness(&["movie-direct-main-playlist"], json!({}));
+    h.http().answer(&lazymkv_clients::record_url(common::FILM), 200, &common::film_of(&h, 179));
+    common::skip_the_scenarios_film(&h);
+    let id = run_to(&h, "NeedsReview");
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    assert_eq!(decision.reviews, [ReviewReason::FilmTooShort]);
+    assert_eq!(decision.short, Some(ShortFilm { seconds: 7150, runtime_min: 179 }));
+    assert_eq!(files_under(h.library()), BTreeSet::new());
+    approve_and_finish(&h, &id, json!({}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert!(final_path(&h).is_file());
+    // Held once: the second decision holds the reason that was approved.
+    assert_eq!(common::decided_reasons(&h, &id), [[ReviewReason::FilmTooShort], [ReviewReason::FilmTooShort]]);
+}
+
+/// PU-1, Review Focus 2: TMDb does not answer for the film until the job waits in AwaitingLookup, so the film is
+/// planned with no running time. The answer then holds the job at its decision. The scan waits for the first lookup
+/// round as always, since the plan needs TheDiscDB's title: only the film's record is late.
+#[test]
+fn a_running_time_that_comes_late_holds_the_film() {
+    let h = harness(&["movie-direct-main-playlist"], json!({}));
+    let film = lazymkv_clients::record_url(common::FILM);
+    h.http().answer(&film, 503, b"");
+    common::skip_the_scenarios_film(&h);
+    let id = run_to(&h, "AwaitingLookup");
+    h.settle();
+    let planned = h.record(&id).plan.unwrap();
+    assert!(planned.identity.lookup_pending, "{:?}", planned.identity);
+    assert_eq!(planned.reviews, [], "nothing was known of the length when the film was planned");
+    h.http().answer(&film, 200, &common::film_of(&h, 179));
+    h.fire_timers();
+    assert_eq!(common::stopped_after(&h, &id, 1), "NeedsReview", "{:?}", h.record(&id).message);
+    assert_eq!(common::decided_reasons(&h, &id), [[ReviewReason::FilmTooShort]]);
+    assert_eq!(files_under(h.library()), BTreeSet::new());
 }
 
 #[test]
@@ -2096,6 +2139,32 @@ fn a_library_folder_that_cannot_be_read_fails_decide_rather_than_reading_as_empt
     let message = record.message.unwrap_or_default();
     assert!(message.starts_with(&format!("the library folder {} could not be read: ", film.display())), "{message}");
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { .. })));
+}
+
+/// KP3-E8: a job whose settings.json is gone at Decide ends as one whose file does not read: a failed decision that
+/// names the file, never a decision by the rules from before the questions.
+#[test]
+fn a_job_whose_settings_json_is_gone_at_decide_fails_as_for_one_that_does_not_read() {
+    for text in [Some("not json"), None] {
+        let h = harness(&[], json!({}));
+        h.insert("tok0", "movie-direct");
+        h.run_until("Inspecting");
+        let id = h.job_ids().pop().unwrap();
+        let settings = h.job_dir(&id).join("settings.json");
+        match text {
+            Some(text) => fs::write(&settings, text).unwrap(),
+            None => fs::remove_file(&settings).unwrap(),
+        }
+        h.restart();
+        h.wait("the end of Decide", |h| ["Failed", "Filed", "NeedsReview"].contains(&h.state_of(&id).as_str()));
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "{text:?}");
+        let message = record.message.unwrap_or_default();
+        assert!(message.starts_with("no plan: ") && message.contains("settings.json"), "{text:?}: {message}");
+        assert!(events(&h, &id).iter().any(|e| matches!(e, Event::DecisionFailed { .. })), "{text:?}");
+        assert!(!h.job_dir(&id).join(KEY).join("decide.json").exists(), "{text:?}");
+    }
 }
 
 /// Ruling W22: a film folder that does not exist still reads as no file, so the job files as before.

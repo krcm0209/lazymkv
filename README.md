@@ -23,8 +23,7 @@ through, and the disc comes out by itself when it is done.
 - **No clicking.** Put the disc in. It comes out when the rip is good, and a notification tells you when the film is
   filed.
 - **Only the film.** The main feature is ripped. Featurettes, trailers and the other titles on the disc are not.
-- **The tracks you want.** Every English audio track is kept, and the film's original language when that is not
-  English, with the best track first. English subtitles are kept: regular, SDH and forced.
+- **The tracks you want.** You say once which languages, sound tracks and subtitles you want, and every disc follows it.
 - **Nothing is re-encoded.** Video and audio are copied as they are on the disc. The file is written once, with its
   languages, default track and flags set.
 - **Named for your media server.** Files land as `Title (Year) {tmdb-ID}`, which Jellyfin and Plex both read, with
@@ -34,7 +33,8 @@ through, and the disc comes out by itself when it is done.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
 - **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
-  runs. MakeMKV is the one program you install yourself.
+  runs. MakeMKV is the one program you must install yourself. Java 8 is optional: MakeMKV uses it on some discs to tell
+  the real movie from decoys, and agent mode will need it.
 
 ## What ends up in the file
 
@@ -43,24 +43,25 @@ as you would want to watch it.
 
 <p align="center">
   <img src="docs/images/what-is-kept.svg" width="880"
-       alt="What ends up in the file will be your choice, coming soon: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. You answer once, for every disc.">
+       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. Extras are coming soon. You answer once, for every disc.">
 </p>
 
-- **Audio.** Every track in a wanted language is kept: English always, and the film's original language when it is not
-  English, which then goes first. The track with the most channels leads; between equals, the one closest to the
-  master (Atmos or TrueHD, DTS:X or DTS-HD MA). Exact duplicates are dropped.
-- **Commentary.** A commentary or audio-description track is dropped once something confirms what it is, such as a
-  flag on the disc or a database entry. A track that only looks like a commentary is kept. With
-  [tuning evidence](#good-to-know) on, lazymkv also compares each extra track with the film's main track by its sound,
-  and asks you when one sounds like a commentary.
-- **Subtitles.** English subtitles that carry the dialogue are kept, the SDH track beside the regular one when the disc
-  has both, and forced subtitles are flagged as forced. Commentary subtitles are never kept.
+**You choose.** Before your first rip lazymkv asks what you want to keep, in plain words and without steering you to an
+answer. You decide once, it counts for every disc, with or without [agent mode](#agent-mode-read-the-discs-own-menu),
+and you can change your mind at any time.
+
+- **Audio.** Which languages, every track or one for each language, and which one plays first.
+- **Commentary** and other special tracks: a voice that describes the picture for blind viewers, music alone, simpler
+  copies for older equipment. lazymkv leaves one out only when something confirms what it is, such as a flag on the disc
+  or a database entry; a track that only looks like a commentary stays. With [tuning evidence](#good-to-know) on,
+  lazymkv also compares each extra track with the film's main track by its sound, and asks you when one sounds like a
+  commentary, unless you keep commentaries anyway.
+- **Subtitles.** Which languages; the ordinary ones, those for the deaf and hard of hearing, or both; and whether you
+  want the ones that appear only when somebody speaks another language.
+- **Versions.** Every version of the film on the disc, the longest, or the cinema version.
 - **Chapters** are kept.
 
-Today these rules are the same for everyone. **They will be yours to choose:** when the desktop app arrives, lazymkv
-will ask what you want to keep before your first rip, in plain words and without steering you to an answer. Every track
-or only some, which languages, commentaries, extras: you decide once, it counts for every disc, with or without
-[agent mode](#agent-mode-read-the-discs-own-menu), and you can change your mind at any time.
+Extras and 3D are not copied yet.
 
 ## When lazymkv is not sure
 
@@ -106,13 +107,14 @@ subtitle track is for. But a menu is made for a person with a remote. Agent mode
 already use. While you are away, it explores the menu and lazymkv builds a map from it: every choice it found, what the
 menu calls it, and which track or version of the film it selects.
 
-Today lazymkv acts on the map in one way: a track the menu names as a commentary or an audio description is dropped
-without a question to you. Everything else in the map is kept with the job as evidence, for later decisions to build on.
+Today lazymkv acts on the map in one way: a track the menu names as a commentary or an audio description counts as one
+without a question to you, and is kept or left out [as you chose](#what-ends-up-in-the-file). Everything else in the
+map is kept with the job as evidence, for later decisions to build on.
 
 - **Your agent, your plan.** You choose the agent program, and it uses the sign-in it already has. A subscription plan
   works, and if you rip many discs it is generally much cheaper than paying by use.
 - **Checked, not trusted.** What a choice does is taken from the menu player's own log, never from the agent's word. A
-  track is dropped only when two separate runs of the agent agree on its name and lazymkv's own text recognition finds
+  track is left out only when two separate runs of the agent agree on its name and lazymkv's own text recognition finds
   the word too.
 - **Entirely optional.** It is off until you name an agent. Without one, or when the agent comes back with nothing,
   lazymkv decides as it always does.
@@ -210,17 +212,25 @@ Then:
      "staging_root": "\\\\nas\\media\\lazymkv-staging",
      "movies_root": "\\\\nas\\media\\Movies",
      "tv_root": "\\\\nas\\media\\Shows",
-     "keep_tuning_evidence": false
+     "setup_done": true
    }
    ```
 
-   `tv_root` is where TV episodes go. Leave it out and a TV disc is held until it is set.
+   `tv_root` is where TV episodes go. Leave it out and a TV disc is held until it is set. `setup_done` says that the
+   set-up is finished; lazymkv starts no disc before.
 
    ```powershell
    .\lazymkvctl.exe settings set my-settings.json
    ```
 
-5. **Give it your TMDb token**, and a webhook if you want notifications. Each value is read from the prompt, never
+5. **Say what you want to keep.** lazymkv asks up to 18 short questions, says your answers back, and saves them when you
+   say so. It starts no disc until every question is answered:
+
+   ```powershell
+   .\lazymkvctl.exe keep ask
+   ```
+
+6. **Give it your TMDb token**, and a webhook if you want notifications. Each value is read from the prompt, never
    from the command line:
 
    ```powershell
@@ -228,14 +238,14 @@ Then:
    Read-Host 'Webhook URL' | .\lazymkvctl.exe secret set ha_webhook_url
    ```
 
-6. **Check the setup.** The self-test looks for MakeMKV and the bundled tools, tries each folder, and tests the token
+7. **Check the setup.** The self-test looks for MakeMKV and the bundled tools, tries each folder, and tests the token
    and the webhook:
 
    ```powershell
    .\lazymkvctl.exe selftest
    ```
 
-7. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
+8. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
 
 ## Everyday commands
 
@@ -249,10 +259,12 @@ Then:
 | `lazymkvctl discard JOB` | Give up on a job and delete its rip; a filed film is never touched. Add `--remember "tv 12345"` to a held job and the disc is planned as that show (or `"movie 12345"`, as that film) when you put it in again |
 | `lazymkvctl rip-again JOB` | Let a disc that was already ripped be ripped again |
 | `lazymkvctl history` | Older finished jobs |
+| `lazymkvctl report JOB` | Write a text file about one job for a bug report, without your account's name and your folders; it is sent nowhere. `--small` leaves out which disc it is |
 | `lazymkvctl score` | How many discs were filed without a question, why the others asked, and how many were corrected later; the counts are sent nowhere |
 | `lazymkvctl sessions` | The seasons started from TV discs, with the episodes each has so far |
 | `lazymkvctl sessions close ID` | Mark a season as complete |
 | `lazymkvctl sessions forget ID` | Delete a season's record; no job and no file of the library is touched |
+| `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
 | `lazymkvctl stop` | Shut the engine down |
 
@@ -273,19 +285,21 @@ Then:
   or later.
 - **Replacing a film.** After lazymkv replaces a file at the same path, refresh that film's metadata in Jellyfin.
   Jellyfin otherwise keeps the old file's list of tracks, and playing with one of them fails.
-- **Languages.** The wanted languages are English and the film's original language, and only English subtitles are
-  kept. These are not settings yet; [they will be](#what-ends-up-in-the-file).
+- **Languages.** You pick the languages of the sound and of the subtitles. lazymkv can read English subtitles and tell
+  what they are; in other languages it goes by what the disc or an online list of discs says, and keeps a track when it
+  is not sure.
 - **Privacy.** [What leaves your PC](docs/privacy.md) lists all that lazymkv sends, to whom, why, and what you can
   turn off.
-- **Tuning evidence.** The settings above turn `keep_tuning_evidence` off, which is the simple choice. With it on
-  (the default), lazymkv also measures every audio track, which is what lets it ask about a likely commentary, and
-  keeps what it measured so that its rules can be tuned later. That needs a `tuning_root` folder outside staging and
+- **Tuning evidence.** The setting `keep_tuning_evidence` is off unless you turn it on. With it on, lazymkv also
+  measures every audio track, which is what lets it ask about a likely commentary, and keeps what it measured so that
+  its rules can be tuned later. That needs a `tuning_root` folder outside staging and
   the library, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
 
 ## Contributing
 
-Bug reports, scan logs from discs that lazymkv gets wrong, and code are all welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
-covers building from source, the tests, the layout of the code and where the design is written down.
+Bug reports, problem reports about discs that lazymkv gets wrong, and code are all welcome.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, the tests, the layout of the code and where the design
+is written down.
 
 ## Credits
 

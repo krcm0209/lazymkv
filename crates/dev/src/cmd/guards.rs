@@ -1,16 +1,15 @@
 //! `lazymkv-dev guards films|episodes|fetch`: what phase 4b's two guards against a wrong filing (design 16.1, PU-1 and
-//! PU-2) would hold over TheDiscDB's data, counted before either rule is built. The rules counted here are candidates
-//! and live in this command only. `films` and `episodes` ask nothing over the network; `fetch` keeps TMDb's episode
-//! lists of the shows the discs name, for `episodes` to read. Every count is a report: no title, path or disc name is
-//! printed without `--list`, and then only TheDiscDB's own folder names and episode numbers. Exit 0; 2 for a usage
-//! error or a folder that cannot be read; 3 when `fetch` stopped.
+//! PU-2) hold over TheDiscDB's data. The rules lazymkv uses are in `lazymkv_core::plan::guards`; the other candidates
+//! counted beside them live in this command only. `films` and `episodes` ask nothing over the network; `fetch` keeps
+//! TMDb's episode lists of the shows the discs name, for `episodes` to read. Every count is a report: no title, path or
+//! disc name is printed without `--list`, and then only TheDiscDB's own folder names and episode numbers. Exit 0; 2 for
+//! a usage error or a folder that cannot be read; 3 when `fetch` stopped.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::Disc;
 use lazymkv_core::lookup::discdb::DiscDbMedia;
-use lazymkv_core::lookup::name::fold_name;
 use lazymkv_core::lookup::LookupInputs;
 use lazymkv_core::plan::{plan, Plan, PlanInputs};
 use lazymkv_core::settings::Settings;
@@ -123,12 +122,6 @@ fn read_all<T>(
         }
     }
     Ok((discs, left_out))
-}
-
-/// A name's letters and digits only, lower-case: spec 8.1's folding with the spaces out too, so that `Spider-Man` and
-/// `Spider Man` are one name.
-fn letters(name: &str) -> String {
-    fold_name(name).replace(' ', "")
 }
 
 /// The plan lazymkv makes of a disc today: default settings, no library, nothing remembered or answered.

@@ -487,6 +487,8 @@ SINFO:0,3,6,0,"PGS"
             confidence: 0.95,
             description_alignment: None,
             menu: Vec::new(),
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
         };
         let subtitles = SubtitleDecision {
             kept: vec![kept_subtitle(2), kept_subtitle(3)],
@@ -501,6 +503,9 @@ SINFO:0,3,6,0,"PGS"
             confidence: 0.60,
             notes: Vec::<Noted>::new(),
             reviews: vec![ReviewReason::SubtitleAmbiguous],
+            in_doubt: Vec::new(),
+            remembered_by: Vec::new(),
+            called_commentary: Vec::new(),
         };
         let answers = Answers::before_choices(&Settings::default());
         let layout = layout(scan, &wanted_languages(Some("en")), &audio, &subtitles, &answers);
@@ -518,6 +523,9 @@ SINFO:0,3,6,0,"PGS"
             }),
             copy: None,
             unlisted: None,
+            misnumbered: None,
+            off_length: None,
+            short: None,
             confidences: Confidences { identity: 0.90, title: 0.98, track: 0.60 },
             reviews: vec![ReviewReason::SubtitleAmbiguous],
             notes: vec![],
@@ -560,6 +568,7 @@ SINFO:0,3,6,0,"PGS"
             title_confidence: 0.98,
             reviews: vec![],
             notes: vec![],
+            versions_left_out: vec![],
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

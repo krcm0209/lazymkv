@@ -1945,7 +1945,7 @@ fn the_release_workflow_attaches_the_library_sources() {
         place(r#"tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName')""#),
         place(r#"if grep -qxF -- "$GITHUB_REF_NAME" <<< "$tags"; then"#),
         place(r#"gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \"#),
-        place(r#"--notes "This release is unsigned (P15)." "$RUNNER_TEMP"/release/* || created=$?"#),
+        place(r#"--notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/* || created=$?"#),
         place(r#"if ! names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"; then"#),
         place(r#"folder="$RUNNER_TEMP/folder-names.txt""#),
         place(r#"draft="$RUNNER_TEMP/draft-names.txt""#),

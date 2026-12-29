@@ -42,11 +42,12 @@ impl Session<'_> {
     /// Design part 8.2's two steps, after the identity question (`picked` is its answer, None for Enter): when the
     /// sheet is, or with `picked` becomes, a show's whose episodes point is open, the season is asked; then, when the
     /// show or the season differs from what the document was built for, `review` is asked again with them and the new
-    /// sheet is printed. A film picked on a film's sheet asks nothing more, as in phase 3. A job held after its copy is
-    /// asked the same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and
-    /// a film picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. A film
-    /// picked on a held film's sheet that asks its titles is asked the sheet again when it is another film
-    /// (`another_film`, T44-E7). Ok(true) when the sheet was asked for again.
+    /// sheet is printed. A film picked on a film's sheet is asked no season. A job held after its copy is asked the
+    /// same way: a show on its sheet, or picked, asks the season and the sheet again (T44-R16, T44-R21), and a film
+    /// picked on a show's copy sheet asks the sheet again for the film, whose copy questions follow. Another film
+    /// picked on a held film's sheet asks the sheet again too (`another_film`): one that asks its titles is printed
+    /// again whole (T44-E7), and of any other only how short the disc is for that film is said (`say_how_short`,
+    /// PU-1). Ok(true) when the sheet was asked for again.
     pub(super) fn settle_the_sheet(&mut self, picked: Option<TmdbIdentity>) -> Result<bool, Stop> {
         self.picked = picked;
         let identity = picked.or(self.built.identity);
@@ -55,12 +56,18 @@ impl Session<'_> {
             season = Some(self.ask_season().ok_or(Stop::Ended)?);
         }
         self.season_given = season;
-        if !self.needs_sheet_again(identity, season) && !self.another_film(identity) {
+        let another_film = self.another_film(identity);
+        if !self.needs_sheet_again(identity, season) && !another_film {
             return Ok(false);
         }
+        let quiet = another_film && !self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
         self.sheet_again(identity, season).map_err(Stop::Failed)?;
-        let _ = writeln!(self.out);
-        self.print_sheet();
+        if quiet {
+            self.say_how_short();
+        } else {
+            let _ = writeln!(self.out);
+            self.print_sheet();
+        }
         Ok(true)
     }
 
@@ -90,6 +97,7 @@ impl Session<'_> {
             let typed = self.read_line()?;
             if typed.is_empty() {
                 if let Some(season) = standing {
+                    self.by_enter.insert(SEASON_ID.to_string());
                     return Some(season);
                 }
             }
@@ -104,7 +112,7 @@ impl Session<'_> {
 
     /// Whether the sheet must be asked for again for `identity` and `season` (None: not answered): a show is involved
     /// (the sheet is a show's, or `identity` is a show) and the identity or the answered season differs from what the
-    /// document was built for. A film for a film's sheet is sent with the approval, as in phase 3.
+    /// document was built for. A film for a film's sheet is `another_film`'s.
     pub(super) fn needs_sheet_again(&self, identity: Option<TmdbIdentity>, season: Option<u32>) -> bool {
         let shows = self.doc.tv || identity.is_some_and(|identity| identity.kind == TmdbKind::Tv);
         let other_identity = identity != self.built.identity;
@@ -112,15 +120,14 @@ impl Session<'_> {
         shows && (other_identity || other_season)
     }
 
-    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for, on a sheet that
-    /// asks its titles (T44-E7): the titles' differences from TMDb's running time and their proposals are the sheet's
-    /// film's, so Enter down the titles would file them by another film's length. Only the guided questions ask this;
-    /// the one-line form sends only what was typed.
+    /// Whether `identity` is a film other than the one a film's sheet held at the gate was built for: whether the disc
+    /// is too short is said for that film (PU-1), and so are the titles' differences from TMDb's running time and
+    /// their proposals, or Enter down the titles would file them by another film's length (T44-E7). Only the guided
+    /// questions ask this; the one-line form sends only what was typed.
     fn another_film(&self, identity: Option<TmdbIdentity>) -> bool {
         let film = identity.is_some_and(|identity| identity.kind == TmdbKind::Movie);
-        let asks_titles = self.questions().iter().any(|(_, item)| item.kind == ItemKind::Title);
         let at_the_gate = self.doc.held == HeldAs::Gate && !self.doc.tv;
-        at_the_gate && film && identity != self.built.identity && asks_titles
+        at_the_gate && film && identity != self.built.identity
     }
 
     /// Asks `review` again with `identity` and `season` (each only when given) and `--all` as given, and takes its
@@ -221,9 +228,13 @@ impl Session<'_> {
     /// `season=<n>`, each only when asked and answered (Enter on a default counts) or given. A show's sheet held for a
     /// track point alone sends its track answers only, as a film's does. At a hold after the copy the show is sent
     /// also when it is the one the sheet shows: the plan's identity there is usually unsettled, and an approval after
-    /// the copy approves no reason, so the job would be held again at the gate without it.
-    fn sheet_words(&self) -> Vec<(String, String)> {
+    /// the copy approves no reason, so the job would be held again at the gate without it. The user did not name that
+    /// one (KP3-E1).
+    fn sheet_words(&mut self) -> Vec<(String, String)> {
         let standing = self.built.identity.filter(|_| self.after_copy());
+        if self.picked.is_none() && standing.is_some() {
+            self.by_enter.insert(IDENTITY_ID.to_string());
+        }
         let identity = self.picked.or(standing).map(|identity| format!("{} {}", kind_word(identity.kind), identity.id));
         let identity = identity.map(|word| (IDENTITY_ID.to_string(), word));
         let season = self.season_given.map(|season| (SEASON_ID.to_string(), season.to_string()));
@@ -250,7 +261,7 @@ impl Session<'_> {
                 (ItemKind::Episode, Some(show)) => {
                     matches!(as_shown(title, item, show, false), Shown::Word(shown) if shown == word)
                 }
-                _ => item.stands == word,
+                _ => self.stands(item, word),
             }
         };
         let changing: Vec<(String, String)> =
@@ -294,7 +305,10 @@ impl Session<'_> {
             let typed = self.read_line()?;
             if typed.is_empty() {
                 match as_shown(title, item, show, self.after_copy()) {
-                    Shown::Word(word) => return Some(Some(word)),
+                    Shown::Word(word) => {
+                        self.by_enter.insert(item.id.clone());
+                        return Some(Some(word));
+                    }
                     Shown::Unwritten => return Some(None),
                     Shown::Nothing => {
                         let _ = writeln!(self.out, "{NO_SUGGESTION}");
@@ -346,7 +360,8 @@ impl Session<'_> {
     /// `review_doc::group_question`. A changed answer is the group's: given for the group's first title, which
     /// `review_tv::expand_groups` repeats; when that title was answered not wanted, written out for each wanted title
     /// of the group, so that the not-wanted one gets none. `e` at the first question asks each title by itself instead
-    /// (`ask_each_title`). None when the input ended.
+    /// (`ask_each_title`). A typed word that is what stands goes into `confirmed` in the same way. None when the input
+    /// ended.
     fn ask_group(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let _ = writeln!(self.out, "{}", point.sentence);
         let wanted: Vec<String> = point.group.iter().filter(|key| !not_wanted.contains(key)).cloned().collect();
@@ -360,19 +375,20 @@ impl Session<'_> {
             let line = if at == 0 { review_doc::group_question(&item) } else { review_doc::question(&item) };
             let word = match self.ask_item_as(&item, &line, at == 0) {
                 Asked::Each => return self.ask_each_title(point, not_wanted),
-                Asked::Word(word) if word != item.stands => word,
-                Asked::Word(_) | Asked::Enter => continue,
+                Asked::Word(word) => word,
+                Asked::Enter => continue,
                 Asked::Ended => return None,
             };
+            let given = if self.stands(&item, &word) { &mut self.confirmed } else { &mut words };
             if first_wanted {
-                words.push((item.id.clone(), word));
+                given.push((item.id.clone(), word));
                 continue;
             }
             let first_id = pairs.iter().find(|(_, id)| *id == item.id).map(|(first, _)| first.clone());
             for key in &wanted {
                 let at_key = review_tv::group_items(&self.doc, point, key);
                 let id = at_key.into_iter().find(|(first, _)| Some(first) == first_id.as_ref()).map(|(_, id)| id);
-                words.extend(id.map(|id| (id, word.clone())));
+                given.extend(id.map(|id| (id, word.clone())));
             }
         }
         Some(words)
@@ -380,7 +396,8 @@ impl Session<'_> {
 
     /// `e` (T43-R19, T43-E27): each wanted title of the group by itself, under its own line, each item shown with its
     /// own evidence and asked. Every title gets an explicit answer at every position, its standing word for Enter
-    /// included, so that no title's answer is repeated onto another. None when the input ended.
+    /// included, so that no title's answer is repeated onto another; Enter's are in `by_enter`. None when the input
+    /// ended.
     fn ask_each_title(&mut self, point: &Point, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let mut words = Vec::new();
         for key in point.group.iter().filter(|key| !not_wanted.contains(key)) {
@@ -391,7 +408,10 @@ impl Session<'_> {
                 let _ = writeln!(self.out, "{}", track_row(&item));
                 match self.ask_item_as(&item, &review_doc::question(&item), false) {
                     Asked::Word(word) => words.push((item.id.clone(), word)),
-                    Asked::Enter | Asked::Each => words.push((item.id.clone(), item.stands.clone())),
+                    Asked::Enter | Asked::Each => {
+                        self.by_enter.insert(item.id.clone());
+                        words.push((item.id.clone(), item.stands.clone()));
+                    }
                     Asked::Ended => return None,
                 }
             }
@@ -399,19 +419,23 @@ impl Session<'_> {
         Some(words)
     }
 
-    /// `item`'s question: the (item ID, word) of an answer that changes it; Some(None) for Enter or its standing word;
-    /// None when the input ended.
+    /// `item`'s question: the (item ID, word) of an answer that changes it; Some(None) for Enter, and for its standing
+    /// word, which goes into `confirmed`; None when the input ended.
     fn answered(&mut self, item: &Item) -> Option<Option<(String, String)>> {
         match self.ask_item_as(item, &review_doc::question(item), false) {
-            Asked::Word(word) if word != item.stands => Some(Some((item.id.clone(), word))),
-            Asked::Word(_) | Asked::Enter | Asked::Each => Some(None),
+            Asked::Word(word) if !self.stands(item, &word) => Some(Some((item.id.clone(), word))),
+            Asked::Word(word) => {
+                self.confirmed.push((item.id.clone(), word));
+                Some(None)
+            }
+            Asked::Enter | Asked::Each => Some(None),
             Asked::Ended => None,
         }
     }
 
-    /// Whether `word` changes the item `id`: it is not what the item stands as.
+    /// Whether `word` changes the item `id`: it is not what the item stands as (`stands`).
     fn changes(&self, id: &str, word: &str) -> bool {
-        self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id && item.stands != word)
+        self.doc.titles.iter().flat_map(|title| &title.items).any(|item| item.id == id && !self.stands(item, word))
     }
 
     /// The items of title `key` named by `ids`, in `ids`' order.

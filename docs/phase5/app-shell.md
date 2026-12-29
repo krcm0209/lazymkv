@@ -177,6 +177,7 @@ the sign one in the tests of the page.
 | 2026-12-28 | An exception from the 14-day rule for GPUI Kit 1.1.0. It covers the kit, the crates that the kit pins exactly, and `gpui-base` 1.1.0 (SH-E22). So the work on the app began at once and not on 2027-01-04 |
 | 2026-12-28 | `serde` 1.0.230 in the root's lock file, since 1.0.229 was withdrawn |
 | 2026-12-28 | The app draws the window's top bar itself, as long as snapping, keyboard, screen reader and contrast themes stay as good as with Windows' own (SH-E37) |
+| 2026-12-28 | The 14-day rule is dropped, after the shell was merged (DB6 in `docs/phase2/engine.md`). So the exception above is no longer needed |
 
 The owner has not ruled on the others by name. For the greatest width of the page (SH-E36) the owner was asked and did
 not object.
@@ -282,6 +283,7 @@ the newer version in the root's `Cargo.lock`:
 
 Four are there for our own crates and not in the kit's file in this version: `fancy-regex` 0.20.2 (2026-11-11),
 `unicode-normalization` 0.1.26 (2026-10-16), `windows-sys` 0.101.0 and `windows-link` 0.101.0 (both 2026-11-30).
+`fancy-regex` is at 0.22.0 since the crate bumps of 2026-12-28 (DB7 in `docs/phase2/engine.md`).
 
 **Younger than 14 days.** 17 of the 803 were released after 2026-12-14, all on 2026-12-21. Every other crate is from
 2026-12-14 or before.

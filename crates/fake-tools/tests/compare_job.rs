@@ -440,17 +440,20 @@ fn wait_filed(h: &Harness, id: &str) {
     assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
 }
 
-/// Item 1 on stand-ins: the disc with two English subtitle streams is filed with both and no answer, so nothing is
-/// remembered; `rip_again` is set on that job and the disc goes in again. The second job meets the first job's file and
-/// is held for its subtitles and that collision. It is answered as the owner answers, one subtitle stream `commentary`
-/// (an answer with a label) and the collision `replace`, built with `answers_of` from the engine's document and sent
-/// as `lazymkvctl review --answer` sends them, and it files. Gives the harness, settled, and the second job's ID.
+/// Item 1 on stand-ins: the disc with two English subtitle streams is filed with both and no answer; `rip_again` is set
+/// on that job and the disc goes in again. That approval is remembered since the questions on what to keep (KP3-R9),
+/// and would settle the second job's subtitles, so its remembered file is deleted first. The second job meets the first
+/// job's file and is held for its subtitles and that collision. It is answered as the owner answers, one subtitle
+/// stream `commentary` (an answer with a label) and the collision `replace`, built with `answers_of` from the engine's
+/// document and sent as `lazymkvctl review --answer` sends them, and it files. Gives the harness, settled, and the
+/// second job's ID.
 fn ripped_again_and_replaced() -> (Harness, String) {
     let h = harness(&["movie-direct-two-subs"]);
     let first = filed_with_both_subtitles(&h);
     h.wait("the first copy's state", |h| h.record(&first).tuning_copy == Some(TuningCopy::Done));
     let mut c = client(&h);
     assert_eq!(c.ok("rip_again", json!({"job": first})), Value::Null);
+    fs::remove_file(h.data().join("remembered").join(format!("{}.json", h.fingerprint("movie-direct")))).unwrap();
     h.remove("tok0");
     h.insert("tok0", "movie-direct");
     let second = format!("{}-2", h.fingerprint("movie-direct").to_ascii_lowercase());
@@ -925,8 +928,9 @@ fn a_disc_planned_as_tv_and_answered_as_a_film_compares_with_no_difference() {
     let id = unknown_tv_held(&h);
     let first = h.record(&id).plan.expect("a plan");
     assert_eq!((first.kind, first.kind_source), (Kind::Tv, KindSource::PlayAll));
-    answer_film(&h, 900001);
-    let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    // Title 0 runs 44 min, and so does the film: one of 119 min would be held (phase 4b, PU-1).
+    let film = common::FILM;
+    h.http().answer(&lazymkv_clients::record_url(film), 200, &common::film_of(&h, 44));
     let titles = json!([{"title": 0, "role": "feature"}, common::not_wanted(1), common::not_wanted(2),
                         common::not_wanted(EXTRA)]);
     let overrides = json!({"identity": film, "titles": titles});

@@ -7,15 +7,16 @@ use std::path::Path;
 
 use lazymkv_core::disc::disc;
 use lazymkv_core::lookup::discdb::{match_titles, parse_dischash, DiscDbMedia};
-use lazymkv_core::lookup::tmdb::{parse_tv, TmdbRecord};
+use lazymkv_core::lookup::tmdb::{parse_tv, TmdbEpisode, TmdbRecord};
 use lazymkv_core::lookup::LookupInputs;
+use lazymkv_core::plan::guards::{name_verdict, off_length, NameVerdict};
 use lazymkv_core::plan::tv::fits;
 use lazymkv_core::plan::PlannedRole;
 use lazymkv_core::recording::text_mode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::robot::parse;
 
-use super::{asks_nothing, letters, plan_today, read_all};
+use super::{asks_nothing, plan_today, read_all};
 use crate::cmd::episode_order::Skipped;
 
 /// How far off a length may be before a candidate length rule holds the disc, in percent.
@@ -23,68 +24,14 @@ pub const LENGTH_BANDS: [u32; 6] = [15, 25, 33, 50, 75, 100];
 /// The band whose discs `--list` shows, to read why a right disc's length is far off and what the name rule misses.
 const LISTED_BAND: u32 = 50;
 
-/// One episode as TMDb's season lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Listed {
-    pub number: u32,
-    pub name: Option<String>,
-    pub minutes: Option<u32>,
-}
-
-/// Whose name TheDiscDB gives a title, among the episodes of its season.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NameVerdict {
-    /// The name of the episode it is numbered as.
-    Own,
-    /// The name of these other episodes, one for each number.
-    Another(Vec<u32>),
-    /// No episode's name, or one that several others share.
-    Nobody,
-    /// TheDiscDB gives no name.
-    Unknown,
-}
-
-/// The verdict on `name` for a title numbered `numbers`. Names are compared by their letters and digits (`letters`). A
-/// title of several episodes is read name by name when a slash parts it into as many names, as TheDiscDB writes them;
-/// else its one name is any of its episodes' own, or nobody's.
-pub fn name_verdict(name: Option<&str>, numbers: &[u32], listed: &[Listed]) -> NameVerdict {
-    let Some(name) = name.filter(|name| !letters(name).is_empty()) else {
-        return NameVerdict::Unknown;
-    };
-    let numbers_named = |name: &str| -> Vec<u32> {
-        let wanted = letters(name);
-        let same = |episode: &&Listed| episode.name.as_deref().is_some_and(|name| letters(name) == wanted);
-        listed.iter().filter(same).map(|episode| episode.number).collect()
-    };
-    let whole = numbers_named(name);
-    if whole.iter().any(|number| numbers.contains(number)) {
-        return NameVerdict::Own;
-    }
-    let parts: Vec<&str> = if numbers.len() == 1 { vec![name] } else { name.split('/').collect() };
-    if parts.len() != numbers.len() {
-        return NameVerdict::Nobody;
-    }
-    let named: Vec<Vec<u32>> = parts.iter().map(|part| numbers_named(part)).collect();
-    if named.iter().zip(numbers).all(|(named, number)| named.contains(number)) {
-        return NameVerdict::Own;
-    }
-    let others: Option<Vec<u32>> = named
-        .iter()
-        .map(|named| match named.as_slice() {
-            [one] if !numbers.contains(one) => Some(*one),
-            _ => None,
-        })
-        .collect();
-    others.map_or(NameVerdict::Nobody, NameVerdict::Another)
-}
-
 /// The minutes TMDb gives each of `numbers`.
-fn minutes_of(numbers: &[u32], listed: &[Listed]) -> Vec<Option<u32>> {
-    numbers.iter().map(|number| listed.iter().find(|one| one.number == *number).and_then(|one| one.minutes)).collect()
+fn minutes_of(numbers: &[u32], listed: &[TmdbEpisode]) -> Vec<Option<u32>> {
+    let minutes = |number: &u32| listed.iter().find(|one| one.episode_number == *number).and_then(|one| one.runtime);
+    numbers.iter().map(minutes).collect()
 }
 
 /// A title's running time as a share of the sum of its episodes' minutes; None when one is not known.
-pub fn length_ratio(seconds: Option<u32>, numbers: &[u32], listed: &[Listed]) -> Option<f64> {
+pub fn length_ratio(seconds: Option<u32>, numbers: &[u32], listed: &[TmdbEpisode]) -> Option<f64> {
     let minutes: u32 = minutes_of(numbers, listed).into_iter().sum::<Option<u32>>().filter(|sum| *sum > 0)?;
     Some(f64::from(seconds?) / (f64::from(minutes) * 60.0))
 }
@@ -98,8 +45,17 @@ pub struct EpisodeCheck {
     pub name: NameVerdict,
     /// `length_ratio` against its own episodes.
     pub ratio: Option<f64>,
+    /// TMDb's entries for its numbers, which the length rule measures it against.
+    pub listed: Vec<TmdbEpisode>,
     /// Its length is off its own episodes' and fits exactly one other episode of the season (Z4-5's 15%).
     pub fits_another: bool,
+}
+
+impl EpisodeCheck {
+    /// PU-2's length rule (`off_length`) at `band` percent.
+    pub fn held_by_length(&self, band: u32) -> bool {
+        off_length(self.season.unwrap_or(0), &self.numbers, self.seconds, &self.listed, band).is_some()
+    }
 }
 
 /// What one TV disc says.
@@ -109,7 +65,8 @@ pub struct TvDisc {
     pub mapped: bool,
     /// TMDb's episodes of every season the disc names are in hand.
     pub answered: bool,
-    /// The plan asks nothing and TMDb lists every number (no `episode_unlisted`), so the disc is filed by itself today.
+    /// The plan asks nothing and TMDb lists every number (no `episode_unlisted`), so without PU-2's name and length
+    /// checks the disc is filed by itself.
     pub files_today: bool,
     pub episodes: Vec<EpisodeCheck>,
 }
@@ -127,7 +84,7 @@ impl TvDisc {
 
     /// A length rule: some title runs more than `band` percent off its episodes' minutes.
     pub fn held_by_length(&self, band: u32) -> bool {
-        self.ratios().iter().any(|ratio| off(*ratio, band))
+        self.episodes.iter().any(|episode| episode.held_by_length(band))
     }
 
     /// The same against the disc's own measure: the median of its titles' shares counts as 100%.
@@ -159,14 +116,9 @@ fn off(ratio: f64, band: u32) -> bool {
 }
 
 /// TMDb's episodes of a season; None when the answer does not hold them.
-fn season_of(record: Option<&TmdbRecord>, season: Option<u32>) -> Option<Vec<Listed>> {
+fn season_of(record: Option<&TmdbRecord>, season: Option<u32>) -> Option<&[TmdbEpisode]> {
     let episodes = &record?.season(season?)?.episodes;
-    let listed = episodes.iter().map(|episode| Listed {
-        number: episode.episode_number,
-        name: episode.name.clone(),
-        minutes: episode.runtime,
-    });
-    Some(listed.collect()).filter(|listed: &Vec<Listed>| !listed.is_empty())
+    Some(episodes.as_slice()).filter(|episodes| !episodes.is_empty())
 }
 
 /// One TV disc from its scan log, its record, its show's media and the answer `guards fetch` kept.
@@ -207,14 +159,17 @@ pub fn tv_disc(
         disc.answered &= season.is_some();
         let listed = season.unwrap_or_default();
         let numbers = episode.episodes.clone();
-        disc.files_today &= numbers.iter().all(|number| listed.iter().any(|one| one.number == *number));
-        let fitting = |numbers: &[u32]| title.seconds.and_then(|seconds| fits(seconds, &minutes_of(numbers, &listed)));
-        let others = listed.iter().filter(|one| !numbers.contains(&one.number) && fitting(&[one.number]) == Some(true));
+        disc.files_today &= numbers.iter().all(|number| listed.iter().any(|one| one.episode_number == *number));
+        let fitting = |numbers: &[u32]| title.seconds.and_then(|seconds| fits(seconds, &minutes_of(numbers, listed)));
+        let others = listed.iter().filter(|one| {
+            !numbers.contains(&one.episode_number) && fitting(&[one.episode_number]) == Some(true)
+        });
         disc.episodes.push(EpisodeCheck {
             season: episode.season,
             seconds: title.seconds,
-            name: name_verdict(episode.name.as_deref(), &numbers, &listed),
-            ratio: length_ratio(title.seconds, &numbers, &listed),
+            name: name_verdict(episode.name.as_deref(), &numbers, listed),
+            ratio: length_ratio(title.seconds, &numbers, listed),
+            listed: listed.iter().filter(|one| numbers.contains(&one.episode_number)).cloned().collect(),
             fits_another: fitting(&numbers) == Some(false) && others.count() == 1,
             numbers,
         });
@@ -303,7 +258,7 @@ pub(super) fn report(dir: &Path, answers: &Path, list: bool, out: &mut dyn Write
                 let titles: Vec<String> = disc
                     .episodes
                     .iter()
-                    .filter(|episode| episode.ratio.is_some_and(|ratio| off(ratio, LISTED_BAND)))
+                    .filter(|episode| episode.held_by_length(LISTED_BAND))
                     .map(|e| format!("{} ({} min, {})", code(e.season, &e.numbers), minutes(e), percent(e)))
                     .collect();
                 let _ = writeln!(out, "  {}: {}", entry.shown(dir), titles.join("; "));

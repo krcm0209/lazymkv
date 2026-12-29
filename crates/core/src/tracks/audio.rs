@@ -24,7 +24,7 @@ use crate::lang::{is_english, is_no_language, norm_lang, Wanted};
 use crate::lookup::discdb::{DiscDbTitle, DiscDbTrack};
 use crate::lookup::{description_kinds, DescriptionKind, REMEMBERED_CONFIDENCE};
 use crate::menu::AudioRole;
-use crate::remembered::{apply_audio, AudioOverride, AudioOverrideEntry};
+use crate::remembered::{apply_audio, audio_marks, AudioOverride, AudioOverrideEntry, By};
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::tracks::SoundKind;
 
@@ -389,6 +389,15 @@ pub struct AudioDecision {
     /// design 5.4a, MR-11); empty, and not written, without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub menu: Vec<MenuApplied>,
+    /// The kept tracks that commentary_detected is raised about, ascending (the what-to-keep design, plan 3, KP3-R13);
+    /// empty, and not written, without that reason and in the rules from before the choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_doubt: Vec<u32>,
+    /// Who made the remembered decision that was applied to a track (the mark of its entry), ascending. A track whose
+    /// entry has no mark is not in it, nor one that an answer of this job decides. Empty, and not written, in the rules
+    /// from before the choices. The what-to-keep design, part 9.1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remembered_by: Vec<(u32, By)>,
 }
 
 /// A TheDiscDB track and a scan stream agree on kind, language (`norm_lang` of both; video compares none), codec
@@ -672,7 +681,8 @@ fn menu_kind(role: AudioRole) -> Option<SoundKind> {
 /// each language is picked (`first_tracks`): `sound_tracks: first` leaves out the others (`not_first`), and the tracks
 /// that stay are arranged once more with the picked ones in front of their languages (KP1-E11) and no suspected or only
 /// added one in front of the file while there is another (KP1-E20). What is noted and asked follows the answers (the
-/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement.
+/// what-to-keep design, part 9.3): `reference_in_doubt` before the menu, `noted_and_asked` on the last arrangement,
+/// which also gives `in_doubt`.
 ///
 /// Last come the kept tracks that are not the film's own sound (the what-to-keep design, part 9.4): `add_special`
 /// names them and places them after the others, and a simpler copy whose track did not stay is `Derived` (KP1-R5).
@@ -706,8 +716,9 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
     let MenuSays { mut menu, notes: said, reviews: asked } =
         apply_menu(facts, answers, &overrides, matters, &mut sound, &mut arranged, arranged_without);
     let StepOne { mut dropped, mut kept_streams, special, added, foreign } = sound;
-    let (mut notes, mut reviews) = if answers.before_choices {
-        noted_before_choices(&arranged, work, facts, &languages)
+    let (mut notes, mut reviews, in_doubt) = if answers.before_choices {
+        let (notes, reviews) = noted_before_choices(&arranged, work, facts, &languages);
+        (notes, reviews, Vec::new())
     } else {
         // One track in front of each language, picked among what the menu left (KP1-E11), or that one alone; and a
         // clear one in front of them all (KP1-E20).
@@ -746,6 +757,8 @@ pub fn decide_audio(title: &Title, work: &Wanted, facts: &AudioFacts<'_>, answer
         confidence: confidence_of(&audio, &overrides),
         description_alignment,
         menu,
+        in_doubt,
+        remembered_by: marks_of(title, facts, answers, &overrides),
     }
 }
 
@@ -889,7 +902,7 @@ fn arrange(
         }
     }
     let mut kept = finish(keep_orders(ordered, overrides), work);
-    override_defaults(&mut kept, overrides);
+    override_defaults(&mut kept, overrides, answers);
     Arrangement { kept, ranked, reference }
 }
 
@@ -1042,8 +1055,8 @@ fn not_first(
 /// What is noted and asked for chosen answers (the what-to-keep design, part 9.3) over `kept`, the film's own sound in
 /// final order, but for the doubt about the reference (`reference_in_doubt`): step 6's and D9's notes, then by stream
 /// what the counted verdicts say. A track the user kept is neither suspected nor noted. A suspected one raises
-/// commentary_detected while commentaries are left out, and else a note in place of step 6's guess on it. `foreign`
-/// is `StepOne.foreign`.
+/// commentary_detected while commentaries are left out, and else a note in place of step 6's guess on it. The third
+/// value is the tracks that commentary_detected is raised about, ascending (KP3-R13). `foreign` is `StepOne.foreign`.
 fn noted_and_asked(
     kept: &[AudioTrack],
     against: &Against,
@@ -1052,7 +1065,7 @@ fn noted_and_asked(
     languages: &TitleLanguages<'_>,
     overrides: &BTreeMap<u32, (AudioOverride, Source)>,
     foreign: bool,
-) -> (Vec<Noted>, Vec<ReviewReason>) {
+) -> (Vec<Noted>, Vec<ReviewReason>, Vec<u32>) {
     let judged: BTreeMap<u32, Verdict> = kept
         .iter()
         .filter(|track| !user_kept(overrides, track.stream))
@@ -1064,10 +1077,12 @@ fn noted_and_asked(
     let mut notes = notes_of(kept, languages, &suspected, Some(against));
     let programme: Vec<&AudioTrack> = kept.iter().filter(|track| !suspected.contains(&track.stream)).collect();
     let mut reviews = chosen_gaps(&programme, work, languages, overrides, foreign);
+    let mut in_doubt = Vec::new();
     for (&stream, &verdict) in &judged {
         if suspected.contains(&stream) {
             if answers.commentaries == KeepOrLeave::LeaveOut {
                 reviews.push(ReviewReason::CommentaryDetected);
+                in_doubt.push(stream);
                 continue;
             }
             notes.retain(|noted| (noted.note, noted.stream) != (Note::PossibleCommentary, Some(stream)));
@@ -1076,7 +1091,7 @@ fn noted_and_asked(
             push_note(&mut notes, note, stream, detail);
         }
     }
-    (notes, reviews)
+    (notes, reviews, in_doubt)
 }
 
 /// Step 6's gaps for chosen answers (the what-to-keep design, part 9.3), judged on `programme`, the kept tracks of the
@@ -1869,6 +1884,18 @@ fn overrides_of(title: &Title, facts: &AudioFacts<'_>) -> BTreeMap<u32, (AudioOv
     overrides
 }
 
+/// The marks of the remembered entries that count, by stream (`AudioDecision.remembered_by`).
+fn marks_of(
+    title: &Title,
+    facts: &AudioFacts<'_>,
+    answers: &Answers,
+    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+) -> Vec<(u32, By)> {
+    let entries = facts.remembered.filter(|_| !answers.before_choices).unwrap_or_default();
+    let counts = |stream: &u32| matches!(overrides.get(stream), Some((_, Source::Remembered)));
+    audio_marks(entries, &title.streams).into_iter().filter(|(stream, _)| counts(stream)).collect()
+}
+
 /// Whether the user said "keep" to this stream, in this job's review or for an earlier rip.
 fn user_kept(overrides: &BTreeMap<u32, (AudioOverride, Source)>, stream: u32) -> bool {
     matches!(overrides.get(&stream), Some((AudioOverride::Keep { .. }, _)))
@@ -1895,14 +1922,15 @@ fn settle(
 }
 
 /// Spec 11's Keep orders (0 first): the overridden tracks in (order, rule position) order each take the first free
-/// position at or after their order; the other tracks fill the remaining positions in the rule's order.
+/// position at or after their order; the other tracks, and a Keep without an order (`Remembered::under`), fill the
+/// remaining positions in the rule's order.
 fn keep_orders(ordered: Vec<AudioTrack>, overrides: &BTreeMap<u32, (AudioOverride, Source)>) -> Vec<AudioTrack> {
     let total = ordered.len();
     let mut pinned: Vec<(u32, usize, AudioTrack)> = Vec::new();
     let mut free: Vec<AudioTrack> = Vec::new();
     for (index, track) in ordered.into_iter().enumerate() {
         match overrides.get(&track.stream) {
-            Some((AudioOverride::Keep { order, .. }, _)) => pinned.push((*order, index, track)),
+            Some((AudioOverride::Keep { order: Some(order), .. }, _)) => pinned.push((*order, index, track)),
             _ => free.push(track),
         }
     }
@@ -1927,13 +1955,22 @@ fn keep_orders(ordered: Vec<AudioTrack>, overrides: &BTreeMap<u32, (AudioOverrid
 }
 
 /// Spec 11's Keep default: when an override says `default: true`, the first such track in final order is the default
-/// and no other; otherwise step 5's default (the very first track) stands.
-fn override_defaults(kept: &mut [AudioTrack], overrides: &BTreeMap<u32, (AudioOverride, Source)>) {
+/// and no other; otherwise step 5's default (the very first track) stands. For chosen answers one of this job counts
+/// before one from the remembered file (KP3-E17).
+fn override_defaults(
+    kept: &mut [AudioTrack],
+    overrides: &BTreeMap<u32, (AudioOverride, Source)>,
+    answers: &Answers,
+) {
     let chosen = kept
         .iter()
-        .map(|track| track.stream)
-        .find(|stream| matches!(overrides.get(stream), Some((AudioOverride::Keep { default: true, .. }, _))));
-    if let Some(chosen) = chosen {
+        .filter_map(|track| match overrides.get(&track.stream) {
+            Some((AudioOverride::Keep { default: true, .. }, source)) => Some((track.stream, *source)),
+            _ => None,
+        })
+        // The first of equals.
+        .min_by_key(|(_, source)| !answers.before_choices && *source == Source::Remembered);
+    if let Some((chosen, _)) = chosen {
         for track in kept.iter_mut() {
             track.default = track.stream == chosen;
         }

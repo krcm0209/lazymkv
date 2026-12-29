@@ -14,7 +14,7 @@ fn main() {
     #[cfg(not(windows))]
     let connector: Option<&dyn lazymkv_platform::IpcConnector> = None;
     let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
-    // `review` asks its questions only at a terminal (phase 3 design, part 6.3).
+    // `review` and `keep ask` ask their questions only at a terminal (phase 3 design, part 6.3).
     let interactive = std::io::IsTerminal::is_terminal(&stdin);
     // `share-login` stores a share's login in Credential Manager itself, with the password typed while the console's
     // echo is off (OR-3); Linux and macOS have no vault, and it exits 4 there.

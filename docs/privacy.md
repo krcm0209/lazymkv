@@ -108,9 +108,8 @@ What goes there:
 - **`movies_root` and `tv_root`:** the finished films and episodes.
 - **`tuning_root`,** with `keep_tuning_evidence` on: small copies of each audio track, the subtitle tracks, pictures of
   the subtitles, the text read from them, and a copy of nearly all that lazymkv keeps about the job, such as its logs,
-  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is on unless you turn
-  it off; the [README's settings](../README.md#getting-started) turn it off. That folder is for you alone, and lazymkv
-  sends it nowhere else.
+  MakeMKV's logs, the disc's file list, the websites' answers and your review answers. The setting is off unless you
+  turn it on. That folder is for you alone, and lazymkv sends it nowhere else.
 
 The self-test also writes a small file in each of these folders and deletes it again. Apart from the tuning copy, the
 settings, logs and job records of lazymkv stay on this PC, in `C:\ProgramData\lazymkv`.
@@ -149,6 +148,47 @@ discs. Read [Before you turn it on](menu-agent/agent-harness.md#before-you-turn-
 
 **Turning it off:** set `"menu_agent_command": []`.
 
+## A problem report
+
+When a disc went wrong, `lazymkvctl report JOB` writes one text file about that job. **lazymkv sends it to nobody.** The
+file stays on your PC until you attach it to a bug report yourself. An issue on GitHub is public, so read the file
+first: all of it is plain text, and you can delete whole parts.
+
+There are two forms:
+
+- **The full form** shows which disc it is, so that we can have lazymkv decide the job again. It holds:
+  - every name that is on the disc, its fingerprint and its disc ID;
+  - what MakeMKV said about the disc, and what TheDiscDB answered;
+  - TMDb's number for the film or show, and nothing else of TMDb's;
+  - what lazymkv decided and why, and your answers in a review;
+  - how long after the start each step came;
+  - for a TV show, which episodes of each season your other discs of that show gave, and which seasons are complete,
+    without naming those discs;
+  - your settings without the folders, the programs and the names in them, so also your answers on what to keep, such as
+    the languages you chose.
+- **The small form,** `lazymkvctl report JOB --small`, does not name the disc. It holds the versions of lazymkv and
+  MakeMKV, and of mkvmerge, ffprobe and ffmpeg when the job has them, the kind of disc, lazymkv's own words for what
+  happened, rough counts, the numbers of MakeMKV's messages, the exit codes of programs that failed, which settings you
+  changed (not to what), and whether agent mode is on. The numbers of the messages depend on the disc, so together they
+  say a little about it.
+
+**Neither form holds** a path of your PC or your network, a key, a line of the subtitles, a date or a time of the job,
+or a title that only TMDb gave. The name of your Windows account and your PC's name are taken out as well, except in a
+name on the disc itself, which the full form keeps. lazymkv takes all this out, then searches the finished text once
+more, and leaves out each part in which it still finds something.
+
+**What you should know:**
+
+- **Your full name** is not known to lazymkv, only the name of your Windows account. If that name or your PC's name is
+  an ordinary word, such as `Will`, or only one or two letters, look for it in the file yourself.
+- **A disc made at home** can have a person's name in its title, perhaps yours. The command shows the first names of the
+  disc on the screen, so that you can choose the small form.
+- **The film's original language** can be worked out from the full form, because it says which sound tracks lazymkv kept
+  and why. lazymkv has that language from TMDb.
+- **A name that lazymkv does not know,** such as a friend's, can only be kept out by the lists of what may go in. A name
+  that you typed for a version of a film is replaced by `Typed name 1`, unless it is a common one, such as `Theatrical`,
+  or stands in TheDiscDB.
+
 ## What stays with you
 
 - **Subtitle text.** lazymkv reads subtitles on your PC, with text recognition that is part of the program. The text is
@@ -178,10 +218,9 @@ None of this knows anything about your discs. The tests ask no website anything,
 run by hand.
 
 The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
-answer that is older than six months. They do so only with a token that you put in the variable `TMDB_TOKEN`.
+answer that is older than six months. `lazymkv-dev report replay` asks TMDb for all that a report needs. They do so only
+with a token that you put in the variable `TMDB_TOKEN`.
 
 ## Planned
 
 - **A check for a new version,** which you can turn off and which installs nothing. This page will describe it.
-- **A problem report:** a command that writes a file about one job, for you to read and to attach to a bug report
-  yourself. lazymkv will send it nowhere.
