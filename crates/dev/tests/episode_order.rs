@@ -4,9 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use lazymkv_core::disc::disc;
+use lazymkv_core::plan::kind::{self, Group, Kind, PLAY_ALL_SLACK_S};
 use lazymkv_core::plan::tv::{leave_out, DiscFormat, LeaveOut};
+use lazymkv_core::robot::parse;
+use lazymkv_core::settings::Settings;
 use lazymkv_core::testsupport::scan_text;
-use lazymkv_core::plan::kind::{self, Group, PLAY_ALL_SLACK_S};
 use lazymkv_dev::cmd::episode_order::{
     chosen_form, disc_order, leave_out_rows, play_all_by_form, play_all_by_length, play_all_disc, run, Caught,
     DiscOrder, FormCounts, LeaveOutRow, PlayAllDisc, PlayAllRule, SaysTv, Skipped, Wholly,
@@ -668,4 +671,28 @@ fn the_report_counts_the_film_discs_the_rule_would_make_tv() {
     assert_eq!(films[0], ["dvd", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
     assert_eq!(films[3], ["all", "any", "3", "0", "1", "2", "0", "1", "2"], "{out}");
     assert_eq!(table(&out, "tv by")[3][2], "0", "a film disc is no disc of episodes: {out}");
+}
+
+#[test]
+fn the_last_kind_column_answers_as_core_does_on_a_dvd() {
+    let four_and_their_play_all: [Row<'_>; 5] =
+        [(88, None), (22, Some((1, "1"))), (22, Some((1, "2"))), (22, Some((1, "3"))), (22, Some((1, "4")))];
+    // Each disc with what core says of it: TV by 8.2's test, and by 8.3's rule 3.1.
+    let cases: [(&[Row<'_>], bool, bool); 3] = [
+        (&four_and_their_play_all, true, true),
+        (&[(45, Some((1, "1"))), (45, Some((1, "2"))), (90, None)], false, true),
+        (&[(80, Some((1, "1"))), (20, None)], false, false),
+    ];
+    for (rows, by_structure, by_rule_3_1) in cases {
+        let made = made_up_disc::made_up(true, "MADE_UP", rows);
+        let log = made.log.unwrap();
+        let scanned = disc(&parse(&log)).unwrap();
+        let groups = kind::groups(&scanned, &kind::candidate_filter(&scanned, &Settings::default()));
+        let tv = kind::disc_kind(None, None, None, &groups, true, None).0 == Kind::Tv;
+        let play_all = kind::play_all_of_episodes(&groups, true).is_some();
+        assert_eq!((tv, play_all), (by_structure, by_rule_3_1), "{rows:?}");
+        let chosen = PlayAllRule { slack: PLAY_ALL_SLACK_S, alike: true };
+        let found = play_all_disc(&log, &made.record.unwrap(), "made-up", chosen).unwrap();
+        assert_eq!(found.structure.with_rule_3_1, tv || play_all, "{rows:?}");
+    }
 }

@@ -518,8 +518,9 @@ pub struct Caught {
 /// owner gives the kind. Def: PU-16.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaysTv {
-    /// By the code as it is. The label rule, which the plan tries on a film before rule 3.1, is not asked: a disc with
-    /// Java labels may be counted TV by its play-all where the plan keeps it a film.
+    /// By the rules without PU-16: 8.2's test over all groups, and rule 3.1 by segments, which a DVD never has. The
+    /// label rule, which the plan tries on a film before rule 3.1, is not asked: a disc with Java labels may be counted
+    /// TV by its play-all where the plan keeps it a film.
     pub today: bool,
     /// With the play-all titles by length left out of 8.2's test.
     pub with: bool,
@@ -594,8 +595,9 @@ fn play_all_of(read: &ReadDisc, rule: PlayAllRule) -> PlayAllDisc {
     let parts: Vec<Group> = all.iter().filter(|group| !whole.contains(&group.titles[0])).cloned().collect();
     let name = disc_name(None, scanned.volume_label.as_deref());
     let says = |name: Option<&DiscName>| {
-        let tv = |groups: &[Group]| disc_kind(None, None, None, groups, name).0 == Kind::Tv;
-        let by_segments = play_all_of_episodes(&all, scanned.is_dvd).is_some();
+        let tv = |groups: &[Group]| disc_kind(None, None, None, groups, false, name).0 == Kind::Tv;
+        // `disc_kind` and `play_all_of_episodes` are asked as for no DVD, or they would apply PU-16's rule.
+        let by_segments = !scanned.is_dvd && play_all_of_episodes(&all, false).is_some();
         let with = tv(&parts) || by_segments;
         SaysTv { today: tv(&all) || by_segments, with, with_rule_3_1: with || !whole.is_empty() }
     };

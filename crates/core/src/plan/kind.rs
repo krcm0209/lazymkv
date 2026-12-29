@@ -3,7 +3,7 @@
 //! every title), the episode-length groups and the structural TV test, TheDiscDB's kind and the disc name's season
 //! marker, and the "play all" title (a group whose segments are two or more other groups' in order) in its two readings:
 //! 8.3 rule 3.1's (every part episode-length, ruling OR1) and 8.5's (any parts, ruling OR15), and a DVD's "play all" by
-//! its length (PU-16).
+//! its length (PU-16), which counts for the kind as rule 3.1's does.
 //! `Kind` itself lives in `lookup` (identification is kind-aware) and is re-exported here. Used by `plan::movie`
 //! (Task 5), `plan::tv` and `remembered` (Task 6) and the planner (Task 7).
 
@@ -126,7 +126,7 @@ pub fn episode_length_groups(groups: &[Group]) -> Vec<&Group> {
 
 /// Three or more episode-length groups and the longest at most 15% longer than the shortest, compared in integers
 /// (`longest * 100 <= shortest * 115`, so a pair exactly 15% apart such as 1300 s and 1495 s counts; ruling G2). Spec
-/// 8.2. Def: T5. Use: T5.
+/// 8.2. `disc_kind` gives it a DVD's groups without the play-alls by length (PU-16). Def: T5. Use: T5.
 pub fn structure_says_tv(groups: &[Group]) -> bool {
     let episodes = episode_length_groups(groups);
     if episodes.len() < 3 {
@@ -139,21 +139,28 @@ pub fn structure_says_tv(groups: &[Group]) -> bool {
 
 /// Spec 8.5's play-all title, ruling OR15: the index of a group whose segment list is the concatenation of two or more other
 /// groups' lists, whose segments follow one another in the whole list (the parts may be any other groups of any length in
-/// any group order, each used once; truncated groups never count); None when none is. Not applied on a DVD (segments
-/// restart per title). A truncated group is never the play-all title either. The first such group in group order is
-/// returned. 8.3 rule 3.1 reads it more narrowly, see `play_all_of_episodes`. Def: T5. Use: T6 (`tv::without_play_all`).
+/// any group order, each used once; truncated groups never count); None when none is. Never answers for a DVD
+/// (segments restart per title), whose play-alls by length (`play_all_by_length`) are not dropped. A truncated group is
+/// never the play-all title either. The first such group in group order is returned. 8.3 rule 3.1 reads it more
+/// narrowly, see `play_all_of_episodes`. Def: T5. Use: T6 (`tv::without_play_all`).
 pub fn play_all(groups: &[Group], dvd: bool) -> Option<usize> {
     play_all_where(groups, dvd, &|_| true)
 }
 
 /// Spec 8.3 rule 3.1 under ruling OR1: a play-all title whose every part is episode-length (15 to 120 minutes, 8.2); a
 /// concatenation of shorter extras is not one. Same search as `play_all` with the parts held to `is_episode_length`.
-/// Def: the rulings plan, Task 1 (OR1). Use: `movie::by_structure`.
+/// On a DVD, the first group in group order that `play_all_by_length` finds (PU-16), whose parts are episode-length
+/// too. Def: the rulings plan, Task 1 (OR1). Use: `movie::by_structure`.
 pub fn play_all_of_episodes(groups: &[Group], dvd: bool) -> Option<usize> {
+    if dvd {
+        let first = *play_all_by_length(groups, dvd).first()?;
+        return groups.iter().position(|group| group.titles.first() == Some(&first));
+    }
     play_all_where(groups, dvd, &is_episode_length)
 }
 
-/// The search behind both readings: the first group that is the concatenation of two or more other groups each passing `part`.
+/// The search by segments behind both readings, never on a DVD: the first group that is the concatenation of two or
+/// more other groups each passing `part`.
 fn play_all_where(groups: &[Group], dvd: bool, part: &dyn Fn(&Group) -> bool) -> Option<usize> {
     if dvd {
         return None;
@@ -199,9 +206,18 @@ pub const PLAY_ALL_SLACK_S: u32 = 3;
 /// The first titles of a DVD's play-alls by length (PU-16): a group as long, within PLAY_ALL_SLACK_S, as two or more
 /// other groups that follow one another in title order, only the episode-length ones counted, the longest of them at
 /// most TV_SPREAD_PERCENT longer than the shortest. Found again without the ones found until none is; the ones found
-/// still count as parts of a longer one. Empty when `dvd` is false.
+/// still count as parts of a longer one. Empty when `dvd` is false. `groups` are taken in title order, as `groups`
+/// gives them.
 pub fn play_all_by_length(groups: &[Group], dvd: bool) -> Vec<u32> {
     play_all_by_length_of(&groups.iter().collect::<Vec<&Group>>(), dvd)
+}
+
+/// `groups` without a DVD's play-alls by length (PU-16), for the kind and the episodes' running times. Every group when
+/// `dvd` is false. No title is dropped from the plan by it.
+pub(crate) fn without_play_all_by_length(groups: &[Group], dvd: bool) -> Vec<Group> {
+    let found = play_all_by_length(groups, dvd);
+    let stays = |group: &&Group| !group.titles.first().is_some_and(|title| found.contains(title));
+    groups.iter().filter(stays).cloned().collect()
 }
 
 /// `play_all_by_length` over borrowed groups, taken in the order given.
@@ -301,13 +317,15 @@ impl std::str::FromStr for KindSource {
 /// Phase 4 design part 10 and 8.2's decision: the kind of the owner's identity (`owner`, the identity given in review
 /// or a remembered decision's) when there is one; else TheDiscDB's kind when it knows the disc; else the kind of the
 /// one fitting TMDb match (`tmdb_match`, `lookup::kind_match`'s `Fits`; T44-R9); else Tv when structure_says_tv or the
-/// name has a season marker; else Movie. (Rule 3.1's play-all turns a Movie from the default into Tv later, in
-/// plan::plan, Z4-34.) Def: T5, phase 4 pull requests 3 and 4. Use: T7.
+/// name has a season marker; else Movie. On a `dvd`, structure_says_tv is asked without the play-alls by length
+/// (PU-16). (Rule 3.1's play-all turns a Movie from the default into Tv later, in plan::plan, Z4-34.) Def: T5, phase 4
+/// pull requests 3 and 4. Use: T7.
 pub fn disc_kind(
     owner: Option<TmdbKind>,
     discdb: Option<&DiscDbRecord>,
     tmdb_match: Option<TmdbKind>,
     groups: &[Group],
+    dvd: bool,
     name: Option<&DiscName>,
 ) -> (Kind, KindSource) {
     if let Some(kind) = owner {
@@ -319,7 +337,7 @@ pub fn disc_kind(
     if let Some(kind) = tmdb_match {
         return (Kind::from(kind), KindSource::TmdbMatch);
     }
-    if structure_says_tv(groups) {
+    if structure_says_tv(&without_play_all_by_length(groups, dvd)) {
         return (Kind::Tv, KindSource::Structure);
     }
     if name.map_or(false, |name| name.season_marker) {
@@ -740,7 +758,7 @@ mod tests {
         assert_eq!(play_all_of_episodes(&two_parts(1320, 600), false), None, "a ten-minute part");
         assert_eq!(play_all_of_episodes(&two_parts(899, 1320), false), None);
         assert_eq!(play_all_of_episodes(&two_parts(7201, 1320), false), None);
-        assert_eq!(play_all_of_episodes(&two_parts(1320, 1320), true), None, "never on a DVD");
+        assert_eq!(play_all_of_episodes(&two_parts(1320, 1320), true), Some(2), "on a DVD by length, PU-16");
         // 8.5's reading (OR15) is unchanged: any parts.
         assert_eq!(play_all(&two_parts(1320, 600), false), Some(2));
     }
@@ -780,26 +798,29 @@ mod tests {
     fn thediscdb_states_the_kind_when_it_knows_the_disc() {
         let chernobyl_2 = groups_of(&pinned(CHERNOBYL_2));
         let record = api_record(CHERNOBYL_2_API);
-        assert_eq!(disc_kind(None, Some(&record), None, &chernobyl_2, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&record), None, &chernobyl_2, false, None), (Kind::Tv, KindSource::Discdb));
         // TheDiscDB's kind wins over the structure: a movie record with a TV-shaped disc is a movie.
         let movie = api_record(JOHN_WICK_UHD_API);
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, Some(&movie), None, &chernobyl_1, None), (Kind::Movie, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&movie), None, &chernobyl_1, false, None), (Kind::Movie, KindSource::Discdb));
         let firefly = api_record(FIREFLY_1_API);
         let firefly_1 = groups_of(&pinned(FIREFLY_1));
-        assert_eq!(disc_kind(None, Some(&firefly), None, &firefly_1, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&firefly), None, &firefly_1, true, None), (Kind::Tv, KindSource::Discdb));
     }
 
     #[test]
     fn without_thediscdb_three_episode_length_groups_make_a_tv_disc() {
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, None, None, &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_1, false, None), (Kind::Tv, KindSource::Structure));
         // The pinned form has no media, so it states no kind and the structure decides.
         let pinned_form = pinned_record(CHERNOBYL_1_PINNED_JSON);
         assert_eq!(pinned_form.kind(), None);
-        assert_eq!(disc_kind(None, Some(&pinned_form), None, &chernobyl_1, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(
+            disc_kind(None, Some(&pinned_form), None, &chernobyl_1, false, None),
+            (Kind::Tv, KindSource::Structure)
+        );
         let firefly_2 = groups_of(&pinned(FIREFLY_2));
-        assert_eq!(disc_kind(None, None, None, &firefly_2, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &firefly_2, true, None), (Kind::Tv, KindSource::Structure));
     }
 
     #[test]
@@ -807,10 +828,10 @@ mod tests {
         let office = disc_name(None, Some("EXAMPLE SHOW S3D3")).expect("a name");
         assert!(office.season_marker);
         let john_wick = groups_of(&pinned(JOHN_WICK_UHD));
-        assert_eq!(disc_kind(None, None, None, &john_wick, Some(&office)), (Kind::Tv, KindSource::SeasonMarker));
+        assert_eq!(disc_kind(None, None, None, &john_wick, false, Some(&office)), (Kind::Tv, KindSource::SeasonMarker));
         // The structure is looked at first.
         let chernobyl_1 = groups_of(&pinned(CHERNOBYL_1));
-        assert_eq!(disc_kind(None, None, None, &chernobyl_1, Some(&office)), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_1, false, Some(&office)), (Kind::Tv, KindSource::Structure));
     }
 
     #[test]
@@ -818,7 +839,7 @@ mod tests {
         let hugo = disc_name(None, Some("HUGO_S3D")).expect("a name");
         assert!(!hugo.season_marker);
         let john_wick = groups_of(&pinned(JOHN_WICK_UHD));
-        assert_eq!(disc_kind(None, None, None, &john_wick, Some(&hugo)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &john_wick, false, Some(&hugo)), (Kind::Movie, KindSource::Default));
     }
 
     #[test]
@@ -826,11 +847,11 @@ mod tests {
         let name = disc_name(None, Some("CHERNOBYL_D2")).expect("a name");
         assert!(!name.season_marker);
         let chernobyl_2 = groups_of(&pinned(CHERNOBYL_2));
-        assert_eq!(disc_kind(None, None, None, &chernobyl_2, Some(&name)), (Kind::Movie, KindSource::Default));
-        assert_eq!(disc_kind(None, None, None, &chernobyl_2, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_2, false, Some(&name)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &chernobyl_2, false, None), (Kind::Movie, KindSource::Default));
         let firefly = disc_name(None, Some("FIREFLY_D1")).expect("a name");
         let firefly_1 = groups_of(&pinned(FIREFLY_1));
-        assert_eq!(disc_kind(None, None, None, &firefly_1, Some(&firefly)), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &firefly_1, true, Some(&firefly)), (Kind::Movie, KindSource::Default));
     }
 
     #[test]
@@ -878,19 +899,19 @@ mod tests {
     fn the_owners_kind_comes_before_thediscdb_and_structure() {
         let series = record_of_type("Series");
         let episodes = groups_of_minutes(&[44, 44, 44]);
-        assert_eq!(disc_kind(None, Some(&series), None, &episodes, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(disc_kind(None, Some(&series), None, &episodes, false, None), (Kind::Tv, KindSource::Discdb));
         assert_eq!(
-            disc_kind(Some(TmdbKind::Movie), Some(&series), None, &episodes, None),
+            disc_kind(Some(TmdbKind::Movie), Some(&series), None, &episodes, false, None),
             (Kind::Movie, KindSource::Owner)
         );
         let film = groups_of_minutes(&[120]);
-        assert_eq!(disc_kind(None, None, None, &film, None), (Kind::Movie, KindSource::Default));
-        assert_eq!(disc_kind(Some(TmdbKind::Tv), None, None, &film, None), (Kind::Tv, KindSource::Owner));
+        assert_eq!(disc_kind(None, None, None, &film, false, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(Some(TmdbKind::Tv), None, None, &film, false, None), (Kind::Tv, KindSource::Owner));
         // A season marker gives way to the owner as well.
         let marked = disc_name(None, Some("MADE_UP_SHOW_S2_D1")).expect("a name");
         assert!(marked.season_marker);
         assert_eq!(
-            disc_kind(Some(TmdbKind::Movie), None, None, &film, Some(&marked)),
+            disc_kind(Some(TmdbKind::Movie), None, None, &film, false, Some(&marked)),
             (Kind::Movie, KindSource::Owner)
         );
     }
@@ -901,14 +922,17 @@ mod tests {
         let film = groups_of_minutes(&[120]);
         let marked = disc_name(None, Some("MADE_UP_SHOW_S2_D1")).expect("a name");
         let movie = record_of_type("Movie");
-        assert_eq!(disc_kind(None, Some(&movie), None, &episodes, None), (Kind::Movie, KindSource::Discdb));
-        assert_eq!(disc_kind(None, Some(&record_of_type("Series")), None, &film, None), (Kind::Tv, KindSource::Discdb));
-        assert_eq!(disc_kind(None, None, None, &episodes, None), (Kind::Tv, KindSource::Structure));
-        assert_eq!(disc_kind(None, None, None, &film, Some(&marked)), (Kind::Tv, KindSource::SeasonMarker));
-        assert_eq!(disc_kind(None, None, None, &film, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, Some(&movie), None, &episodes, false, None), (Kind::Movie, KindSource::Discdb));
+        assert_eq!(
+            disc_kind(None, Some(&record_of_type("Series")), None, &film, false, None),
+            (Kind::Tv, KindSource::Discdb)
+        );
+        assert_eq!(disc_kind(None, None, None, &episodes, false, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &film, false, Some(&marked)), (Kind::Tv, KindSource::SeasonMarker));
+        assert_eq!(disc_kind(None, None, None, &film, false, None), (Kind::Movie, KindSource::Default));
         // PlayAll is given by `plan::plan`'s rule 3.1, never by `disc_kind`.
         let with_play_all = groups_of_minutes(&[44, 44, 88]);
-        assert_eq!(disc_kind(None, None, None, &with_play_all, None), (Kind::Movie, KindSource::Default));
+        assert_eq!(disc_kind(None, None, None, &with_play_all, false, None), (Kind::Movie, KindSource::Default));
     }
 
     #[test]
@@ -922,19 +946,25 @@ mod tests {
         let film_match = Some(TmdbKind::Movie);
         let show_match = Some(TmdbKind::Tv);
         assert_eq!(
-            disc_kind(Some(TmdbKind::Tv), None, film_match, &film, None),
+            disc_kind(Some(TmdbKind::Tv), None, film_match, &film, false, None),
             (Kind::Tv, KindSource::Owner)
         );
-        assert_eq!(disc_kind(None, Some(&series), film_match, &film, None), (Kind::Tv, KindSource::Discdb));
-        assert_eq!(disc_kind(None, Some(&movie), show_match, &episodes, None), (Kind::Movie, KindSource::Discdb));
-        assert_eq!(disc_kind(None, None, film_match, &episodes, None), (Kind::Movie, KindSource::TmdbMatch));
-        assert_eq!(disc_kind(None, None, film_match, &film, Some(&marked)), (Kind::Movie, KindSource::TmdbMatch));
-        assert_eq!(disc_kind(None, None, film_match, &film, None), (Kind::Movie, KindSource::TmdbMatch));
-        assert_eq!(disc_kind(None, None, show_match, &film, None), (Kind::Tv, KindSource::TmdbMatch));
-        assert_eq!(disc_kind(None, None, show_match, &episodes, None), (Kind::Tv, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, Some(&series), film_match, &film, false, None), (Kind::Tv, KindSource::Discdb));
+        assert_eq!(
+            disc_kind(None, Some(&movie), show_match, &episodes, false, None),
+            (Kind::Movie, KindSource::Discdb)
+        );
+        assert_eq!(disc_kind(None, None, film_match, &episodes, false, None), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(
+            disc_kind(None, None, film_match, &film, false, Some(&marked)),
+            (Kind::Movie, KindSource::TmdbMatch)
+        );
+        assert_eq!(disc_kind(None, None, film_match, &film, false, None), (Kind::Movie, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, show_match, &film, false, None), (Kind::Tv, KindSource::TmdbMatch));
+        assert_eq!(disc_kind(None, None, show_match, &episodes, false, None), (Kind::Tv, KindSource::TmdbMatch));
         // A TheDiscDB record that states no kind gives way to the match, as it gives way to structure.
         let pinned_form = pinned_record(CHERNOBYL_1_PINNED_JSON);
-        let given = disc_kind(None, Some(&pinned_form), film_match, &episodes, None);
+        let given = disc_kind(None, Some(&pinned_form), film_match, &episodes, false, None);
         assert_eq!(given, (Kind::Movie, KindSource::TmdbMatch));
     }
 
@@ -1010,6 +1040,23 @@ mod tests {
         assert_eq!(play_alls(&[1300 + 1496, 1300, 1496]), [0u32; 0]);
         // The shortest and the longest of the whole run count, not neighbours.
         assert_eq!(play_alls(&[1000 + 1100 + 1200, 1000, 1100, 1200]), [0u32; 0]);
+    }
+
+    #[test]
+    fn four_episodes_and_their_play_all_on_a_dvd_are_tv() {
+        let groups = lengths(&[22 * M, 22 * M, 22 * M, 22 * M, 88 * M]);
+        assert_eq!(disc_kind(None, None, None, &groups, true, None), (Kind::Tv, KindSource::Structure));
+        assert_eq!(disc_kind(None, None, None, &groups, false, None), (Kind::Movie, KindSource::Default));
+    }
+
+    #[test]
+    fn a_dvds_play_all_of_episodes_is_the_first_group_found_by_length() {
+        // Titles 3, 4 and 5 are each a play-all (PU-16); title 3 is the first of them in group order.
+        let groups = lengths(&[22 * M, 22 * M, 44 * M, 44 * M, 88 * M]);
+        assert_eq!(play_all_of_episodes(&groups, true), Some(2));
+        assert_eq!(play_all_of_episodes(&lengths(&[22 * M, 22 * M, 22 * M]), true), None);
+        // 8.5's play-all, which drops titles, is still never found on a DVD.
+        assert_eq!(play_all(&groups, true), None);
     }
 
     #[test]
