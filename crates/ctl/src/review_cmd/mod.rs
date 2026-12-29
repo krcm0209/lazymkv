@@ -10,10 +10,10 @@ mod episodes;
 mod guided;
 mod identity;
 mod one_line;
-mod peer;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
@@ -24,14 +24,14 @@ use lazymkv_dev::Args;
 use serde_json::json;
 
 use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
+use crate::peer::Peer;
 use crate::{argument_error, Env};
 
 pub(crate) use discard::discard;
 use one_line::approval;
-use peer::Peer;
 
 /// The line that ends a review nothing came of: the owner said "not yet", or the input ended.
-const NOTHING_CHANGED: &str = "Nothing was changed.";
+pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
 /// The line after the engine's `ok` to the answers (ruling T32-R6): it says how to watch the job, and does not wait for
 /// the remux.
 const ACCEPTED: &str = "Accepted. The job is queued to file; watch it with: lazymkvctl watch";
@@ -67,6 +67,10 @@ const NUMBER_NAME: &str =
 /// Said in place of the line that gives the answers again when an answer holds a character a shell may change (ruling
 /// T34-E28).
 const NO_PLAIN_LINE: &str = "These answers hold characters a shell may change, so no line to repeat them is printed.";
+/// Said in its place when no line gives the same answers again (`Session::as_typed`; the what-to-keep design, plan 3,
+/// Task 7).
+const NO_LINE_AGAIN: &str = "These answers cannot be given again in one line: it would also change tracks that you \
+     left as they were.";
 /// What is left unanswered when the titles stand as they are and two wanted titles share a final path (ruling
 /// T34-E30).
 const TITLES_UNANSWERED: &str = "which title is the film";
@@ -79,9 +83,6 @@ const CUT_NAME: &str =
 /// The message of exit 4 when the engine's review document is not one this lazymkvctl reads: one of another format
 /// than `review_doc::DOC_FORMAT` (T34-R16), or one that does not read as a document.
 const UNREADABLE_DOCUMENT: &str = "lazymkvctl: the engine's review document is not one this version of lazymkvctl reads";
-/// The message of exit 4 for a line of the engine that is not a message; serde's text is left out, since it can quote
-/// the line, which can hold the owner's subtitle lines.
-const UNREADABLE_REPLY: &str = "the engine's reply could not be read";
 
 /// What the words after `review` ask for.
 struct Options {
@@ -166,7 +167,10 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let job = options.job.clone();
     let input = BufReader::new(stdin);
     let (picked, season_given) = (None, None);
-    let session = Session { peer, doc, job, all: options.all, built, picked, season_given, input, out, err };
+    let (by_enter, confirmed) = (BTreeSet::new(), Vec::new());
+    let all = options.all;
+    let session =
+        Session { peer, doc, job, all, built, picked, season_given, by_enter, confirmed, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -203,6 +207,12 @@ struct Session<'a> {
     /// The season the owner answered in this run (the season question, Enter on its standing season included, or
     /// `--answer season=`): what a show's approval carries (T43-E47).
     season_given: Option<u32>,
+    /// The IDs whose word Enter gave, or the sheet without a question: they are sent as answers, and the user named
+    /// nothing by them (KP3-E1).
+    by_enter: BTreeSet<String>,
+    /// The words the owner typed that are what the item stands as: they change nothing and are not printed, but they
+    /// are sent as named (KP3-R9).
+    confirmed: Vec<(String, String)>,
     input: BufReader<&'a mut dyn Read>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
@@ -218,6 +228,12 @@ impl Session<'_> {
     /// asked, and its answers start the extraction.
     fn after_copy(&self) -> bool {
         self.doc.held == HeldAs::AfterCopy
+    }
+
+    /// The job as a printed command line names it: with `--all` where this sheet was asked for with it, since a sound
+    /// track in another language may be an item of that sheet alone (the what-to-keep design, plan 3, KP3-E24).
+    fn job_again(&self) -> String {
+        format!("{}{}", self.job, if self.all { " --all" } else { "" })
     }
 
     /// The sheet, then a blank line. Standard output only: the sheet holds the owner's subtitle lines.
@@ -236,7 +252,7 @@ impl Session<'_> {
                     "To change it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
                      An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, and \"identity\" for the \
                      film.",
-                    self.job
+                    self.job_again()
                 );
             }
             return 0;
@@ -246,7 +262,7 @@ impl Session<'_> {
             "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
              An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, and \
              \"collision\" for a file already in the library.",
-            self.job
+            self.job_again()
         );
         0
     }
@@ -313,6 +329,33 @@ impl Session<'_> {
         words
     }
 
+    /// Whether `word`, given for `item`, is what the item stands as and so gives no answer: one from Enter when it is
+    /// the standing word, a typed one as `review_doc::stands_as` says it.
+    fn stands(&self, item: &Item, word: &str) -> bool {
+        match self.by_enter.contains(&item.id) {
+            true => word == item.stands,
+            false => review_doc::stands_as(item, word),
+        }
+    }
+
+    /// `words` for the line that gives them again, where every word counts as typed. A word from Enter that would be an
+    /// answer there (`review_doc::stands_as`) is left out. None when that leaves a track of a group without its word
+    /// and the group's first title has one, which would then be repeated onto the track (`review_tv::expand_groups`).
+    fn as_typed(&self, words: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
+        let items = || self.doc.titles.iter().flat_map(|title| &title.items);
+        let says_more = |(id, word): &(String, String)| {
+            let item = items().find(|item| item.id == *id);
+            item.is_some_and(|item| self.stands(item, word) && !review_doc::stands_as(item, word))
+        };
+        let (left_out, kept): (Vec<_>, Vec<_>) = words.into_iter().partition(says_more);
+        let groups = self.doc.points.iter().flat_map(|point| point.group.iter().map(move |key| (point, key)));
+        let has = |words: &[(String, String)], id: &str| words.iter().any(|(each, _)| each == id);
+        let repeated = groups
+            .flat_map(|(point, key)| review_tv::group_items(&self.doc, point, key))
+            .any(|(first, id)| has(&left_out, &id) && has(&kept, &first));
+        (!repeated).then_some(kept)
+    }
+
     /// The keys of the titles that `words` answer `not_wanted`.
     fn not_wanted_keys(&self, words: &[(String, String)]) -> Vec<String> {
         let given_up = |item: &Item| {
@@ -321,12 +364,14 @@ impl Session<'_> {
         self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
     }
 
-    /// The answers `words` give on this sheet (`review_doc::answers_of`); on a show's sheet with every other title
-    /// named as it stands (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms send one
-    /// role per ripped title once one is named. A title whose line is a suggestion or shows nothing and that `words`
-    /// leave out is refused here, before anything is sent (`review_tv::every_title_named`: sentence 20, T43-E55).
+    /// The answers `words` and the `confirmed` ones give on this sheet (`review_doc::answers_given`, with the words
+    /// that came from Enter as such); on a show's sheet with every other title named as it stands
+    /// (`review_doc::naming_every_title`, T43-R11), so the guided and the one-line forms send one role per ripped title
+    /// once one is named. A title whose line is a suggestion or shows nothing and that `words` leave out is refused
+    /// here, before anything is sent (`review_tv::every_title_named`: sentence 20, T43-E55).
     fn answers_for(&self, words: &[(String, String)]) -> Result<Answers, String> {
-        let mut answers = review_doc::answers_of(&self.doc, words)?;
+        let given: Vec<(String, String)> = words.iter().chain(&self.confirmed).cloned().collect();
+        let mut answers = review_doc::answers_given(&self.doc, &given, &self.by_enter)?;
         if self.doc.show.is_some() {
             review_tv::every_title_named(&self.doc, &answers.overrides)?;
             let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
@@ -340,6 +385,12 @@ impl Session<'_> {
             overrides.audio.retain(|entry| !ignored.contains(&entry.title));
             overrides.subtitles.retain(|entry| !ignored.contains(&entry.title));
             answers.overrides = overrides;
+            for title in self.doc.titles.iter().filter(|title| ignored.contains(&title.scan_title)) {
+                let track = |item: &&Item| matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle);
+                for item in title.items.iter().filter(track) {
+                    answers.named.remove(&item.id);
+                }
+            }
         }
         Ok(answers)
     }

@@ -47,9 +47,18 @@ pub(crate) struct Arrival {
     pub label: String,
 }
 
+/// An arrival that could not be fingerprinted: the drive, its arrival number as in `Arrival`, and the sentence that
+/// says why.
+#[derive(Clone, Debug)]
+pub(crate) struct FailedArrival {
+    pub drive: String,
+    pub number: u64,
+    pub sentence: String,
+}
+
 /// Waits `settle`, waits up to `ready` for `root` to exist (polled every 100 ms), then `read_arrival`; sends the
-/// outcome as `Msg::Arrival`, a failure as (drive, sentence) (design part 5.4 step 1). A root still missing after
-/// `ready` fails with `the volume did not appear within drive_ready_timeout_s (<n> s)`. Def: T22. Use: T22, T25.
+/// outcome as `Msg::Arrival` (design part 5.4 step 1). A root still missing after `ready` fails with `the volume did
+/// not appear within drive_ready_timeout_s (<n> s)`. Def: T22. Use: T22, T25.
 pub(crate) fn spawn_arrival(
     drive: String,
     root: PathBuf,
@@ -66,13 +75,13 @@ pub(crate) fn spawn_arrival(
             if Instant::now() >= deadline {
                 let sentence =
                     format!("the volume did not appear within drive_ready_timeout_s ({} s)", ready.as_secs());
-                let _ = done.send(Msg::Arrival(Err((drive, sentence))));
+                let _ = done.send(Msg::Arrival(Err(FailedArrival { drive, number, sentence })));
                 return;
             }
             thread::sleep(READY_POLL);
         }
-        let outcome = read_arrival(&drive, &root, number, host.as_ref()).map_err(|sentence| (drive.clone(), sentence));
-        let _ = done.send(Msg::Arrival(outcome));
+        let walked = read_arrival(&drive, &root, number, host.as_ref());
+        let _ = done.send(Msg::Arrival(walked.map_err(|sentence| FailedArrival { drive, number, sentence })));
     });
 }
 

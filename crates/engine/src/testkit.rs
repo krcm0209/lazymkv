@@ -38,6 +38,7 @@ use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Action, Event, Tool};
+use lazymkv_core::keep::todays_answers;
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -575,10 +576,11 @@ pub struct Harness {
 impl Harness {
     /// A harness whose steps play `script` (design part 12.1). `data/settings.json` holds the harness defaults
     /// (`staging_root`, `movies_root` and `tuning_root` as the scratch folders, `keep_tuning_evidence` false,
-    /// `drive_settle_s` 0, `drive_ready_timeout_s` 1), each key of `settings` replacing its default, and each key
-    /// inside `tool_paths` replacing that one (R22.5). The host is `FakeHost::new("2026-10-23", 1_792_800_000)`, whose
-    /// clock starts there and moves only through `host().set_now_ms`, the ejector pushes the removal its eject causes
-    /// (R22.6), and the secrets hold `tmdb_token`. The engine starts at once. Def: T22. Use: T22 to T29.
+    /// `drive_settle_s` 0, `drive_ready_timeout_s` 1, `keep` as `todays_answers`, `setup_done` true), each key of
+    /// `settings` replacing its default, and each key inside `tool_paths` or `keep` replacing that one (R22.5; KP3-E2).
+    /// The host is `FakeHost::new("2026-10-23", 1_792_800_000)`, whose clock starts there and moves only through
+    /// `host().set_now_ms`, the ejector pushes the removal its eject causes (R22.6), and the secrets hold `tmdb_token`.
+    /// The engine starts at once. Def: T22. Use: T22 to T29.
     pub fn new_scripted(script: Vec<(&'static str, StepScript)>, settings: Value) -> Harness {
         let folders = Folders::make();
         let defaults = folders.defaults();
@@ -1940,12 +1942,15 @@ impl Folders {
     }
 
     /// The harness's settings defaults (R22.5): the scratch folders as `staging_root`, `movies_root` and
-    /// `tuning_root`, `keep_tuning_evidence` false, `drive_settle_s` 0 and `drive_ready_timeout_s` 1.
+    /// `tuning_root`, `keep_tuning_evidence` false, `drive_settle_s` 0 and `drive_ready_timeout_s` 1; and, so that a
+    /// disc starts a job, every question on what to keep answered as the rules were before (`todays_answers`) and the
+    /// set-up finished (KP3-E2).
     fn defaults(&self) -> Value {
         let text = |path: &Path| Value::String(path.display().to_string());
         json!({
             "staging_root": text(&self.staging), "movies_root": text(&self.library), "tuning_root": text(&self.tuning),
             "keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1,
+            "keep": todays_answers(), "setup_done": true,
         })
     }
 
@@ -2349,16 +2354,17 @@ fn recorded_http(file: &Path, root: &Path, spec: &Value) -> (RecordedTransport, 
     (transport, lookup_urls_by_kind(&document, &vars))
 }
 
-/// Puts each key of `given` into `defaults`, and each key inside `tool_paths` into the default `tool_paths` (R22.5:
-/// one level deep, so a test can unset one tool).
+/// Puts each key of `given` into `defaults`, and each key inside `tool_paths` or `keep` into the default one (R22.5:
+/// one level deep, so a test can unset one tool or change one answer). A `keep` of null stands there as null, a fresh
+/// group with every question open (KP3-E2).
 fn merge_settings(defaults: &mut Value, given: Value) {
     let (Some(defaults), Value::Object(given)) = (defaults.as_object_mut(), given) else {
         return;
     };
     for (key, value) in given {
-        if key == "tool_paths" {
-            if let (Some(Value::Object(paths)), Value::Object(changes)) = (defaults.get_mut(&key), &value) {
-                paths.extend(changes.clone());
+        if key == "tool_paths" || key == "keep" {
+            if let (Some(Value::Object(group)), Value::Object(changes)) = (defaults.get_mut(&key), &value) {
+                group.extend(changes.clone());
                 continue;
             }
         }

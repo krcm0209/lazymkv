@@ -47,6 +47,8 @@ const TYPED_NAME: &str = "Typed name ";
 /// What follows the number of a typed name that names the theatrical cut, so that lazymkv's rules still take it for one
 /// (`plan::movie::is_theatrical`).
 const THEATRICAL_END: &str = " Theatrical";
+/// What stands before the name in the answer that calls a title a cut (`review_doc::cut_word`).
+const CUT_ANSWER: &str = "cut ";
 
 /// What stands for another disc's fingerprint, before its number (PR-R11).
 const OTHER_DISC: &str = "disc-";
@@ -89,6 +91,8 @@ pub enum Pass {
     /// The name of a cut (PR-R10): one of `KNOWN_CUTS`, or one that TheDiscDB gives (`Shared::take_discdb_cuts`), as it
     /// is written; any other as `Typed name 1` and so on, or as `Typed name 1 Theatrical` when it holds that word.
     Typed,
+    /// The user's answer for an item of a review: a `Word`, but of `cut <name>` the name is `Typed`.
+    Answer,
     /// A disc's fingerprint (PR-R11): the job's own as it is, any other as `disc-1` and so on.
     OtherDisc,
     /// A value that may not pass under a key that lazymkv's reader must find: an empty text, list or object, or
@@ -441,6 +445,10 @@ impl Walk<'_> {
             Pass::Disc => Some(Value::from(self.disc_name(text))),
             Pass::Sentence => Some(Value::from(self.sentence(text))),
             Pass::Typed => Some(Value::from(self.shared.typed_name(text))),
+            Pass::Answer => match text.strip_prefix(CUT_ANSWER) {
+                Some(name) => Some(Value::from(format!("{CUT_ANSWER}{}", self.shared.typed_name(name.trim())))),
+                None => self.text(Pass::Word, text),
+            },
             Pass::OtherDisc => Some(Value::from(self.shared.other_disc(text))),
             Pass::Folder(folder) => Some(Value::from(folder)),
             Pass::LevelFolder => {
@@ -543,6 +551,7 @@ pub(super) mod tests {
     use crate::audio::report::FolderJson;
     use crate::decision::FileDecision;
     use crate::job::{new_job, reduce, Action, Event, FailureClass, OutputCause, State, Tool};
+    use crate::keep::todays_answers;
     use crate::lookup::discdb::{parse_discid, parse_dischash};
     use crate::plan::movie::{edition_of, is_theatrical, Suffix};
     use crate::plan::tv::{assign, SeasonSession};
@@ -785,6 +794,32 @@ pub(super) mod tests {
         assert_eq!(clean(&table, &json!(["Zq other"]), &mut shared, &mut cuts), json!(["Typed name 2"]));
         assert_eq!(cuts, Cuts::default());
         stays_out(Pass::Typed, json!(3));
+    }
+
+    /// The name can be of characters that a `Word` has, so only `Answer` keeps it out.
+    #[test]
+    fn a_name_typed_in_an_answer_is_the_same_number_as_the_cut_it_names() {
+        let mut file = review();
+        let named = &mut file["reviews"][0]["named"];
+        for (at, word) in [
+            "cut Zq own cut", "cut", "cut  Extended ", "feature", "movie 900202", "cut C:\\Zq\\x", "cut zq@zq.example",
+        ]
+        .iter()
+        .enumerate()
+        {
+            named[format!("t0{} title", at + 1)] = json!(word);
+        }
+        let (mut shared, mut cuts) = (shared(), Cuts::default());
+        let out = clean(rows_of("review.json"), &file, &mut shared, &mut cuts);
+        assert_eq!(out["overrides"]["titles"][0]["edition"], json!("Typed name 1"));
+        let want = json!({
+            "t00-00800 audio 1": "commentary", "t00-00800 title": "cut Typed name 1", "t01 title": "cut Typed name 2",
+            "t02 title": "cut", "t03 title": "cut Extended", "t04 title": "feature", "t05 title": "movie 900202",
+            "t06 title": "cut Typed name 3", "t07 title": "cut Typed name 4",
+        });
+        assert_eq!((&out["reviews"][0]["named"], &cuts), (&want, &Cuts::default()));
+        let again = clean(rows_of("review.json"), &out, &mut Shared::new(0, OWN, Vec::new()), &mut cuts);
+        assert_eq!(again["reviews"][0]["named"], want);
     }
 
     /// The name as it was typed and as it was filed (`naming::edition_label`) is one name.
@@ -1124,6 +1159,7 @@ pub(super) mod tests {
                 "reference": 1, "verdict_reference": 1, "notes": noted("stream 3 (\"Zq label\") was dropped"),
                 "reviews": ["commentary_detected"], "confidence": 0.95, "description_alignment": "without_derived",
                 "menu": [{ "stream": 6, "role": "commentary", "choices": ["Zqchoice"], "outcome": "dropped" }],
+                "in_doubt": [1], "remembered_by": [[1, "user"], [2, "rules"]],
             },
             "subtitles": {
                 "kept": [{
@@ -1135,7 +1171,8 @@ pub(super) mod tests {
                 "set_aside": [[10, "DVD closed-caption stream (codec CC; 8.7 \"Set aside first\")"]],
                 "full": [8], "groups": [[8, 11]], "dialogue_group": 0, "dialogue_pick": "one_full",
                 "pairs": [[8, 11, 0.98, "same"]], "case": "alignment", "confidence": 0.9,
-                "notes": noted("stream 9: Zq"), "reviews": ["subtitle_ambiguous"],
+                "notes": noted("stream 9: Zq"), "reviews": ["subtitle_ambiguous"], "in_doubt": [7],
+                "remembered_by": [[7, "rules"]], "called_commentary": [9],
             },
             "layout": {
                 "tracks": [{
@@ -1202,6 +1239,7 @@ pub(super) mod tests {
             ],
             "mode": "direct", "identity_confidence": 0.6, "title_confidence": 0.7,
             "reviews": ["identity_ambiguous"], "notes": noted("the folder holds 'Zqtmdb Title'"),
+            "versions_left_out": [[3, 7300], [4, null]],
             "wanted": {
                 "original_two_letter": "qz", "original": ["qzz"], "english": ["eng"], "original_is_english": true,
             },
@@ -1298,7 +1336,11 @@ pub(super) mod tests {
     fn review() -> Value {
         json!({
             "format": "lazymkv review v1", "overrides": overrides(),
-            "reviews": [{ "time_unix": BEGAN + 60, "action": "approve", "reasons": ["unnamed_cut", "path_collision"] }],
+            "reviews": [{
+                "time_unix": BEGAN + 60, "action": "approve", "reasons": ["unnamed_cut", "path_collision"],
+                "asked": ["t00-00800 audio 1"],
+                "named": { "t00-00800 audio 1": "commentary", "t00-00800 title": "cut Zq's own cut" },
+            }],
         })
     }
 
@@ -1306,11 +1348,12 @@ pub(super) mod tests {
         let signature = json!({ "kind": "audio", "language": "eng", "codec": "true-hd", "channels": 8, "position": 0 });
         json!({
             "format": "lazymkv remembered v1", "fingerprint": OWN, "tmdb": { "kind": "movie", "id": 900202 },
+            "by": "user", "keep": keep(),
             "titles": [{
                 "source_file": "00800.mpls", "dvd_title": null, "segment_map": segments(), "seconds": 7200,
                 "role": { "role": "cut", "edition": "Zq's own cut" }, "streams": [signature],
-                "audio": [{ "signature": signature, "action": "keep", "order": 1, "default": false }],
-                "subtitles": [{ "signature": signature, "action": "keep", "role": "sdh" }],
+                "audio": [{ "signature": signature, "action": "keep", "order": 1, "default": false, "by": "user" }],
+                "subtitles": [{ "signature": signature, "action": "keep", "role": "sdh", "by": "rules" }],
             }, {
                 "source_file": null, "dvd_title": "01", "segment_map": "1-29", "seconds": 60,
                 "role": { "role": "episodes", "season": 1, "episodes": [1, 2] }, "streams": null, "audio": [],
@@ -1319,11 +1362,22 @@ pub(super) mod tests {
         })
     }
 
+    /// Every question on what to keep answered, with a list of languages where one can stand.
+    fn keep() -> Value {
+        let mut keep = serde_json::to_value(todays_answers()).unwrap();
+        for (key, value) in [("sound_languages", json!(["own", "eng", "deu"])), ("extras", json!("leave_out"))] {
+            keep[key] = value;
+        }
+        keep["picture_3d"] = json!("leave_out");
+        keep
+    }
+
     fn settings() -> Value {
         let set = json!({
             "staging_root": "D:\\Zq\\staging", "movies_root": "\\\\zqnas\\Zq\\films", "tv_root": "\\\\zqnas\\Zq\\shows",
             "tuning_root": "/Volumes/Zq/tuning", "menu_agent_command": ["C:\\Users\\Zqpers\\agent.exe", "Zq"],
             "menu_agent_env": ["ZQ_TOKEN"], "tool_paths": { "ffmpeg": "C:\\Users\\Zqpers\\ffmpeg.exe" },
+            "prefer_most_channels": true, "original_language_first": false, "setup_done": true, "keep": keep(),
         });
         serde_json::to_value(serde_json::from_value::<Settings>(set).unwrap()).unwrap()
     }
@@ -1556,6 +1610,8 @@ pub(super) mod tests {
             assert!(is_absolute_root(root.as_deref().unwrap()));
         }
         assert_eq!(settings.validate(), Vec::new());
+        // The answers on what to keep pass as they are, so a replay decides by them.
+        assert_eq!(serde_json::to_value(&settings.keep).unwrap(), keep());
         let _: Overrides = still_reads("review.json", &review(), "/overrides");
         let known: Remembered = still_reads("remembered.json", &remembered(), "");
         assert_eq!((known.fingerprint.as_str(), known.titles[0].segment_map.len()), (OWN, 600));
