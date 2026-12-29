@@ -44,7 +44,7 @@ use crate::space::{
     extract_check, make_root, planned_check, planned_remux_promise, rip_check, rip_promise, staged_bytes,
     staged_remux_check, unreachable, volume_of, Promises, SpaceCheck,
 };
-use crate::steps::{bounded_listing, version_of};
+use crate::steps::{bounded_writes, version_of};
 
 /// The folder of the data folder the self-test records into (design part 7.2, S79).
 const SELFTEST_DIR: &str = "selftest";
@@ -483,38 +483,59 @@ fn no_write(error: &io::Error) -> CheckCode {
     }
 }
 
+/// Err once the check that asked for the file calls has given them up; nobody then reads the word or the text.
+fn still_wanted(given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
+    if given_up() {
+        return Err((CheckCode::NoAnswer, "given up".to_string()));
+    }
+    Ok(())
+}
+
 /// The write, rename and delete probe of spec 7 in `dir`: `lazymkv-selftest.probe` written, renamed with
-/// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed.
-fn probe(dir: &Path) -> Result<(), (CheckCode, String)> {
+/// `rename_no_replace` and deleted; Err is the word and the sentence of the step that failed. Once `given_up` it writes
+/// and renames nothing more, and removes what it wrote.
+fn probe(dir: &Path, given_up: &dyn Fn() -> bool) -> Result<(), (CheckCode, String)> {
     let at = |path: &Path, error: io::Error| (no_write(&error), format!("{}: {error}", path.display()));
     let (probe, renamed) = (dir.join(PROBE_FILE), dir.join(PROBE_RENAMED));
     let _ = fs::remove_file(&renamed);
+    still_wanted(given_up)?;
     fs::write(&probe, b"lazymkv self-test\n").map_err(|error| at(&probe, error))?;
-    if let Err(error) = rename_no_replace(&probe, &renamed) {
+    let moved = still_wanted(given_up)
+        .and_then(|()| rename_no_replace(&probe, &renamed).map_err(|error| at(&renamed, error)));
+    if let Err(refused) = moved {
         let _ = fs::remove_file(&probe);
-        return Err(at(&renamed, error));
+        return Err(refused);
     }
     fs::remove_file(&renamed).map_err(|error| at(&renamed, error))
 }
 
 /// `probe` in `dir`, which is `root` itself, made when only its last folder is missing, or the partial folder of a
-/// `library` root that is there. Err is the word and the sentence of what failed.
-fn write_in(root: &str, dir: &Path, library: bool) -> Result<(), (CheckCode, String)> {
+/// `library` root that is there. Err is the word and the sentence of what failed. Once `given_up` it makes nothing
+/// more.
+fn write_in(
+    root: &str,
+    dir: &Path,
+    library: bool,
+    given_up: &dyn Fn() -> bool,
+) -> Result<(), (CheckCode, String)> {
     // A folder that this account may not even look at is there.
     let not_there = |detail: String| match fs::metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (CheckCode::NoAccess, detail),
         _ => (CheckCode::Missing, detail),
     };
+    // This look can be the call that hangs, so `given_up` is asked after it.
+    let there = Path::new(root).is_dir();
+    still_wanted(given_up)?;
     if !library {
         make_root(root).map_err(not_there)?;
-    } else if !Path::new(root).is_dir() {
+    } else if !there {
         return Err(not_there(format!("{root} is not a folder")));
     } else if let Err(error) = fs::create_dir(dir) {
         if error.kind() != io::ErrorKind::AlreadyExists {
             return Err((no_write(&error), format!("{}: {error}", dir.display())));
         }
     }
-    probe(dir)
+    probe(dir, given_up)
 }
 
 /// Why a share did not answer in this self-test, by its volume key: the text of `reach`, and the reason when the
@@ -561,8 +582,10 @@ fn until_restart(shares: &dyn ShareConnector, secrets: &dyn SecretStore, root: &
 /// Since the desktop app's engine part, task 9, the row says its word (EP-R14 to EP-R16), and its computer from the
 /// root's own text, so also when nothing answered. The calls on the folder's files run on a thread of their own under
 /// the shares' limit, because the share of a computer that was just switched off can hang there after `reach`; one that
-/// passes the limit counts as a share that did not answer. A root that passed says its free room, and warns of an
-/// access that ends with the next restart or, for the work folder, of little room.
+/// passes the limit counts as a share that did not answer, and then writes nothing more (`bounded_writes`). A folder on
+/// a share is `Missing` only while the share still answers, since Windows says "not found" of a share that has just
+/// gone, too. A root that passed says its free room, and warns of an access that ends with the next restart or, for
+/// the work folder, of little room.
 pub(crate) fn root_check(
     name: &str,
     root: Option<&str>,
@@ -582,15 +605,11 @@ pub(crate) fn root_check(
     };
     let volume = shares.volume(root);
     let known = volume.as_ref().and_then(|key| down.get(key)).cloned();
-    let refused = known.or_else(|| {
-        // Someone may have let the account in since the last check, whose sentence asked for it.
-        shares.ask_again(root);
-        match shares.reach(root) {
-            Reach::Reachable => None,
-            Reach::Unreachable(why) => Some((why, shares.refusal(root))),
-        }
-    });
-    if let Some((why, reason)) = refused {
+    let ask = || match shares.reach(root) {
+        Reach::Reachable => None,
+        Reach::Unreachable(why) => Some((why, shares.refusal(root))),
+    };
+    let mut closed = |(why, reason): (String, Option<NoReach>)| {
         let code = match reason {
             Some(reason) => no_reach_word(reason),
             // Neither a drive's folder nor a share's.
@@ -598,17 +617,30 @@ pub(crate) fn root_check(
             None => CheckCode::Failed,
         };
         let detail = format!("{root} is unreachable: {why}");
-        if let Some(key) = volume {
-            down.entry(key).or_insert((why, reason));
+        if let Some(key) = &volume {
+            down.entry(key.clone()).or_insert((why, reason));
         }
-        return row(code, detail);
+        row(code, detail)
+    };
+    let refused = known.or_else(|| {
+        // Someone may have let the account in since the last check, whose sentence asked for it.
+        shares.ask_again(root);
+        ask()
+    });
+    if let Some(refused) = refused {
+        return closed(refused);
     }
     let dir = if library { Path::new(root).join(PARTIAL_FOLDER) } else { PathBuf::from(root) };
     let (at, to) = (root.to_string(), dir.clone());
-    let written = bounded_listing(shares, Path::new(root), root, move || Ok(write_in(&at, &to, library)));
+    let written = bounded_writes(shares, Path::new(root), root, move |given_up| {
+        Ok(write_in(&at, &to, library, given_up))
+    });
     match written {
         Ok(Ok(())) => {}
-        Ok(Err((code, detail))) => return row(code, detail),
+        Ok(Err((code, detail))) => {
+            let gone = if code == CheckCode::Missing && share.is_some() { ask() } else { None };
+            return gone.map_or_else(|| row(code, detail), closed);
+        }
         Err(silent) => {
             if let Some(key) = volume {
                 down.insert(key, (silent.message.clone(), Some(NoReach::NoAnswer)));
@@ -1661,6 +1693,94 @@ pub(crate) mod tests {
             check.join().unwrap()
         });
         assert_eq!((row.code, fake.asked_again(SHARE)), (CheckCode::NoAccess, 1));
+    }
+
+    /// File calls that go on after their limit make and write nothing: the row has long said that the share did not
+    /// answer.
+    #[test]
+    fn a_share_that_comes_back_too_late_is_not_written_to() {
+        let s = Scratch::new("late-write");
+        let (absent, work, movies) = (s.0.join("absent"), s.0.join("work"), s.0.join("movies"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&movies).unwrap();
+        // A late write would go over this file, and then delete it.
+        fs::write(work.join(PROBE_FILE), "kept").unwrap();
+        for (folder, library) in [(&absent, false), (&work, false), (&movies, true)] {
+            let root = folder.to_str().unwrap();
+            let fake = Arc::new(FakeShares::new());
+            let gate = fake.stall_listings(root);
+            let shares: Arc<dyn ShareConnector> = Arc::new(Bounded::new(Arc::clone(&fake) as _, short_limit()));
+            let row = root_check("a_root", Some(root), library, &shares, &MemorySecrets::new(), &mut Down::new());
+            assert_eq!(row.code, CheckCode::NoAnswer, "{root}: {}", row.detail);
+            gate.release();
+            // The thread of the file calls keeps the connector until it ends.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5) * crate::testkit::ci_factor();
+            while Arc::strong_count(&shares) > 1 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(Arc::strong_count(&shares), 1, "{root}: the file calls did not end");
+        }
+        assert!(!absent.exists(), "the work folder was made");
+        assert_eq!(fs::read_to_string(work.join(PROBE_FILE)).ok().as_deref(), Some("kept"));
+        assert!(fs::read_dir(&movies).unwrap().next().is_none(), "something was made in the library");
+    }
+
+    /// Given up before its first, second or third step, a check takes no further one, and what it wrote is removed.
+    #[test]
+    fn a_check_that_is_given_up_midway_removes_what_it_wrote() {
+        for library in [false, true] {
+            for steps in 0..=3 {
+                let s = Scratch::new("given-up");
+                let root = s.0.join("root");
+                let dir = if library { root.join(PARTIAL_FOLDER) } else { root.clone() };
+                if library {
+                    fs::create_dir(&root).unwrap();
+                }
+                let asked = std::cell::Cell::new(0);
+                let given_up = || {
+                    asked.set(asked.get() + 1);
+                    asked.get() > steps
+                };
+                let written = write_in(root.to_str().unwrap(), &dir, library, &given_up);
+                assert_eq!(written.is_ok(), steps == 3, "{library} {steps}: {written:?}");
+                assert_eq!(asked.get(), 3.min(steps + 1), "{library} {steps}: it went on");
+                assert_eq!(dir.is_dir(), steps > 0, "{library} {steps}: the folder is made by the first step");
+                let left = fs::read_dir(&dir).map(|files| files.count()).unwrap_or(0);
+                assert_eq!(left, 0, "{library} {steps}: the probe's file is still there");
+            }
+        }
+    }
+
+    /// Windows says "not found" of a share that has just gone, too. So a folder on a share is called missing only when
+    /// the share still answers, and else the row has the share's answer, as has the next folder there.
+    #[test]
+    fn a_share_that_drops_after_it_answered_is_not_a_missing_folder() {
+        let s = Scratch::new("drops");
+        let absent = s.0.join("absent").join("folder");
+        let root = absent.to_str().unwrap();
+        for library in [false, true] {
+            for (on_a_share, drops, code, reaches) in [
+                (true, true, CheckCode::NoAnswer, 2),
+                (true, false, CheckCode::Missing, 2),
+                (false, true, CheckCode::Missing, 1),
+            ] {
+                let fake = Arc::new(FakeShares::new());
+                if on_a_share {
+                    fake.same_volume(SHARE, root);
+                }
+                if drops {
+                    fake.refuse_after(root, 1, NoReach::NoAnswer);
+                }
+                let mut down = Down::new();
+                let row = probed("a_root", Some(root), library, &fake, &mut down);
+                let case = format!("{library} {on_a_share} {drops}: {}", row.detail);
+                assert_eq!((row.code, row.ok), (code, false), "{case}");
+                assert_eq!((fake.reaches(root), fake.asked_again(root)), (reaches, 1), "{case}");
+                assert_eq!(row.detail.starts_with(&format!("{root} is unreachable: ")), code == CheckCode::NoAnswer);
+                assert_eq!(down.get(SHARE).and_then(|(_, why)| *why),
+                           (code == CheckCode::NoAnswer).then_some(NoReach::NoAnswer), "{case}");
+            }
+        }
     }
 
     /// Several words at once: a failure goes before a warning, and the login before the room.

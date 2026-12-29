@@ -667,7 +667,7 @@ impl From<String> for Unlisted {
 
 /// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
 /// the listing's own thread (T35-R17). No answer within the limit is sentence 17 for `name` with `timed_out` set
-/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, the self-test's folders.
+/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, `bounded_writes`.
 pub(crate) fn bounded_listing<T: Send + 'static>(
     shares: &Arc<dyn ShareConnector>,
     dir: &Path,
@@ -683,6 +683,25 @@ pub(crate) fn bounded_listing<T: Send + 'static>(
         Some(listed) => listed.map_err(Unlisted::from),
         None => Err(Unlisted { message: did_not_answer(name, limit), timed_out: true }),
     }
+}
+
+/// `write`, which makes, writes or renames something in the folder `dir`, bounded as `bounded_listing` bounds a
+/// listing. A call that hangs on a share can come back long after its limit, when nobody waits for it any more. So
+/// `write` is given a question, whether it was given up, and asks it before each step that changes something; a step
+/// that has begun may still end. Def: the desktop app's engine part, task 9. Use: the self-test's folders.
+pub(crate) fn bounded_writes<T: Send + 'static>(
+    shares: &Arc<dyn ShareConnector>,
+    dir: &Path,
+    name: &str,
+    write: impl FnOnce(&dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
+) -> Result<T, Unlisted> {
+    let given_up = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&given_up);
+    let written = bounded_listing(shares, dir, name, move || write(&|| asked.load(Ordering::SeqCst)));
+    if written.as_ref().is_err_and(|error| error.timed_out) {
+        given_up.store(true, Ordering::SeqCst);
+    }
+    written
 }
 
 /// `mkv_files` of a title folder a step's verdict rests on (VerifyFile in Ripping and `Step::staged_file`), bounded
