@@ -431,6 +431,9 @@ impl Running {
             match command {
                 session::Command::Link(command) => {
                     if command == LinkCommand::RunApp {
+                        // The user's press gave this app the right to the front, and the app that the task starts has
+                        // none: its window could open behind the others (SP-E71).
+                        win::pass_front_on();
                         self.let_names_go();
                     }
                     threads::work_for_link(command, &self.sender);
