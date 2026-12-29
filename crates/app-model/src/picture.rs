@@ -344,11 +344,17 @@ impl Picture {
             matches!(state, State::Planned { .. } | State::Ripping | State::Copying | State::RipVerified { .. })
         };
         let job = self.jobs.iter().find(|job| copies(&job.summary.state) && self.disc_in(job))?;
-        let JobSummary { title, review_reasons, drive, .. } = &job.summary;
-        let doubtful = [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous];
-        let sure = title.clone().filter(|_| !review_reasons.iter().any(|reason| doubtful.contains(reason)));
-        sure.or_else(|| self.drive(drive)?.label.clone())
+        let sure = sure_title(&job.summary).map(str::to_string);
+        sure.or_else(|| self.drive(&job.summary.drive)?.label.clone())
     }
+}
+
+/// The title of `job` as far as the engine is sure of it (SP-E26); None without one, and while its reasons say that it
+/// may be another movie or show.
+pub fn sure_title(job: &JobSummary) -> Option<&str> {
+    let doubtful = [ReviewReason::IdentityUnknown, ReviewReason::IdentityAmbiguous];
+    let title = job.title.as_deref().filter(|title| !title.trim().is_empty())?;
+    (!job.review_reasons.iter().any(|reason| doubtful.contains(reason))).then_some(title)
 }
 
 /// What the jobs are sorted by.
@@ -357,7 +363,7 @@ fn age(job: &KnownJob) -> (u64, &str) {
 }
 
 /// Whether a job in `state` goes on only with its disc.
-fn needs_disc(state: &State) -> bool {
+pub fn needs_disc(state: &State) -> bool {
     match state {
         State::Failed { from, .. } => needs_disc(from),
         _ => waiting_return(state).map_or(state.is_disc_phase(), needs_disc),

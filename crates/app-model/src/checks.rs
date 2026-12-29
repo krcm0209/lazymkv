@@ -1,6 +1,5 @@
 //! The last self-test in four or five lines, and the free space it found (SP-R18, SP-R19, SP-R31, SP-E5).
 
-
 use lazymkv_core::check_text::{CheckCode, CHECK_ROWS};
 use lazymkv_core::ipc::SelfTestCheck;
 
@@ -19,6 +18,22 @@ pub enum Group {
     Messages,
     /// What comes with lazymkv. The line shows only when it has a problem (SP-R19).
     Parts,
+}
+
+impl Group {
+    /// The lines of the last check, in their order. [`Group::Parts`] is left out while it has no problem.
+    pub const ALL: [Group; 5] = [Group::MakeMkv, Group::Folders, Group::MovieNames, Group::Messages, Group::Parts];
+
+    /// What the page calls the line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::MakeMkv => words::GROUP_MAKEMKV,
+            Group::Folders => words::GROUP_FOLDERS,
+            Group::MovieNames => words::GROUP_MOVIE_NAMES,
+            Group::Messages => words::GROUP_MESSAGES,
+            Group::Parts => words::GROUP_PARTS,
+        }
+    }
 }
 
 /// The line that tells of the row `row` of the self-test, None for a row this app does not know.
@@ -47,6 +62,18 @@ pub enum Verdict {
     Problem,
 }
 
+impl Verdict {
+    /// The word beside the line.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Ok => words::CHECK_OK,
+            Verdict::NotNeeded => words::CHECK_NOT_NEEDED,
+            Verdict::NotChecked => words::CHECK_NOT_YET,
+            Verdict::Problem => words::CHECK_PROBLEM,
+        }
+    }
+}
+
 /// What the line of `group` says about `checks`. A problem wins, then what was not checked; "not needed" only when
 /// nothing of the line is needed.
 pub fn verdict(checks: &[SelfTestCheck], group: Group) -> Verdict {
@@ -57,6 +84,21 @@ pub fn verdict(checks: &[SelfTestCheck], group: Group) -> Verdict {
         .collect();
     let worst = [Verdict::Problem, Verdict::NotChecked, Verdict::Ok].into_iter().find(|worst| rows.contains(worst));
     worst.unwrap_or(Verdict::NotNeeded)
+}
+
+/// What the page calls the row of `check` when it needs somebody; None while the row is well, was not checked, or is
+/// one that this app does not know. A folder has a title of its own: the sentence on it does not say which one it is.
+pub fn title_of_problem(check: &SelfTestCheck) -> Option<&'static str> {
+    if of_row(check) != Verdict::Problem {
+        return None;
+    }
+    Some(match check.name.as_str() {
+        "staging_root" => words::FOLDER_FOR_WORK,
+        "movies_root" => words::FOLDER_FOR_MOVIES,
+        "tv_root" => words::FOLDER_FOR_SHOWS,
+        "drive" => words::ROW_DRIVE,
+        other => group_of(other)?.name(),
+    })
 }
 
 /// What one row says.
@@ -90,10 +132,10 @@ pub fn room(bytes: u64) -> String {
     }
     let whole = bytes / GB;
     if whole < 1_000 {
-        return words::filled(words::GIGABYTES, "size", &whole.to_string());
+        return words::filled(words::GIGABYTES, &[("size", &whole.to_string())]);
     }
     let tenths = bytes / (100 * GB);
-    words::filled(words::TERABYTES, "size", &format!("{}.{}", tenths / 10, tenths % 10))
+    words::filled(words::TERABYTES, &[("size", &format!("{}.{}", tenths / 10, tenths % 10))])
 }
 
 #[cfg(test)]
@@ -130,8 +172,6 @@ mod tests {
             .collect()
     }
 
-    const GROUPS: [Group; 5] = [Group::MakeMkv, Group::Folders, Group::MovieNames, Group::Messages, Group::Parts];
-
     #[test]
     fn every_row_of_the_self_test_has_a_group() {
         let of = |group| CHECK_ROWS.into_iter().filter(|name| group_of(name) == Some(group)).collect::<Vec<_>>();
@@ -145,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_group_is_as_good_as_its_worst_row() {
-        for group in GROUPS {
+        for group in Group::ALL {
             assert_eq!(verdict(&all_but(&[]), group), Verdict::Ok, "{group:?}");
         }
         let checks = all_but(&[
@@ -163,7 +203,7 @@ mod tests {
             assert_eq!(verdict(&checks, Group::MovieNames), Verdict::NotChecked, "{code:?}");
         }
         // A row that is not in the list was not checked either.
-        for group in GROUPS {
+        for group in Group::ALL {
             assert_eq!(verdict(&[], group), Verdict::NotChecked, "{group:?}");
         }
     }
@@ -172,7 +212,7 @@ mod tests {
     fn a_row_of_another_name_changes_nothing() {
         let mut checks = all_but(&[]);
         checks.push(row("folder", CheckCode::Missing, false));
-        for group in GROUPS {
+        for group in Group::ALL {
             assert_eq!(verdict(&checks, group), Verdict::Ok, "{group:?}");
         }
     }
@@ -190,6 +230,22 @@ mod tests {
         for code in [CheckCode::NotFound, CheckCode::NotRun] {
             let checks = all_but(&[row("java", code, false)]);
             assert_eq!(verdict(&checks, Group::MakeMkv), Verdict::Ok, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_with_a_problem_has_a_title() {
+        let title = |name: &str| title_of_problem(&row(name, CheckCode::Missing, false));
+        assert_eq!(title("movies_root"), Some("Folder for movies"));
+        assert_eq!(title("tv_root"), Some("Folder for TV shows"));
+        assert_eq!(title("staging_root"), Some("Folder for work in progress"));
+        assert_eq!(title("drive"), Some("Drive"));
+        assert_eq!(title("tmdb_token"), Some("Movie names"));
+        assert_eq!((title("java"), title("folder")), (None, None));
+        for name in CHECK_ROWS {
+            assert_eq!(title(name).is_some(), name != "java", "{name}");
+            assert_eq!(title_of_problem(&row(name, CheckCode::Ok, true)), None, "{name}");
+            assert_eq!(title_of_problem(&row(name, CheckCode::NotChecked, false)), None, "{name}");
         }
     }
 

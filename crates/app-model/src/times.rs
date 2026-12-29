@@ -23,6 +23,16 @@ pub fn rounded(unix: u64) -> u64 {
     unix.saturating_add(FIVE_MINUTES / 2) / FIVE_MINUTES * FIVE_MINUTES
 }
 
+/// The clock time to show for what is expected at `until`; None once `until` is not later than `now` (SP-E25). It is
+/// the nearest five minutes, or the next ones where that would already be over.
+pub fn expected(until: u64, now: u64) -> Option<u64> {
+    if until <= now {
+        return None;
+    }
+    let nearest = rounded(until);
+    Some(if nearest > now { nearest } else { nearest.saturating_add(FIVE_MINUTES) })
+}
+
 /// How long it is from `now` to `until`, in words; None once `until` is not later than `now`. Under five minutes it is
 /// "a few": rounding there would say "about 0", or 5 when hardly a minute or two are left.
 pub fn in_minutes(until: u64, now: u64) -> Option<String> {
@@ -31,7 +41,7 @@ pub fn in_minutes(until: u64, now: u64) -> Option<String> {
         return Some(words::IN_A_FEW_MINUTES.to_string());
     }
     let minutes = rounded(left) / 60;
-    Some(words::filled(words::IN_ABOUT_MINUTES, "minutes", &minutes.to_string()))
+    Some(words::filled(words::IN_ABOUT_MINUTES, &[("minutes", &minutes.to_string())]))
 }
 
 #[cfg(test)]
@@ -49,6 +59,15 @@ mod tests {
         assert_eq!(rounded(at(42, 30)), at(45, 0));
         assert_eq!(rounded(at(42, 31)), at(45, 0));
         assert_eq!(rounded(at(45, 0)), at(45, 0));
+    }
+
+    #[test]
+    fn an_expected_time_is_never_over() {
+        assert_eq!(expected(at(42, 0), at(18, 0)), Some(at(40, 0)));
+        assert_eq!(expected(at(42, 0), at(39, 59)), Some(at(40, 0)));
+        assert_eq!(expected(at(42, 0), at(41, 0)), Some(at(45, 0)));
+        assert_eq!(expected(at(42, 0), at(42, 0)), None);
+        assert_eq!(expected(at(42, 0), at(50, 0)), None);
     }
 
     #[test]

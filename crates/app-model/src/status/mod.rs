@@ -1,0 +1,434 @@
+//! The status page as one plain value (SP-R10; design part 8): what stands on the sign, beside it and in the cards, in
+//! words. Nothing is drawn here, and nothing here knows a window. The page is drawn again only when the value differs
+//! from the last one, so all that is in it is what somebody can see or hear.
+//!
+//! The sign tells of one thing, the first of a fixed order ([`sign`]). All the rest is in the cards ([`cards`],
+//! [`waiting`]), so nothing is lost.
+
+mod cards;
+mod sign;
+mod waiting;
+
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
+use lazymkv_core::ipc::{DriveState, DriveSummary, Overview, CANCELLED};
+use lazymkv_core::job::{State, WaitReason};
+
+use crate::checks::Verdict;
+use crate::link::{Link, LinkPress};
+use crate::picture::{sure_title, Aside, AsideKind, KnownJob, Picture};
+use crate::times::{expected, Clock};
+use crate::words;
+
+/// The whole status page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    /// The sign.
+    pub sign: SignText,
+    /// The digits beside it.
+    pub digits: Digits,
+    /// The row of bulbs, only while a disc is copied.
+    pub bulbs: Option<Bulbs>,
+    /// The sentence under the bulbs.
+    pub note: Option<String>,
+    /// The cards, from the left.
+    pub cards: Vec<Card>,
+    /// What the window's bar says of the engine.
+    pub running: Running,
+    /// What a screen reader says once when it changes: the title and the state, never the percentage (SP-R24).
+    pub said: String,
+}
+
+/// The three lines on the sign, as they are written; the sign draws them in capitals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignText {
+    /// The small line at the top.
+    pub small: String,
+    /// The title.
+    pub title: String,
+    /// The line below it.
+    pub line: String,
+    /// The lights are on: the app is connected to a running engine.
+    pub lit: bool,
+}
+
+/// The digits beside the sign.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Digits {
+    /// The large ones, or a word in their place.
+    pub large: String,
+    /// The rows below, each with its name and what it says.
+    pub rows: Vec<(&'static str, String)>,
+    /// As [`SignText::lit`].
+    pub lit: bool,
+}
+
+/// The row of bulbs, which is the progress bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bulbs {
+    /// How much of the disc is copied, from 0 to 100.
+    pub percent: u8,
+}
+
+impl Bulbs {
+    /// How many bulbs are lit in a row of `count`.
+    pub fn lit(&self, count: usize) -> usize {
+        (count * usize::from(self.percent) + 50) / 100
+    }
+}
+
+/// What the window's bar says of the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Running {
+    /// It runs, and the app is connected to it.
+    Yes,
+    /// It does not run.
+    No,
+    /// It was asked to start, or starts again.
+    Starting,
+    /// The app cannot say what it does.
+    NotConnected,
+}
+
+impl Running {
+    /// The words in the bar.
+    pub fn words(self) -> &'static str {
+        match self {
+            Running::Yes => words::BAR_RUNNING,
+            Running::No => words::BAR_NOT_RUNNING,
+            Running::Starting => words::BAR_STARTING,
+            Running::NotConnected => words::BAR_NOT_CONNECTED,
+        }
+    }
+}
+
+/// A card below the sign.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// Which card it is, the same from one value to the next. It is never shown.
+    pub id: &'static str,
+    /// The heading.
+    pub heading: String,
+    /// The card needs the user, and has the pink frame.
+    pub calls: bool,
+    /// What is in it.
+    pub body: Body,
+}
+
+/// What is in a card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    /// Sentences.
+    Text {
+        /// Each on its own.
+        paragraphs: Vec<String>,
+        /// The button below them.
+        button: Option<PageButton>,
+    },
+    /// The four steps of a disc.
+    Steps {
+        /// The steps in their order.
+        rows: [StepRow; 4],
+        /// A line for each other disc in work.
+        also: Vec<String>,
+        /// The button that stops the copy.
+        button: Option<PageButton>,
+    },
+    /// The last check.
+    Checks {
+        /// Its lines, each with its name.
+        rows: Vec<(Verdict, &'static str)>,
+        /// The button that checks again.
+        button: Option<PageButton>,
+    },
+    /// What waits for the user.
+    Entries {
+        /// The jobs and discs, the oldest first, then the settings, then the checks. Never empty.
+        entries: Vec<Entry>,
+        /// The line below them.
+        below: Option<String>,
+    },
+    /// What was filed. Never empty.
+    Tickets(Vec<Ticket>),
+}
+
+/// A step of a disc.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepRow {
+    /// Its name.
+    pub label: &'static str,
+    /// How far it is.
+    pub state: StepState,
+    /// The same in words, or when the disc is in the library.
+    pub right: String,
+}
+
+/// How far a step is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    /// It is over.
+    Done,
+    /// It runs.
+    Now,
+    /// It comes after the one that runs.
+    Next,
+    /// It comes after that.
+    Later,
+}
+
+/// Something that waits for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// What it is about, the same from one value to the next: a job's ID, or the kind and the name of something else,
+    /// as `disc E:`. No two entries have the same. It is never shown.
+    pub key: String,
+    /// The movie, the show, or what else it is about.
+    pub title: String,
+    /// What there is to say.
+    pub said: String,
+    /// The technical part, for whoever opens it. The engine does not send it apart yet.
+    pub details: Option<String>,
+    /// What the user can do.
+    pub buttons: Vec<PageButton>,
+}
+
+/// A movie or a show's episodes that lazymkv filed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ticket {
+    /// The job's ID. It is never shown.
+    pub key: String,
+    /// The movie or the show.
+    pub title: String,
+    /// What was filed, and when.
+    pub line: String,
+    /// It is a show's, and has the other color.
+    pub show: bool,
+}
+
+/// A button of the page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageButton {
+    /// What it says.
+    pub label: &'static str,
+    /// What a press on it is.
+    pub press: Press,
+    /// It is the card's or the entry's main button.
+    pub main: bool,
+    /// The press was taken and has no answer yet: another one does nothing.
+    pub waits: bool,
+}
+
+/// A press on a button of the page. A job is named by its ID.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Press {
+    /// Open the questions about a held job.
+    Answer(String),
+    /// Open the questions on what to keep.
+    AnswerKeep,
+    /// Go on with a job that waits or failed.
+    TryAgain(String),
+    /// Delete what was copied for a failed job.
+    DeleteCopy(String),
+    /// Copy the disc of a job once more.
+    CopyAgain(String),
+    /// Stop the copy of a job.
+    Stop(String),
+    /// Make the whole check again, or only the row of this name.
+    CheckAgain(Option<String>),
+    /// A press that is about the connection.
+    Link(LinkPress),
+}
+
+/// The page: `link` is the connection, `picture` what the engine told, `pending` the presses that wait for an answer,
+/// and `now_unix` the time in Unix seconds. The same arguments always give the same value.
+pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: &dyn Clock, now_unix: u64) -> Status {
+    let pending = Pending(pending);
+    let clock = Now { clock, unix: now_unix };
+    let (front, cards) = match (link, picture.overview()) {
+        (Link::Live, Some(overview)) => {
+            let view = View { picture, overview, pending, clock };
+            let work = view.in_work();
+            let front = sign::live(&view, &work);
+            let cards = vec![cards::first(&view, &work, front.shows_work), waiting::card(&view), cards::done(&view)];
+            (front, cards)
+        }
+        // Between the connection and the first snapshot nothing is known yet.
+        (Link::Live, None) => (sign::away(&Link::Looking, clock), Vec::new()),
+        _ => (sign::away(link, clock), cards::away(link, picture, pending)),
+    };
+    let sign::Front { sign, digits, bulbs, note, running, said, shows_work: _ } = front;
+    Status { sign, digits, bulbs, note, cards, running, said }
+}
+
+/// What the page of a connected app is made from.
+struct View<'a> {
+    picture: &'a Picture,
+    overview: &'a Overview,
+    pending: Pending<'a>,
+    clock: Now<'a>,
+}
+
+/// A disc in work.
+#[derive(Clone, Copy)]
+enum Work<'a> {
+    /// A drive reads it, and it has no job yet.
+    Reading(&'a DriveSummary),
+    /// It is in its drive.
+    Disc(&'a KnownJob),
+    /// It is out, and the work on its copy goes on.
+    Copy(&'a KnownJob),
+}
+
+impl<'a> View<'a> {
+    /// The discs in work: those in a drive first (SP-R29), and among equals the one whose state is newest.
+    fn in_work(&self) -> Vec<Work<'a>> {
+        let picture = self.picture;
+        let since = |job: &KnownJob| (job.since, job.summary.created_unix);
+        let with_disc = |job: &&KnownJob| job.summary.state.is_disc_phase() && picture.disc_in(job);
+        // Only a drive with a new disc reads, so a job that waits or failed has nothing to do with it.
+        let told_of = |drive: &DriveSummary| {
+            picture.jobs().filter(with_disc).any(|job| job.summary.drive == drive.drive)
+                || picture.aside().iter().any(|aside| aside.drive == drive.drive)
+        };
+        let reading = self.overview.drives.iter().filter(|drive| drive.state == DriveState::Reading);
+        let reading = reading.filter(|drive| !told_of(drive)).map(|drive| {
+            let since = picture.drive_reading_since(&drive.drive).unwrap_or_default();
+            ((since, since), Work::Reading(drive))
+        });
+        let discs = picture.jobs().filter(with_disc).map(|job| (since(job), Work::Disc(job)));
+        let mut discs: Vec<_> = discs.chain(reading).collect();
+        let copies = picture.jobs().filter(|job| job.summary.state.is_file_phase());
+        let mut copies: Vec<_> = copies.map(|job| (since(job), Work::Copy(job))).collect();
+        discs.sort_by_key(|(since, _)| Reverse(*since));
+        copies.sort_by_key(|(since, _)| Reverse(*since));
+        discs.into_iter().chain(copies).map(|(_, work)| work).collect()
+    }
+
+    /// Whether the set-up is not finished, so that no disc starts (SP-E23).
+    fn set_up_open(&self) -> bool {
+        self.overview.settings.setup_done != Some(true)
+    }
+
+    fn drive(&self, id: &str) -> Option<&'a DriveSummary> {
+        self.overview.drives.iter().find(|drive| drive.drive == id)
+    }
+
+    /// The name of the disc in the drive `id`.
+    fn label(&self, id: &str) -> Option<&'a str> {
+        self.drive(id)?.label.as_deref().filter(|label| !label.trim().is_empty())
+    }
+
+    /// What the page calls the disc of `job`. A title that lazymkv is not sure of is not shown: the disc's own name
+    /// stands in its place while it is known. Of a filed job the title is the one it was filed under.
+    fn title(&self, job: &'a KnownJob) -> &'a str {
+        let filed = matches!(job.summary.state, State::Filed);
+        let title = if filed { job.summary.title.as_deref() } else { sure_title(&job.summary) };
+        let label = || self.label(&job.summary.drive).filter(|_| self.picture.disc_in(job));
+        title.filter(|title| !title.trim().is_empty()).or_else(label).unwrap_or(words::YOUR_DISC)
+    }
+
+    /// What the page calls the disc that `aside` tells of.
+    fn title_of_aside(&self, aside: &'a Aside) -> &'a str {
+        let job = aside.job.as_ref().and_then(|id| self.picture.jobs().find(|job| job.summary.id == *id));
+        if let Some(job) = job {
+            return self.title(job);
+        }
+        let own = if aside.kind == AsideKind::NotCopied { words::THIS_DISC } else { words::YOUR_DISC };
+        let title = aside.title.as_deref().filter(|title| !title.trim().is_empty());
+        title.or_else(|| self.label(&aside.drive)).unwrap_or(own)
+    }
+
+    /// What the page calls the disc of `work`. While it is read it goes by its own name: lazymkv looks for its title
+    /// only then.
+    fn title_of_work(&self, work: Work<'a>) -> &'a str {
+        let drive = match work {
+            Work::Reading(drive) => &drive.drive,
+            Work::Disc(job) if is_read(job) => &job.summary.drive,
+            Work::Disc(job) | Work::Copy(job) => return self.title(job),
+        };
+        self.label(drive).unwrap_or(words::YOUR_DISC)
+    }
+}
+
+/// Whether the disc of `job` is still read, and not copied yet.
+fn is_read(job: &KnownJob) -> bool {
+    matches!(job.summary.state, State::Detected | State::Fingerprinted | State::Scanned)
+}
+
+/// The user stopped the copy (the engine keeps no state of its own for it).
+fn was_stopped(job: &KnownJob) -> bool {
+    job.summary.message.as_deref() == Some(CANCELLED)
+}
+
+/// What a job waits for.
+fn waits_for(reason: WaitReason) -> &'static str {
+    match reason {
+        WaitReason::Space => words::WAITS_FOR_SPACE,
+        WaitReason::Share => words::WAITS_FOR_SHARE,
+        WaitReason::Makemkv => words::WAITS_FOR_MAKEMKV,
+        WaitReason::Network => words::WAITS_FOR_INTERNET,
+        WaitReason::Lookup => words::WAITS_FOR_NAME,
+        WaitReason::Tool => words::WAITS_FOR_PROGRAM,
+        WaitReason::Answers => words::WAITS_FOR_ANSWERS,
+    }
+}
+
+/// The time, and the clock that writes it. Windows may give no text for a time; then there is None, and nothing on the
+/// page ends in an empty place (SP-E9).
+#[derive(Clone, Copy)]
+struct Now<'a> {
+    clock: &'a dyn Clock,
+    unix: u64,
+}
+
+impl Now<'_> {
+    /// Something that is over: the time of day, or the date when that was another day.
+    fn past(&self, unix: u64) -> Option<String> {
+        self.time_today(unix).or_else(|| Some(self.clock.date(unix)).filter(|text| !text.is_empty()))
+    }
+
+    /// The time of day of something of today; None for another day.
+    fn time_today(&self, unix: u64) -> Option<String> {
+        self.is_today(unix).then(|| self.clock.time(unix)).filter(|text| !text.is_empty())
+    }
+
+    /// Whether `unix` is of the user's own day.
+    fn is_today(&self, unix: u64) -> bool {
+        let day = self.clock.day(unix);
+        !day.is_empty() && day == self.clock.day(self.unix)
+    }
+
+    /// The time of day of something that the engine expects.
+    fn ahead(&self, until: Option<u64>) -> Option<String> {
+        let time = expected(until?, self.unix)?;
+        Some(self.clock.time(time)).filter(|text| !text.is_empty())
+    }
+}
+
+/// The presses that wait for an answer.
+#[derive(Clone, Copy)]
+struct Pending<'a>(&'a BTreeSet<Press>);
+
+impl Pending<'_> {
+    /// The button for `press`, which says something else while the press waits for its answer.
+    fn button(self, label: &'static str, press: Press, main: bool) -> PageButton {
+        let waits = self.0.contains(&press);
+        let label = match &press {
+            _ if !waits => label,
+            Press::Stop(_) => words::BUTTON_STOPPING,
+            Press::CheckAgain(_) => words::BUTTON_CHECKING,
+            Press::Link(LinkPress::Start | LinkPress::Repair) => words::BUTTON_STARTING,
+            Press::Answer(_)
+            | Press::AnswerKeep
+            | Press::TryAgain(_)
+            | Press::DeleteCopy(_)
+            | Press::CopyAgain(_)
+            | Press::Link(LinkPress::TryAgain | LinkPress::Restart) => words::BUTTON_ONE_MOMENT,
+        };
+        PageButton { label, press, main, waits }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1079 @@
+use std::collections::BTreeMap;
+
+use lazymkv_core::check_text::CheckCode;
+use lazymkv_core::ipc::DriveState::{Disc, Empty, Reading};
+use lazymkv_core::ipc::{DiscWaiting, JobSummary, CANCELLED};
+use lazymkv_core::job::{FailureClass, Held, NotifyEvent};
+use lazymkv_core::keep::Key;
+use lazymkv_core::plan::Mode;
+use lazymkv_core::review::ReviewReason;
+use lazymkv_core::settings::SettingsProblem;
+use lazymkv_platform::TaskState;
+
+use super::*;
+use crate::incoming::Times;
+use crate::samples::{
+    all_well, at, check, failed, filed, job, lighthouse, samples, SampleClock, Story, E, HARBOUR, KETTLES, LABEL,
+    LIGHTHOUSE, NOW, STATION,
+};
+
+const F: &str = "F:";
+
+/// An engine that has no job yet.
+fn quiet() -> Story {
+    Story::begins(all_well(), Vec::new())
+}
+
+fn boxed(state: State) -> Box<State> {
+    Box::new(state)
+}
+
+/// The lighthouse's disc comes in at 8:06 PM, its job takes `state` at 8:08 PM, and at 8:10 PM the disc goes unless
+/// `disc_in`.
+fn in_state(state: State, disc_in: bool, change: impl FnOnce(&mut JobSummary)) -> Story {
+    let mut job = lighthouse(at(20, 8), state);
+    change(&mut job);
+    let story = quiet().disc(at(20, 6), Some(LABEL), job.clone()).job(job);
+    if disc_in { story } else { story.drive(at(20, 10), E, Empty, None) }
+}
+
+/// The disc is copied since 8:08 PM, to `share` by now.
+fn copied_to(share: f64, times: Times) -> Story {
+    let job = lighthouse(at(20, 8), State::Ripping);
+    quiet().disc(at(20, 6), Some(LABEL), job.clone()).job_expected(job, times).copied(NOW, "lighthouse", share)
+}
+
+const EXPECTED: Times = Times { disc_out: Some(at(20, 40)), in_library: Some(at(21, 5)) };
+
+/// The page of an app that is not connected.
+fn page_of(link: &Link, picture: &Picture) -> Status {
+    status(link, picture, &BTreeSet::new(), &SampleClock, NOW)
+}
+
+/// What the sign and the large digits say.
+fn sign(status: &Status) -> [&str; 4] {
+    [&status.sign.small, &status.sign.title, &status.sign.line, &status.digits.large]
+}
+
+fn row<'a>(status: &'a Status, name: &str) -> Option<&'a str> {
+    status.digits.rows.iter().find(|(row, _)| *row == name).map(|(_, said)| said.as_str())
+}
+
+fn card<'a>(status: &'a Status, heading: &str) -> &'a Card {
+    let found = status.cards.iter().find(|card| card.heading == heading);
+    found.unwrap_or_else(|| panic!("no card {heading}: {:?}", headings(status)))
+}
+
+fn headings(status: &Status) -> Vec<&str> {
+    status.cards.iter().map(|card| card.heading.as_str()).collect()
+}
+
+/// The entries of "Waiting for you".
+fn entries(status: &Status) -> &[Entry] {
+    match &card(status, "Waiting for you").body {
+        Body::Entries { entries, .. } => entries,
+        Body::Text { .. } => &[],
+        other => panic!("not what waits: {other:?}"),
+    }
+}
+
+fn labels(entry: &Entry) -> Vec<&str> {
+    entry.buttons.iter().map(|button| button.label).collect()
+}
+
+fn paragraphs(card: &Card) -> Vec<&str> {
+    match &card.body {
+        Body::Text { paragraphs, .. } => paragraphs.iter().map(String::as_str).collect(),
+        other => panic!("no text: {other:?}"),
+    }
+}
+
+fn button(card: &Card) -> Option<&PageButton> {
+    match &card.body {
+        Body::Text { button, .. } | Body::Steps { button, .. } | Body::Checks { button, .. } => button.as_ref(),
+        Body::Entries { .. } | Body::Tickets(_) => None,
+    }
+}
+
+/// The steps of the first card.
+fn steps(status: &Status) -> (&[StepRow; 4], &[String]) {
+    match &status.cards[0].body {
+        Body::Steps { rows, also, .. } => (rows, also),
+        other => panic!("no steps: {other:?}"),
+    }
+}
+
+fn tickets(status: &Status) -> Vec<(&str, &str, bool)> {
+    match &card(status, "Done today").body {
+        Body::Tickets(tickets) => {
+            tickets.iter().map(|ticket| (ticket.title.as_str(), ticket.line.as_str(), ticket.show)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Every text that somebody can see or hear.
+fn texts(status: &Status) -> Vec<String> {
+    let mut texts = vec![
+        status.sign.small.clone(),
+        status.sign.title.clone(),
+        status.sign.line.clone(),
+        status.digits.large.clone(),
+        status.running.words().to_string(),
+        status.said.clone(),
+    ];
+    texts.extend(status.note.clone());
+    texts.extend(status.digits.rows.iter().flat_map(|(name, said)| [name.to_string(), said.clone()]));
+    for card in &status.cards {
+        texts.push(card.heading.clone());
+        texts.extend(button(card).map(|button| button.label.to_string()));
+        match &card.body {
+            Body::Text { paragraphs, .. } => texts.extend(paragraphs.clone()),
+            Body::Steps { rows, also, .. } => {
+                texts.extend(rows.iter().flat_map(|row| [row.label.to_string(), row.right.clone()]));
+                texts.extend(also.clone());
+            }
+            Body::Checks { rows, .. } => {
+                texts.extend(rows.iter().flat_map(|(verdict, name)| [verdict.word().to_string(), name.to_string()]));
+            }
+            Body::Entries { entries, below } => {
+                for entry in entries {
+                    texts.extend([entry.title.clone(), entry.said.clone()]);
+                    texts.extend(entry.details.clone());
+                    texts.extend(entry.buttons.iter().map(|button| button.label.to_string()));
+                }
+                texts.extend(below.clone());
+            }
+            Body::Tickets(tickets) => {
+                texts.extend(tickets.iter().flat_map(|ticket| [ticket.title.clone(), ticket.line.clone()]));
+            }
+        }
+    }
+    texts
+}
+
+/// All rows of "Which state has which row", each `State` with its disc in the drive and out of it.
+#[test]
+fn every_state_has_its_sign() {
+    let reading = ["Now showing", LABEL, "Reading the disc", "12 min"];
+    let copying = |digits| ["Now showing", LIGHTHOUSE, "Copying from the disc", digits];
+    let disc_again = ["Intermission", LIGHTHOUSE, "Put the disc in again", "Waits"];
+    let out = ["All copied", "Take the disc out", "You can put the next one in", "Out"];
+    // Of a job that waits for something else nobody asks whether its disc is in the drive.
+    let waiting = |line| [["Intermission", LIGHTHOUSE, line, "Waits"]; 2];
+    let failed_sign = ["No show", LIGHTHOUSE, "Could not be copied", "Stopped"];
+    let nothing = ["Intermission", LABEL, "Nothing happens with this disc right now", "Waits"];
+    let no_disc = ["Next show", "Put a disc in", "lazymkv does the rest", "Ready"];
+    let back = || boxed(State::Ripping);
+    // The sign with the disc in the drive, and without it.
+    let table = [
+        (State::Detected, [reading, disc_again]),
+        (State::Fingerprinted, [reading, disc_again]),
+        (State::Scanned, [reading, disc_again]),
+        (State::Planned { mode: Mode::Direct }, [copying("0%"), disc_again]),
+        (State::Ripping, [copying("0%"), disc_again]),
+        (State::Copying, [copying("0%"), disc_again]),
+        (State::RipVerified { after_copy: false }, [copying("100%"), disc_again]),
+        (State::Ejected { after_copy: false }, [out; 2]),
+        (State::Extracting, [out; 2]),
+        (State::Inspecting, [out; 2]),
+        (State::Decided { approved: None }, [out; 2]),
+        (State::Remuxing, [out; 2]),
+        (State::Verified, [out; 2]),
+        (State::AwaitingSpace { return_to: back() }, waiting("Waiting for free space")),
+        (State::AwaitingShare { return_to: back() }, waiting("Waiting for the network folder")),
+        (State::AwaitingMakeMkv { return_to: back() }, waiting("Waiting for MakeMKV")),
+        (State::AwaitingNetwork { return_to: back() }, waiting("Waiting for the internet")),
+        (State::AwaitingLookup { return_to: back() }, waiting("Waiting for its name")),
+        (State::AwaitingTool { return_to: back() }, waiting("Waiting for a missing program")),
+        (State::NeedsReview { held: Held::DispositionGate }, [nothing, no_disc]),
+        (State::Filed, [nothing, no_disc]),
+        (State::Discarded, [nothing, no_disc]),
+        (failed(FailureClass::Unknown, State::Ripping), [failed_sign; 2]),
+    ];
+    assert_eq!(table.len(), 23);
+    for (state, signs) in table {
+        for (disc_in, expected) in [true, false].into_iter().zip(signs) {
+            let page = in_state(state.clone(), disc_in, |_| {}).page();
+            assert_eq!(sign(&page), expected, "{state:?}, disc in: {disc_in}");
+            assert!(page.sign.lit && page.digits.lit);
+        }
+    }
+
+    let stopped = |job: &mut JobSummary| job.message = Some(CANCELLED.into());
+    let stopped = in_state(failed(FailureClass::Unknown, State::Ripping), true, stopped);
+    assert_eq!(sign(&stopped.page()), ["Stopped", LIGHTHOUSE, "You stopped this copy", "Stopped"]);
+}
+
+/// The other rows: what no job's state tells of.
+#[test]
+fn every_state_without_a_job_has_its_sign() {
+    let refused = || NotifyEvent::Failed { class: FailureClass::Unknown };
+    let read = || quiet().drive(at(20, 6), E, Reading, None);
+    assert_eq!(sign(&read().page()), ["Now showing", "Your disc", "Reading the disc", "12 min"]);
+
+    let known = filed("harbour", HARBOUR, None, at(16, 12));
+    let before = read().notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.");
+    let seen = ["Seen before", HARBOUR, "You already have this one. The disc comes out.", "Done"];
+    assert_eq!(sign(&before.page()), seen);
+    assert_eq!(sign(&before.drive(at(20, 7), E, Disc, Some("TIN_HARBOUR")).page()), seen);
+
+    let line = "lazymkv does not copy this disc";
+    let not_taken = |label| read().notice(at(20, 7), E, refused(), None, "Said.").drive(at(20, 7), E, Disc, label);
+    assert_eq!(sign(&not_taken(Some("PHOTOS")).page()), ["No show", "PHOTOS", line, "Stopped"]);
+    assert_eq!(sign(&not_taken(None).page()), ["No show", "This disc", line, "Stopped"]);
+
+    // The drive did not open: after a copy, and after a failure.
+    let stuck = |state: State| {
+        let job = lighthouse(at(20, 8), state.clone());
+        in_state(state, true, |_| {}).notice(at(20, 9), E, NotifyEvent::EjectFailed, Some(&job), "Said.").page()
+    };
+    let shut = ["All copied", "Take the disc out", "The drive did not let it go", "Out"];
+    assert_eq!(sign(&stuck(State::Inspecting)), shut);
+    let by_hand = ["No show", LIGHTHOUSE, "Take it out by hand", "Out"];
+    assert_eq!(sign(&stuck(failed(FailureClass::Unknown, State::Ripping))), by_hand);
+
+    let waits = |open: Vec<Key>| {
+        read().then(at(20, 7), |overview| {
+            overview.keep_open = open;
+            overview.drives[0].state = Disc;
+            let label = Some("KETTLES".into());
+            overview.discs_waiting = vec![DiscWaiting { drive: E.into(), label, reason: "It waits.".into() }];
+        })
+    };
+    assert_eq!(sign(&waits(vec![Key::Cuts]).page()), ["Intermission", "KETTLES", "Waiting for your answers", "Waits"]);
+    assert_eq!(sign(&waits(Vec::new()).page()), ["Intermission", "KETTLES", "Waiting for a setting", "Waits"]);
+
+    let open = ["Before the first show", "Finish the set-up first", "No disc starts before that", "Set-up"];
+    for setup_done in [None, Some(false)] {
+        assert_eq!(sign(&quiet().then(at(20, 0), |overview| overview.settings.setup_done = setup_done).page()), open);
+    }
+}
+
+#[test]
+fn every_link_has_its_sign() {
+    let not_running = |stopped| Link::NotRunning { stopped, task: TaskState::Ready, reason: None };
+    let other = Link::OtherVersion { idle: true, asked: false, hopeless: false };
+    let not_copied = "A disc you put in now is not copied";
+    let table = [
+        (not_running(Some(NOW)), ["Closed", "lazymkv is not running", not_copied, "Off"], Running::No),
+        (Link::DidNotStart { reason: None }, ["Closed", "lazymkv did not start", not_copied, "Off"], Running::No),
+        (
+            Link::Starting,
+            ["One moment", "lazymkv is starting", "This takes up to half a minute", "Soon"],
+            Running::Starting,
+        ),
+        (
+            Link::Looking,
+            ["One moment", "lazymkv", "Checking what your discs are doing", "Soon"],
+            Running::NotConnected,
+        ),
+        (
+            Link::Unreachable,
+            ["Closed", "lazymkv can't be reached", "Another Windows user may be running it", "Off"],
+            Running::NotConnected,
+        ),
+        (
+            Link::Updating,
+            ["One moment", "lazymkv is being updated", "This takes about a minute", "Soon"],
+            Running::NotConnected,
+        ),
+        (
+            other,
+            ["One moment", "lazymkv was updated", "Start it again to finish", "Soon"],
+            Running::NotConnected,
+        ),
+    ];
+    for (link, expected, running) in table {
+        let page = page_of(&link, &Picture::new());
+        assert_eq!((sign(&page), page.running), (expected, running), "{link:?}");
+        assert!(!page.sign.lit && !page.digits.lit, "{link:?}");
+        let stopped = matches!(link, Link::NotRunning { .. }).then_some("8:18 PM");
+        assert_eq!(row(&page, "Stopped"), stopped, "{link:?}");
+    }
+    assert_eq!(page_of(&not_running(None), &Picture::new()).digits.rows, []);
+    // The connection is there a moment before the first snapshot is.
+    assert_eq!(sign(&page_of(&Link::Live, &Picture::new()))[1], "lazymkv");
+    assert_eq!(quiet().page().running, Running::Yes);
+}
+
+#[test]
+fn the_rows_beside_the_sign() {
+    let rows = |status: &Status| status.digits.rows.clone();
+    let said = |rows: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        rows.iter().map(|(name, said)| (*name, said.to_string())).collect()
+    };
+    assert_eq!(rows(&quiet().page()), said(&[("Drive", "Empty"), ("Free space", "3.1 TB")]));
+    let nothing = quiet().drive(at(20, 6), E, Disc, None).page();
+    assert_eq!(rows(&nothing), said(&[("Drive", "Disc"), ("Free space", "3.1 TB")]));
+    assert_eq!(rows(&quiet().drive(at(20, 6), E, Reading, None).page()), said(&[("Started", "8:06 PM")]));
+    let out = copied_to(1.0, EXPECTED).job_expected(lighthouse(at(20, 9), State::Inspecting), EXPECTED).page();
+    assert_eq!(rows(&out), said(&[("In your library", "9:05 PM")]));
+    let waits = State::AwaitingSpace { return_to: boxed(State::Ripping) };
+    assert_eq!(rows(&in_state(waits.clone(), true, |_| {}).page()), said(&[("Since", "8:08 PM")]));
+    // Since its disc went, not since the copy began.
+    assert_eq!(rows(&in_state(State::Ripping, false, |_| {}).page()), said(&[("Since", "8:10 PM")]));
+    let yesterday = Story::begins(all_well(), vec![lighthouse(at(20, 8) - 86_400, waits)]);
+    assert_eq!(rows(&yesterday.page()), said(&[("Since", "12/28/2026")]));
+    // Nothing is known of a drive or of a check.
+    let bare = quiet().then(at(20, 0), |overview| (overview.drives, overview.selftest.checks) = (vec![], vec![]));
+    assert_eq!(rows(&bare.page()), []);
+}
+
+#[test]
+fn a_doubtful_title_is_not_shown() {
+    let doubt = |label: Option<&str>, title: Option<&str>, reasons: Vec<ReviewReason>| {
+        let ripping = lighthouse(at(20, 8), State::Ripping);
+        let job = JobSummary { title: title.map(str::to_string), review_reasons: reasons, ..ripping };
+        let page = quiet().disc(at(20, 6), label, job.clone()).job(job).page();
+        page.sign.title
+    };
+    for reason in [ReviewReason::IdentityAmbiguous, ReviewReason::IdentityUnknown] {
+        assert_eq!(doubt(Some(LABEL), Some(LIGHTHOUSE), vec![reason]), LABEL);
+        assert_eq!(doubt(None, Some(LIGHTHOUSE), vec![reason]), "Your disc");
+    }
+    assert_eq!(doubt(Some(LABEL), Some(LIGHTHOUSE), vec![ReviewReason::TitleAmbiguous]), LIGHTHOUSE);
+    assert_eq!(doubt(Some(LABEL), None, vec![]), LABEL);
+    assert_eq!(doubt(Some(" "), Some(""), vec![]), "Your disc");
+
+    // The disc in the drive is another one than that of the job, so its name says nothing of the job.
+    let held = State::NeedsReview { held: Held::DispositionGate };
+    let doubtful = JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..lighthouse(at(20, 8), held) };
+    let story = Story::begins(all_well(), vec![doubtful]).drive(at(20, 10), E, Disc, Some("KETTLES"));
+    assert_eq!(entries(&story.page())[0].title, "Your disc");
+}
+
+/// SP-R11. Each state is there together with the next one, in another drive or as another job.
+#[test]
+fn what_wins_on_the_sign() {
+    let one = |title: &str| Some(title.to_string());
+    let on_f = |job: JobSummary| JobSummary { drive: F.into(), ..job };
+    let other = |id: &str, state: State| on_f(job(id, Some(KETTLES), at(20, 9), state));
+    let empty_f = |story: Story| story.drive(at(20, 5), F, Empty, None);
+    let title = |story: &Story| one(&story.page().sign.title);
+
+    // Not connected, and the set-up is open.
+    let open = quiet().then(at(20, 0), |overview| overview.settings.setup_done = None);
+    let not_running = Link::NotRunning { stopped: None, task: TaskState::Ready, reason: None };
+    assert_eq!(page_of(&not_running, &open.picture).sign.title, "lazymkv is not running");
+    // The set-up is open, and a disc is copied.
+    let copying = copied_to(0.5, EXPECTED).then(at(20, 9), |overview| overview.settings.setup_done = Some(false));
+    assert_eq!(title(&copying), one("Finish the set-up first"));
+    // A disc is copied, and another could not be.
+    let could_not = other("kettles", failed(FailureClass::Unknown, State::Ripping));
+    let story = empty_f(copied_to(0.5, EXPECTED)).drive(at(20, 9), F, Disc, Some("K")).job(could_not.clone());
+    assert_eq!(entries(&story.page())[0].title, KETTLES);
+    assert_eq!(title(&story), one(LIGHTHOUSE));
+    // One could not be copied, and the work on another goes on.
+    let story = empty_f(in_state(State::Inspecting, false, |_| {})).drive(at(20, 9), F, Disc, Some("K")).job(could_not);
+    assert_eq!(title(&story), one(KETTLES));
+    // The work on one goes on, and another waits.
+    let space = State::AwaitingSpace { return_to: boxed(State::Remuxing) };
+    let story = in_state(State::Inspecting, false, |_| {}).job(other("kettles", space.clone()));
+    assert_eq!(title(&story), one("Take the disc out"));
+    // One waits, and with the disc in the drive nothing happens.
+    let story = quiet().job(other("kettles", space)).drive(at(20, 10), E, Disc, Some(LABEL));
+    assert_eq!(title(&story), one(KETTLES));
+    // Nothing happens with one disc, and the other drive is empty.
+    let story = empty_f(quiet()).drive(at(20, 10), E, Disc, Some(LABEL));
+    assert_eq!(title(&story), one(LABEL));
+}
+
+#[test]
+fn of_two_in_the_same_state_the_newer_one_is_on_the_sign() {
+    let second = JobSummary { drive: F.into(), ..job("kettles", Some(KETTLES), at(20, 12), State::Ripping) };
+    let story = copied_to(0.5, EXPECTED).drive(at(20, 11), F, Disc, None).job(second);
+    let page = story.page();
+    assert_eq!(page.sign.title, KETTLES);
+    assert_eq!(steps(&page).1, ["Also in work: The Paper Lighthouse"]);
+}
+
+/// The app starts while a drive reads a disc, and counts from there (SP-E2). The job that failed there before had
+/// another disc.
+#[test]
+fn a_drive_that_reads_is_in_work() {
+    let job = lighthouse(at(18, 0), failed(FailureClass::Unknown, State::Ripping));
+    let mut overview = all_well();
+    overview.drives[0].state = Reading;
+    let page = Story::begins(overview, vec![job]).page();
+    assert_eq!(sign(&page), ["Now showing", "Your disc", "Reading the disc", "78 min"]);
+    assert_eq!((row(&page, "Started"), headings(&page)[0]), (Some("7:00 PM"), "This disc"));
+}
+
+/// SP-R11: ten minutes, from the app's own look at the drive.
+#[test]
+fn a_failed_disc_gives_the_sign_back() {
+    let shown = |story: &Story, now: u64| story.page_at(now).sign.title;
+    let failure = || failed(FailureClass::Unknown, State::Ripping);
+    let gone = at(20, 10);
+    let in_drive = in_state(failure(), true, |_| {});
+    assert_eq!(shown(&in_drive, gone + 86_400), LIGHTHOUSE);
+    let out = in_state(failure(), false, |_| {});
+    assert_eq!(shown(&out, gone + 599), LIGHTHOUSE);
+    assert_eq!(shown(&out, gone + 601), "Put a disc in");
+    assert_eq!(entries(&out.page_at(gone + 601))[0].title, LIGHTHOUSE);
+
+    // The same for a disc without a job of its own.
+    let known = filed("harbour", HARBOUR, None, at(16, 12));
+    let before = quiet().drive(at(20, 6), E, Reading, None);
+    let before = before.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.");
+    let before = before.drive(at(20, 7), E, Disc, None);
+    assert_eq!(shown(&before, gone + 86_400), HARBOUR);
+    let out = before.drive(gone, E, Empty, None);
+    assert_eq!(shown(&out, gone + 599), HARBOUR);
+    assert_eq!(shown(&out, gone + 601), "Put a disc in");
+    assert_eq!(entries(&out.page_at(gone + 601))[0].title, HARBOUR);
+}
+
+#[test]
+fn copying_shows_the_share_and_the_times() {
+    let page = copied_to(0.62, EXPECTED).page();
+    assert_eq!(page.digits.large, "62%");
+    assert_eq!(page.bulbs, Some(Bulbs { percent: 62 }));
+    assert_eq!(page.bulbs.as_ref().map(|bulbs| bulbs.lit(40)), Some(25));
+    assert_eq!(page.digits.rows, [("Disc out", "8:40 PM".to_string()), ("In your library", "9:05 PM".to_string())]);
+    let note = "62% copied. You can take the disc out in about 20 minutes.";
+    assert_eq!(page.note.as_deref(), Some(note));
+    let soon = Times { disc_out: Some(NOW + 60), in_library: None };
+    let note = "98% copied. You can take the disc out in a few minutes.";
+    assert_eq!(copied_to(0.98, soon).page().note.as_deref(), Some(note));
+}
+
+#[test]
+fn the_share_is_whole_and_never_ahead_of_the_copy() {
+    let shown = |share: f64| copied_to(share, EXPECTED).page().digits.large;
+    for (share, expected) in [(0.0, "0%"), (0.29, "29%"), (0.57, "57%"), (0.999, "99%"), (1.0, "100%"), (1.5, "100%")] {
+        assert_eq!(shown(share), expected, "{share}");
+    }
+    let lit = |percent: u8| [40, 20, 10].map(|count| Bulbs { percent }.lit(count));
+    assert_eq!((lit(0), lit(62), lit(100)), ([0, 0, 0], [25, 12, 6], [40, 20, 10]));
+    // The copy is over, and the drive has not opened yet (SP-E17).
+    let copied = in_state(State::RipVerified { after_copy: false }, true, |_| {}).page();
+    assert_eq!((copied.bulbs, copied.note), (Some(Bulbs { percent: 100 }), None));
+    assert_eq!(quiet().page().bulbs, None);
+}
+
+#[test]
+fn without_times_it_says_so() {
+    let over = Times { disc_out: Some(NOW), in_library: Some(NOW - 60) };
+    for times in [Times::default(), over] {
+        let page = copied_to(0.62, times).page();
+        assert_eq!([row(&page, "Disc out"), row(&page, "In your library")], [Some("no estimate yet"); 2]);
+        let note = "62% copied. There is no estimate yet for the disc.";
+        assert_eq!(page.note.as_deref(), Some(note));
+    }
+    let started = in_state(State::Ripping, true, |_| {}).page();
+    assert_eq!(started.note.as_deref(), Some("The copy has just started."));
+}
+
+/// SP-E9: a clock that cannot say a time leaves no hole on the page.
+#[test]
+fn a_time_that_is_not_known_leaves_no_hole() {
+    struct Silent;
+    impl Clock for Silent {
+        fn time(&self, _: u64) -> String {
+            String::new()
+        }
+        fn date(&self, _: u64) -> String {
+            String::new()
+        }
+        fn day(&self, _: u64) -> String {
+            String::new()
+        }
+    }
+    let page = |story: &Story, link: &Link| status(link, &story.picture, &BTreeSet::new(), &Silent, NOW);
+    let done = filed("harbour", HARBOUR, None, at(16, 12));
+    let copying = copied_to(0.62, EXPECTED).job(done);
+    let shown = page(&copying, &Link::Live);
+    assert_eq!([row(&shown, "Disc out"), row(&shown, "In your library")], [Some("no estimate yet"); 2]);
+    assert_eq!(steps(&shown).0[3].right, "Later");
+    assert_eq!(tickets(&shown), [(HARBOUR, "Movie", false)]);
+    let reading = page(&quiet().drive(at(20, 6), E, Reading, None), &Link::Live);
+    assert_eq!((reading.digits.large.as_str(), reading.digits.rows.len()), ("12 min", 0));
+    assert_eq!(page(&quiet(), &Link::Live).cards[0].heading, "Last check");
+    let away = Link::NotRunning { stopped: Some(NOW), task: TaskState::Ready, reason: Some(String::new()) };
+    let shown = page(&copying, &away);
+    assert_eq!(shown.digits.rows, []);
+    assert_eq!(paragraphs(&shown.cards[0]), ["Your library is safe. Nothing in it was changed."]);
+}
+
+#[test]
+fn trouble_leaves_the_times_out() {
+    let trouble = JobSummary { struggling: true, ..lighthouse(at(20, 9), State::Ripping) };
+    let page = copied_to(0.62, EXPECTED).job_expected(trouble, EXPECTED).page();
+    assert_eq!(page.note.as_deref(), Some("The drive has trouble with this disc. lazymkv keeps trying."));
+    assert_eq!((page.digits.large.as_str(), row(&page, "Disc out")), ("62%", None));
+    assert_eq!(row(&page, "In your library"), None);
+    assert_eq!(steps(&page).0[3].right, "Later");
+    assert_eq!(page.said, "The Paper Lighthouse: The drive has trouble with this disc. lazymkv keeps trying.");
+}
+
+#[test]
+fn the_four_steps_of_a_copy() {
+    let shown = |status: &Status| -> Vec<(&'static str, StepState, String)> {
+        steps(status).0.iter().map(|step| (step.label, step.state, step.right.clone())).collect()
+    };
+    let steps = |rights: [&str; 4], states: [StepState; 4]| -> Vec<(&'static str, StepState, String)> {
+        let labels = ["Read the disc", "Copy the movie", "Check the copy", "Put it in your library"];
+        labels.into_iter().zip(states).zip(rights).map(|((label, state), right)| (label, state, right.into())).collect()
+    };
+    use StepState::{Done, Later, Next, Now};
+    let copy = [Done, Now, Next, Later];
+    let page = copied_to(0.62, EXPECTED).page();
+    assert_eq!(headings(&page)[0], "This disc");
+    assert_eq!(shown(&page), steps(["Done", "Now", "Next", "About 9:05 PM"], copy));
+    assert_eq!(shown(&copied_to(0.62, Times::default()).page()), steps(["Done", "Now", "Next", "Later"], copy));
+    let reading = quiet().drive(at(20, 6), E, Reading, None).page();
+    assert_eq!(shown(&reading), steps(["Now", "Next", "Later", "Later"], [Now, Next, Later, Later]));
+    let filing = in_state(State::Remuxing, false, |_| {}).page();
+    assert_eq!(shown(&filing), steps(["Done", "Done", "Done", "Now"], [Done, Done, Done, Now]));
+
+    // A show has words of its own: one that names its episodes, and one of which no database knows them.
+    let episodes = |job: &mut JobSummary| job.episodes = Some("Marmalade Station, season 1, episode 1".into());
+    let unmapped = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::TvUnmapped];
+    for page in [in_state(State::Ripping, true, episodes).page(), in_state(State::Ripping, true, unmapped).page()] {
+        let labels: Vec<&str> = shown(&page).iter().map(|(label, ..)| *label).collect();
+        assert_eq!(labels, ["Read the disc", "Copy the episodes", "Check the copy", "Put them in your library"]);
+    }
+}
+
+/// The sign then says "Take the disc out", or tells of another disc.
+#[test]
+fn the_card_names_a_disc_that_the_sign_does_not() {
+    let out = in_state(State::Inspecting, false, |_| {}).page();
+    assert_eq!((out.sign.title.as_str(), headings(&out)[0]), ("Take the disc out", LIGHTHOUSE));
+    // It came back to that work, so there is no disc to take out (SP-R12).
+    let back = Story::begins(all_well(), vec![lighthouse(at(18, 0), State::Remuxing)]).page();
+    assert_eq!((back.sign.title.as_str(), headings(&back)[0]), ("Put a disc in", LIGHTHOUSE));
+}
+
+#[test]
+fn waiting_lists_the_oldest_first_with_its_buttons() {
+    let title = |number: usize| format!("Number {number}");
+    let made = |number: usize, minute: u64, state: State| {
+        let title = title(number);
+        let sentence = Some(format!("Sentence {number}."));
+        JobSummary { sentence, ..job(&format!("j{number}"), Some(&title), at(15, minute), state) }
+    };
+    let held = State::NeedsReview { held: Held::DispositionGate };
+    let waits = State::AwaitingShare { return_to: boxed(State::Remuxing) };
+    let mut overview = all_well();
+    overview.selftest.checks.retain(|check| check.name != "movies_root");
+    overview.selftest.checks.insert(0, check("movies_root", CheckCode::Missing, false));
+    let jobs = vec![
+        made(3, 30, failed(FailureClass::Unknown, State::Remuxing)),
+        made(1, 10, held),
+        made(2, 20, waits),
+    ];
+    let known = JobSummary { title: Some(title(4)), ..filed("j4", "", None, at(14, 0)) };
+    let story = Story::begins(overview, jobs).drive(at(20, 6), E, Reading, None);
+    let story = story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Sentence 4.");
+    let page = story.page();
+    let shown: Vec<(&str, &str, Vec<&str>)> =
+        entries(&page).iter().map(|entry| (entry.title.as_str(), entry.said.as_str(), labels(entry))).collect();
+    let missing = "This folder does not exist. Choose another one, or make it first.";
+    assert_eq!(shown, [
+        ("Number 1", "Sentence 1.", vec!["Answer"]),
+        ("Number 2", "Sentence 2.", vec!["Try again"]),
+        ("Number 3", "Sentence 3.", vec!["Try again", "Delete this copy"]),
+        ("Number 4", "Sentence 4.", vec!["Copy it again"]),
+        ("Folder for movies", missing, vec!["Check again"]),
+    ]);
+    let buttons = entries(&page).iter().flat_map(|entry| &entry.buttons);
+    let presses: Vec<&Press> = buttons.map(|button| &button.press).collect();
+    assert_eq!(presses, [
+        &Press::Answer("j1".into()),
+        &Press::TryAgain("j2".into()),
+        &Press::TryAgain("j3".into()),
+        &Press::DeleteCopy("j3".into()),
+        &Press::CopyAgain("j4".into()),
+        &Press::CheckAgain(Some("movies_root".into())),
+    ]);
+    let keys: BTreeSet<&str> = entries(&page).iter().map(|entry| entry.key.as_str()).collect();
+    assert_eq!(keys.len(), 5);
+    assert!(keys.contains("j1"));
+    assert!(card(&page, "Waiting for you").calls);
+    assert!(!card(&page, "Done today").calls);
+}
+
+/// What the engine leaves out is said in the app's own words.
+#[test]
+fn an_entry_without_the_engines_sentence_is_not_empty() {
+    let said = |state: State, message: Option<&str>| {
+        let silent = |job: &mut JobSummary| {
+            (job.sentence, job.message) = (Some(" ".into()), message.map(str::to_string));
+        };
+        entries(&in_state(state, true, silent).page())[0].said.clone()
+    };
+    let failure = || failed(FailureClass::Unknown, State::Ripping);
+    assert_eq!(said(State::NeedsReview { held: Held::DispositionGate }, None), "Waiting for your answers");
+    assert_eq!(said(State::AwaitingSpace { return_to: boxed(State::Ripping) }, None), "Waiting for free space");
+    assert_eq!(said(failure(), None), "Could not be copied");
+    assert_eq!(said(failure(), Some(CANCELLED)), "You stopped this copy");
+}
+
+/// SP-R30.
+#[test]
+fn a_button_stands_only_where_the_engine_takes_it() {
+    let entry = |state: State, disc_in: bool| {
+        let said = |job: &mut JobSummary| job.sentence = Some("It failed.".into());
+        entries(&in_state(state, disc_in, said).page())[0].clone()
+    };
+    let incapable = || failed(FailureClass::DriveIncapable, State::Ripping);
+    for disc_in in [true, false] {
+        let entry = entry(incapable(), disc_in);
+        assert_eq!((labels(&entry), entry.said.as_str()), (vec!["Delete this copy"], "It failed."), "{disc_in}");
+    }
+    for class in [FailureClass::MediaReadError, FailureClass::Unknown] {
+        let out = entry(failed(class, State::Ripping), false);
+        let said = "It failed. Put the disc in again.";
+        assert_eq!((labels(&out), out.said.as_str()), (vec!["Delete this copy"], said), "{class:?}");
+        let with_disc = entry(failed(class, State::Ripping), true);
+        let both = vec!["Try again", "Delete this copy"];
+        assert_eq!((labels(&with_disc), with_disc.said.as_str()), (both, "It failed."), "{class:?}");
+    }
+    // A step on the copy needs no disc.
+    let filing = entry(failed(FailureClass::Unknown, State::Remuxing), false);
+    assert_eq!((labels(&filing), filing.said.as_str()), (vec!["Try again", "Delete this copy"], "It failed."));
+
+    let waits = entry(State::Ripping, false);
+    assert_eq!((labels(&waits), waits.said.as_str()), (vec![], "Put the disc in again. lazymkv goes on with it."));
+
+    let stop = |state: State| button(&in_state(state, true, |_| {}).page().cards[0]).map(|button| button.press.clone());
+    for state in [State::Ripping, State::Copying] {
+        assert_eq!(stop(state), Some(Press::Stop("lighthouse".into())));
+    }
+    for state in [State::Scanned, State::Planned { mode: Mode::Direct }, State::RipVerified { after_copy: false }] {
+        assert_eq!(stop(state.clone()), None, "{state:?}");
+    }
+    assert_eq!(button(&in_state(State::Inspecting, false, |_| {}).page().cards[0]), None);
+}
+
+/// The engine copies a disc once more only for a job that has left the disc phase.
+#[test]
+fn a_disc_copied_before_is_copied_again_once() {
+    let story = |state: State| {
+        let known = JobSummary { drive: F.into(), ..job("harbour", Some(HARBOUR), at(18, 0), state) };
+        let story = Story::begins(all_well(), vec![known.clone()]).drive(at(20, 6), E, Reading, None);
+        story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.").drive(at(20, 7), E, Disc, None)
+    };
+    let found = |story: &Story| {
+        let page = story.page();
+        let entry = entries(&page).iter().find(|entry| entry.key == "disc E:").expect("the disc's entry").clone();
+        (entry.said.clone(), entry.buttons.iter().map(|button| button.press.clone()).collect::<Vec<_>>())
+    };
+    let again = Press::CopyAgain("harbour".into());
+    assert_eq!(found(&story(State::Filed)), ("Said.".into(), vec![again]));
+    assert_eq!(found(&story(failed(FailureClass::Unknown, State::Ripping))), ("Said.".into(), vec![]));
+    let mut asked = story(State::Filed);
+    asked.picture.copy_again_asked("harbour");
+    let said = "Put the disc in again. lazymkv then copies it once more.";
+    assert_eq!(found(&asked), (said.into(), vec![]));
+}
+
+#[test]
+fn a_press_without_an_answer_shows_on_its_button() {
+    let story = copied_to(0.5, EXPECTED).job(job("held", Some(KETTLES), at(19, 0), State::NeedsReview {
+        held: Held::DispositionGate,
+    }));
+    let page = |story: &Story, press: Press| {
+        status(&Link::Live, &story.picture, &BTreeSet::from([press]), &SampleClock, NOW)
+    };
+    let shown = |button: &PageButton| (button.label, button.waits);
+    let stopping = page(&story, Press::Stop("lighthouse".into()));
+    assert_eq!(button(&stopping.cards[0]).map(shown), Some(("Stopping…", true)));
+    assert_eq!(shown(&entries(&stopping)[0].buttons[0]), ("Answer", false));
+    let answering = page(&story, Press::Answer("held".into()));
+    assert_eq!(button(&answering.cards[0]).map(shown), Some(("Stop this copy", false)));
+    assert_eq!(shown(&entries(&answering)[0].buttons[0]), ("One moment…", true));
+    let checking = page(&quiet(), Press::CheckAgain(None));
+    assert_eq!(button(&checking.cards[0]).map(shown), Some(("Checking…", true)));
+    let away = Link::NotRunning { stopped: None, task: TaskState::Ready, reason: None };
+    let pending = BTreeSet::from([Press::Link(LinkPress::Start)]);
+    let starting = status(&away, &Picture::new(), &pending, &SampleClock, NOW);
+    assert_eq!(button(&starting.cards[0]).map(shown), Some(("Starting…", true)));
+}
+
+#[test]
+fn a_disc_that_waits_without_a_job() {
+    let waiting = |drive: &str, label: Option<&str>, reason: &str| DiscWaiting {
+        drive: drive.into(),
+        label: label.map(str::to_string),
+        reason: reason.into(),
+    };
+    let wrong = |key: &str, problem: &str| SettingsProblem { key: key.into(), problem: problem.into() };
+    let story = |open: Vec<Key>| {
+        quiet().then(at(20, 7), |overview| {
+            overview.keep_open = open;
+            overview.discs_waiting =
+                vec![waiting(E, Some("KETTLES"), "the set-up is open."), waiting(F, None, "lazymkv has to know more.")];
+            overview.problems = vec![wrong("a", "no folder is set"), wrong("b", "staging_root is not set.")];
+        })
+    };
+    let shown = |status: &Status| -> Vec<(String, String, Vec<Press>)> {
+        let presses = |entry: &Entry| entry.buttons.iter().map(|button| button.press.clone()).collect();
+        entries(status).iter().map(|entry| (entry.title.clone(), entry.said.clone(), presses(entry))).collect()
+    };
+    let page = story(vec![Key::Cuts]).page();
+    // The program's name and a setting's name are never written with a large letter.
+    assert_eq!(shown(&page), [
+        ("KETTLES".into(), "The set-up is open.".into(), vec![Press::AnswerKeep]),
+        ("Your disc".into(), "lazymkv has to know more.".into(), vec![Press::AnswerKeep]),
+        ("A setting".into(), "No folder is set".into(), vec![]),
+        ("A setting".into(), "staging_root is not set.".into(), vec![]),
+    ]);
+    let keys: BTreeSet<&str> = entries(&page).iter().map(|entry| entry.key.as_str()).collect();
+    assert_eq!(keys.len(), 4);
+    assert!(entries(&story(Vec::new()).page()).iter().all(|entry| entry.buttons.is_empty()));
+}
+
+#[test]
+fn a_disc_behind_another_is_not_nothing() {
+    let story = quiet().drive(at(20, 6), E, Disc, None);
+    let nothing = ["Intermission", "Your disc", "Nothing happens with this disc right now", "Waits"];
+    assert_eq!(sign(&story.page()), nothing);
+}
+
+#[test]
+fn java_needs_nobody() {
+    let story = quiet().then(at(20, 0), |overview| {
+        overview.selftest.checks.retain(|check| check.name != "java");
+        overview.selftest.checks.push(check("java", CheckCode::NotFound, false));
+    });
+    let page = story.page();
+    assert_eq!(entries(&page), []);
+    let waiting = card(&page, "Waiting for you");
+    assert_eq!(paragraphs(waiting), ["Nothing. If lazymkv is not sure about a disc, it asks you here."]);
+    assert!(!waiting.calls);
+}
+
+/// Three programs that are missing say the same: one entry is enough.
+#[test]
+fn the_same_problem_is_said_once() {
+    let story = quiet().then(at(20, 0), |overview| {
+        overview.selftest.checks = ["mkvmerge", "ffprobe", "ffmpeg", "movies_root", "tv_root"]
+            .map(|name| check(name, CheckCode::NotRun, false))
+            .to_vec();
+    });
+    let page = story.page();
+    let titles: Vec<&str> = entries(&page).iter().map(|entry| entry.title.as_str()).collect();
+    assert_eq!(titles, ["Parts of lazymkv", "Folder for movies", "Folder for TV shows"]);
+}
+
+#[test]
+fn a_filed_job_waits_for_nothing() {
+    let reasons = vec![ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous];
+    let done = JobSummary { review_reasons: reasons, ..filed("harbour", HARBOUR, None, at(16, 12)) };
+    let page = Story::begins(all_well(), vec![done]).page();
+    assert_eq!(entries(&page), []);
+    // The user agreed to that title.
+    assert_eq!(tickets(&page), [(HARBOUR, "Movie, added at 4:12 PM", false)]);
+}
+
+#[test]
+fn done_today_has_at_least_two() {
+    let day = 86_400;
+    let before = filed("a", LIGHTHOUSE, None, at(22, 0) - 5 * day);
+    let older = filed("b", HARBOUR, None, at(12, 0) - 6 * day);
+    let today = [
+        filed("c", KETTLES, None, at(18, 31)),
+        filed("d", STATION, Some("Marmalade Station, season 1, episode 4"), at(16, 12)),
+        filed("e", "Number 3", None, at(9, 0)),
+    ];
+    let shown = |jobs: Vec<JobSummary>| -> Vec<(String, String, bool)> {
+        let page = Story::begins(all_well(), jobs).page();
+        tickets(&page).into_iter().map(|(title, line, show)| (title.into(), line.into(), show)).collect()
+    };
+    let ticket = |title: &str, line: &str, show: bool| (title.to_string(), line.to_string(), show);
+    let mut jobs = today.to_vec();
+    jobs.push(before.clone());
+    assert_eq!(shown(jobs), [
+        ticket("Number 3", "Movie, added at 9:00 AM", false),
+        ticket(STATION, "Season 1, episode 4, added at 4:12 PM", true),
+        ticket(KETTLES, "Movie, added at 6:31 PM", false),
+    ]);
+    assert_eq!(shown(vec![before.clone(), older.clone()]), [
+        ticket(HARBOUR, "Movie, added on 12/23/2026", false),
+        ticket(LIGHTHOUSE, "Movie, added on 12/24/2026", false),
+    ]);
+    assert_eq!(shown(vec![before, older, today[0].clone()]), [
+        ticket(LIGHTHOUSE, "Movie, added on 12/24/2026", false),
+        ticket(KETTLES, "Movie, added at 6:31 PM", false),
+    ]);
+
+    let empty = quiet().page();
+    let none = "Nothing yet. What lazymkv puts in your library shows here.";
+    assert_eq!(paragraphs(card(&empty, "Done today")), [none]);
+
+    /// Eight hours behind the samples' clock.
+    struct West;
+    impl Clock for West {
+        fn time(&self, unix: u64) -> String {
+            SampleClock.time(unix - 8 * 3_600)
+        }
+        fn date(&self, unix: u64) -> String {
+            SampleClock.date(unix - 8 * 3_600)
+        }
+        fn day(&self, unix: u64) -> String {
+            self.date(unix)
+        }
+    }
+    // Both are of today in London. In the west the first was filed yesterday.
+    let jobs = vec![filed("a", HARBOUR, None, at(7, 0)), filed("b", KETTLES, None, at(9, 0))];
+    let story = Story::begins(all_well(), jobs);
+    let page = status(&Link::Live, &story.picture, &BTreeSet::new(), &West, NOW);
+    assert_eq!(tickets(&page), [
+        (HARBOUR, "Movie, added on 12/28/2026", false),
+        (KETTLES, "Movie, added at 1:00 AM", false),
+    ]);
+}
+
+#[test]
+fn a_show_names_its_episodes() {
+    let line = |title: &str, episodes: &str| {
+        let page = Story::begins(all_well(), vec![filed("a", title, Some(episodes), at(18, 31))]).page();
+        tickets(&page)[0].1.to_string()
+    };
+    let expected = "Season 1, episodes 1 to 3, added at 6:31 PM";
+    assert_eq!(line(STATION, "Marmalade Station (2019), season 1, episodes 1 to 3"), expected);
+    assert_eq!(line(STATION, "Marmalade Station, season 1, episodes 1 to 3"), expected);
+    let comma = "Kettles, Lamps (and Others)";
+    assert_eq!(line(comma, "Kettles, Lamps (and Others) (2019), season 1, episodes 1 to 3"), expected);
+    assert_eq!(line("", "season 1, episodes 1 to 3"), expected);
+    assert_eq!(line("Season", "Season, specials, episode 2"), "Specials, episode 2, added at 6:31 PM");
+
+    let unmapped = JobSummary {
+        review_reasons: vec![ReviewReason::TvUnmapped],
+        ..filed("a", STATION, None, at(18, 31))
+    };
+    let page = Story::begins(all_well(), vec![unmapped]).page();
+    assert_eq!(tickets(&page), [(STATION, "TV show, added at 6:31 PM", true)]);
+}
+
+#[test]
+fn the_last_check_has_its_lines() {
+    let story = |change: fn(&mut Overview)| quiet().then(at(20, 0), change);
+    let first = |story: Story| story.page().cards[0].clone();
+    let rows = |card: &Card| match &card.body {
+        Body::Checks { rows, .. } => rows.iter().map(|(verdict, name)| (*name, verdict.word())).collect::<Vec<_>>(),
+        other => panic!("no check: {other:?}"),
+    };
+    let well = first(quiet());
+    assert_eq!(well.heading, "Last check, 6:00 PM");
+    let all_ok = [("MakeMKV", "OK"), ("Folders", "OK"), ("Movie names", "OK"), ("Messages", "OK")];
+    assert_eq!(rows(&well), all_ok);
+    let again = button(&well).map(|button| (&button.press, button.label));
+    assert_eq!(again, Some((&Press::CheckAgain(None), "Check again")));
+
+    let part = first(story(|overview| {
+        overview.selftest.checks.retain(|check| check.name != "ffmpeg" && check.name != "tmdb_token");
+        overview.selftest.checks.push(check("ffmpeg", CheckCode::NotFound, false));
+        overview.selftest.finished_unix = Some(at(18, 0) - 5 * 86_400);
+    }));
+    assert_eq!(part.heading, "Last check, 12/24/2026");
+    assert_eq!(rows(&part)[2..], [
+        ("Movie names", "Not checked yet"),
+        ("Messages", "OK"),
+        ("Parts of lazymkv", "Problem"),
+    ]);
+
+    let none = first(story(|overview| overview.selftest.finished_unix = None));
+    assert_eq!((none.heading.as_str(), paragraphs(&none)), ("Last check", vec!["No check yet"]));
+    assert_eq!(button(&none).map(|button| button.label), Some("Check again"));
+}
+
+#[test]
+fn each_link_has_its_cards() {
+    let copying = copied_to(0.5, EXPECTED);
+    assert_eq!(headings(&copying.page()), ["This disc", "Waiting for you", "Done today"]);
+    assert_eq!(headings(&quiet().page()), ["Last check, 6:00 PM", "Waiting for you", "Done today"]);
+    let open = |story: Story| story.then(at(20, 9), |overview| overview.settings.setup_done = None).page();
+    let set_up = open(quiet());
+    assert_eq!(headings(&set_up), ["Set-up", "Waiting for you", "Done today"]);
+    assert_eq!(paragraphs(&set_up.cards[0]), ["The set-up comes with the next version of this app."]);
+    assert_eq!(headings(&open(copying.clone()))[0], LIGHTHOUSE);
+
+    let mut lost = copying.picture;
+    lost.forget();
+    let never = Picture::new();
+    let safe = "Your library is safe. Nothing in it was changed.";
+    let not_running = |task: TaskState, reason: Option<&str>| Link::NotRunning {
+        stopped: None,
+        task,
+        reason: reason.map(str::to_string),
+    };
+    let pressed = |card: &Card| button(card).map(|button| (button.label, button.press.clone(), button.main));
+    let link = |label, press| Some((label, Press::Link(press), true));
+    let all = ["Start it again", "The disc in the drive", "If it stops again"];
+    let page = page_of(&not_running(TaskState::Ready, None), &lost);
+    assert_eq!(headings(&page), all);
+    assert_eq!(paragraphs(&page.cards[0]), [safe]);
+    assert_eq!(pressed(&page.cards[0]), link("Start lazymkv", LinkPress::Start));
+    let in_drive = "The Paper Lighthouse was being copied. Leave the disc in. lazymkv goes on with it after it starts.";
+    assert_eq!(paragraphs(&page.cards[1]), [in_drive]);
+    let again = "Restart the PC. If that does not help, choose Help at the top. It shows what went wrong.";
+    assert_eq!(paragraphs(&page.cards[2]), [again]);
+    assert!(page.cards.iter().all(|card| !card.calls));
+    for task in [TaskState::Missing, TaskState::Off] {
+        let page = page_of(&not_running(task, Some("No room.")), &never);
+        assert_eq!(headings(&page), ["Start it again", "If it stops again"]);
+        let said = [safe, "Windows no longer starts it by itself.", "It gave this reason: No room."];
+        assert_eq!(paragraphs(&page.cards[0]), said);
+        assert_eq!(pressed(&page.cards[0]), link("Repair", LinkPress::Repair), "{task:?}");
+    }
+    let page = page_of(&Link::DidNotStart { reason: Some("No room.".into()) }, &lost);
+    assert_eq!(headings(&page), all);
+    assert_eq!(paragraphs(&page.cards[0]), [safe, "It gave this reason: No room."]);
+    assert_eq!(pressed(&page.cards[0]), link("Start again", LinkPress::Start));
+
+    let page = page_of(&Link::Unreachable, &lost);
+    assert_eq!(headings(&page), ["Try again"]);
+    assert_eq!(paragraphs(&page.cards[0]), ["Perhaps another Windows user on this PC is running it."]);
+    assert_eq!(pressed(&page.cards[0]), link("Try again", LinkPress::TryAgain));
+
+    let other = |idle, asked, hopeless| page_of(&Link::OtherVersion { idle, asked, hopeless }, &lost);
+    let finish = "lazymkv was updated. Start it again to finish.";
+    let by_itself = "It restarts by itself when the disc in work is done.";
+    let idle = "Restart when lazymkv is idle";
+    for (page, said, press) in [
+        (other(true, false, false), finish, link("Restart lazymkv", LinkPress::Restart)),
+        (other(false, false, false), finish, link(idle, LinkPress::Restart)),
+        (other(false, true, false), by_itself, link(idle, LinkPress::Restart)),
+        (other(true, false, true), "Restart the PC to finish the update.", None),
+    ] {
+        assert_eq!(headings(&page), ["Finish the update"]);
+        assert_eq!((paragraphs(&page.cards[0]), pressed(&page.cards[0])), (vec![said], press));
+    }
+    assert_eq!(button(&other(false, true, false).cards[0]).map(|button| button.waits), Some(true));
+
+    let without = [Link::Looking, Link::Starting, Link::Updating];
+    assert_eq!(without.map(|link| page_of(&link, &lost).cards.len()), [0; 3]);
+}
+
+/// "Other discs go on" is not said while something stops them all.
+#[test]
+fn a_question_stops_no_other_disc() {
+    let below = |story: &Story| match &card(&story.page(), "Waiting for you").body {
+        Body::Entries { below, .. } => below.clone(),
+        _ => None,
+    };
+    let held = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |_| {});
+    assert_eq!(below(&held).as_deref(), Some("Other discs go on while this one waits."));
+    let wrong = SettingsProblem { key: "a".into(), problem: "no folder is set".into() };
+    assert_eq!(below(&held.then(at(20, 12), |overview| overview.problems = vec![wrong])), None);
+    assert_eq!(below(&in_state(State::Ripping, false, |_| {})), None);
+}
+
+#[test]
+fn nothing_is_ever_empty() {
+    for (name, page) in &samples() {
+        for text in texts(page) {
+            assert!(!text.trim().is_empty(), "{name}: {page:?}");
+            for never in ["lazymkvctl", "film", "None", "{", "}"] {
+                assert!(!text.contains(never), "{name}: {text}");
+            }
+        }
+        for card in &page.cards {
+            match &card.body {
+                Body::Text { paragraphs, .. } => assert!(!paragraphs.is_empty(), "{name}"),
+                Body::Checks { rows, .. } => assert!(!rows.is_empty(), "{name}"),
+                Body::Entries { entries, .. } => assert!(!entries.is_empty(), "{name}"),
+                Body::Tickets(tickets) => assert!(!tickets.is_empty(), "{name}"),
+                Body::Steps { .. } => {}
+            }
+        }
+    }
+}
+
+/// The samples are what the window is drawn and tested with, so each sign has one.
+#[test]
+fn every_sign_has_a_sample() {
+    let samples = samples();
+    let shown: BTreeSet<[&str; 2]> = samples.iter().map(|(_, page)| [&*page.sign.small, &*page.sign.line]).collect();
+    for sign in [
+        ["Next show", "lazymkv does the rest"],
+        ["Now showing", "Reading the disc"],
+        ["Now showing", "Copying from the disc"],
+        ["All copied", "You can put the next one in"],
+        ["All copied", "The drive did not let it go"],
+        ["No show", "Take it out by hand"],
+        ["Intermission", "Waiting for free space"],
+        ["Intermission", "Put the disc in again"],
+        ["Seen before", "You already have this one. The disc comes out."],
+        ["No show", "Could not be copied"],
+        ["Stopped", "You stopped this copy"],
+        ["No show", "lazymkv does not copy this disc"],
+        ["Intermission", "Nothing happens with this disc right now"],
+        ["Before the first show", "No disc starts before that"],
+        ["Closed", "A disc you put in now is not copied"],
+        ["One moment", "This takes up to half a minute"],
+        ["One moment", "Checking what your discs are doing"],
+        ["Closed", "Another Windows user may be running it"],
+        ["One moment", "This takes about a minute"],
+        ["One moment", "Start it again to finish"],
+        ["Intermission", "Waiting for your answers"],
+        ["Intermission", "Waiting for a setting"],
+    ] {
+        assert!(shown.contains(&sign), "{sign:?}");
+    }
+}
+
+/// SP-R24.
+#[test]
+fn a_new_state_is_said_once() {
+    let said = |story: Story| story.page().said;
+    let sixty_two = said(copied_to(0.62, EXPECTED));
+    assert_eq!(sixty_two, "The Paper Lighthouse: Copying from the disc");
+    assert_eq!(said(copied_to(0.63, EXPECTED)), sixty_two);
+    let second = |state: State| {
+        let job = job("kettles", Some(KETTLES), at(20, 8), state);
+        quiet().disc(at(20, 6), Some("KETTLES"), job.clone()).job(job)
+    };
+    assert_ne!(said(second(State::Ripping)), sixty_two);
+    // The sign says the same of both.
+    let (first, second) = (in_state(State::Inspecting, false, |_| {}), second(State::Inspecting));
+    assert_eq!(first.page().sign, second.page().sign);
+    assert_eq!(said(first), "The Paper Lighthouse: Take the disc out");
+    assert_eq!(said(second), "Seven Quiet Kettles: Take the disc out");
+}
+
+#[test]
+fn the_page_changes_only_when_something_visible_does() {
+    assert_eq!(copied_to(0.621, EXPECTED).page(), copied_to(0.629, EXPECTED).page());
+    assert_ne!(copied_to(0.62, EXPECTED).page(), copied_to(0.63, EXPECTED).page());
+    let story = copied_to(0.62, EXPECTED);
+    assert_eq!(story.page_at(NOW), story.page_at(NOW + 5));
+}
+
+/// The texts of `words.rs`, by the names of their constants.
+fn words_of_the_app() -> BTreeMap<&'static str, String> {
+    let source = include_str!("../words.rs");
+    let constants = source.split("pub const ").skip(1);
+    let read = |constant: &'static str| {
+        let (name, rest) = constant.split_once(": &str").expect("a constant's type");
+        let mut text = String::new();
+        let mut letters = rest.split_once('"').expect("a constant's text").1.chars();
+        while let Some(letter) = letters.next().filter(|letter| *letter != '"') {
+            text.push(if letter == '\\' { letters.next().expect("a letter after \\") } else { letter });
+        }
+        (name, text)
+    };
+    constants.map(read).collect()
+}
+
+/// The owner reads the page and says yes to every sentence, so none may be missing on it, and none may stand there
+/// that the app no longer says.
+#[test]
+fn every_sentence_is_on_the_owners_page() {
+    let page = include_str!("../../../../docs/phase5/app-status-words.md");
+    let cells = page.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
+    let on_page: BTreeSet<&str> = cells.filter(|cell| *cell != "Text").collect();
+    let words = words_of_the_app();
+    assert!(words.len() > 100);
+    assert_eq!(words["LINE_COPIED_BEFORE"], words::LINE_COPIED_BEFORE);
+    let missing: Vec<_> = words.iter().filter(|(_, text)| !on_page.contains(text.as_str())).collect();
+    assert!(missing.is_empty(), "not on the page: {missing:?}");
+    let texts: BTreeSet<&str> = words.values().map(String::as_str).collect();
+    let gone: Vec<_> = on_page.difference(&texts).collect();
+    assert!(gone.is_empty(), "no longer in words.rs: {gone:?}");
+}

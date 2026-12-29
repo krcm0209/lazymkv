@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# A made-up page for every state (samples), for the tests, the trial program and the pictures of crates/ui, and for this
+# crate's own tests. No release has it.
+samples = []
+
 [dependencies]
 # The engine's messages.
 lazymkv-core = { path = "../core" }

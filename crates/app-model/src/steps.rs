@@ -4,6 +4,8 @@
 use lazymkv_core::job::{Action, NotifyEvent, State};
 use lazymkv_core::review::Note;
 
+use crate::words;
+
 /// A step of a disc. The order of the variants counts: it is the order the steps come in, and [`step`] compares them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -15,6 +17,23 @@ pub enum Step {
     Check,
     /// It goes into the library.
     Library,
+}
+
+impl Step {
+    /// The four steps in their order.
+    pub const ALL: [Step; 4] = [Step::Read, Step::Copy, Step::Check, Step::Library];
+
+    /// What the page calls the step, for the disc of a show or of a movie.
+    pub fn label(self, show: bool) -> &'static str {
+        match self {
+            Step::Read => words::STEP_READ,
+            Step::Copy if show => words::STEP_COPY_SHOW,
+            Step::Copy => words::STEP_COPY,
+            Step::Check => words::STEP_CHECK,
+            Step::Library if show => words::STEP_LIBRARY_SHOW,
+            Step::Library => words::STEP_LIBRARY,
+        }
+    }
 }
 
 /// Where an action of the engine belongs.

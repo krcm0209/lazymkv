@@ -1,0 +1,150 @@
+//! The card "Waiting for you": every job and disc that goes on only when somebody does something, the settings that are
+//! wrong, and the checks that failed (design 8.1, SP-R20, SP-R29 and SP-R30). The oldest is first, since it has waited
+//! longest. It is the only card with the pink frame.
+
+use lazymkv_core::check_text::check_text;
+use lazymkv_core::ipc::{DiscWaiting, SelfTestCheck};
+use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
+
+use super::cards::{text, with_a_large_letter};
+use super::sign::waiting_for;
+use super::{was_stopped, waits_for, Body, Card, Entry, PageButton, Press, View};
+use crate::checks::title_of_problem;
+use crate::picture::{needs_disc, Aside, AsideKind, KnownJob};
+use crate::words;
+
+pub(super) fn card(view: &View) -> Card {
+    let picture = view.picture;
+    let jobs = picture.jobs().filter_map(|job| Some((job.summary.created_unix, of_job(view, job)?)));
+    let mut told: Vec<(u64, Entry)> =
+        jobs.chain(picture.aside().iter().map(|aside| (aside.at, of_aside(view, aside)))).collect();
+    told.sort_by_key(|(since, _)| *since);
+    let mut entries: Vec<Entry> = told.into_iter().map(|(_, entry)| entry).collect();
+    entries.extend(view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc)));
+    entries.extend(settings(view));
+    entries.extend(checks(view));
+    if entries.is_empty() {
+        return text("waiting", words::CARD_WAITING, &[words::WAITING_NONE], None);
+    }
+    let held = picture.jobs().any(|job| matches!(job.summary.state, State::NeedsReview { .. }));
+    let all_stopped =
+        view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
+    let below = (held && !all_stopped).then(|| words::WAITING_BELOW.into());
+    Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
+}
+
+/// The entry of a job, None for one that needs nobody.
+fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
+    let id = &job.summary.id;
+    let button = |label, press: Press, main| view.pending.button(label, press, main);
+    let (own_words, buttons) = match &job.summary.state {
+        State::NeedsReview { .. } => {
+            let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
+            (waiting_for(words::WAITS_FOR_ANSWERS), vec![answer])
+        }
+        State::Failed { class, .. } => {
+            let own_words = if was_stopped(job) { words::LINE_STOPPED } else { words::LINE_NOT_COPIED };
+            let mut said = said_by_engine(job).unwrap_or_else(|| own_words.into());
+            let capable = *class != FailureClass::DriveIncapable;
+            let disc_missing = needs_disc(&job.summary.state) && !view.picture.disc_in(job);
+            if capable && disc_missing {
+                said = followed_by(&said, words::DISC_FIRST);
+            }
+            let again = button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true);
+            let delete = button(words::BUTTON_DELETE_COPY, Press::DeleteCopy(id.clone()), false);
+            let buttons = (capable && !disc_missing).then_some(again).into_iter().chain([delete]).collect();
+            return Some(entry(id.clone(), view.title(job), said, buttons));
+        }
+        // The engine refuses every press on a disc that is not there.
+        state if state.is_disc_phase() && !view.picture.disc_in(job) => {
+            return Some(entry(id.clone(), view.title(job), words::WAITING_FOR_DISC.into(), Vec::new()));
+        }
+        state => {
+            let own_words = waiting_for(waits_for(wait_reason(state)?));
+            (own_words, vec![button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true)])
+        }
+    };
+    Some(entry(id.clone(), view.title(job), said_by_engine(job).unwrap_or(own_words), buttons))
+}
+
+/// The engine's sentence on `job`.
+fn said_by_engine(job: &KnownJob) -> Option<String> {
+    job.summary.sentence.clone().filter(|sentence| !sentence.trim().is_empty())
+}
+
+/// Two sentences in a row. The engine's own does not always end with a full stop.
+fn followed_by(first: &str, second: &str) -> String {
+    let first = first.trim_end();
+    let stop = if first.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{first}{stop} {second}")
+}
+
+fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> Entry {
+    Entry { key, title: title.into(), said, details: None, buttons }
+}
+
+/// The entry of a disc that no job's state tells of.
+fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
+    let own_words = match aside.kind {
+        AsideKind::CopiedBefore => words::LINE_COPIED_BEFORE,
+        AsideKind::NotCopied => words::LINE_NOT_TAKEN,
+        AsideKind::ByHand => words::LINE_BY_HAND,
+    };
+    let said = if aside.said.trim().is_empty() { own_words } else { &aside.said };
+    let said = if aside.copy_again_asked { words::WAITING_FOR_COPY } else { said };
+    let job = aside.job.as_ref().filter(|_| aside.kind == AsideKind::CopiedBefore && !aside.copy_again_asked);
+    // The engine tells of its last jobs only. One that is not among them was filed long ago.
+    let can_again = |id: &&String| {
+        let known = view.picture.jobs().find(|job| job.summary.id == **id);
+        known.is_none_or(|job| reduce(&job.summary.state, &Event::RipAgain).is_ok())
+    };
+    let again = |id: &String| view.pending.button(words::BUTTON_COPY_AGAIN, Press::CopyAgain(id.clone()), false);
+    let buttons = job.filter(can_again).map(again).into_iter().collect();
+    entry(format!("disc {}", aside.drive), view.title_of_aside(aside), said.into(), buttons)
+}
+
+/// The entry of a disc that waits before it gets a job.
+fn of_disc(view: &View, disc: &DiscWaiting) -> Entry {
+    let label = disc.label.as_deref().filter(|label| !label.trim().is_empty());
+    let open = !view.overview.keep_open.is_empty();
+    let answer = open.then(|| view.pending.button(words::BUTTON_ANSWER, Press::AnswerKeep, true));
+    let own_words = if open { words::WAITS_FOR_ANSWERS } else { words::WAITS_FOR_SETTING };
+    let said = as_a_sentence(&disc.reason).unwrap_or_else(|| waiting_for(own_words));
+    entry(format!("waiting {}", disc.drive), label.unwrap_or(words::YOUR_DISC), said, answer.into_iter().collect())
+}
+
+/// The settings that are wrong. They have no button until the app has a page for them.
+fn settings(view: &View) -> Vec<Entry> {
+    let problems = view.overview.problems.iter().enumerate();
+    let problems = problems.filter_map(|(at, problem)| Some((at, as_a_sentence(&problem.problem)?)));
+    problems.map(|(at, said)| entry(format!("setting {at}"), words::A_SETTING, said, Vec::new())).collect()
+}
+
+/// `text` with a large first letter. The engine writes a reason as the end of a longer sentence. Its own name and that
+/// of a setting stay as they are. None for an empty one.
+fn as_a_sentence(text: &str) -> Option<String> {
+    let text = text.trim();
+    let first = text.split_whitespace().next()?;
+    let a_name = first == words::NAME || first.contains('_');
+    Some(if a_name { text.into() } else { with_a_large_letter(text) })
+}
+
+/// The rows of the last check that need somebody. Several that would read the same are one entry, whose button then
+/// makes the whole check again.
+fn checks(view: &View) -> Vec<Entry> {
+    let mut found: Vec<(&SelfTestCheck, &str, String, bool)> = Vec::new();
+    for check in &view.overview.selftest.checks {
+        let Some(title) = title_of_problem(check) else { continue };
+        let said = check_text(check);
+        match found.iter_mut().find(|(_, other, text, _)| *other == title && *text == said) {
+            Some((.., several)) => *several = true,
+            None => found.push((check, title, said, false)),
+        }
+    }
+    let entry_of = |(check, title, said, several): (&SelfTestCheck, &str, String, bool)| {
+        let press = Press::CheckAgain((!several).then(|| check.name.clone()));
+        let again = view.pending.button(words::BUTTON_CHECK_AGAIN, press, true);
+        entry(format!("check {}", check.name), title, said, vec![again])
+    };
+    found.into_iter().map(entry_of).collect()
+}
