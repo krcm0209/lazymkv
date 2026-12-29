@@ -5,7 +5,9 @@ disc's name. It was built on the branch `claude/lookups-untidy-names-5adeab`, cu
 `docs/superpowers/plans/2026-12-27-untidy-disc-names.md`. The owner ruled on it on 2026-12-25, as finding F15 of phase
 4's acceptance (`docs/phase4/acceptance.md`). The second part lists what the volume label finds on the review sheet. It
 was built on the branch `claude/label-search-suggestions`, on top of the first. The third part finds a film whose disc
-name ends in marks for the edition and the part. It comes from finding H1 of phase 4b, a real 4K disc.
+name ends in marks for the edition and the part. It comes from finding H1 of phase 4b, a real 4K disc. The fourth part
+reads a disc number that is in brackets, a word or a Roman numeral. It was built on the branch
+`claude/disc-number-words`, on top of the third.
 
 ## What changed
 
@@ -174,6 +176,63 @@ Its recorded answer is empty, but it was asked with the format phrase, so it doe
 phrase. If TMDb leaves the other parts out of its answer, or calls the part `EXAMPLE FILM 3` or `Chapter Three`, M4
 cannot see it. The film is then named wrongly on the sheet. M5 still holds it, and M7 lists the other results.
 
+## The fourth part: a disc number in brackets, in words or in Roman numerals
+
+lazymkv read `Disc 1` and `D1` as a disc number, but not `(Disc 1)`, `DISC ONE` or `Disc II`. Those stayed in the name,
+so no result was equal to it, and the job was held as an unknown film or show.
+
+The owner said yes to the rule and to the hold on 2026-12-29 ("Rule and hold"):
+
+- **PU14-D1. What is read.** `disc` and a number: digits, a word from `one` to `ten`, or a Roman numeral from `I` to
+  `X`. It may stand anywhere in the name, as before. A word or a Roman numeral that a hyphen joins to more is not read:
+  `EXAMPLE DISC I-II` stays whole.
+- **PU14-D2. Brackets.** Round or square brackets may stand around the disc number, and go with it. They must hold
+  nothing else: `(Disc 1 of 2)` stays in the name. `(D1)` is read too.
+- **PU14-D3. A lone `D` needs digits.** `D ONE` and `D II` stay, because a title can hold them.
+- **PU14-D4. A film on disc 2 or higher is held.** A film that only its name found is step 5 of section 8.1 (0.50,
+  `identity_ambiguous`) when the name gives disc 2 or higher in any spelling, also when its running time fits. The sheet
+  names the film and the owner confirms it. Why: such a disc often holds the extras, and one of them can run as long as
+  the film. A show is not concerned, because a show found by its name is held anyway. A disc that TheDiscDB knows, or
+  that the owner has named, is not concerned either. A number that cleaning leaves in the name is the title's and does
+  not count: `D2: EXAMPLE FILM` is not held for it, and `D2: EXAMPLE FILM (Disc 2)` is.
+
+These follow from it, or came from the review:
+
+- **PU14-D5. The marks of the third part are uncovered.** `EXAMPLE FILM (Extended) (Disc 1)` is now found as `EXAMPLE
+  FILM`, and held (M5). A disc number after a hyphen leaves that hyphen at the end of the name. The third part now skips
+  it, so `EXAMPLE FILM (Extended) - Disc 1` is found and held as well.
+- **PU14-D6. A year may be the title's own.** `EXAMPLE 2000 (Disc 1)` is searched as `EXAMPLE` and as `EXAMPLE 2000`,
+  and the second wins when TMDb has it (as in R8). Without this the disc could file by itself as the film `EXAMPLE`. It
+  covers only the new spellings.
+- **PU14-D7. A placeholder with a disc number is still a placeholder.** `Untitled (Disc 1)` is never searched. This
+  covers `UNTITLED_DISC_1` too, which was searched as `UNTITLED` before.
+- A show's disc now has its number, so from disc 2 on the sheet asks for the first episode when no earlier disc is known
+  (PU-15).
+
+### The count
+
+Made on 2026-12-29 over the same 5,655 scans. The finished code read the disc's own name of each, before and after. No
+request was sent to TMDb.
+
+| Written as | Scans whose name changes | The right title now | Another title | Still nothing |
+|---|---|---|---|---|
+| `(Disc 1)` | 224 | 114 | 0 | 110 |
+| `DISC ONE` | 68 | 32 | 1 | 35 |
+| `Disc II` | 2 | 2 | 0 | 0 |
+| Together | 294 | 148 (42 films, 106 shows) | 1 | 145 |
+
+- No name that was right before is lost, no season number changes, and no disc number that was read before changes.
+- The number equals the one in TheDiscDB's own entry in 217 of the 218 scans that have both.
+- The one other title is one show found in place of another. A show found by its name is held.
+- About 110 of the 145 that still find nothing write the season as a word (`Season One`). That is not part of this.
+- PU14-D5 finds two more scans, both of one film.
+- Why the hold: four scans of one film's bonus disc have a title as long as the film that is not the film. Their names
+  are in the new spelling, so before the change they were held as unknown. The hold also stops two discs that hold no
+  film although a length fits, and six discs that would have been right. Four of those six are in the old spelling:
+  they could file by themselves before, and now the owner confirms them.
+
+What this does not show: the data holds the titles, not TMDb's own answers.
+
 ## The reviews
 
 **The first part.** One fresh reviewer read the whole change and ran about 150 difficult names through the old and the
@@ -192,6 +251,12 @@ another film could be named although the right one was in the same answer (now i
 wrong film (now M7). M4 missed `Pt.2`, `Part2` and a part after a hyphen. A name with two parts (`Part 1&2`) and a
 placeholder with a part (`DVD_VIDEO_PART_1`) were shortened. The case of a film beside a show of the same name, which
 ruling A2 files by itself, had no test: the code was right, and the new test fails when the code is broken on purpose.
+
+**The fourth part.** One fresh reviewer read the change, ran 368 names through the old and the new code and followed
+every reader of the disc number. Four faults were found and fixed, tests first. A title that itself begins like a disc
+number (`D2: EXAMPLE FILM`) was held for it (now in D4). A year of the title's own was cut, so another film could be
+found, and file by itself when the lengths are close (now D6). `DISC I-II` was cut after the first numeral (now in D1).
+A placeholder with a disc number was searched (now D7).
 
 ## Tests
 
@@ -213,19 +278,27 @@ not run there. The pull request's CI does that on three systems.
 `lazymkv-core` (3,370 unit tests) and `lazymkv-clients` (110) pass, 0 failed. The whole workspace was not run there. The
 pull request's CI does that on three systems.
 
+**The fourth part.** Eighteen new tests: ten in `name.rs` and eight in `lookup/tests.rs`. No old test changed. On the
+Mac, after the review's fixes: all tests of `lazymkv-core` (3,388 unit tests) and `lazymkv-clients` (110) pass, 0
+failed. The whole workspace was not run there. The pull request's CI does that on three systems.
+
 ## Limits
 
 - A phrase in the middle of a name stays. Words that are not on the list stay too: `EXAMPLE FILM - Limited Edition
   Blu-ray™` is searched as `EXAMPLE FILM - Limited Edition`, which finds nothing, as today.
-- These stay as they are today: a phrase with no sign, or with `(TM)` or `(R)` in place of one; one followed by a year,
-  a region or a disc number in brackets; and one written without a space (`FILM-Ultra HD Blu-ray™`).
+- These stay as they are today: a phrase with no sign, or with `(TM)` or `(R)` in place of one; one followed by a year
+  or a region; and one written without a space (`FILM-Ultra HD Blu-ray™`).
 - A title that itself ends in such words and a trademark sign would lose them. No public or recorded name does.
 - The label is not searched for a disc whose TheDiscDB entry has a title but no TMDb ID when the label says the same as
   the disc's name. It is not searched either when Windows could not read the label and the disc has no name, although
   MakeMKV's scan may hold one. Both are rare.
 - **Found, not changed:** a plain label that ends in a title's year (`BLADE_RUNNER_2049`) is searched without it, as
-  before (section 8.1). R8 covers only names with a phrase.
-- An edition with no brackets stays in the name (`EXAMPLE FILM: Extended Edition`), and so does a mark with a disc number
-  in brackets after it (`EXAMPLE FILM (Extended) (Disc 1)`).
+  before (section 8.1), and so is one with `Disc 1` or `D1` after the year. R8 covers only names with a phrase, and D6
+  only the new spellings.
+- **Found, not changed:** when the disc has a name of its own with no disc number, and only the volume label says disc 2,
+  the film is not held (D4 reads the name). One film disc of the data is like this, and its length does not fit.
+- An edition with no brackets stays in the name (`EXAMPLE FILM: Extended Edition`).
+- A season in words or in brackets stays in the name (`Season One`, `(Season 2)`), and so do `Disc A`, `Discs 1`, a disc
+  number above ten in words, and one in brackets with other words (`(Disc 1 of 2)`).
 - A job that was held as unknown before this change is installed has no record of the film. The owner names the film
   once more, or the disc is ripped again.

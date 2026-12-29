@@ -104,9 +104,9 @@ pub enum IdentityStep {
     /// 2026-11-23, pull request 7's notes).
     TmdbOne,
     /// Step 5: TMDb search with several plausible results that row 4 does not cover, a failed or impossible runtime
-    /// check, or a result that only the name without its edition and part marks finds (0.50, identity_ambiguous; 8.1
-    /// row 5 as amended by the owner's ruling A2 of 2026-11-23, pull request 7's notes, and on 2026-12-29,
-    /// `found_by_name`).
+    /// check, a result that only the name without its edition and part marks finds, or a film on disc 2 or higher
+    /// (0.50, identity_ambiguous; 8.1 row 5 as amended by the owner's ruling A2 of 2026-11-23, pull request 7's notes,
+    /// and twice on 2026-12-29, `found_by_name` and `search_by_name`).
     TmdbSeveral,
     /// Step 6: nothing (0, identity_unknown).
     Nothing,
@@ -509,8 +509,9 @@ pub struct Identity {
 /// structural kind picks the result shown (`tmdb`, and the runtime check run on it); several plausible results stay
 /// step 5 (8.1 row 5) unless that result is the only one of its kind and its runtime check passes (ruling A2: step 4,
 /// with one more evidence sentence), and `plausible` lists them all. When no result matches the name, one that matches
-/// it without its edition and part marks is step 5, whatever its runtime check gives (`found_by_name`). Reads only
-/// `settings.tmdb_only_autofile`. Def: T4. Use: T7.
+/// it without its edition and part marks is step 5, whatever its runtime check gives (`found_by_name`), and a film is
+/// step 5 when the disc's name gives disc 2 or higher (`search_by_name`). Reads only `settings.tmdb_only_autofile`.
+/// Def: T4. Use: T7.
 pub fn identify(
     inputs: &LookupInputs<'_>,
     kind: Kind,
@@ -938,7 +939,8 @@ fn search_by_entry<'a>(
 /// of 2026-11-23, pull request 7's notes, which adds one evidence sentence). Any other several plausible results stay
 /// step 5 (row 5), with the one result of the structural kind shown when there is one. A result matching the name
 /// with its tags kept is the only plausible one (`plausible_by_name`, ruling H1). What only the name without its
-/// edition and part marks finds is step 5 too, also when the runtime check passes (`found_by_name`).
+/// edition and part marks finds is step 5 too, also when the runtime check passes (`found_by_name`), and so is a film
+/// whose disc's name gives disc 2 or higher (the owner, 2026-12-29): such a disc can hold an extra as long as the film.
 fn search_by_name<'a>(
     inputs: &LookupInputs<'a>,
     kind: Kind,
@@ -967,9 +969,18 @@ fn search_by_name<'a>(
             let runtime_check = check_runtime(*identity, inputs.record, runtime, disc_name.season, evidence);
             // Ruling A2: several plausible results reach step 4 only when the picked one is the only one of its kind.
             let only_of_its_kind = every_plausible.iter().filter(|other| other.kind == identity.kind).count() == 1;
+            // A film's second disc often holds its extras, and one of them can run as long as the film.
+            let later_disc = name::dropped_disc_number(&disc_name.raw)
+                .filter(|disc| *disc >= 2 && identity.kind == tmdb::TmdbKind::Movie);
             let step = match (runtime_check, several, only_of_its_kind) {
                 _ if shortened => {
                     evidence.push("found only without those marks: step 5, so the owner confirms it (8.1)".to_string());
+                    IdentityStep::TmdbSeveral
+                }
+                (Some(true), false, _) | (Some(true), true, true) if let Some(disc) = later_disc => {
+                    evidence.push(format!(
+                        "a film on disc {disc} found only by its name: step 5, so the owner confirms it (8.1)"
+                    ));
                     IdentityStep::TmdbSeveral
                 }
                 (Some(true), false, _) => IdentityStep::TmdbOne,
