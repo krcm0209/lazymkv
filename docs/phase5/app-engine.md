@@ -86,7 +86,7 @@ address that is switched off keeps `switched_off`.
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
 | `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
-| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `failed` |
+| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `inside_lazymkv`, `holds_lazymkv`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
 | `tmdb_token` | TMDb accepts the key | `not_set`, `key_refused`, `no_answer`, `failed` |
 | `ha_webhook_url`, `webhook_url` | something answers at the address | `not_set`, `switched_off`, `not_an_address`, `no_answer` |
@@ -97,11 +97,11 @@ Rows that only an answer has:
 
 | Row | Its other words |
 |---|---|
-| a folder in `check_value` | those of its row, and `inside_lazymkv`, `overlaps` |
+| a folder in `check_value` | those of its row, and `overlaps` |
 | `tmdb_token` in `check_value` | those of its row, and `short_key` |
 | an address in `check_value` | those of its row without `switched_off`: it is tried also while its channel is off |
 | `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines, or Windows could not use the login for a reason that only its own text says), `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` |
-| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
+| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `holds_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
 
 **What passes.** `ok`, `session_login`, `little_room`, `switched_off` and `mode_off` pass. `not_set` passes for
 `tv_root`, for the two addresses, and for `tuning_root` while no tuning evidence is kept. Every other word fails its
@@ -159,6 +159,7 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `little_room` | Only {room} are free. A 4K disc can need about 100 GB. |
 | | `little_room`, below 2 GB | Less than 2 GB are free. A 4K disc can need about 100 GB. |
 | | `inside_lazymkv` | Please choose a folder outside lazymkv's own folder. |
+| | `holds_lazymkv` | lazymkv itself is inside this folder. Please choose another one. |
 | | `overlaps` | One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the movies and the TV shows. |
 | `folder` | `ok` | The folder is there now. |
 | | `missing` | The folder above it does not exist either. Choose another one. |
@@ -239,9 +240,11 @@ A job that waits for the share sends its own message as before.
   sent. A name and a password go to the computer that holds the share.
 - **Where it never goes.** Into no setting, no secret, no log and no text of an error. The answer goes only to the
   client that asked. It names a folder, and of an address only the computer and its port.
-- **In which order a folder is judged.** By its name first (`not_a_path`, `inside_lazymkv`), then against the saved
-  settings (`overlaps`), then as in the self-test. lazymkv's own folders are the data folder and the one with the
-  engine's program.
+- **In which order a folder is judged.** By its name first (`not_a_path`, `inside_lazymkv`, `holds_lazymkv`), then
+  against the saved settings (`overlaps`), then by its real place (`inside_lazymkv` and `holds_lazymkv` again), then as
+  in the self-test. `make_folder` judges by the name only. lazymkv's own folders are the program's folder, which is the
+  one above `bin`, the data folder and the desktop app's `C:\ProgramData\lazymkv-app`
+  ([the small protections](small-protections.md)).
 - **How long.** `check_value` and `make_folder` have 30 seconds in all, counted from their turn. Then the word is
   `no_answer`.
 - **Nothing changes after the answer.** A call that comes back late writes nothing more, and a folder that it made is
@@ -418,9 +421,11 @@ From the plan:
 
 And what the set-up has to know:
 
-- A folder's name with `..` in it is not seen through, neither by the settings nor by `check_value`. Such a folder can
-  lie inside another one without `overlaps` or `inside_lazymkv`. A dot or a space at the end of a name, a short name
-  such as `MOVIES~1` and a junction are not seen through either.
+- For lazymkv's own folders, `..` and a dot or a space at the end of a name are seen through everywhere. A junction, a
+  short name such as `MOVIES~1` and a drive letter made with `subst` are seen through by `check_value` only. A mapped
+  drive or a share that leads back to this PC is not.
+- For two of the user's folders none of this is seen through, neither by the settings nor by `check_value`. So one can
+  lie inside the other without `overlaps`.
 - A name and a password for a share that does not exist read "This folder does not exist. Choose another one, or make it
   first."
 - Two folders that are closed for one reason read "This folder" once, such as "lazymkv can't use the folders for movies

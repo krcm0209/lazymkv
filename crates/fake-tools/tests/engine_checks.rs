@@ -269,6 +269,17 @@ fn tried_word(c: &mut Client, name: &str, value: &str) -> String {
     answer["code"].as_str().unwrap_or_else(|| panic!("no word in {answer}")).to_string()
 }
 
+/// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(at).arg(target).output().unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+    }
+}
+
 fn is_empty(dir: &Path) -> bool {
     fs::read_dir(dir).unwrap().next().is_none()
 }
@@ -312,6 +323,7 @@ fn each_folder_that_will_not_do_has_its_word() {
     fs::create_dir(data.join("inside")).unwrap();
     let in_library = h.library().join("work");
     fs::create_dir(&in_library).unwrap();
+    let root = h.data().parent().unwrap().to_path_buf();
     for (name, value, code) in [
         ("movies_root", "".to_string(), "not_set"),
         ("movies_root", " ".to_string(), "not_set"),
@@ -324,6 +336,9 @@ fn each_folder_that_will_not_do_has_its_word() {
         ("tuning_root", text(missing.clone()), "missing"),
         ("movies_root", text(data.clone()), "inside_lazymkv"),
         ("staging_root", text(data.join("inside")), "inside_lazymkv"),
+        ("movies_root", text(root.clone()), "holds_lazymkv"),
+        ("tv_root", text(root.join("program").join("films")), "inside_lazymkv"),
+        ("staging_root", text(h.library().join("..").join("..").join("data")), "inside_lazymkv"),
         ("staging_root", text(in_library.clone()), "overlaps"),
     ] {
         let answer = tried(&mut c, name, &value);
@@ -351,6 +366,27 @@ fn each_folder_that_will_not_do_has_its_word() {
         let answer = tried(&mut c, "movies_root", &root);
         assert_eq!((&answer["code"], &answer["host"]), (&json!(code), &json!("homeserver")), "{answer}");
     }
+}
+
+#[test]
+fn a_folder_is_also_judged_by_its_real_place() {
+    let h = Harness::new_scripted(vec![], settings());
+    let (mut c, _) = opened(&h);
+    let root = h.data().parent().unwrap().to_path_buf();
+    for (target, word) in [
+        (h.data().to_path_buf(), "inside_lazymkv"),
+        (root, "holds_lazymkv"),
+        (h.library().to_path_buf(), "ok"),
+    ] {
+        let at = beside(&h, &format!("link-to-{word}"));
+        link(&target, &at);
+        assert_eq!(tried_word(&mut c, "tv_root", &at.display().to_string()), word);
+    }
+    let at = beside(&h, "link-to-inside_lazymkv").display().to_string();
+    let answer = tried(&mut c, "tv_root", &at);
+    assert_eq!(answer["ok"], json!(false));
+    let detail = answer["detail"].as_str().unwrap();
+    assert!(detail.starts_with(&format!("{at} is really ")), "{detail}");
 }
 
 #[test]
@@ -572,6 +608,7 @@ fn a_folder_is_made_only_beside_others() {
     assert!(!beside(&h, "a").exists());
     assert_eq!(make(&h.data().join("mine")), word("inside_lazymkv", false));
     assert!(!h.data().join("mine").exists());
+    assert_eq!(make(h.data().parent().unwrap()), word("holds_lazymkv", false));
     assert_eq!(make(Path::new("series")), word("not_a_path", false));
     assert_eq!(make(Path::new("")), word("not_set", false));
     fs::write(beside(&h, "file"), "a file").unwrap();
@@ -677,6 +714,39 @@ fn a_folder_that_stays_closed_gives_one_message() {
     after_the_look(&mut c);
     assert_eq!(h.timers().pending(), [0; 0], "a third look is due");
     assert_eq!(all_sent(&h, &mut c).len(), 1);
+}
+
+/// SP-E6: no disc starts while a folder of lazymkv's own, or one around it, stands in settings.json. Somebody can have
+/// written it there by hand, so the message says it, and the look makes nothing in the folder.
+#[test]
+fn a_saved_folder_that_is_refused_gives_one_message() {
+    for (around, code, reason) in [
+        (true, "holds_lazymkv", "lazymkv itself is inside this folder. Please choose another one."),
+        (false, "inside_lazymkv", "Please choose a folder outside lazymkv's own folder."),
+    ] {
+        let folder = |h: &Harness| match around {
+            true => h.data().parent().unwrap().to_path_buf(),
+            false => h.data().join("films"),
+        };
+        let h = looked_at(|h| {
+            fs::create_dir_all(folder(h)).unwrap();
+            let path = h.data().join("settings.json");
+            let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            stored["movies_root"] = json!(folder(h).display().to_string());
+            fs::write(&path, stored.to_string()).unwrap();
+        });
+        let (mut c, _) = opened(&h);
+        assert_eq!(folder_words(&after_the_look(&mut c)), [code, "ok", "ok"]);
+        assert_eq!(h.timers().pending(), [2]);
+        h.fire_timers();
+        let notice = c.next_notice();
+        assert_eq!(notice["folders"], json!(["movies_root"]));
+        assert_eq!(notice["message"], json!(format!("lazymkv can't use the folder for movies. {reason}")));
+        assert_eq!(folder_words(&after_the_look(&mut c)), [code, "ok", "ok"]);
+        assert_eq!(h.timers().pending(), [0; 0], "{code}: a third look is due");
+        assert_eq!(all_sent(&h, &mut c).len(), 1, "{code}");
+        assert!(!folder(&h).join(".lazymkv-partial").exists(), "{code}: something was made in the folder");
+    }
 }
 
 #[test]

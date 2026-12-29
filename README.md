@@ -307,14 +307,24 @@ Then:
   turn off.
 - **Tuning evidence.** The setting `keep_tuning_evidence` is off unless you turn it on. With it on, lazymkv also
   measures every audio track, which is what lets it ask about a likely commentary, and keeps what it measured so that
-  its rules can be tuned later. That needs a `tuning_root` folder outside staging and
-  the library, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
+  its rules can be tuned later. That needs a `tuning_root` folder outside staging, the library and lazymkv's own
+  folders, takes about 1.5 GB for a long film with six audio tracks, and is never cleaned up automatically.
 
 ## Contributing
 
 Bug reports, problem reports about discs that lazymkv gets wrong, and code are all welcome.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers building from source, the tests, the layout of the code and where the design
-is written down.
+is written down. Everybody who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Help
+
+- **A question?** Ask in the [discussions](https://github.com/krcm0209/lazymkv/discussions/categories/q-a).
+- **Something went wrong,** or you have an idea? [Open an issue](https://github.com/krcm0209/lazymkv/issues/new/choose).
+- **Something is hard to use,** for example with a screen reader or by keyboard? [Accessibility](ACCESSIBILITY.md) says
+  what is known and how to tell us.
+- **You found a way to misuse lazymkv?** Please report it in private: [Security](SECURITY.md).
+
+One person looks after lazymkv in their free time, so an answer can take a while.
 
 ## Credits
 

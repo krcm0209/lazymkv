@@ -4,6 +4,8 @@
 /// engine part, task 5.
 mod app_run;
 mod arrival;
+/// The backup of the settings and records before a new version's first start. Def: the installer's small protections.
+mod backup;
 /// A value that is tried before it is saved, and a folder that is made (`check_value`, `make_folder`). Def and use: the
 /// desktop app's engine part, task 12.
 mod check_value;
@@ -33,6 +35,8 @@ mod menu_runtime;
 #[cfg(windows)]
 pub mod native;
 mod notify;
+/// lazymkv's own folders, which no folder of the settings may lie in or hold (the installer's small protections).
+mod own_folders;
 mod owner;
 mod pace;
 mod passes;
@@ -87,6 +91,10 @@ pub use timers::{StdTimers, Timers};
 pub struct EngineConfig {
     /// The data folder (`--data DIR`, design part 3.5).
     pub data: PathBuf,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold (SP-R1):
+    /// `own_folders::own_folders` in a native run, the data folder and a made-up program folder in the testkit harness.
+    /// Def and use: the installer's small protections.
+    pub own_folders: Vec<PathBuf>,
     /// The resources folder the tool lookup reads second (design part 3.6).
     pub resources: Option<PathBuf>,
     /// Limits that replace `Limits::from_settings`, for tests only.

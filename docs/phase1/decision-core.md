@@ -344,6 +344,13 @@ owner may still overturn any of them.
   codec was not compared, so a correct rip is neither ripped again nor held with `verify_failed`. Since 2026-11-24 an
   AC-3 stream also accepts mkvmerge's "AC-3 Dolby Surround EX", the name it gives a Dolby Digital EX track (seen on
   five tracks of four rips; the scan calls the stream plain Dolby Digital).
+  Since 2026-12-29 the two channel counts of a DTS stream may differ in one way: 6 in the scan and 7 in the file, on a
+  track mkvmerge names "DTS-ES". The owner accepted this rule on 2026-12-29. It was seen on one 4K disc, whose good rip
+  failed and was made a second time. MakeMKV counts the 5.1 core. mkvmerge adds the rear centre channel when the core
+  carries it as a block of its own, and takes the name from another mark in the header, so other "DTS-ES" tracks of the
+  same file are 6 on both sides. Every other difference still fails: another count, a missing count, 7 in the scan and
+  6 in the file, or another codec on either side. The check of the rip, of a title extracted from a whole-disc copy and
+  of the remuxed file all use this one rule. If the rule is wrong, a "DTS-ES" track with one channel too many passes.
 - F2. `decide` takes the wanted languages from the filed identity's TMDb record whenever the record is given, so a
   record fetched after planning (a pending TMDb lookup) gives its original language.
 - F3. An Episode item on a play-all-shaped title is kept unless every episode it names is mapped by another kept

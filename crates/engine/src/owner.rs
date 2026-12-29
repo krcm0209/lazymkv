@@ -51,7 +51,9 @@ use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
+use lazymkv_core::settings::{
+    configured_root, own_folder_problems, ChangeRefused, Messages, Settings, SettingsProblem,
+};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
 use lazymkv_core::unread::start_count_again;
@@ -68,6 +70,7 @@ use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
+use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
@@ -463,17 +466,20 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
     start_until(config, services, TestHooks::default())
 }
 
-/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. It writes the engine.log
-/// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
-/// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
-/// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
-/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
-/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
-/// Use: T22.
+/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. At a new version's first
+/// start it keeps the settings and records before anything else writes to the data folder (`backup::before_start`),
+/// and gives back that call's Err. It writes the engine.log line `engine started (lazymkv <version>)` with the backup's
+/// lines after it and deletes `<data>\work\`, runs the MakeMKV check to its end (design part 3.7, S79, PF-28) and then
+/// the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a restart's EngineRestart
+/// lines are persisted by then (design part 3.5); the IPC server's serve thread starts last (Task 26). With agent mode
+/// on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With `services.steps` None it
+/// runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises, the last scan's Java use
+/// and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
+    // Before the console's mirror and the store, so that nothing has written to the data folder yet.
+    let backup_lines = backup::before_start(&config.data, lazymkv_core::VERSION, &clock.local_time(clock.now_ms()))?;
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
     let (console, mirror) = match config.console.take() {
@@ -483,7 +489,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         }
         None => (None, None),
     };
-    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console);
+    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console)
+        .with_own(&config.own_folders);
     #[cfg(any(test, feature = "testkit"))]
     let store = match hooks.persist_faults {
         Some(faults) => store.with_faults(faults),
@@ -498,6 +505,9 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (round_wait, look_every) = (hooks.round_wait, hooks.look_every);
     let news_seen = hooks.news_seen;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
+    for line in backup_lines {
+        store.log(&line);
+    }
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));
@@ -528,6 +538,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        own: store.own().into(),
         folders: Arc::default(),
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
@@ -4437,14 +4448,17 @@ impl Owner {
     /// job began without (spec 4.5): its own `settings.json` first, so that a decision after a restart has it, then the
     /// settings in hand, and a line in its job.log. A job that has its folder, or for whose kind none is set, is left
     /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
-    /// folder inside a library folder; `Settings::validate`), or the write's.
+    /// folder inside a library folder; `Settings::validate`) or for one of lazymkv's own (SP-R7;
+    /// `own_folder_problems`), or the write's.
     fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
         let taken = self.with_missing_folder(job_id, identity);
         let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
             return Ok(());
         };
-        let before = job.settings.validate();
-        if let Some(made) = settings.validate().into_iter().find(|problem| !before.contains(problem)) {
+        let own = self.store.own();
+        let problems = |settings: &Settings| [settings.validate(), own_folder_problems(settings, own)].concat();
+        let before = problems(&job.settings);
+        if let Some(made) = problems(&settings).into_iter().find(|problem| !before.contains(problem)) {
             return Err(made.problem);
         }
         self.store.write_job_settings(job_id, &settings)?;
@@ -5224,10 +5238,10 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
-    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to
-    /// keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the snapshot's; the
-    /// desktop app's engine part, task 2.
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, their problems
+    /// (`Store::settings`) and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions
+    /// on what to keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the
+    /// snapshot's; the desktop app's engine part, task 2.
     fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -5530,7 +5544,8 @@ impl Owner {
 
     /// `settings_set` (design part 9.4, ENG-19): the settings in force with `changes` (`Settings::changed`). An
     /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
-    /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
+    /// `settings_set refused: <n> problems` and the problems; then nothing changes. With none of these, a folder in one
+    /// of lazymkv's own or around one is refused in the same way (SP-R6). Otherwise settings.json is written,
     /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
     /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
     /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
@@ -5547,7 +5562,11 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
-        let line = match current.changed(changes) {
+        let changed = current.changed(changes).and_then(|settings| {
+            let problems = own_folder_problems(&settings, self.store.own());
+            if problems.is_empty() { Ok(settings) } else { Err(ChangeRefused::Problems(problems)) }
+        });
+        let line = match changed {
             Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
             Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
             Ok(settings) => match self.store.write_settings(&settings) {
@@ -6621,13 +6640,6 @@ impl Owner {
         self.start_check();
     }
 
-    /// lazymkv's own folders, in which no folder of the settings may lie: the data folder and the one with the engine's
-    /// program. Def: the desktop app's engine part, task 12. Use: the same.
-    fn own_folders(&self) -> Vec<PathBuf> {
-        let program = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
-        std::iter::once(self.parts.env.data.clone()).chain(program).collect()
-    }
-
     /// Whether a `makemkvcon` runs for a job: a RunScan or RipTitle worker, whose listing is part of it (design part
     /// 3.7, S80).
     fn makemkv_busy(&self) -> bool {
@@ -6708,14 +6720,11 @@ impl Owner {
             }
             // `caught`, not the catch below: a panic's text can hold the value.
             CheckWork::Value { name, value } => {
-                let (settings, own) = (self.store.settings().0, self.own_folders());
-                Box::new(move || {
-                    CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &own, &name, &value)))
-                })
+                let settings = self.store.settings().0;
+                Box::new(move || CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &name, &value))))
             }
             CheckWork::Folder(path) => {
-                let own = self.own_folders();
-                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
+                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&path))))
             }
             CheckWork::Folders { second } => {
                 let (settings, last) = (self.store.settings().0, self.selftest.clone());

@@ -792,6 +792,19 @@ pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Appends `text` to the log `file` in one write. A file that already has `limit` bytes or more is first renamed over
+/// `previous`, so a file can be over the limit by the one text that took it there (SP-R8). When the size cannot be read
+/// or the rename fails, the text is appended all the same, and the next call tries again. It takes no lock and keeps no
+/// handle, so a panic hook can use it. So callers that have no lock of their own and meet at the turn-over can lose the
+/// file at `previous`: the second renames the new, short log over the one that was just put there. It creates no
+/// folders. Def: the installer's small protections. Use: the engine's engine.log, the desktop app's app.log.
+pub fn append_rotated(file: &Path, previous: &Path, limit: u64, text: &[u8]) -> io::Result<()> {
+    if std::fs::metadata(file).is_ok_and(|found| found.len() >= limit) {
+        let _ = std::fs::rename(file, previous);
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(text)
+}
+
 /// Makes the file `path` new, of length `len`, taking no space for its bytes where the system allows it (ruling ST-18).
 /// It never opens an existing file: one that is there is `ErrorKind::AlreadyExists`. On Windows the file is first
 /// marked sparse with `DeviceIoControl(FSCTL_SET_SPARSE)`, and a refused mark is the error. Elsewhere nothing is
@@ -849,6 +862,38 @@ mod tests {
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         assert_eq!(read_start_refused(&scratch.0), None, "a folder");
+    }
+
+    #[test]
+    fn a_full_log_becomes_the_previous_one() {
+        let scratch = Scratch::new("rotated");
+        let (file, previous) = (scratch.0.join("a.log"), scratch.0.join("a.previous.log"));
+        let add = |text: &str| append_rotated(&file, &previous, 4, text.as_bytes()).unwrap();
+        let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+        add("ab\n");
+        add("cd\n");
+        assert_eq!((read(&file), read(&previous)), ("ab\ncd\n".to_string(), String::new()), "one line over is fine");
+        add("ef\n");
+        assert_eq!((read(&file), read(&previous)), ("ef\n".to_string(), "ab\ncd\n".to_string()));
+        add("gh\n");
+        add("ij\n");
+        assert_eq!((read(&file), read(&previous)), ("ij\n".to_string(), "ef\ngh\n".to_string()), "the older one goes");
+    }
+
+    /// A folder in the place of the previous log lets nothing be moved there.
+    #[test]
+    fn a_log_that_cannot_be_turned_over_goes_on_until_it_can() {
+        let scratch = Scratch::new("rotated-later");
+        let (file, previous) = (scratch.0.join("a.log"), scratch.0.join("a.previous.log"));
+        let add = |text: &str| append_rotated(&file, &previous, 4, text.as_bytes()).unwrap();
+        fs::create_dir_all(previous.join("in the way")).unwrap();
+        add("abcd\n");
+        add("ef\n");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "abcd\nef\n");
+        fs::remove_dir_all(&previous).unwrap();
+        add("gh\n");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "gh\n");
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "abcd\nef\n");
     }
 
     #[test]

@@ -3034,15 +3034,37 @@ fn an_approval_with_no_movies_folder_set_holds_the_film_again() {
 #[test]
 fn a_folder_that_holds_the_jobs_staging_folder_is_refused() {
     let h = harness(&[], json!({"movies_root": null, "tuning_root": null}));
+    // One folder down, so that the folder around it holds none of lazymkv's own.
+    let (around, work) = (h.staging().to_path_buf(), h.staging().join("work"));
+    fs::create_dir(&work).unwrap();
+    set_settings(&h, json!({"staging_root": work.to_str().unwrap()}));
     let id = run_to(&h, "NeedsReview");
     h.settle();
-    let around = h.staging().parent().unwrap().to_path_buf();
     // The engine's own staging folder is another one by now, so its settings take the folder.
     set_settings(&h, json!({"staging_root": "/elsewhere/staging", "movies_root": around.to_str().unwrap()}));
     let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
     let mut c = copy_client(&h);
     let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
-    let head = format!("staging_root {} is inside movies_root {}: ", h.staging().display(), around.display());
+    let head = format!("staging_root {} is inside movies_root {}: ", work.display(), around.display());
+    assert!(refusal.starts_with(&head), "{refusal}");
+    h.settle();
+    assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
+    assert_eq!(own_settings(&h, &id), before);
+    assert!(!h.job_dir(&id).join("review.json").exists());
+}
+
+/// SP-R7: a folder of lazymkv's own that somebody wrote into settings.json by hand is not taken either.
+#[test]
+fn an_approval_takes_no_folder_of_lazymkvs_own() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let (path, films) = (h.data().join("settings.json"), h.data().join("films"));
+    fs::write(&path, with_folder(json_of(&path), "movies_root", &films).to_string()).unwrap();
+    let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
+    let mut c = copy_client(&h);
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    let head = format!("movies_root {} is inside lazymkv's own folder ", films.display());
     assert!(refusal.starts_with(&head), "{refusal}");
     h.settle();
     assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
