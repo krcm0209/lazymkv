@@ -1682,3 +1682,292 @@ fn a_title_that_ends_in_a_year_before_a_format_phrase_is_not_taken_for_the_short
     assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(movie(900002))));
     assert_eq!(identity.plausible, [movie(900002)]);
 }
+
+// ---- marks for the edition and the part at the end of the name (phase 4b, finding H1) ----
+
+/// The first film of a made-up trilogy, as TMDb's answer for the disc's whole name lists it.
+const FIRST_FILM: (&str, i64, &str, &str, &str) =
+    ("movie", 900101, "The Example Saga: The First Film", "The Example Saga: The First Film", "2001-12-18");
+
+/// TMDb's answer for a disc of that film: the film first, then three others that hold its words.
+fn saga_results() -> TmdbSearch {
+    search(&[
+        FIRST_FILM,
+        ("movie", 900104, "The Making of The Example Saga: The First Film", "The Making of", "2002-01-01"),
+        ("tv", 900105, "The Example Saga", "The Example Saga", "2022-09-01"),
+        ("movie", 900106, "The First Film", "The First Film", "1978-11-15"),
+    ])
+}
+
+#[test]
+fn a_film_is_found_without_the_marks_at_the_end_of_the_name_and_always_held() {
+    let name = disc_name(Some("The Example Saga: The First Film (EXT.) PT. 1"), None).expect("a name");
+    let results = saga_results();
+    let record = movie_record(900101, FIRST_FILM.2, FIRST_FILM.4, Some(179));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    // A length that fits holds it too: another film can have the shorter name and the same length.
+    for (seconds, fits, sentence) in
+        [(179 * 60, true, "the runtime check passes"), (106 * 60, false, "the runtime check fails")]
+    {
+        assert_eq!(
+            identify(&inputs, Kind::Movie, &features(&[seconds]), &Settings::default()),
+            Identity {
+                step: IdentityStep::TmdbSeveral,
+                confidence: 0.50,
+                tmdb: Some(movie(900101)),
+                title: Some("The Example Saga: The First Film".to_string()),
+                year: Some(2001),
+                original_language: Some("en".to_string()),
+                review: Some(ReviewReason::IdentityAmbiguous),
+                plausible: vec![movie(900101)],
+                runtime_check: Some(fits),
+                lookup_pending: false,
+                evidence: sentences(&[
+                    "name 'The Example Saga: The First Film (EXT.) PT. 1' cleaned to 'The Example Saga: The First Film \
+                     (EXT.) PT. 1'",
+                    "0 of 4 search results are plausible",
+                    "1 of 4 search results are plausible by the name without its edition and part marks, 'The Example \
+                     Saga: The First Film': movie 900101",
+                    sentence,
+                    "found only without those marks: step 5, so the owner confirms it (8.1)",
+                ]),
+            }
+        );
+    }
+}
+
+#[test]
+fn the_record_of_a_film_found_without_the_marks_is_fetched_with_no_second_search() {
+    let name = label("THE_EXAMPLE_SAGA_THE_FIRST_FILM_PT1");
+    let results = saga_results();
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    assert_eq!(search_queries(&inputs), ["THE EXAMPLE SAGA THE FIRST FILM PT1"]);
+    for kind in [None, Some(Kind::Movie), Some(Kind::Tv)] {
+        assert_eq!(record_to_fetch(&inputs, kind), Some(movie(900101)), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_result_with_the_whole_name_keeps_its_marks_and_reaches_step_4() {
+    // "Part Two" is the title's own here, and the first film is in the same answer.
+    let name = label("EXAMPLE_FILM_PART_TWO");
+    let results = search(&[FILM_A, ("movie", 1005, "Example Film: Part Two", "Example Film: Part Two", "1988-05-09")]);
+    let record = movie_record(1005, "Example Film: Part Two", "1988-05-09", Some(110));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[110 * 60]), &Settings::default());
+    assert_eq!((identity.step, identity.plausible), (IdentityStep::TmdbOne, vec![movie(1005)]));
+}
+
+#[test]
+fn a_part_mark_stays_when_tmdb_lists_a_part_of_the_shorter_name() {
+    // The disc writes "Part 3" and TMDb "Part III". Without the mark the first film would be taken for it.
+    let name = disc_name(Some("Example Film Part 3"), None).expect("a name");
+    let third = ("movie", 1006, "Example Film Part III", "Example Film Part III", "1990-05-09");
+    let results = search(&[third, FILM_A]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[95 * 60]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb, identity.plausible.len()), (IdentityStep::Nothing, None, 0));
+    assert_eq!(
+        identity.evidence.last().map(String::as_str),
+        Some("the part mark stays: the search lists a part of 'Example Film', so it may be the title's")
+    );
+    assert_eq!(record_to_fetch(&inputs, None), None);
+}
+
+#[test]
+fn a_listed_part_does_not_stop_a_name_that_has_only_an_edition_mark() {
+    let name = disc_name(Some("Example Film (Remastered)"), None).expect("a name");
+    let results = search(&[FILM_A, ("movie", 1006, "Example Film Part III", "Example Film Part III", "1990-05-09")]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[95 * 60]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbSeveral, Some(movie(1001))));
+}
+
+#[test]
+fn a_film_found_without_the_marks_beside_a_show_is_held_though_its_length_fits() {
+    // Ruling A2 gives step 4 to the one film among shows, but never to a film that only the shorter name finds.
+    let results = search(&[FILM_A, SHOW_A]);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let found = |raw: &str| {
+        let name = disc_name(Some(raw), None).expect("a name");
+        let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+        let identity = identify(&inputs, Kind::Movie, &features(&[6000]), &Settings::default());
+        (identity.step, identity.confidence, identity.tmdb, identity.runtime_check, identity.review)
+    };
+    let (film, ambiguous) = (Some(movie(1001)), Some(ReviewReason::IdentityAmbiguous));
+    assert_eq!(found("Example Film"), (IdentityStep::TmdbOne, 0.90, film, Some(true), None));
+    assert_eq!(found("Example Film (Extended)"), (IdentityStep::TmdbSeveral, 0.50, film, Some(true), ambiguous));
+}
+
+#[test]
+fn without_its_marks_a_name_still_finds_the_title_that_owns_its_tag_or_year_first() {
+    // Ruling H1 holds for the shorter name too: `Example 3D` and `Example 2049` win over `Example`.
+    for own in ["Example 3D", "Example 2049"] {
+        let results = search(&[
+            ("movie", 1010, "Example", "Example", "1978-05-09"),
+            ("movie", 1011, own, own, "2010-05-09"),
+        ]);
+        let found = |raw: String| {
+            let name = disc_name(Some(&raw), None).expect("a name");
+            let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+            identify(&inputs, Kind::Movie, &features(&[6000]), &Settings::default()).plausible
+        };
+        assert_eq!(found(format!("{own} (Unrated)")), [movie(1011)], "{own}");
+        assert_eq!(found(format!("{own} (Unrated) PT. 1")), [movie(1011)], "{own}");
+    }
+}
+
+#[test]
+fn only_a_result_the_shorter_name_alone_finds_is_said_to_be_found_without_the_marks() {
+    let results = search(&[FILM_A, ("movie", 1005, "Example Film: Part Two", "Example Film: Part Two", "1988-05-09")]);
+    let found = |raw: &str| only_without_marks(&results, &disc_name(Some(raw), None).expect("a name"));
+    assert_eq!(found("Example Film (Extended)"), [movie(1001)]);
+    for raw in ["Example Film", "Example Film Part Two", "Example Film Part 2", "Another Film (Extended)"] {
+        assert_eq!(found(raw), [], "{raw}");
+    }
+}
+
+#[test]
+fn several_films_of_the_shorter_name_are_all_listed_and_none_is_picked() {
+    let name = disc_name(Some("Example Film (Unrated)"), None).expect("a name");
+    let results = search(&[FILM_A, FILM_B]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Movie, &features(&[95 * 60]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbSeveral, None));
+    assert_eq!(identity.plausible, [movie(1001), movie(1002)]);
+    assert_eq!(record_to_fetch(&inputs, None), None);
+}
+
+#[test]
+fn a_show_is_found_without_its_part_mark_and_held_though_its_episodes_fit() {
+    let name = disc_name(Some("Example Film Season 6 Part 1 Disc 2"), None).expect("a name");
+    let results = search(&[SHOW_A]);
+    let record = tv_record(1003, "Example Film", &[(6, &[(1, "One", Some(50)), (2, "Two", Some(50))])]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Tv, &episode_groups(&[3000, 3000]), &Settings::default());
+    assert_eq!(
+        (identity.step, identity.tmdb, identity.runtime_check, identity.review),
+        (IdentityStep::TmdbSeveral, Some(tv(1003)), Some(true), Some(ReviewReason::IdentityAmbiguous))
+    );
+}
+
+#[test]
+fn a_film_found_without_the_marks_does_not_give_the_discs_kind() {
+    let results = search(&[FILM_A]);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let kind_by = |raw: &str| {
+        let name = disc_name(Some(raw), None).expect("a name");
+        let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+        kind_match(&inputs, &[6000], &[], &mut Vec::new())
+    };
+    assert_eq!(kind_by("Example Film"), KindMatch::Fits(TmdbKind::Movie));
+    assert_eq!(kind_by("Example Film (Remastered)"), KindMatch::No);
+}
+
+// ---- a film on disc 2 or higher (the owner, 2026-12-29) ----
+
+/// The identity of a disc named `raw` whose search answer is `results` and whose one feature runs as long as the film
+/// `FILM_A`.
+fn fitting_film(raw: &str, results: &[(&str, i64, &str, &str, &str)], settings: &Settings) -> Identity {
+    let name = disc_name(Some(raw), None).expect("a name");
+    let results = search(results);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    identify(&inputs, Kind::Movie, &features(&[6000]), settings)
+}
+
+#[test]
+fn a_film_found_by_its_name_on_disc_2_or_higher_is_held_though_its_length_fits() {
+    // A bonus disc can hold an extra as long as the film.
+    for raw in ["Example Film (Disc 2)", "EXAMPLE FILM - DISC TWO", "Example Film Disc III", "EXAMPLE_FILM_D2"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!(
+            (identity.step, identity.confidence, identity.review),
+            (IdentityStep::TmdbSeveral, 0.50, Some(ReviewReason::IdentityAmbiguous)),
+            "{raw}"
+        );
+        // The sheet still names the film, and the running time was compared.
+        assert_eq!((identity.tmdb, identity.runtime_check), (Some(movie(1001)), Some(true)), "{raw}");
+        assert_eq!(identity.plausible, [movie(1001)], "{raw}");
+    }
+    let identity = fitting_film("EXAMPLE_FILM_D2", &[FILM_A], &Settings::default());
+    assert_eq!(
+        identity.evidence.last().map(String::as_str),
+        Some("a film on disc 2 found only by its name: step 5, so the owner confirms it (8.1)")
+    );
+}
+
+#[test]
+fn a_film_on_disc_1_or_with_no_disc_number_still_files_by_itself() {
+    for raw in ["Example Film (Disc 1)", "EXAMPLE FILM - DISC ONE", "Example Film Disc I", "EXAMPLE_FILM_D1", "Example Film"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!((identity.step, identity.confidence, identity.review), (IdentityStep::TmdbOne, 0.90, None), "{raw}");
+    }
+}
+
+#[test]
+fn a_title_that_itself_reads_as_a_disc_number_is_not_held_for_it() {
+    // Cleaning leaves `D2:` in the name, so it is the title's and says nothing about the disc.
+    let film = ("movie", 1001, "D2: Example Film", "D2: Example Film", "1986-05-09");
+    let step = |raw: &str| fitting_film(raw, &[film], &Settings::default()).step;
+    for raw in ["D2: Example Film", "D2: Example Film (Disc 1)"] {
+        assert_eq!(step(raw), IdentityStep::TmdbOne, "{raw}");
+    }
+    for raw in ["D2: Example Film (Disc 2)", "D2: Example Film - Disc Two"] {
+        assert_eq!(step(raw), IdentityStep::TmdbSeveral, "{raw}");
+    }
+}
+
+#[test]
+fn a_film_on_disc_2_beside_a_show_of_its_name_is_held_too() {
+    // Ruling A2 gives step 4 to the one film among shows; the disc number holds that film as well.
+    let step = |raw: &str| fitting_film(raw, &[FILM_A, SHOW_A], &Settings::default()).step;
+    assert_eq!(step("Example Film Disc 1"), IdentityStep::TmdbOne);
+    assert_eq!(step("Example Film Disc 2"), IdentityStep::TmdbSeveral);
+}
+
+#[test]
+fn a_film_on_disc_2_that_thediscdb_or_the_owner_names_is_not_held() {
+    let name = disc_name(Some("John Wick (Disc 2)"), None).expect("a name");
+    let john_wick = by_fingerprint(JOHN_WICK_UHD_BY_FINGERPRINT);
+    let known = LookupInputs { name: Some(&name), discdb_by_fingerprint: Some(&john_wick), ..LookupInputs::default() };
+    let reviewed = LookupInputs { name: Some(&name), reviewed: Some(movie(245891)), ..LookupInputs::default() };
+    for (inputs, step) in [(&known, IdentityStep::DiscdbOne), (&reviewed, IdentityStep::Reviewed)] {
+        let identity = identify(inputs, Kind::Movie, &features(&[JOHN_WICK_MAIN_S]), &Settings::default());
+        assert_eq!((identity.step, identity.review), (step, None));
+    }
+}
+
+#[test]
+fn a_show_on_disc_2_keeps_its_step() {
+    // A show found by its name is never filed without the owner's episode numbers (8.5), so nothing more holds it.
+    let name = disc_name(Some("Example Film Season 1 (Disc 2)"), None).expect("a name");
+    let results = search(&[SHOW_A]);
+    let record = tv_record(1003, "Example Film", &[(1, &[(1, "One", Some(50)), (2, "Two", Some(50))])]);
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    let identity = identify(&inputs, Kind::Tv, &episode_groups(&[3000, 3000]), &Settings::default());
+    assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbOne, Some(tv(1003))));
+}
+
+#[test]
+fn a_film_on_disc_2_still_gives_the_discs_kind() {
+    let name = disc_name(Some("Example Film (Disc 2)"), None).expect("a name");
+    let results = search(&[FILM_A]);
+    let record = movie_record(1001, "Example Film", "1986-05-09", Some(100));
+    let inputs = LookupInputs { name: Some(&name), search: Some(&results), record: Some(&record), ..LookupInputs::default() };
+    assert_eq!(kind_match(&inputs, &[6000], &[], &mut Vec::new()), KindMatch::Fits(TmdbKind::Movie));
+}
+
+#[test]
+fn a_film_with_an_edition_mark_and_a_disc_number_in_brackets_is_found_and_held() {
+    // Found without its marks (finding H1), so it is held on disc 1 as well.
+    for raw in ["Example Film (Extended) (Disc 1)", "Example Film (Extended) (Disc 2)", "Example Film (Extended) - Disc One"] {
+        let identity = fitting_film(raw, &[FILM_A], &Settings::default());
+        assert_eq!((identity.step, identity.tmdb), (IdentityStep::TmdbSeveral, Some(movie(1001))), "{raw}");
+        assert_eq!(
+            identity.evidence.last().map(String::as_str),
+            Some("found only without those marks: step 5, so the owner confirms it (8.1)"),
+            "{raw}"
+        );
+    }
+}
