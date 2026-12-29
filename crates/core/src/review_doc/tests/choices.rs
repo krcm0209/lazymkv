@@ -226,7 +226,7 @@ impl Movie {
 
 /// The settings of a job with these answers on what to keep, or of one from before them.
 fn settings_of(keep: Option<&Keep>) -> Settings {
-    Settings { keep: keep.cloned(), ..shows_folder() }
+    Settings { keep: keep.cloned(), ..library_folders() }
 }
 
 /// The document that `make` makes of `record` for a job with these answers, with `--all` or without it.
