@@ -143,8 +143,8 @@ The look:
   - *Edition:* a folder with an `{edition-…}` tag is one cut's own folder and is never offered.
   - *Title and year:* the ID tags and every other `[…]` and `{…}` are removed, and `_` is read as a space. With a
     `(YYYY)`, the last one is the year and the text before it is the title. Otherwise the name is read two ways, and
-    either may match: whole with no year, and cut before its last word of four digits from 1900 to 2099. A name with
-    no space then has its `.` read as a space too.
+    either may match: whole with no year, and cut before its last word of four digits from 1900 to 2099. In both
+    cases a name with no space has its `.` read as a space too.
   - *Compared* (`title_key`): NFD with the combining marks dropped, a trailing `, The`, `, A` or `, An` dropped in any
     case, `&` read as `and`, `fold_name`, a leading `the`, `a` or `an` dropped, then the spaces removed. The trailing
     article comes first, since `fold_name` removes the comma. It equals the key of the record's title or original

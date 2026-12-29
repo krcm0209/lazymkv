@@ -3,6 +3,7 @@ pub mod codec;
 pub mod decision;
 pub mod disc;
 pub mod fingerprint;
+pub mod folders;
 pub mod ipc;
 pub mod job;
 pub mod keep;
