@@ -154,7 +154,7 @@ Sizes:
 | Later | beside the others |
 | About {time} | beside the last step, when the time is known; for example About 9:05 PM |
 | Also in work: {title} | below the steps, for each other disc; for example Also in work: Seven Quiet Kettles |
-| Next: {title} | below that, for a disc in a second drive that waits until the one in work is copied; for example Next: QUIET_KETTLES |
+| Next: {title} | below that, for a disc in another drive that waits for its turn; for example Next: QUIET_KETTLES |
 
 ### Card: Last check
 

@@ -249,7 +249,7 @@ pub const STEP_LATER: &str = "Later";
 pub const STEP_ABOUT: &str = "About {time}";
 /// Below the steps, a line for each other disc in work.
 pub const ALSO_IN_WORK: &str = "Also in work: {title}";
-/// The same for each disc in another drive that waits until the drives are free (SP-E75).
+/// The same for each disc in another drive of which nothing has told yet: the one in work comes first (SP-E75).
 pub const NEXT_DISC: &str = "Next: {title}";
 
 /// The heading of the last check's card.

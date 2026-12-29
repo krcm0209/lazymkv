@@ -1295,7 +1295,8 @@ fn every_disc_in_a_row_has_its_place() {
     assert_eq!(first(&story), shown(LIGHTHOUSE, copying, &["Next: QUIET_KETTLES"]));
     // The first is copied, and its disc comes out. The second begins, and the third comes in.
     let story = story.job(lighthouse(NOW, State::Inspecting)).drive(NOW, E, Empty, None);
-    assert_eq!(first(&story), shown("Take the disc out", "You can put the next one in", &[]));
+    // Reading the files of a whole-disc copy keeps the drives waiting too, and else this lasts for a moment.
+    assert_eq!(first(&story), shown("Take the disc out", "You can put the next one in", &["Next: QUIET_KETTLES"]));
     let story = story.job(kettles(NOW + 1, State::Detected));
     let read = "Reading the disc";
     assert_eq!(first(&story), shown("QUIET_KETTLES", read, &["Also in work: The Paper Lighthouse"]));
@@ -1309,6 +1310,15 @@ fn every_disc_in_a_row_has_its_place() {
     let story = story.job(kettles(NOW + 290, State::Inspecting)).drive(NOW + 291, F, Empty, None).job(harbour);
     let below = ["Also in work: Seven Quiet Kettles", "Also in work: The Paper Lighthouse"];
     assert_eq!(first(&story), shown("TIN_HARBOUR", read, &below));
+}
+
+/// With one drive the sign tells of the disc in it.
+#[test]
+fn a_disc_in_the_drive_of_the_one_in_work_is_not_next() {
+    let copied = in_state(State::Extracting, false, |_| {}).drive(at(20, 12), E, Reading, None);
+    let page = copied.drive(at(20, 14), E, Disc, Some("QUIET_KETTLES")).page();
+    let nothing = ["Intermission", "QUIET_KETTLES", "Nothing happens with this disc right now", "Waits"];
+    assert_eq!((sign(&page), steps(&page).1), (nothing, &[][..]));
 }
 
 #[test]
