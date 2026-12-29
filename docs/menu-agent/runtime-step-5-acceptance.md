@@ -166,3 +166,60 @@ The job went on with the agent, and no other job began.
   else.
 
 All 638 files of the job, the run, the work folder and the engine's log were fetched and are equal on both ends.
+
+## The paid run
+
+**A real agent program made the map of the same disc from the package, and it got every choice right: 6 of 6.** It ran
+on 2026-12-29 (UTC), and the owner's yes was for one run. The set-up was the one of the earlier paid run
+(`step-5-engine-step.md`, "A real agent program"): the same three role commands, the same version of the program, and
+its permission files at a new place. Nothing else was set. The self-test's 16 rows passed first, and agent mode went off
+again seven seconds after the disc's job was there.
+
+**Against the key map,** which holds 3 audio and 3 subtitle choices of this disc:
+
+| | Count |
+|---|---|
+| Right: same kind, same effect and the same label | 6 |
+| Same kind and effect, another label | 0 |
+| Missing: a key choice the made map does not hold | 0 |
+| Wrong: a made choice with an effect the key does not hold | 0 |
+
+Play's effect is right too. Play and the 3 audio choices are at `replayed`, the 3 subtitle choices at `read`, as in the
+earlier paid run.
+
+**Seconds and cost,** by the agent program's own figures:
+
+| Role | Seconds | Turns | Sessions | Cost |
+|---|---|---|---|---|
+| Explorer | 902 | 53 | 18 | 0.88 USD |
+| Checker | 135 | 10 | 3 | 0.23 USD |
+
+1.11 USD in all; the earlier run of this disc came to 1.14 USD. The program was signed in with a subscription plan, so
+this is its count of the work, drawn from the plan's allowance, and not a charge.
+
+**The checks:** 15 of 15 hold.
+
+- **The job** took 1 hour 34 minutes: 52 minutes for the rip, 17 for the subtitle evidence, 24 for the menu map (`menu
+  map: made in 1431 s`).
+- **The sessions:** 34, the explorer's 18, Play's check 1, the checker's 3 and the replays 12. All ended with
+  `cause=exit` and joined the sign-in's window station, with 344 MiB at most. No reader was started, since no reading
+  was disputed.
+- **The decision** is the one of the job before it but for paths, names, the agent's commands and the ids of the map's
+  choices. The menu says that one audio track is a commentary, so it is dropped with the reason `menu` and nobody
+  is asked. The job is held for `path_collision` alone.
+- **What it left:** nothing beyond what the job before it had left.
+- **The other jobs:** 22 records unchanged. In one the entries of a tuning copy that was still owed changed, and nothing
+  else.
+- All 523 files were fetched and are equal on both ends.
+
+**The audit of each role's record,** with the earlier run's rules:
+
+- Each role had its own tools (the shell, read and write), its own model, and no server, no skill and no key. Every
+  command that ran was a plain `lazymkv-menu` call, and every read and write stayed inside the role's work folder.
+- One call of the explorer's was refused by the program's own permission file and did not run: a `lazymkv-menu` command
+  piped into another program.
+- One flag was raised for both roles, the same as in the earlier run: the start line lists seven plug-ins where the
+  audit's rule knows one. All seven are marked as the program's own built-in ones, and nothing of the user's was loaded.
+
+**What this run does not show:** another disc than the one of the earlier paid runs, a role that fails, or a reader at
+work.

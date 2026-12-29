@@ -134,8 +134,7 @@ MakeMKV has to fetch.
 ## Agent mode
 
 [Agent mode](../README.md#agent-mode-read-the-discs-own-menu) lets an AI agent program of your own look at a disc's
-menu. It is off until you name a program in `menu_agent_command`, and it cannot be used with today's release zip alone,
-because the part that plays a menu is not in it yet.
+menu. It is off until you name a program in `menu_agent_command`.
 
 When it is on, lazymkv itself still sends nothing for it. It starts your program and gives it:
 
@@ -211,8 +210,7 @@ more, and leaves out each part in which it still finds something.
   only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share.
 
 lazymkv downloads no program, no update and no model while it runs, and it does not look for a new version of itself.
-Everything it needs is in the release zip, apart from MakeMKV, Java, and the two things agent mode needs: the menu
-player and your agent program.
+Everything it needs is in the release zip, apart from MakeMKV, Java, and the agent program that agent mode uses.
 
 ## If you build lazymkv yourself
 
