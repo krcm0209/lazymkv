@@ -548,6 +548,7 @@ fn read_rip(
     let decision = {
         let facts = SubtitleFacts {
             events: events.clone(),
+            counts: BTreeMap::new(),
             removed,
             discdb: None,
             text: text.as_ref().ok(),

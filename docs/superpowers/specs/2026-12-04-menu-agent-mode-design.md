@@ -106,7 +106,8 @@ has and lacks; all of it still holds. What matters here beyond that:
   today; the menu must then run on the ripping machine, so the Windows sandbox has to be proven first.
 - **AM-3.** Asked "May a map from a user's agent drop a track on its own: yes, as today's maps, or hold for a yes?",
   the owner answered "Yes, as today's maps". Put with it as the designer's addition: lazymkv's own text recognition
-  must also find the role word in the label's picture (AD-8).
+  must also find the role word in the label's picture (AD-8). Amended 2026-12-28 (AM-6): a role drops its track only
+  when the user's answers leave that kind out. Else the track stays, with the name and the place of its kind.
 - **AM-4.** Asked "How should the user's agent reach lazymkv's menu tool: a command and briefs, or a tool server
   (MCP)?", the owner answered "A command and briefs". The cost named with it: the agent needs permission to run
   commands while it reads pictures from a disc nobody vouches for; lazymkv can say so in the brief and tell the user
@@ -125,7 +126,8 @@ Amended 2026-12-27, after steps 1 to 5 were built:
   choices of its own about what to keep. A map says what a track is, and the user's one set of answers says whether it
   is kept. Part 10's "a confirmed role drops the track" (AM-3) is then the answer of a user who does not want
   commentaries; for one who does, the track is kept and the map says what it is. Built in phase 5; until then AM-3
-  holds as written.
+  holds as written. (Built, 2026-12-28; `docs/phase5/what-to-keep.md`. A job from before the questions keeps AM-3 as
+  written.)
 
 ## 5. Goals, non-goals and anti-goals
 
@@ -283,6 +285,10 @@ Amended 2026-12-27 (AM-6): what can change a decision will depend on the user's 
 choices are confirmed for which answers, and whether an agent is started at all for a user whose answers leave its map
 nothing to change, since a run costs time and may cost money.
 
+Amended 2026-12-28: a map that is made has both kinds of choice confirmed, commentary and audio description, whatever
+the answers are (KP4-R12). A menu that calls the main sound track a commentary drops nothing, so a map that knew one
+kind alone could drop a track that the whole map keeps. Whether an agent is started at all is in part 9.
+
 ### 8.5 Rules that keep it from being wrong
 
 The spike's merge rules carry over as changed by AD-7, and the crawler design's part 7.3 carries over except for its
@@ -365,6 +371,12 @@ and English for the menu, the audio and the subtitles, as the 13 maps were made,
 setting for it is a later step. Amended 2026-12-27 (AM-6): it is no setting of its own. The languages come from the
 user's one set of answers, once phase 5 has built it.
 
+Amended 2026-12-28: built. The player's sound is in the language that the user has first, and its subtitles in the
+user's first language of subtitles. English stands in where the user wants no subtitles to show by themselves, and for
+the film's own language while nobody knows it. The menu stays in English, because the role words are looked for in
+English; region and country stay as they were. The player has one profile for a disc, so the first title that needs the
+map gives the film's own language. A job from before the questions gets the English player.
+
 ## 9. How a job uses the map
 
 The crawler design's part 11 carries over with the agent in the crawler's place:
@@ -391,10 +403,18 @@ the engine stopped)`), and only a run that did not finish costs that job's map. 
 place in the file phase, so with `file_phase_concurrency` at its default every other job's file phase waits behind it,
 up to the disc's time stop; rips of other discs go on.
 
+Amended 2026-12-28 (KP4-R9, KP4-E24): no agent is started without a use for its map. The step reads each title's
+`passes.json`, and when the menu can change what is kept of none of them it writes `menu map: not made: nothing in the
+disc's menu can change what you keep` and sets the note `menu_map_not_needed`, which holds no job. No agent is started
+either while the film's name is still owed, since the name can change what is kept and gives the player its languages:
+the job waits for the lookup and comes back to the step. A map is made only right after the rip. When an answer in
+review gives the menu a use later, Decide puts the note `menu_map_not_used` in place of the other one, and says so.
+
 ## 10. How far such a map is trusted (AM-3)
 
 A confirmed role from a user's agent drops the track, as a confirmed role from the 13 maps does. The owner ruled so
-knowing that a user's agent may run any model.
+knowing that a user's agent may run any model. Amended 2026-12-28 (AM-6): it drops the track when the user's answers
+leave that kind out, and otherwise only says what the track is.
 
 What makes that defensible is that the agent supplies only the label's wording. The stream comes from logs and
 replays, the wording needs two readings that agree, and the role word must also be found by lazymkv's own text
