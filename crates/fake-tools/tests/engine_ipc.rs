@@ -3312,7 +3312,7 @@ fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
     let mut c = Client::open(&h);
     let makemkv = check(&c.snapshot()["selftest"], "makemkvcon").clone();
     assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["version"]), (&json!(false), &json!(false), &Value::Null));
-    assert_eq!(makemkv["detail"], json!(LISTING_PAST_LIMIT));
+    assert_eq!((&makemkv["code"], &makemkv["detail"]), (&json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     assert_eq!(LISTING_PAST_LIMIT, "makemkvcon did not finish the drive listing within the header limit and was killed");
     assert_eq!(recorded(&h), json!({"version": "2.0.0", "licence": null}), "a listing the limit killed is not observed");
     assert!(c.ok("history", json!({})).as_array().unwrap().is_empty());
@@ -3349,8 +3349,8 @@ fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
     };
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&selftest, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(LISTING_PAST_LIMIT)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(LISTING_PAST_LIMIT)));
     let id = c.until_state(None, "Scanned")["id"].as_str().unwrap().to_string();
     assert!(h.job_dir(&id).join("drive-list.txt").is_file());
 }
@@ -3369,8 +3369,8 @@ fn a_check_killed_by_the_exit_wait_is_not_ok() {
     let result = c.ok("run_selftest", Value::Null);
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
     let makemkv = check(&result, "makemkvcon");
-    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["detail"]),
-               (&json!(false), &json!(false), &json!(EXIT_WAIT_PASSED)));
+    assert_eq!((&makemkv["ok"], &makemkv["busy"], &makemkv["code"], &makemkv["detail"]),
+               (&json!(false), &json!(false), &json!("not_run"), &json!(EXIT_WAIT_PASSED)));
     assert_eq!(makemkv["version"], json!("2.0.0"));
 }
 

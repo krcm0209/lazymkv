@@ -1219,8 +1219,8 @@ pub(crate) mod tests {
     use lazymkv_clients::RecordedTransport;
     use lazymkv_core::check_text::{check_text, CHECK_ROWS};
     use lazymkv_core::testsupport::Scratch;
-    use lazymkv_platform::fakes::{FakeHost, FakeShares, MemorySecrets};
-    use lazymkv_platform::Bounded;
+    use lazymkv_platform::fakes::{kill_handle, FakeHost, FakeShares, MemorySecrets};
+    use lazymkv_platform::{Bounded, GuardedChild, KillHandle, Spawn};
     use lazymkv_tools::exe_name;
     use std::time::Duration;
 
@@ -2274,6 +2274,125 @@ pub(crate) mod tests {
             assert_eq!(word(&Settings::default(), tool), CheckCode::NotRun, "{tool:?}");
             assert_eq!(word(&own, tool), CheckCode::Failed, "{tool:?}");
         }
+    }
+
+    /// How a made-up `makemkvcon` goes on once it has printed its lines.
+    #[derive(Clone, Copy)]
+    enum Then {
+        Ends,
+        /// It says nothing more and does not end.
+        Hangs,
+        /// It prints nothing, because it does not start.
+        NeverStarts,
+    }
+
+    /// The runner of one made-up `makemkvcon`, which is also its child and, once `killed`, the end of its output.
+    #[derive(Clone)]
+    struct MadeUp {
+        prints: String,
+        then: Then,
+        killed: Arc<AtomicBool>,
+    }
+
+    impl ProcessGuard for MadeUp {
+        fn spawn(&self, _: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+            match self.then {
+                Then::NeverStarts => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                Then::Ends | Then::Hangs => Ok(Box::new(self.clone())),
+            }
+        }
+    }
+
+    impl GuardedChild for MadeUp {
+        fn take_stdout(&mut self) -> Box<dyn io::Read + Send> {
+            Box::new(io::Read::chain(io::Cursor::new(self.prints.clone()), self.clone()))
+        }
+        fn take_stderr(&mut self) -> Box<dyn io::Read + Send> {
+            Box::new(io::empty())
+        }
+        fn killer(&self) -> KillHandle {
+            let killed = Arc::clone(&self.killed);
+            kill_handle(move || {
+                killed.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+        fn wait(&mut self) -> io::Result<Option<i32>> {
+            io::Read::read(self, &mut [])?;
+            Ok(matches!(self.then, Then::Ends).then_some(0))
+        }
+    }
+
+    impl io::Read for MadeUp {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            while matches!(self.then, Then::Hangs) && !self.killed.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(0)
+        }
+    }
+
+    /// Every way a drive listing of the check can end has its word; what `check_text` needs for its sentence is there.
+    #[test]
+    fn every_end_of_the_drive_listing_has_its_word() {
+        let version = |number: &str| format!("MSG:1005,0,1,\"MakeMKV v{number} win(x64-release) started\",\"%1 \
+            started\",\"MakeMKV v{number} win(x64-release)\"\n");
+        let licence = "MSG:5050,0,0,\"Made-up licence message\",\"Made-up licence message\"\n";
+        let last = "MSG:5010,0,0,\"Failed to open disc\",\"Failed to open disc\"\n";
+        let (new, old) = (version("2.0.0"), version("1.18.3"));
+        let s = Scratch::new("listing-words");
+        let program = s.0.join("makemkvcon").display().to_string();
+        fs::write(&program, "a made-up tool\n").unwrap();
+        let mut settings = Settings { makemkv_min_version: "2.0.0".to_string(), ..Settings::default() };
+        settings.tool_paths.makemkvcon = Some(program.clone());
+        // Only the limit that a case is about can pass.
+        let long = Duration::from_secs(60) * crate::testkit::ci_factor();
+        let short = Duration::from_millis(50);
+        let limits = Limits { header: long, exit_wait: long, no_line: long, after_kill: Duration::ZERO,
+            ..Limits::from_settings(&settings) };
+        let (past_limit, silent, no_exit) = (Limits { header: short, ..limits }, Limits { no_line: short, ..limits },
+            Limits { exit_wait: short, ..limits });
+        let row = |prints: String, then: Then, limits: Limits, cancelled: bool| {
+            let cancel = CancelToken::default();
+            if cancelled {
+                cancel.cancel();
+            }
+            let processes = Arc::new(MadeUp { prints, then, killed: Arc::default() });
+            let env = CheckEnv { processes, cancel, limits_override: Some(limits), ..fake_env(&s.0) };
+            let row = env.makemkv_check(&settings, false);
+            assert_eq!(row.path.as_deref(), Some(program.as_str()), "{}", row.detail);
+            assert_eq!(row.ok, row.code == CheckCode::Ok, "{}", row.detail);
+            assert_eq!(row.minimum.as_deref(), (!cancelled).then_some("2.0.0"), "{}", row.detail);
+            (row.code, row.version, row.detail)
+        };
+        let rows = [
+            row(new.clone() + last, Then::Ends, limits, false),
+            row(new.clone() + licence + last, Then::Ends, limits, false),
+            row(old + last, Then::Ends, limits, false),
+            row(last.to_string(), Then::Ends, limits, false),
+            row(new.clone(), Then::Hangs, past_limit, false),
+            row(new.clone(), Then::Hangs, silent, false),
+            row(new.clone() + last, Then::Hangs, no_exit, false),
+            row(String::new(), Then::NeverStarts, limits, false),
+            row(new, Then::Hangs, limits, true),
+        ];
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let said = |code: CheckCode, version: Option<&str>, detail: &str| {
+            (code, version.map(str::to_string), detail.to_string())
+        };
+        assert_eq!(rows, [
+            said(CheckCode::Ok, Some("2.0.0"), "MakeMKV 2.0.0"),
+            said(CheckCode::LicenceRefused, Some("2.0.0"),
+                 "MakeMKV printed licence message 5050: Made-up licence message"),
+            said(CheckCode::BelowMinimum, Some("1.18.3"),
+                 "makemkvcon is version 1.18.3, below makemkv_min_version 2.0.0"),
+            said(CheckCode::NotRun, None, "makemkvcon printed no version"),
+            said(CheckCode::NotRun, None, LISTING_PAST_LIMIT),
+            said(CheckCode::NotRun, None, LISTING_SILENT),
+            said(CheckCode::NotRun, Some("2.0.0"), EXIT_WAIT_PASSED),
+            said(CheckCode::NotRun, None, &format!("the drive listing could not run: {denied}")),
+            said(CheckCode::Cancelled, None, "the drive listing was cancelled"),
+        ]);
     }
 
     /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
