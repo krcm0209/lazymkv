@@ -302,6 +302,10 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     if planned.role == PlannedRole::NotWanted {
         return Err(format!("title {} ({}) is not wanted, so nothing is filed for it", planned.title, planned.key));
     }
+    // KP6-R4: an extra keeps its rip as it is. Its tracks are not judged, and the engine files it.
+    if planned.role.is_extra() {
+        return Err(format!("title {} ({}) is an extra, so nothing is decided for it", planned.title, planned.key));
+    }
     let role = filed_role(planned, overrides)?;
     let identity = overrides.and_then(|given| given.identity).or(plan.identity.tmdb);
     let record = naming_record(inputs.record, identity)?;
@@ -336,7 +340,7 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     let resolution = title.video_height().map(|height| resolution_label(height).to_string());
     let edition = match &role {
         PlannedRole::Feature { .. } => filed_edition(plan, inputs.disc, planned.title, overrides, inputs.library),
-        PlannedRole::Episode(_) | PlannedRole::NotWanted => None,
+        PlannedRole::Episode(_) | PlannedRole::NotWanted | PlannedRole::Extra { .. } => None,
     };
     // Spec 11's Resolve collision answers the plain final path the owner was shown: only an answer for this decision's
     // own plain path resolves its collision (spec 7).
@@ -666,13 +670,13 @@ fn film_short(
 }
 
 /// The role the planned title is filed under (Open point 32). The owner's Assign titles, when it names any title, wins
-/// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores and
-/// for a planned title it does not name (nothing is filed for either). A title it names as a database gave it keeps
-/// the plan's episode, with its name while the identity is the same (`plan::kept_episode`, design 8.9, phase 4 pull
-/// request 5): the plan made again under another identity holds no earlier episode name, so none is kept here. Without
-/// it, the plan's role. A planned episode without a season takes the owner's season (8.5 "review asks for it"). Public
-/// for the engine's library read, which reads an episode's final path alone (T42-R17). Changed: phase 4 pull request 2
-/// (public).
+/// whole, as Task 7's re-plan applies it (`assigned_roles`): the title's assignment, with Err for a title it ignores or
+/// calls an extra and for a planned title it does not name (nothing is decided for any of them). A title it names as a
+/// database gave it keeps the plan's episode, with its name while the identity is the same (`plan::kept_episode`,
+/// design 8.9, phase 4 pull request 5): the plan made again under another identity holds no earlier episode name, so
+/// none is kept here. Without it, the plan's role. A planned episode without a season takes the owner's season (8.5
+/// "review asks for it"). Public for the engine's library read, which reads an episode's final path alone (T42-R17).
+/// Changed: phase 4 pull request 2 (public).
 pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Result<PlannedRole, String> {
     let assigned = overrides.filter(|given| !given.titles.is_empty());
     let mut role = match assigned {
@@ -687,11 +691,15 @@ pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Resu
             if let Some(kept) = kept_episode(planned, given) {
                 return Ok(PlannedRole::Episode(kept));
             }
-            assigned_role(planned.title, given).ok_or_else(|| {
-                format!(
+            assigned_role(planned.title, given).ok_or_else(|| match given {
+                TitleRole::Extra => format!(
+                    "the owner's Assign titles calls title {} ({}) an extra, so nothing is decided for it",
+                    planned.title, planned.key
+                ),
+                TitleRole::Feature | TitleRole::Cut { .. } | TitleRole::Episodes { .. } | TitleRole::Ignored => format!(
                     "the owner's Assign titles ignores title {} ({}), so nothing is filed for it",
                     planned.title, planned.key
-                )
+                ),
             })?
         }
     };
@@ -705,8 +713,8 @@ pub fn filed_role(planned: &PlannedTitle, overrides: Option<&Overrides>) -> Resu
 
 /// Spec 11's Assign titles as a planned role: a feature or named cut through `plan::assigned_feature` (the one mapping,
 /// which Task 7's re-plan also calls), or episodes (with no name of their own, as Task 7's `assigned_entries` builds
-/// them; `episode_name` then takes TMDb's); None for Ignored. `filed_role` calls it only when the title keeps no
-/// episode of the plan's (`plan::kept_episode`).
+/// them; `episode_name` then takes TMDb's); None for Ignored and Extra. `filed_role` calls it only when the title keeps
+/// no episode of the plan's (`plan::kept_episode`).
 fn assigned_role(number: u32, role: &TitleRole) -> Option<PlannedRole> {
     if let Some(feature) = assigned_feature(number, role) {
         return Some(PlannedRole::Feature { edition: feature.edition, theatrical: feature.theatrical });
@@ -715,7 +723,7 @@ fn assigned_role(number: u32, role: &TitleRole) -> Option<PlannedRole> {
         TitleRole::Episodes { season, episodes } => {
             Some(PlannedRole::Episode(Episode { season: Some(*season), episodes: episodes.clone(), name: None }))
         }
-        TitleRole::Feature | TitleRole::Cut { .. } | TitleRole::Ignored => None,
+        TitleRole::Feature | TitleRole::Cut { .. } | TitleRole::Ignored | TitleRole::Extra => None,
     }
 }
 
@@ -785,7 +793,7 @@ fn job_features(plan: &Plan, disc: &Disc, overrides: Option<&Overrides>) -> Vec<
                 siblings: Vec::new(),
                 unpicked: Vec::new(),
             }),
-            PlannedRole::Episode(_) | PlannedRole::NotWanted => None,
+            PlannedRole::Episode(_) | PlannedRole::NotWanted | PlannedRole::Extra { .. } => None,
         })
         .collect()
 }
@@ -827,7 +835,7 @@ fn filing(
                 _ => unbuilt(false),
             }
         }
-        PlannedRole::NotWanted => unbuilt(false),
+        PlannedRole::NotWanted | PlannedRole::Extra { .. } => unbuilt(false),
     }
 }
 
@@ -882,21 +890,22 @@ impl Made<'_> {
 /// title it does not name is not remembered, and a title it names that the scan lacks is left out); an unnamed feature
 /// is not `TitleRole::Feature`, which means the theatrical or main cut and would come back as the theatrical cut. Every
 /// remembered title, an ignored one included, keeps the list of its scan title's audio and subtitle stream signatures
-/// (`RememberedTitle.streams`, the remembered-stream-list design). Each
-/// decision's kept and dropped audio and subtitle streams become override entries of its own title, keyed by
-/// `remembered::signature` within that title, so two titles that decide streams of one signature differently each keep
-/// their own decision (spec 5: "for each title ... its audio and subtitle overrides"): a kept audio track is `Keep` with
-/// its 0-based final position and its default flag, a dropped one `Drop` (or `Commentary` when the owner marked it so);
-/// a kept subtitle track is `Keep` with its role, or `Commentary` when it is known to be one, a dropped one `Drop` (or
-/// `Commentary` when the owner marked it so); kept tracks first in final order, then the dropped ones. A remembered
-/// title without a decision (Ignored) has no override. Err for a job without an identity, a planned episode without a
-/// season or episode numbers, an unnamed planned cut, a title without a duration, a decision whose key is not in the
-/// plan or whose title the remembered titles do not hold, or a stream its scan title lacks.
-/// `made.earlier` is the remembered decision the job's plan applied, if any (T33-R12), read as this job read it
-/// (`Remembered::under`). A dropped audio or subtitle stream the owner's answers do not name is stored as `Commentary`
-/// when that file marked it so and its track answers applied to the title (`track_answers` gives `Given`). When the
-/// owner's answers name no title, each title of that file that was `Ignored` and that matches no scan title this file
-/// already holds is kept as it was, after the planned titles. Spec 5, 11. Def: T13. Use: phase 2.
+/// (`RememberedTitle.streams`, the remembered-stream-list design). An extra is never remembered, whether the plan or an
+/// answer calls the title one: the rule finds it again on the disc's next rip (KP6-R10). Each decision's kept and
+/// dropped audio and subtitle streams become override entries of its own title, keyed by `remembered::signature` within
+/// that title, so two titles that decide streams of one signature differently each keep their own decision (spec 5:
+/// "for each title ... its audio and subtitle overrides"): a kept audio track is `Keep` with its 0-based final position
+/// and its default flag, a dropped one `Drop` (or `Commentary` when the owner marked it so); a kept subtitle track is
+/// `Keep` with its role, or `Commentary` when it is known to be one, a dropped one `Drop` (or `Commentary` when the
+/// owner marked it so); kept tracks first in final order, then the dropped ones. A remembered title without a decision
+/// (Ignored) has no override. Err for a job without an identity, a planned episode without a season or episode numbers,
+/// an unnamed planned cut, a title without a duration, a decision whose key is not in the plan or whose title the
+/// remembered titles do not hold, or a stream its scan title lacks. `made.earlier` is the remembered decision the job's
+/// plan applied, if any (T33-R12), read as this job read it (`Remembered::under`). A dropped audio or subtitle stream
+/// the owner's answers do not name is stored as `Commentary` when that file marked it so and its track answers applied
+/// to the title (`track_answers` gives `Given`). When the owner's answers name no title, each title of that file that
+/// was `Ignored` and that matches no scan title this file already holds is kept as it was, after the planned titles.
+/// Spec 5, 11. Def: T13. Use: phase 2.
 ///
 /// For a job with a group of answers (`made.keep`) the file holds the group and says who decided (the what-to-keep
 /// design, part 9.1; plan 3). A track is the user's when an answer of this job names it, when it was asked about or
@@ -928,10 +937,10 @@ pub fn remember(
     // with its scan title number, so the decisions' overrides join their own title.
     let mut titles: Vec<(u32, RememberedTitle)> = Vec::new();
     if overrides.titles.is_empty() {
-        for planned in &plan.titles {
+        for planned in plan.titles.iter().filter(|planned| !planned.role.is_extra()) {
             // A title that is not wanted is stored as Ignored, so it never reaches this sentence.
             let role = stored_role(&planned.role, overrides.season).ok_or_else(|| match &planned.role {
-                PlannedRole::Feature { .. } | PlannedRole::NotWanted => format!(
+                PlannedRole::Feature { .. } | PlannedRole::NotWanted | PlannedRole::Extra { .. } => format!(
                     "planned title {} ({}) is a cut without an edition name to remember: name it first (spec 8.4)",
                     planned.title, planned.key
                 ),
@@ -944,7 +953,8 @@ pub fn remember(
         }
     } else {
         // A title the scan lacks is left out, as the decision and Task 7's re-plan leave it out (choice 9).
-        for assigned in overrides.titles.iter().filter(|assigned| disc.titles.contains_key(&assigned.title)) {
+        let in_the_scan = overrides.titles.iter().filter(|assigned| disc.titles.contains_key(&assigned.title));
+        for assigned in in_the_scan.filter(|assigned| assigned.role != TitleRole::Extra) {
             titles.push((assigned.title, remembered_title(disc.title(assigned.title)?, assigned.role.clone())?));
         }
     }
@@ -1107,14 +1117,15 @@ fn applied<'a>(
 /// edition the planner flagged theatrical), a cut with its edition name ("Theatrical Cut" included), or the episodes with
 /// the episode's season, else the owner's season. None for a feature without an edition the planner did not flag
 /// theatrical (an unnamed cut or a structural rival, 8.3 and 8.4: `TitleRole::Feature` means the theatrical or main
-/// cut, and Task 7 would plan it back as the theatrical cut), and for an episode without a season or without an episode
-/// number.
+/// cut, and Task 7 would plan it back as the theatrical cut), for an episode without a season or without an episode
+/// number, and for an extra, which is never remembered.
 fn stored_role(role: &PlannedRole, season: Option<u32>) -> Option<TitleRole> {
     match role {
         PlannedRole::Feature { edition: None, theatrical: false } => None,
         PlannedRole::Feature { edition: None, theatrical: true } => Some(TitleRole::Feature),
         PlannedRole::Feature { edition: Some(edition), .. } => Some(TitleRole::Cut { edition: edition.clone() }),
         PlannedRole::NotWanted => Some(TitleRole::Ignored),
+        PlannedRole::Extra { .. } => None,
         PlannedRole::Episode(episode) => {
             let season = episode.season.or(season)?;
             if episode.episodes.is_empty() {
@@ -1165,6 +1176,7 @@ mod tests {
     use crate::keep::{todays_answers, Keep, SubtitleLanguages};
     use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
+    use crate::plan::extras::ExtraKind;
     use crate::plan::movie::{is_theatrical, TitleRule};
     use crate::plan::{title_key, KindSource, Mode, PlanEvidence};
     use crate::remembered::{
@@ -1497,6 +1509,7 @@ mod tests {
             reviews: Vec::new(),
             notes: Vec::new(),
             versions_left_out: Vec::new(),
+            disc_number: None,
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {
@@ -2535,6 +2548,33 @@ mod tests {
         );
     }
 
+    /// The role of an extra, a trailer that TheDiscDB names.
+    fn extra_role() -> PlannedRole {
+        PlannedRole::Extra { kind: ExtraKind::Trailer, name: Some("Teaser".to_string()) }
+    }
+
+    #[test]
+    fn an_extra_is_never_decided() {
+        let disc = film_disc();
+        let plan = plan_of(&disc, Kind::Movie, Some(FILM), &[(1, feature_role(None)), (0, extra_role())]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let (library, settings) = (LibraryFacts::default(), settings());
+        let named = TitleOverrideEntry { title: 0, role: TitleRole::Extra };
+        let overrides = Overrides { titles: vec![named], ..Overrides::default() };
+        for given in [None, Some(&overrides)] {
+            let mut input = inputs(&plan, &disc, 0, Some(&record), &library, &settings);
+            input.overrides = given;
+            let refused = "title 0 (t01-00800) is an extra, so nothing is decided for it";
+            assert_eq!(decide(&input), Err(refused.to_string()));
+        }
+        // A title of the film that an answer calls an extra gets none either.
+        let film = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let mut input = inputs(&film, &disc, 0, Some(&record), &library, &settings);
+        input.overrides = Some(&overrides);
+        let refused = "the owner's Assign titles calls title 0 (t00-00800) an extra, so nothing is decided for it";
+        assert_eq!(decide(&input), Err(refused.to_string()));
+    }
+
     #[test]
     fn a_title_that_is_not_wanted_is_never_decided() {
         let disc = film_disc();
@@ -3214,6 +3254,8 @@ mod tests {
         let lengths = [(0, 6360), (1, 9000)];
         let unwanted = decided_film(&lengths, Some(179), None, |titles| titles[1].role = PlannedRole::NotWanted);
         assert_eq!((unwanted.reviews, unwanted.short), (vec![ReviewReason::FilmTooShort], Some(HALF)));
+        let extra = decided_film(&lengths, Some(179), None, |titles| titles[1].role = extra_role());
+        assert_eq!((extra.reviews, extra.short), (vec![ReviewReason::FilmTooShort], Some(HALF)));
         let overrides = Overrides {
             titles: vec![
                 TitleOverrideEntry { title: 0, role: TitleRole::Feature },
@@ -3732,6 +3774,32 @@ mod tests {
         let lists: Vec<Option<Vec<StreamSignature>>> = remembered.titles.iter().map(|title| title.streams.clone()).collect();
         assert_eq!(lists, vec![list_of(&disc, 0), list_of(&disc, 1)]);
         assert!(lists.iter().all(|list| list.as_ref().is_some_and(|list| !list.is_empty())), "{lists:?}");
+    }
+
+    #[test]
+    fn remembering_leaves_extras_out() {
+        let disc = film_disc();
+        let film = plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None))]);
+        let with_extras =
+            plan_of(&disc, Kind::Movie, Some(FILM), &[(0, feature_role(None)), (1, extra_role()), (4, extra_role())]);
+        let record = film_record(12345, "Film", 2010, Some("tt0012345"));
+        let decision = decided(&film, &disc, 0, &record, None);
+        let stored = |plan: &Plan, overrides: &Overrides| {
+            remember(FINGERPRINT, &disc, plan, &[decision.clone()], overrides, &Made::default()).unwrap()
+        };
+        let nothing_said = Overrides::default();
+        assert_eq!(stored(&with_extras, &nothing_said), stored(&film, &nothing_said));
+        // Title 4 has no length, so it could not be stored at all.
+        let named = |title: u32, role: TitleRole| TitleOverrideEntry { title, role };
+        let answers = |titles: Vec<TitleOverrideEntry>| Overrides { titles, ..Overrides::default() };
+        let film_alone = answers(vec![named(0, TitleRole::Feature)]);
+        let named = answers(vec![
+            named(0, TitleRole::Feature),
+            named(1, TitleRole::Extra),
+            named(4, TitleRole::Extra),
+        ]);
+        assert_eq!(stored(&with_extras, &named), stored(&film, &film_alone));
+        assert_eq!(stored(&with_extras, &film_alone), stored(&film, &film_alone));
     }
 
     #[test]

@@ -1242,10 +1242,15 @@ pub(super) mod tests {
                     "key": "t02-00802", "title": 2, "seconds": 5, "size": 6, "source_file": "00802.mpls",
                     "role": { "role": "not_wanted" }, "suggested": false, "remembered": false,
                 },
+                {
+                    "key": "t03-00803", "title": 3, "seconds": 90, "size": 7, "source_file": "00803.mpls",
+                    "role": { "role": "extra", "kind": "deleted_scene", "name": "Zqdb Scene" },
+                    "suggested": false, "remembered": false,
+                },
             ],
             "mode": "direct", "identity_confidence": 0.6, "title_confidence": 0.7,
             "reviews": ["identity_ambiguous"], "notes": noted("the folder holds 'Zqtmdb Title'"),
-            "versions_left_out": [[3, 7300], [4, null]],
+            "versions_left_out": [[3, 7300], [4, null]], "disc_number": 2,
             "wanted": {
                 "original_two_letter": "qz", "original": ["qzz"], "english": ["eng"], "original_is_english": true,
             },

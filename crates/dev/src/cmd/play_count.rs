@@ -100,7 +100,7 @@ pub fn planner(plan: &Plan, settings: &Settings) -> Planner {
     });
     if plan.title_confidence >= settings.auto_threshold && !title_reason {
         Planner::Settled
-    } else if plan.wanted_titles().count() >= 2 {
+    } else if plan.main_titles().count() >= 2 {
         Planner::Open
     } else {
         Planner::Held
@@ -419,7 +419,8 @@ fn report(maps: &Maps, scans: &BTreeMap<String, Recorded>, without_identity: usi
         film_plans.iter().filter(|(_, one)| one.discdb == NOT_MADE).count()
     ));
     let versions = || planned.iter().filter(|(_, one)| film_in_versions(&one.plan));
-    let over_limit = |one: &Planned| one.plan.wanted_titles().count() as u64 > u64::from(one.settings.direct_candidates_max);
+    let over_limit =
+        |one: &Planned| one.plan.main_titles().count() as u64 > u64::from(one.settings.direct_candidates_max);
     lines.push(format!(
         "tv by structure alone with every title of a film's length: {} (over_direct_candidates_max={})",
         versions().count(),

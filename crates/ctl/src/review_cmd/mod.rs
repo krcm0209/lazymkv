@@ -277,7 +277,9 @@ impl Session<'_> {
         if self.doc.show.is_some() {
             return Vec::new();
         }
-        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
+        // An extra is no title of the film.
+        let is_wanted = |title: &&DocTitle| !["not_wanted", "extra"].contains(&title.role.as_str());
+        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(is_wanted).collect();
         let mut unanswered = Vec::new();
         let identity_open = self.doc.points.iter().any(|point| {
             point.kind == PointKind::Identity

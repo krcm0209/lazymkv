@@ -10,7 +10,7 @@ use crate::plan::guards::{short_film, ShortFilm, FILM_SHARE_FLOOR_PERCENT};
 use crate::plan::kind::candidate_filter;
 use crate::plan::{Plan, PlannedRole};
 use crate::review_doc::{DocTitle, Item, ItemKind};
-use crate::review_tv::NOT_WANTED;
+use crate::review_tv::{EXTRA, NOT_WANTED};
 use crate::settings::Settings;
 
 /// A title's difference from TMDb's running time (T44-R6): `minutes` is the title's length less TMDb's, rounded to the
@@ -190,7 +190,8 @@ pub(crate) fn short_for_film(
     left_out: &[(u32, Option<u32>)],
     runtime_min: Option<u32>,
 ) -> Option<ShortFilm> {
-    let ripped = titles.iter().filter(|title| !title.not_extracted && title.role != NOT_WANTED);
+    let wanted = |title: &&DocTitle| ![NOT_WANTED, EXTRA].contains(&title.role.as_str());
+    let ripped = titles.iter().filter(|title| !title.not_extracted).filter(wanted);
     let mut lengths: Vec<Option<u32>> = ripped.map(|title| title.seconds).collect();
     if !lengths.is_empty() {
         lengths.extend(left_out.iter().map(|(_, seconds)| *seconds));
@@ -412,6 +413,8 @@ mod tests {
         let mut never = title("t03-00809", Some(10_700), "feature");
         never.not_extracted = true;
         titles.extend([title("t02-00807", Some(10_700), "not_wanted"), never]);
+        assert_eq!(short_for_film(&titles, &[], Some(179)), half);
+        titles.push(title("t05-00813", Some(10_700), "extra"));
         assert_eq!(short_for_film(&titles, &[], Some(179)), half);
         titles.push(title("t04-00811", Some(10_700), "cut Extended"));
         assert_eq!(short_for_film(&titles, &[], Some(179)), None);

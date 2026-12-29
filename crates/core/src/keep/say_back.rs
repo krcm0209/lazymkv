@@ -457,11 +457,11 @@ mod tests {
         assert!(left_out.starts_with(&format!("{none}. If a language has")), "{left_out}");
     }
 
-    /// Everything but what is named, by the answers and not by `scope`.
+    /// Everything but what is named, by the answers and not by `scope`. A question that is not shown is not answered.
     fn all_but(left_out: &[(Key, &str)]) -> Vec<String> {
         let mut keep = todays_with(&[(Key::SoundLanguages, "every"), (Key::SubtitleLanguages, "every")]);
         for key in Key::ALL {
-            if keep.answers().unwrap().keeps(key) == Some(false) {
+            if keep.shown().contains(&key) && keep.answers().unwrap().keeps(key) == Some(false) {
                 keep.set(key, Some("keep")).unwrap();
             }
         }

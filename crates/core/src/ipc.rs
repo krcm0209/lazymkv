@@ -620,27 +620,29 @@ pub struct JobSummary {
     pub filed_unix: Option<u64>,
 }
 
-/// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
-/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7). Where a review or a
-/// remembered file assigned the titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
+/// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
+/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7), and the titles that are no
+/// extras since they are a loop (`extra_left_out`; plan 6, Task 3). Where a review or a remembered file assigned the
+/// titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
 pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
     let assigned = plan.titles.iter().any(|title| title.remembered);
     let said = |noted: &&Noted| match noted.note {
         Note::TitleLeftOut => !assigned,
-        Note::UnlistedLabelCut => true,
+        Note::UnlistedLabelCut | Note::ExtraLeftOut => true,
         _ => false,
     };
     plan.notes.iter().filter(said).cloned().collect()
 }
 
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
-/// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
-/// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed:
-/// T35-4; the what-to-keep design's plan 3, Task 7.
+/// title's `rip_reviews` and each title's `decision.reviews`, but not an extra's, which never holds a job; `class` and
+/// `message` are Some only when the state is `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling
+/// T7-d). `struggling` is false: the record does not hold the mark (T35-R12). `notes` are the record's, then
+/// `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
-    for title in &record.titles {
+    let is_extra = |key: &str| record.plan.as_ref().is_some_and(|plan| plan.is_extra(key));
+    for title in record.titles.iter().filter(|title| !is_extra(&title.key)) {
         reasons.extend(title.rip_reviews.iter().copied());
         reasons.extend(title.decision.iter().flat_map(|decision| decision.reviews.iter().copied()));
     }
@@ -923,6 +925,8 @@ mod tests {
 
     use super::*;
     use crate::job::{FailureClass, NotifyEvent, State, WaitReason};
+    use crate::plan::extras::ExtraKind;
+    use crate::plan::{season, PlannedRole};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
     use crate::settings::{Settings, SettingsProblem};
@@ -1302,6 +1306,34 @@ mod tests {
             title("t01-00801", vec![ReviewReason::VerifyFailed]),
         ];
         assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
+    }
+
+    /// An extra never holds a job (the what-to-keep design, part 9.5).
+    #[test]
+    fn an_extra_gives_the_job_no_reason() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1]), (1, &[2])]);
+        plan.titles[0].key = "t00-00800".to_string();
+        plan.titles[1].key = "t01-00801".to_string();
+        let mut rec = record(State::Ripping, None);
+        rec.titles = vec![
+            title("t00-00800", vec![ReviewReason::ReadErrors]),
+            title("t01-00801", vec![ReviewReason::VerifyFailed]),
+        ];
+        rec.plan = Some(plan.clone());
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
+        plan.titles[1].role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        rec.plan = Some(plan);
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::ReadErrors]);
+    }
+
+    /// The note about the loops is a fact of the disc, so it is said also where a review assigned the titles.
+    #[test]
+    fn the_note_of_the_loops_is_said_beside_assigned_titles() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1])]);
+        plan.titles[0].remembered = true;
+        let noted = |note| Noted { note, stream: None, detail: "why".to_string() };
+        plan.notes = vec![noted(Note::TitleLeftOut), noted(Note::ExtraLeftOut)];
+        assert_eq!(notes_on_titles(&plan), vec![noted(Note::ExtraLeftOut)]);
     }
 
     #[test]

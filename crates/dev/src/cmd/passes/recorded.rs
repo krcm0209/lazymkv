@@ -223,7 +223,7 @@ fn open(place: &Place, scratch: &Path) -> Result<Opened, &'static str> {
     let kind = match planned.map(|planned| &planned.role) {
         Some(PlannedRole::Feature { .. }) => Kind::Movie,
         Some(PlannedRole::Episode(_)) => Kind::Episode,
-        Some(PlannedRole::NotWanted) | None => Kind::NotPlanned,
+        Some(PlannedRole::NotWanted | PlannedRole::Extra { .. }) | None => Kind::NotPlanned,
     };
     if planned.is_none() {
         // It has tracks to decide on all the same.

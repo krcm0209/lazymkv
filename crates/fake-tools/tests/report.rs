@@ -1278,10 +1278,11 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /titles/*/decision/missing/*/both_named /plan/identity/step \
          /plan/identity/tmdb/kind /plan/identity/review /plan/identity/plausible/*/kind /plan/identity/runtime_check \
          /plan/identity/lookup_pending /plan/kind /plan/kind_source /plan/titles/*/key /plan/titles/*/role/role \
-         /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested /plan/titles/*/remembered \
-         /plan/mode /plan/reviews/* /plan/wanted/english/* /plan/evidence/name/source /plan/evidence/name/generic \
-         /plan/evidence/name/season_marker /plan/evidence/groups/*/truncated /plan/evidence/title_rule \
-         /plan/evidence/kind_lookup_pending /plan/evidence/kind_match_fit /plan/notes/*/note /plan/session/closed",
+         /plan/titles/*/role/kind /plan/titles/*/role/theatrical /plan/titles/*/source_file /plan/titles/*/suggested \
+         /plan/titles/*/remembered /plan/mode /plan/reviews/* /plan/wanted/english/* /plan/evidence/name/source \
+         /plan/evidence/name/generic /plan/evidence/name/season_marker /plan/evidence/groups/*/truncated \
+         /plan/evidence/title_rule /plan/evidence/kind_lookup_pending /plan/evidence/kind_match_fit /plan/notes/*/note \
+         /plan/session/closed",
     ),
     (
         "transitions.jsonl",

@@ -116,6 +116,11 @@ fn small_form(job: &Job, version: &str, left_out: &mut Vec<String>) -> Value {
     };
     // Without `state.json` nothing is known of the titles, which is not the same as none.
     let titles = record.as_ref().map(|record| &record.titles);
+    // "Titles" are those of the film or the show: the plan's extras are no part of the three counts.
+    let main = |of: fn(&TitleRecord) -> bool| {
+        let titles = record.as_ref().map(|record| record.titles.iter().filter(|title| !is_extra(record, title)));
+        titles.map(|titles| count(titles.filter(|title| of(title)).count()))
+    };
 
     json!({
         "lazymkv": version,
@@ -137,9 +142,9 @@ fn small_form(job: &Job, version: &str, left_out: &mut Vec<String>) -> Value {
         "reviews": reviews(record.as_ref(), &steps),
         "notes": notes(record.as_ref()),
         "titles_in_scan": scan.as_ref().map(|scan| count(scan.titles.len())),
-        "titles_planned": record.as_ref().map(|_| count(plan.map_or(0, |plan| plan.wanted_titles().count()))),
-        "titles_ripped": titles.map(|titles| count(titles.iter().filter(|title| title.rip_index.is_some()).count())),
-        "titles_filed": titles.map(|titles| count(titles.iter().filter(|title| title.filed.is_some()).count())),
+        "titles_planned": record.as_ref().map(|_| count(plan.map_or(0, |plan| plan.main_titles().count()))),
+        "titles_ripped": main(|title| title.rip_index.is_some()),
+        "titles_filed": main(|title| title.filed.is_some()),
         "read_errors": titles.map(|titles| count(read_errors(titles))),
         "makemkv_messages": messages(&outputs),
         "failed_calls": failed_calls,
@@ -306,12 +311,18 @@ fn path(steps: &[Transition]) -> Vec<String> {
     path
 }
 
-/// Every review reason that the job's record or its course holds, in the order of the enum.
+/// Whether the record's plan calls `title` an extra.
+fn is_extra(record: &JobRecord, title: &TitleRecord) -> bool {
+    record.plan.as_ref().is_some_and(|plan| plan.is_extra(&title.key))
+}
+
+/// Every review reason that the job's record or its course holds, in the order of the enum. An extra gives none, as in
+/// `ipc::job_summary`.
 fn reviews(record: Option<&JobRecord>, steps: &[Transition]) -> Vec<&'static str> {
     let mut reviews: Vec<ReviewReason> = Vec::new();
     if let Some(record) = record {
         reviews.extend(record.plan.iter().flat_map(|plan| &plan.reviews));
-        for title in &record.titles {
+        for title in record.titles.iter().filter(|title| !is_extra(record, title)) {
             reviews.extend(&title.rip_reviews);
             reviews.extend(title.decision.iter().flat_map(|decision| &decision.reviews));
         }
@@ -455,9 +466,10 @@ mod tests {
     use crate::job::{Event, FailureClass, State};
     use crate::lookup::name::disc_name;
     use crate::lookup::LookupInputs;
+    use crate::plan::extras::ExtraKind;
     use crate::plan::fixtures::{api_record, pinned, JOHN_WICK_UHD, JOHN_WICK_UHD_API};
     use crate::plan::movie::LibraryFacts;
-    use crate::plan::{plan, Mode, Plan, PlanInputs};
+    use crate::plan::{plan, Mode, Plan, PlanInputs, PlannedRole, PlannedTitle};
     use crate::record::{FiledFile, JobRecord, TitleRecord, Transition, JOB_FORMAT};
     use crate::report::look::OWN_WORDS;
     use crate::report::values::tests::words_of;
@@ -929,6 +941,31 @@ mod tests {
             None => (None, step),
         };
         STATES.contains(&state) && event.is_none_or(|event| EVENTS.contains(&event))
+    }
+
+    /// The counts of titles and the reasons are the film's: an extra is in none of them.
+    #[test]
+    fn an_extra_is_no_title_of_the_small_form() {
+        let mut plan = film_plan();
+        let first = plan.titles[0].clone();
+        let mut second = PlannedTitle { key: "t01-00801".to_string(), title: first.title + 1, ..first };
+        let titles = vec![
+            TitleRecord { rip_reviews: vec![], ..filed_title(&plan.titles[0].key, 0) },
+            TitleRecord { rip_reviews: vec![ReviewReason::VerifyFailed], ..filed_title(&second.key, 1) },
+        ];
+        let form_of = |plan: &Plan| {
+            let job = JobRecord { titles: titles.clone(), ..record(State::Filed, Some(plan.clone())) };
+            let text = serde_json::to_vec(&job).unwrap();
+            let form = small_form(&[("state.json", Some(text.as_slice()))].into(), "0.0.0", &mut Vec::new());
+            let counts = ["titles_planned", "titles_ripped", "titles_filed"].map(|key| form[key].clone());
+            (counts, form["reviews"].to_string().contains("verify_failed"))
+        };
+        plan.titles.truncate(1);
+        plan.titles.push(second.clone());
+        assert_eq!(form_of(&plan), (["2 to 9", "2 to 9", "2 to 9"].map(Value::from), true));
+        second.role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        plan.titles[1] = second;
+        assert_eq!(form_of(&plan), (["1", "1", "1"].map(Value::from), false));
     }
 
     /// A job in which every text of a person or of a disc is a `Zq` word.

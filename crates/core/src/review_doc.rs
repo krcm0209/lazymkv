@@ -1523,6 +1523,7 @@ fn item_kind(kind: PointKind) -> Option<ItemKind> {
 fn role_of(planned: Option<&PlannedTitle>, decision: Option<&FileDecision>) -> String {
     match planned.map(|planned| &planned.role) {
         Some(PlannedRole::NotWanted) => "not_wanted".to_string(),
+        Some(PlannedRole::Extra { .. }) => review_tv::EXTRA.to_string(),
         Some(PlannedRole::Episode(_)) => "episode".to_string(),
         Some(PlannedRole::Feature { edition, theatrical }) => {
             let planned_name = || edition.as_deref().map(edition_label);
@@ -1576,20 +1577,20 @@ fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str) -
     }
 }
 
-/// Whether `title` is wanted: its planned role is not `NotWanted` (T34-R5).
+/// Whether `title` is wanted as the film or the show: its planned role is neither `NotWanted` (T34-R5) nor `Extra`.
 fn wanted(plan: &Plan, title: &TitleRecord) -> bool {
-    !plan.titles.iter().any(|planned| planned.key == title.key && planned.role == PlannedRole::NotWanted)
+    let is_out = |role: &PlannedRole| matches!(role, PlannedRole::NotWanted | PlannedRole::Extra { .. });
+    !plan.titles.iter().any(|planned| planned.key == title.key && is_out(&planned.role))
 }
 
 /// The final paths that the decisions of two or more wanted titles hold (T34-R9), each with its titles' keys in plan
 /// order, but for the titles that do not take their decision's path (`moved`, PU-2).
 fn shared_paths(record: &JobRecord, plan: &Plan, moved: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    for planned in &plan.titles {
+    for planned in plan.main_titles() {
         let Some(title) = record.titles.iter().find(|title| title.key == planned.key) else { continue };
         let path = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
-        let takes = planned.role != PlannedRole::NotWanted && !moved(&title.key);
-        let Some(path) = path.filter(|_| takes) else { continue };
+        let Some(path) = path.filter(|_| !moved(&title.key)) else { continue };
         match groups.iter_mut().find(|(shared, _)| same_path(shared, &path.path)) {
             Some((_, keys)) => keys.push(title.key.clone()),
             None => groups.push((path.path.clone(), vec![title.key.clone()])),
@@ -2334,6 +2335,7 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
     match item.stands.as_str() {
         "feature" => Ok(TitleRole::Feature),
         "not_wanted" => Ok(TitleRole::Ignored),
+        review_tv::EXTRA => Ok(TitleRole::Extra),
         "episode" => Err(unsaid(item.title, title_key_of(item))),
         other => Ok(match other.strip_prefix("cut ") {
             Some(name) => TitleRole::Cut { edition: name.to_string() },
@@ -2544,19 +2546,21 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             _ => not_extracted_at_hold(entry.title),
         });
     }
+    // An extra is not the film, so it is no title to file by itself.
+    let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
     if after_copy {
         // A title the answers do not name is not wanted (T36-R9), and a title the copy does not hold takes no role.
         let missing = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.missing_from_copy);
         if let Some(entry) = entries.iter().find(|entry| entry.role != TitleRole::Ignored && missing(entry.title)) {
             return Err(not_in_copy(entry.title));
         }
-        if entries.iter().all(|entry| entry.role == TitleRole::Ignored) {
+        if entries.iter().all(is_left) {
             return Err(NOTHING_TO_EXTRACT.to_string());
         }
     } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number)) {
         return Err(unsaid(*number, key));
     }
-    if entries.iter().all(|entry| entry.role == TitleRole::Ignored) {
+    if entries.iter().all(is_left) {
         return Err(
             "the answers leave no title to file: at least one title must be the film or a named cut".to_string()
         );
@@ -2565,7 +2569,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     for entry in entries {
         let filed = match &entry.role {
             TitleRole::Feature => Filed::Film,
-            TitleRole::Ignored => Filed::NotWanted,
+            TitleRole::Ignored | TitleRole::Extra => Filed::NotWanted,
             TitleRole::Cut { edition } => {
                 Filed::Cut(cut_name(edition).map_err(|_| cut_needs_name(entry.title))?.to_lowercase())
             }
@@ -2752,13 +2756,16 @@ fn names(entry: &AudioTrackOverride, item: &Item) -> bool {
     entry.title == item.title && Some(entry.stream) == item.stream
 }
 
-/// Whether `title` is wanted under the title answers `entries`: its own, else as its item stands.
+/// Whether `title` is wanted as the film or the show under the title answers `entries`: its own, else as its item
+/// stands. An extra is not.
 fn is_wanted(title: &DocTitle, entries: &[TitleOverrideEntry]) -> bool {
     let answer = entries.iter().find(|entry| entry.title == title.scan_title);
     let stands_so = |item: &Item| {
-        matches!(item.kind, ItemKind::Title | ItemKind::Episode) && item.stands == review_tv::NOT_WANTED
+        let is_out = [review_tv::NOT_WANTED, review_tv::EXTRA].contains(&item.stands.as_str());
+        matches!(item.kind, ItemKind::Title | ItemKind::Episode) && is_out
     };
-    answer.map_or_else(|| !title.items.iter().any(stands_so), |entry| entry.role != TitleRole::Ignored)
+    let answered = |entry: &TitleOverrideEntry| !matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
+    answer.map_or_else(|| !title.items.iter().any(stands_so), answered)
 }
 
 /// The refusals of answers at a hold after the copy before their titles are read (T36-R10, T44-R20): a track or
@@ -3014,6 +3021,7 @@ fn role_words(role: &str) -> String {
         "feature" => "the film".to_string(),
         "not_wanted" => "not wanted".to_string(),
         "episode" => "an episode".to_string(),
+        review_tv::EXTRA => "an extra".to_string(),
         other => match other.strip_prefix("cut ") {
             Some(name) => format!("the cut \"{name}\""),
             None => other.to_string(),
@@ -3330,6 +3338,7 @@ mod tests {
     use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
     use crate::naming::NamedPath;
+    use crate::plan::extras::ExtraKind;
     use crate::plan::movie::TitleRule;
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
@@ -3521,6 +3530,7 @@ mod tests {
             reviews: vec![],
             notes: vec![],
             versions_left_out: vec![],
+            disc_number: None,
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {
@@ -5666,6 +5676,30 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         decided(&mut two).edition = None;
         two.plan.as_mut().unwrap().titles[0].role = PlannedRole::Feature { edition: None, theatrical: false };
         assert_eq!(built(&two, &disc, true, &BTreeMap::new(), None).titles[0].role, "feature");
+    }
+
+    /// Until the sheets know extras (what-to-keep plan 6, T7), one that the sheet shows is never taken for the film.
+    #[test]
+    fn an_extra_is_never_sent_as_the_film() {
+        let disc = rival_disc();
+        let mut two = rivals(&disc);
+        decided(&mut two).reviews = vec![];
+        let plan = two.plan.as_mut().unwrap();
+        plan.reviews = vec![];
+        plan.titles[1].role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        two.titles[1].decision = None;
+        let doc = built(&two, &disc, true, &BTreeMap::new(), None);
+        assert_eq!((doc.titles[1].role.as_str(), doc.titles[1].items[0].stands.as_str()), ("extra", "extra"));
+        assert!(doc.points.iter().all(|point| point.title_key.as_deref() != Some(RIVAL)), "{:?}", doc.points);
+        assert!(render(&doc).contains("title t01-00805 an extra.\n"));
+        // Naming the film names the extra as it stands.
+        let answers = answers_of(&doc, &words(&[(FIRST_ID, "cut Extended Cut")])).unwrap().overrides;
+        assert_eq!(answers.titles, vec![entry(SCAN_TITLE, cut("Extended Cut")), entry(SECOND, TitleRole::Extra)]);
+        assert_eq!(check(&doc, &answers), Ok(()));
+        // An extra alone is nothing to file.
+        let alone = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, TitleRole::Extra)]);
+        let refused = "the answers leave no title to file: at least one title must be the film or a named cut";
+        assert_eq!(check(&doc, &alone), Err(refused.to_string()));
     }
 
     // ---- Answers for titles and the identity (phase 3 pull request 4, Task 6; T34-R8, T34-R11, question 1) ----

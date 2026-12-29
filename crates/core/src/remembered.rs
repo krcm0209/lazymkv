@@ -37,6 +37,9 @@ pub enum TitleRole {
     Episodes { season: u32, episodes: Vec<u32> },
     /// Not filed.
     Ignored,
+    /// An extra (the what-to-keep design, part 9.5): `plan::PlannedRole::Extra` has its kind and its name. An answer of
+    /// the user for one job, never remembered. Def: what-to-keep plan 6, T3.
+    Extra,
 }
 
 /// One title of a remembered decision (spec 5: "for each title its source file, segment map, duration, role, and its

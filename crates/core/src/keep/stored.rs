@@ -257,7 +257,9 @@ impl Keep {
             special_subtitles: self.given(Key::SpecialSubtitles, &self.special_subtitles, hidden)?,
             further_subtitles: self.given(Key::FurtherSubtitles, &self.further_subtitles, hidden)?,
             cuts: self.given(Key::Cuts, &self.cuts, Cuts::Every)?,
-            extras: self.given(Key::Extras, &self.extras, KeepOrLeave::LeaveOut)?,
+            // Not shown yet: the question comes with a later task of what-to-keep plan 6. A stored answer counts from
+            // now on. Without one the extras are left out, also where everything is kept.
+            extras: self.extras.unwrap_or(KeepOrLeave::LeaveOut),
             picture_3d: self.given(Key::Picture3d, &self.picture_3d, KeepOrLeave::LeaveOut)?,
             before_choices: false,
         })
@@ -629,8 +631,14 @@ mod tests {
         assert_eq!((without.shown(), without.open()), (others, vec![]));
         assert_eq!(without.answers().unwrap(), expected);
 
+        // Not asked yet. An answer about extras that is there counts, also under everything.
         let not_yet = todays_with(&[(Key::Extras, Some("keep")), (Key::Picture3d, Some("keep"))]);
-        assert_eq!(not_yet.answers().unwrap(), today);
+        assert_eq!(not_yet.answers().unwrap(), Answers { extras: KeepOrLeave::Keep, ..today });
+        let mut everything = todays_with(&everything);
+        assert_eq!(everything.answers().unwrap().extras, KeepOrLeave::LeaveOut);
+        everything.set(Key::Extras, Some("keep")).unwrap();
+        assert_eq!(everything.answers().unwrap(), Answers { extras: KeepOrLeave::Keep, ..every_kind });
+        assert!(!everything.shown().contains(&Key::Extras));
     }
 
     #[test]

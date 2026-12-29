@@ -36,6 +36,8 @@ const NO_SHOWS_FOLDER: &str = "Nothing was filed: no Shows folder is set. Set tv
 
 /// The role word, and the answer word, of a title that is not wanted.
 pub(crate) const NOT_WANTED: &str = "not_wanted";
+/// The role word of an extra (`DocTitle.role`, a title item's `stands`). Def: what-to-keep plan 6, T3.
+pub(crate) const EXTRA: &str = "extra";
 
 /// Sentence 12: what each episode line takes.
 const EACH_TITLE: &str =
@@ -75,7 +77,8 @@ fn show_of(plan: &Plan, with: &ReviewWith) -> Option<TmdbIdentity> {
 enum Stands {
     /// An episode role with numbers that is not a suggestion: its season, its numbers and the plan's own name.
     Episode { season: Option<u32>, episodes: Vec<u32>, name: Option<String> },
-    /// A title the plan does not want (planned or remembered): it gets no number and is not suggested one.
+    /// A title the plan does not want (planned or remembered): it gets no number and is not suggested one. An extra
+    /// stands so too until the sheets know extras (what-to-keep plan 6, T7).
     NotWanted,
 }
 
@@ -83,7 +86,7 @@ enum Stands {
 fn standing(planned: Option<&PlannedTitle>) -> Option<Stands> {
     let planned = planned?;
     match &planned.role {
-        PlannedRole::NotWanted => Some(Stands::NotWanted),
+        PlannedRole::NotWanted | PlannedRole::Extra { .. } => Some(Stands::NotWanted),
         PlannedRole::Episode(episode) if !planned.suggested && !episode.episodes.is_empty() => {
             let (season, episodes, name) = (episode.season, episode.episodes.clone(), episode.name.clone());
             Some(Stands::Episode { season, episodes, name })
@@ -1427,6 +1430,8 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         let waiting = doc.titles.iter().flat_map(|title| &title.items).any(waits_for_an_answer);
         return if waiting { Err(no_number_yet(job)) } else { Ok(()) };
     }
+    // An extra is no episode, so it is no title to file by itself.
+    let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
     if after_copy {
         // An episodes answer with no number is malformed, not an unnamed title: sentence 20, as `every_title_named`
         // gives it at the gate, the first in title order.
@@ -1445,14 +1450,14 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         if let Some(entry) = overrides.titles.iter().filter(wanted).find(|entry| missing(entry.title)) {
             return Err(not_in_copy(entry.title));
         }
-        if !overrides.titles.iter().any(|entry| wanted(&entry)) {
+        if overrides.titles.iter().all(is_left) {
             return Err(NOTHING_TO_EXTRACT.to_string());
         }
     }
     every_title_named(doc, overrides)?;
     // Nothing stands after the copy, so there the answers are what is named.
     let every = named_as_shown(doc, overrides.clone()).titles;
-    if every.iter().all(|entry| entry.role == TitleRole::Ignored) {
+    if every.iter().all(is_left) {
         return Err(nothing_to_file(job));
     }
     for (at, first) in every.iter().enumerate() {
@@ -1493,6 +1498,7 @@ mod tests {
         TmdbEpisode, TmdbIdentity, TmdbKind, TmdbRecord, TmdbSearch, TmdbSearchResult, TmdbSeason,
     };
     use crate::lookup::{Identity, IdentityStep, Kind, LookupInputs, RuntimeFacts};
+    use crate::plan::extras::ExtraKind;
     use crate::plan::guards::{OffLength, ShortFilm};
     use crate::plan::movie::LibraryFacts;
     use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
@@ -1626,6 +1632,7 @@ mod tests {
             reviews: vec![],
             notes: vec![],
             versions_left_out: vec![],
+            disc_number: None,
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {
@@ -4176,6 +4183,22 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let refused = "job job-1: the answers leave no title to file. Give at least one title an episode number, or \
                        discard the job.";
         assert_eq!(check(&doc, &answers.overrides), Err(refused.to_string()));
+        // An extra is no episode.
+        let mut extras_alone = answers.overrides;
+        extras_alone.titles[0].role = TitleRole::Extra;
+        assert_eq!(check(&doc, &extras_alone), Err(refused.to_string()));
+    }
+
+    /// Until the sheets know extras (what-to-keep plan 6, T7), one is suggested no episode number.
+    #[test]
+    fn an_extra_is_suggested_no_number() {
+        let (disc, mut record) = three();
+        let extra = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        record.plan.as_mut().unwrap().titles[1].role = extra;
+        let doc = sheet(&record, &disc, &Given::default());
+        let numbers: Vec<usize> =
+            doc.titles.iter().map(|title| title.episode.as_ref().map_or(0, |line| line.episodes.len())).collect();
+        assert_eq!(numbers, [1, 0, 1]);
     }
 
     #[test]

@@ -534,10 +534,11 @@ impl FallBack {
 }
 
 /// The fallback of T36-R15 for `why`: the plan cut to its first `max` titles in direct mode (`fallen_back`) and its
-/// job.log sentence; None when there is nothing to fall back to (the plan has no title, or `max` is 0). Def: T36-8.
+/// job.log sentence, which does not count the extras; None when there is nothing to fall back to (the plan has no
+/// title, or `max` is 0). Def: T36-8.
 fn direct_fallback(plan: &Plan, max: u32, why: FallBack) -> Option<(Plan, String)> {
     let fallen = fallen_back(plan, max)?;
-    let line = why.line(fallen.titles.len());
+    let line = why.line(fallen.titles.iter().filter(|title| !title.role.is_extra()).count());
     Some((fallen, line))
 }
 

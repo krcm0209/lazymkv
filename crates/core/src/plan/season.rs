@@ -58,7 +58,7 @@ pub fn plan_seasons(plan: &Plan) -> Vec<u32> {
         .wanted_titles()
         .filter_map(|title| match &title.role {
             PlannedRole::Episode(episode) => episode.season,
-            PlannedRole::Feature { .. } | PlannedRole::NotWanted => None,
+            PlannedRole::Feature { .. } | PlannedRole::NotWanted | PlannedRole::Extra { .. } => None,
         })
         .collect();
     seasons.sort_unstable();
@@ -193,6 +193,7 @@ pub(crate) mod tests {
             reviews: Vec::new(),
             notes: Vec::new(),
             versions_left_out: Vec::new(),
+            disc_number: None,
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {

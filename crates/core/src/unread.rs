@@ -181,6 +181,7 @@ mod tests {
             reviews: Vec::new(),
             notes: Vec::new(),
             versions_left_out: Vec::new(),
+            disc_number: None,
             wanted: wanted_languages(None),
             session: None,
             evidence: PlanEvidence {

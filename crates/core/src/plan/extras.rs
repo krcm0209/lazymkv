@@ -68,10 +68,11 @@ pub struct Extra {
 pub struct Settled<'a> {
     /// The titles that are filed: the film's versions, or a show's episodes.
     pub titles: &'a [u32],
-    /// The episodes of `titles` that have a number.
+    /// The episodes of `titles`. One whose number is only not known yet (PU-15) is among them.
     pub numbered: &'a [u32],
     /// Titles that are neither filed nor extras: those the user called not wanted, the versions of the film that the
-    /// answers leave out (`MoviePlan.left_out`, KP6-R3), and a show's suggestions without a number.
+    /// answers leave out (`MoviePlan.left_out`, KP6-R3), and a show's suggestions that are left out
+    /// (`tv::EpisodeTitle.left_out`).
     pub passed: &'a BTreeSet<u32>,
 }
 
@@ -303,9 +304,20 @@ fn plays_all(seconds: u32, sum: u32) -> bool {
     u64::from(seconds.abs_diff(sum)) * 100 <= u64::from(sum) * ALL_EPISODES_PERCENT
 }
 
-/// "title 4 is no extra: it is ..." or "titles 4, 7 and 9 are no extras: they are ..."; None without a group.
+/// The sentence of the titles that are a loop (`Selected.loops`), for the note of a plan with extras; None without one.
+/// Def: what-to-keep plan 6, T3. Use: `plan::plan_with`.
+pub(super) fn loops_words(loops: &[u32]) -> Option<String> {
+    const WHY: &str = "no sound, or one clip repeated";
+    no_extra_titles(loops.iter().copied().collect(), WHY, WHY)
+}
+
+/// `no_extra_titles` of every title of `groups`.
 fn no_extras(groups: &[Group], one: &str, several: &str) -> Option<String> {
-    let titles: BTreeSet<u32> = groups.iter().flat_map(|group| group.titles.iter().copied()).collect();
+    no_extra_titles(groups.iter().flat_map(|group| group.titles.iter().copied()).collect(), one, several)
+}
+
+/// "title 4 is no extra: it is ..." or "titles 4, 7 and 9 are no extras: they are ..."; None without a title.
+fn no_extra_titles(titles: BTreeSet<u32>, one: &str, several: &str) -> Option<String> {
     let titles: Vec<String> = titles.iter().map(u32::to_string).collect();
     match titles.as_slice() {
         [] => None,

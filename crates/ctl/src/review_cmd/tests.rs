@@ -1858,6 +1858,11 @@ fn titles_left_as_they_stand_at_one_path_are_said_before_and_after_filing() {
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     assert!(out.contains(&before), "{out}");
     assert!(out.ends_with(held) && !out.contains(ACCEPTED), "{out}");
+    // An extra is not the film, so only one title is.
+    let mut with_an_extra = rivals_doc();
+    with_an_extra.titles[1].role = "extra".to_string();
+    let (_, out, _, _) = review(&["review", JOB], &with_an_extra, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
+    assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
     // The film and a named cut: nothing is left unanswered.
     let (_, out, _, _) =
         review(&["review", JOB], &rivals_doc(), vec![Say::Ok(Value::Null)], "f\nc\nExtended Cut\ny\n", true);
