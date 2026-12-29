@@ -2,6 +2,8 @@
 //! wrong, and the checks that failed (design 8.1, SP-R20, SP-R29 and SP-R30). The oldest is first, since it has waited
 //! longest. It is the only card with the pink frame.
 
+use std::collections::BTreeSet;
+
 use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{DiscWaiting, JobSummary, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
@@ -9,12 +11,37 @@ use lazymkv_core::settings::SettingsProblem;
 
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
-use super::{job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, PageButton, Press, View};
+use super::{
+    job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, NoTime, Now, PageButton, Pending, Press,
+    View,
+};
 use crate::checks::title_of_problem;
-use crate::picture::{needs_disc, Aside, AsideKind, KnownJob};
+use crate::picture::{needs_disc, Aside, AsideKind, KnownJob, Picture};
 use crate::words;
 
 pub(super) fn card(view: &View) -> Card {
+    let entries = entries(view);
+    if entries.is_empty() {
+        return text("waiting", words::CARD_WAITING, &[words::WAITING_NONE], None);
+    }
+    let held = view.picture.jobs().any(|job| matches!(job.summary.state, State::NeedsReview { .. }));
+    let all_stopped =
+        view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
+    let below = (held && !all_stopped).then(|| words::WAITING_BELOW.into());
+    Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
+}
+
+/// What the entry with the button for `press` calls its disc, None where no entry has that button.
+pub(super) fn title_beside(press: &Press, picture: &Picture) -> Option<String> {
+    let has_it = |entry: &Entry| entry.buttons.iter().any(|button| button.press == *press);
+    // Neither the time nor what waits for an answer changes a title.
+    let (pending, clock) = (BTreeSet::new(), Now { clock: &NoTime, unix: 0 });
+    let view = View { picture, overview: picture.overview()?, pending: Pending(&pending), clock };
+    entries(&view).into_iter().find(has_it).map(|entry| entry.title)
+}
+
+/// All that waits, as the card shows it.
+fn entries(view: &View) -> Vec<Entry> {
     let picture = view.picture;
     let jobs = picture.jobs().filter_map(|job| Some((job.summary.created_unix, of_job(view, job)?, Some(job))));
     let asides = picture.aside().iter().map(|aside| {
@@ -25,15 +52,7 @@ pub(super) fn card(view: &View) -> Card {
     told.sort_by_key(|(since, ..)| *since);
     let discs = view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc));
     let without_a_job = discs.chain(settings(view)).chain(checks(view)).map(|entry| (entry, None));
-    let entries = told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect());
-    if entries.is_empty() {
-        return text("waiting", words::CARD_WAITING, &[words::WAITING_NONE], None);
-    }
-    let held = picture.jobs().any(|job| matches!(job.summary.state, State::NeedsReview { .. }));
-    let all_stopped =
-        view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
-    let below = (held && !all_stopped).then(|| words::WAITING_BELOW.into());
-    Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
+    told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect())
 }
 
 /// The entries, which come with the job of their disc where the engine told of one. Discs of one show have the same

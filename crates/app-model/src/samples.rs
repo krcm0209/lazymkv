@@ -320,11 +320,10 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
     let long = "The Paper Lighthouse, the Seven Quiet Kettles and the Long Winter at Tin Harbour, Part Two";
     let named = |id: &str, title: &str| job(id, Some(title), at(20, 8), State::Ripping);
     let struggling = JobSummary { struggling: true, ..lighthouse(at(20, 12), State::Ripping) };
-    let show = JobSummary {
+    let show = |updated: u64| JobSummary {
         episodes: Some("Marmalade Station (2019), season 2, episodes 1 to 4".into()),
-        ..named("station-2", STATION)
+        ..job("station-2", Some(STATION), updated, State::Ripping)
     };
-    let next = job("kettles-2", Some(KETTLES), at(20, 16), State::Ripping);
     let refused = NotifyEvent::Failed { class: FailureClass::Unknown };
     vec![
         ("no_disc", evening().page()),
@@ -336,7 +335,10 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
         ("copying_goes_on", copied_to(0.63, EXPECTED).page()),
         ("copying_without_times", copied_to(0.03, no_times).page()),
         ("copying_with_trouble", copied_to(0.44, EXPECTED).job_expected(struggling, EXPECTED).page()),
-        ("copying_a_show", copying(Some("MARMALADE_S2"), show, EXPECTED).copied(NOW, "station-2", 0.2).page()),
+        (
+            "copying_a_show",
+            copying(Some("MARMALADE_S2"), show(at(20, 8)), EXPECTED).copied(NOW, "station-2", 0.2).page(),
+        ),
         ("copying_a_long_title", copying(None, named("long", long), EXPECTED).copied(NOW, "long", 0.5).page()),
         (
             "copying_a_foreign_title",
@@ -347,7 +349,10 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
             copying(None, job("unnamed", None, at(20, 8), State::Ripping), no_times).copied(NOW, "unnamed", 0.5).page(),
         ),
         ("disc_out", disc_out().page()),
-        ("two_in_work", disc_out().disc(at(20, 16), Some("KETTLES"), next.clone()).job(next).page()),
+        (
+            "two_in_work",
+            disc_out().disc(at(20, 16), Some("MARMALADE_S2"), show(at(20, 16))).job(show(at(20, 16))).page(),
+        ),
         (
             "take_out_by_hand",
             copied_to(1.0, no_times)
@@ -482,6 +487,7 @@ fn not_connected() -> Vec<(&'static str, Status)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::Body;
 
     #[test]
     fn every_sample_has_a_name_of_its_own() {
@@ -500,6 +506,17 @@ mod tests {
         let samples = samples();
         assert!(samples.contains(&("copying", copying_at(62))));
         assert!(samples.contains(&("copying_goes_on", copying_at(63))));
+    }
+
+    /// In a picture that would read like a fault (SP-E55).
+    #[test]
+    fn no_movie_is_copied_and_waits_in_one_sample() {
+        for (name, page) in samples().into_iter().filter(|(_, page)| page.bulbs.is_some()) {
+            for body in page.cards.iter().map(|card| &card.body) {
+                let Body::Entries { entries, .. } = body else { continue };
+                assert!(entries.iter().all(|entry| entry.title != page.sign.title), "{name}: {}", page.sign.title);
+            }
+        }
     }
 
     #[test]

@@ -513,6 +513,18 @@ fn trouble_leaves_the_times_out() {
     assert_eq!(page.said, "The Paper Lighthouse: The drive has trouble with this disc. lazymkv keeps trying.");
 }
 
+/// In a sentence a line must not end between the number and AM or PM (SP-E54). The digits have a rule of their own.
+#[test]
+fn a_time_in_a_sentence_stays_on_one_line() {
+    for (name, status) in samples() {
+        let digits: Vec<&String> = status.digits.rows.iter().map(|(_, said)| said).collect();
+        assert!(digits.iter().all(|said| !said.contains('\u{A0}')), "{name}: {digits:?}");
+        for text in texts(&status).iter().filter(|text| !digits.contains(text)) {
+            assert!(!text.contains(" AM") && !text.contains(" PM"), "{name}: {text}");
+        }
+    }
+}
+
 #[test]
 fn the_four_steps_of_a_copy() {
     let shown = |status: &Status| -> Vec<(&'static str, StepState, String)> {
@@ -526,7 +538,7 @@ fn the_four_steps_of_a_copy() {
     let copy = [Done, Now, Next, Later];
     let page = copied_to(0.62, EXPECTED).page();
     assert_eq!(headings(&page)[0], "This disc");
-    assert_eq!(shown(&page), steps(["Done", "Now", "Next", "About 9:05 PM"], copy));
+    assert_eq!(shown(&page), steps(["Done", "Now", "Next", "About 9:05\u{A0}PM"], copy));
     assert_eq!(shown(&copied_to(0.62, Times::default()).page()), steps(["Done", "Now", "Next", "Later"], copy));
     let reading = quiet().drive(at(20, 6), E, Reading, None).page();
     assert_eq!(shown(&reading), steps(["Now", "Next", "Later", "Later"], [Now, Next, Later, Later]));
@@ -942,21 +954,23 @@ fn a_press_knows_what_is_in_the_library() {
     assert_eq!(found(vec![failed_too], stopped(|_| {})), (false, false));
 }
 
+/// The question before `press`, where the engine found 48 GB to delete.
+fn asks_about(story: &Story, press: Press) -> String {
+    let (mut asks, mut ids) = (Asks::new(), Ids::new());
+    let mut done = asks.press(press.clone(), &disc_of(&press, &story.picture), &mut ids);
+    if matches!(press, Press::DeleteCopy(_)) {
+        done = asks.answered(1, Ok(serde_json::json!({ "bytes": 48_300_000_000_u64, "files": 1 })));
+    }
+    match done.as_slice() {
+        [Do::Ask { question, .. }] => question.clone(),
+        other => panic!("no question: {other:?}"),
+    }
+}
+
 /// Within a sentence "Your disc" would read like a title (SP-E39).
 #[test]
 fn a_question_about_a_disc_without_a_title() {
     let doubtful = |job: &mut JobSummary| job.review_reasons = vec![ReviewReason::IdentityUnknown];
-    let asks_about = |story: &Story, press: Press| {
-        let (mut asks, mut ids) = (Asks::new(), Ids::new());
-        let mut done = asks.press(press.clone(), &disc_of(&press, &story.picture), &mut ids);
-        if matches!(press, Press::DeleteCopy(_)) {
-            done = asks.answered(1, Ok(serde_json::json!({ "bytes": 48_300_000_000_u64, "files": 1 })));
-        }
-        match done.as_slice() {
-            [Do::Ask { question, .. }] => question.clone(),
-            other => panic!("no question: {other:?}"),
-        }
-    };
     let failed = in_state(failed(FailureClass::Unknown, State::Ripping), false, doubtful);
     assert_eq!(
         asks_about(&failed, Press::DeleteCopy("lighthouse".into())),
@@ -969,6 +983,46 @@ fn a_question_about_a_disc_without_a_title() {
     let question = asks_about(&copied, Press::Stop("lighthouse".into()));
     assert_eq!(question, "Stop copying your disc? You can start it again later.");
     assert_eq!(sign(&copied.page())[1], "Your disc");
+}
+
+/// Otherwise nobody could tell which of two copies goes (SP-E56).
+#[test]
+fn a_question_names_the_disc_as_its_entry_does() {
+    let (first, second) =
+        ("Marmalade Station, season 1, episodes 1 to 4", "Marmalade Station (2019), season 1, episodes 5 to 8");
+    let stopped = |id: &str, episodes: &str| JobSummary {
+        episodes: Some(episodes.into()),
+        ..job(id, Some(STATION), at(15, 0), failed(FailureClass::Unknown, State::Ripping))
+    };
+    let delete = |id: &str| Press::DeleteCopy(id.into());
+    let question = |title: &str| {
+        format!(
+            "Delete the copy of {title}? This frees 48 GB. To have the episodes, you need to put the disc in again \
+             and copy it once more."
+        )
+    };
+    let two = Story::begins(all_well(), vec![stopped("a", first), stopped("b", second)]);
+    let titles: Vec<String> = entries(&two.page()).iter().map(|entry| entry.title.clone()).collect();
+    assert_eq!(titles, [first, second]);
+    assert_eq!([asks_about(&two, delete("a")), asks_about(&two, delete("b"))], [first, second].map(question));
+    // One alone has its short title in both places.
+    let one = Story::begins(all_well(), vec![stopped("a", first)]);
+    assert_eq!(asks_about(&one, delete("a")), question(STATION));
+
+    // The entry of a disc that was copied before has the job of that copy.
+    let known = filed("known", STATION, Some(second), at(14, 0));
+    let again = Press::CopyAgain("known".into());
+    let copied_before = |jobs: Vec<JobSummary>| {
+        Story::begins(all_well(), jobs).notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&known), "Said.")
+    };
+    let title = |jobs: Vec<JobSummary>| disc_of(&again, &copied_before(jobs).picture).title;
+    assert_eq!(title(vec![known.clone(), stopped("a", first)]), second);
+    assert_eq!(title(vec![known.clone()]), STATION);
+
+    // Two that lazymkv is not sure of have the same words in their entries, which do not go into a sentence.
+    let unsure = |id: &str| JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..stopped(id, first) };
+    let unsure = Story::begins(all_well(), vec![unsure("a"), unsure("b")]);
+    assert_eq!(disc_of(&delete("a"), &unsure.picture).title, "your disc");
 }
 
 /// A Yes that comes after the copy ended must not stop the work on it (SP-E38).
@@ -1145,7 +1199,7 @@ fn a_filed_job_waits_for_nothing() {
     let page = Story::begins(all_well(), vec![done]).page();
     assert_eq!(entries(&page), []);
     // The user agreed to that title.
-    assert_eq!(tickets(&page), [(HARBOUR, "Movie, added at 4:12 PM", false)]);
+    assert_eq!(tickets(&page), [(HARBOUR, "Movie, added at 4:12\u{A0}PM", false)]);
 }
 
 #[test]
@@ -1166,9 +1220,9 @@ fn done_today_has_at_least_two() {
     let mut jobs = today.to_vec();
     jobs.push(before.clone());
     assert_eq!(shown(jobs), [
-        ticket("Number 3", "Movie, added at 9:00 AM", false),
-        ticket(STATION, "Season 1, episode 4, added at 4:12 PM", true),
-        ticket(KETTLES, "Movie, added at 6:31 PM", false),
+        ticket("Number 3", "Movie, added at 9:00\u{A0}AM", false),
+        ticket(STATION, "Season 1, episode 4, added at 4:12\u{A0}PM", true),
+        ticket(KETTLES, "Movie, added at 6:31\u{A0}PM", false),
     ]);
     assert_eq!(shown(vec![before.clone(), older.clone()]), [
         ticket(HARBOUR, "Movie, added on 12/23/2026", false),
@@ -1176,7 +1230,7 @@ fn done_today_has_at_least_two() {
     ]);
     assert_eq!(shown(vec![before, older, today[0].clone()]), [
         ticket(LIGHTHOUSE, "Movie, added on 12/24/2026", false),
-        ticket(KETTLES, "Movie, added at 6:31 PM", false),
+        ticket(KETTLES, "Movie, added at 6:31\u{A0}PM", false),
     ]);
 
     let empty = quiet().page();
@@ -1202,7 +1256,7 @@ fn done_today_has_at_least_two() {
     let page = status(&Link::Live, &story.picture, &BTreeSet::new(), &West, NOW);
     assert_eq!(tickets(&page), [
         (HARBOUR, "Movie, added on 12/28/2026", false),
-        (KETTLES, "Movie, added at 1:00 AM", false),
+        (KETTLES, "Movie, added at 1:00\u{A0}AM", false),
     ]);
 }
 
@@ -1212,20 +1266,20 @@ fn a_show_names_its_episodes() {
         let page = Story::begins(all_well(), vec![filed("a", title, Some(episodes), at(18, 31))]).page();
         tickets(&page)[0].1.to_string()
     };
-    let expected = "Season 1, episodes 1 to 3, added at 6:31 PM";
+    let expected = "Season 1, episodes 1 to 3, added at 6:31\u{A0}PM";
     assert_eq!(line(STATION, "Marmalade Station (2019), season 1, episodes 1 to 3"), expected);
     assert_eq!(line(STATION, "Marmalade Station, season 1, episodes 1 to 3"), expected);
     let comma = "Kettles, Lamps (and Others)";
     assert_eq!(line(comma, "Kettles, Lamps (and Others) (2019), season 1, episodes 1 to 3"), expected);
     assert_eq!(line("", "season 1, episodes 1 to 3"), expected);
-    assert_eq!(line("Season", "Season, specials, episode 2"), "Specials, episode 2, added at 6:31 PM");
+    assert_eq!(line("Season", "Season, specials, episode 2"), "Specials, episode 2, added at 6:31\u{A0}PM");
 
     let unmapped = JobSummary {
         review_reasons: vec![ReviewReason::TvUnmapped],
         ..filed("a", STATION, None, at(18, 31))
     };
     let page = Story::begins(all_well(), vec![unmapped]).page();
-    assert_eq!(tickets(&page), [(STATION, "TV show, added at 6:31 PM", true)]);
+    assert_eq!(tickets(&page), [(STATION, "TV show, added at 6:31\u{A0}PM", true)]);
 }
 
 #[test]
@@ -1237,7 +1291,7 @@ fn the_last_check_has_its_lines() {
         other => panic!("no check: {other:?}"),
     };
     let well = first(quiet());
-    assert_eq!(well.heading, "Last check, 6:00 PM");
+    assert_eq!(well.heading, "Last check, 6:00\u{A0}PM");
     let all_ok = [("MakeMKV", "OK"), ("Folders", "OK"), ("Movie names", "OK"), ("Messages", "OK")];
     assert_eq!(rows(&well), all_ok);
     let again = button(&well).map(|button| (&button.press, button.label));
@@ -1264,7 +1318,7 @@ fn the_last_check_has_its_lines() {
 fn each_link_has_its_cards() {
     let copying = copied_to(0.5, EXPECTED);
     assert_eq!(headings(&copying.page()), ["This disc", "Waiting for you", "Done today"]);
-    assert_eq!(headings(&quiet().page()), ["Last check, 6:00 PM", "Waiting for you", "Done today"]);
+    assert_eq!(headings(&quiet().page()), ["Last check, 6:00\u{A0}PM", "Waiting for you", "Done today"]);
     let open = |story: Story| story.then(at(20, 9), |overview| overview.settings.setup_done = None).page();
     let set_up = open(quiet());
     assert_eq!(headings(&set_up), ["Set-up", "Waiting for you", "Done today"]);

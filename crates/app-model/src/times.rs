@@ -44,6 +44,12 @@ pub fn in_minutes(until: u64, now: u64) -> Option<String> {
     Some(words::filled(words::IN_ABOUT_MINUTES, &[("minutes", &minutes.to_string())]))
 }
 
+/// A `time` or a date from a clock for the middle of a sentence, where no line may end within it, as between the number
+/// and AM or PM (SP-E54).
+pub fn kept_together(time: &str) -> String {
+    time.replace(' ', "\u{A0}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +74,13 @@ mod tests {
         assert_eq!(expected(at(42, 0), at(41, 0)), Some(at(45, 0)));
         assert_eq!(expected(at(42, 0), at(42, 0)), None);
         assert_eq!(expected(at(42, 0), at(50, 0)), None);
+    }
+
+    #[test]
+    fn a_time_is_kept_together() {
+        assert_eq!(kept_together("8:40 PM"), "8:40\u{A0}PM");
+        assert_eq!(kept_together("오후 8:40"), "오후\u{A0}8:40");
+        assert_eq!(kept_together("20:40"), "20:40");
     }
 
     #[test]

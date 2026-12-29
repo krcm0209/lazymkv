@@ -294,7 +294,8 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
 /// What a question before a press says about its disc.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PressedDisc {
-    /// What the question calls it: the page's title for it, or "your disc" within a sentence (SP-E39).
+    /// What the question calls it: the same as the entry with the button (SP-E56), or "your disc" within a sentence
+    /// (SP-E39).
     pub title: String,
     /// It is a show's, so the question speaks of episodes and not of a movie (SP-E34).
     pub show: bool,
@@ -317,8 +318,9 @@ pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
         None => aside().and_then(|aside| title_of_aside(picture, aside)),
     };
     let filed = job.and_then(|job| picture.jobs().find(|other| was_filed(other) && of_one_disc(job, other)));
+    let title = title.map(|short| waiting::title_beside(press, picture).unwrap_or_else(|| short.into()));
     PressedDisc {
-        title: title.unwrap_or(words::ASK_YOUR_DISC).into(),
+        title: title.unwrap_or_else(|| words::ASK_YOUR_DISC.into()),
         // A new copy can fail before lazymkv knows its episodes; the job that filed the disc knows them.
         show: job.into_iter().chain(filed).any(|job| cards::is_show(&job.summary)),
         in_library: filed.is_some(),
@@ -506,6 +508,23 @@ impl Now<'_> {
     fn ahead(&self, until: Option<u64>) -> Option<String> {
         let time = expected(until?, self.unix)?;
         Some(self.clock.time(time)).filter(|text| !text.is_empty())
+    }
+}
+
+/// The clock for what does not depend on the time.
+struct NoTime;
+
+impl Clock for NoTime {
+    fn time(&self, _: u64) -> String {
+        String::new()
+    }
+
+    fn date(&self, _: u64) -> String {
+        String::new()
+    }
+
+    fn day(&self, _: u64) -> String {
+        String::new()
     }
 }
 

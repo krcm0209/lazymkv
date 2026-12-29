@@ -63,7 +63,7 @@ fn base() -> Status {
 }
 
 /// The last text of that state, far below what is seen of it in a small window. The focus never goes to it.
-const LAST_TEXT: &str = "Season 1, episodes 1 to 3, added at 6:31 PM";
+const LAST_TEXT: &str = "Season 1, episodes 1 to 3, added at 6:31\u{A0}PM";
 
 /// The page in a window of this size, with Windows' text size in percent.
 fn open(cx: &mut TestAppContext, width: f32, height: f32, text_percent: u32, look: Look) -> VisualTestContext {
@@ -1320,6 +1320,36 @@ fn what_the_page_led_to_has_the_ring_until_the_focus_moves_on(cx: &mut TestAppCo
         assert_eq!(focused_label(&mut cx).as_deref(), Some(words::PAGE_STATUS), "{key}");
         assert!(!has_ring(&mut cx), "{key}");
     }
+}
+
+/// The entry that a message led to had the ring once. It gets the focus back when its button goes, but the mouse was
+/// used since then.
+#[gpui_kit::test]
+fn an_entry_that_was_led_to_has_no_ring_after_a_click_on_its_button(cx: &mut TestAppContext) {
+    start(cx);
+    let title = "Seven Quiet Kettles";
+    let status = with_entries([("kettles", title)]);
+    let mut without_button = status.clone();
+    for card in &mut without_button.cards {
+        if let Body::Entries { entries, .. } = &mut card.body {
+            entries[0].buttons.clear();
+        }
+    }
+    // High enough that nothing is below its edge.
+    let skin = Skin::new(with_marked_ring(), 100);
+    let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, status, |_| (), |page, _| page.into());
+    cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to("kettles", window, cx)));
+    draw(&mut cx);
+    let entry = has_focus(&mut cx);
+    assert_eq!(entry[..2], ["Group", title]);
+    assert!(has_ring(&mut cx));
+    let button = "Try again, Seven Quiet Kettles";
+    click(&mut cx, button);
+    assert_eq!(focused_label(&mut cx).as_deref(), Some(button));
+    assert!(!has_ring(&mut cx));
+    show(&mut cx, &page, without_button);
+    assert_eq!(has_focus(&mut cx), entry);
+    assert!(!has_ring(&mut cx));
 }
 
 /// GPUI draws the window again when the page says that it has changed.

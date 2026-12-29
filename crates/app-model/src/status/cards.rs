@@ -11,6 +11,7 @@ use crate::checks::{verdict, Group, Verdict};
 use crate::link::{Link, LinkPress};
 use crate::picture::{KnownJob, Picture};
 use crate::steps::{step, Step};
+use crate::times::kept_together;
 use crate::words::{self, filled};
 
 /// How many tickets "Done today" shows when fewer were filed today.
@@ -53,7 +54,9 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
         };
         let about = in_library.as_ref().filter(|_| step == Step::Library);
         let right = match (state, about) {
-            (StepState::Next | StepState::Later, Some(time)) => filled(words::STEP_ABOUT, &[("time", time)]),
+            (StepState::Next | StepState::Later, Some(time)) => {
+                filled(words::STEP_ABOUT, &[("time", &kept_together(time))])
+            }
             (StepState::Done, _) => words::STEP_DONE.into(),
             (StepState::Now, _) => words::STEP_NOW.into(),
             (StepState::Next, None) => words::STEP_NEXT.into(),
@@ -84,7 +87,7 @@ fn last_check(view: &View) -> Card {
         return text("check", words::CARD_NO_CHECK, &[words::NO_CHECK_YET], button);
     };
     let heading = match view.clock.past(finished) {
-        Some(time) => filled(words::CARD_LAST_CHECK, &[("time", &time)]),
+        Some(time) => filled(words::CARD_LAST_CHECK, &[("time", &kept_together(&time))]),
         None => words::CARD_NO_CHECK.into(),
     };
     let rows = Group::ALL.map(|group| (group, verdict(&selftest.checks, group)));
@@ -116,7 +119,9 @@ fn ticket<'a>(view: &View<'a>, job: &'a KnownJob) -> Ticket {
         _ if show => words::TICKET_SHOW.into(),
         _ => words::TICKET_MOVIE.into(),
     };
-    let line = |sentence: &str, name: &str, when: &str| filled(sentence, &[("what", &what), (name, when)]);
+    let line = |sentence: &str, name: &str, when: &str| {
+        filled(sentence, &[("what", &what), (name, &kept_together(when))])
+    };
     let time = filed_unix.and_then(|filed| view.clock.time_today(filed));
     let line = match (time, filed_unix.and_then(|filed| view.clock.past(filed))) {
         (Some(time), _) => line(words::ADDED_AT, "time", &time),
