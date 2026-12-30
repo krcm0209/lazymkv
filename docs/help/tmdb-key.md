@@ -7,15 +7,16 @@ can copy your first disc. The key costs nothing for your own use.
 
 1. Make a free account on [TMDb's sign-up page](https://www.themoviedb.org/signup). TMDb sends you an e-mail. Open the
    link in it before you go on.
-2. Open [TMDb's key page](https://www.themoviedb.org/settings/api) and sign in if it asks. You can also get there
-   yourself: choose your picture at the top right, then "Settings", then "API" at the left. Ask for a key (the button
-   may say "Create" or "click here"). Say yes to personal use, accept the terms and fill in the form (see below).
-3. Copy the long text called "API Read Access Token". It begins with "eyJ". Paste it into "Your TMDb key" in lazymkv,
-   then choose "Next".
+2. Sign in to TMDb, then open [TMDb's key page](https://www.themoviedb.org/settings/api). If it says that you don't
+   have permission, sign in and open the link again. You can also get there yourself: choose the round button at the
+   top right, then "Settings", then "API" at the left. Ask for a key (the button may say "Create" or "click here"),
+   accept the terms and fill in the form (see below).
+3. The page then shows two keys. Copy the long one: it is the key called "API Read Access Token", and it begins with
+   "eyJ". Paste it into "Your TMDb key" in lazymkv, then choose "Next".
 
 ## The form
 
-For the type of use, choose "personal". You can write this:
+The key is for your own use, so say yes to personal use and choose "personal" as the type. You can write this:
 
 - Name: `lazymkv`
 - Web address: `https://github.com/krcm0209/lazymkv`
@@ -24,14 +25,13 @@ For the type of use, choose "personal". You can write this:
   > lazymkv runs on my own PC and copies the discs that I own. It looks up titles, years and episodes on TMDb to name
   > the files. Only I use this key.
 
-The form also asks for your real name, address and phone number. They go to TMDb and never to lazymkv. They are yours,
-so only you can decide whether to give them. For a field that does not apply to you, TMDb's staff have named "N/A" as
-what to write.
+The form also asks for your real name, address and phone number. They go to TMDb and never to lazymkv. You decide
+whether to give them. Without the form there is no key, and lazymkv can't copy discs without one. Write "N/A" only in
+a field that does not apply to you.
 
 ## If something goes wrong
 
-**The form is refused.** The web address must not be empty, and the summary must not be very short: write two or three
-full sentences.
+**The form is refused.** Fill in the web address, and write two or three full sentences as the summary.
 
 **lazymkv does not take the key.** The page shows two keys. The short "API Key" (32 letters and digits) is the wrong
 one. Copy the long "API Read Access Token".
