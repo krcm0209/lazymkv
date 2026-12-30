@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Stands in front of the real curl for packaging/ffmpeg/build.sh and packaging/menu-runtime/build.sh, and hands them
+# main's kept copy of a file that packaging/tools.json names (action.yml beside this folder; docs/ci.md).
+#
+# The two scripts cannot look for a copy themselves: they are inputs of the digests that the proofs on the Windows
+# machine are recorded under, so a change to either would undo its proof. They check the SHA-256 of what they are given,
+# as ever. Without a good copy the real curl runs, with more tries than the scripts ask for.
+#
+# The call must end with the address. LAZYMKV_DOWNLOADS names the folder of the copies, MANIFEST the manifest (default
+# this checkout's packaging/tools.json).
+# Usage: PATH="<this folder>:$PATH" bash <script>
+set -euo pipefail
+
+manifest="${MANIFEST:-$(dirname "${BASH_SOURCE[0]}")/../../../../packaging/tools.json}"
+out='' last=''
+for argument in "$@"; do
+  if [ "$last" = --output ]; then out="$argument"; fi
+  last="$argument"
+done
+
+if [ -n "${LAZYMKV_DOWNLOADS:-}" ] && [ -n "$out" ]; then
+  sha256="$(jq -r --arg url "$last" 'first(.. | objects | select(.url? == $url) | .sha256) // empty' "$manifest")"
+  kept="$LAZYMKV_DOWNLOADS/$sha256"
+  if [ -n "$sha256" ] && [ -f "$kept" ]; then
+    if printf '%s  %s\n' "$sha256" "$kept" | sha256sum --check --status -; then
+      echo "taking the kept copy of $last"
+      exec cp "$kept" "$out"
+    fi
+    echo "the kept copy of $last has other bytes, so it is not used" >&2
+  else
+    echo "there is no kept copy of $last" >&2
+  fi
+fi
+# The last of a repeated option counts. A server that says nothing for two minutes counts as a failed try.
+exec /usr/bin/curl "$@" --retry 6 --retry-delay 15 --retry-all-errors --connect-timeout 30 \
+  --speed-limit 1 --speed-time 120

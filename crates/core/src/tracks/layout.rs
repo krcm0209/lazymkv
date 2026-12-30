@@ -194,7 +194,7 @@ pub fn default_subtitle(
 /// A stream's language tag: None for a stream with no language as 8.6 "Languages" defines it ("A stream with no code or
 /// `und`"; an empty code or "-" counts as no code), else its code. Independent of Task 8's grouping by
 /// `lang::is_no_language`: "zxx", "mul" and "mis" are ISO 639-2 codes `mkvmerge` accepts, and they keep their tag.
-fn language_tag(code: Option<&str>) -> Option<String> {
+pub(crate) fn language_tag(code: Option<&str>) -> Option<String> {
     match code {
         None => None,
         Some(code) if code.is_empty() || code == "-" || code.eq_ignore_ascii_case("und") => None,

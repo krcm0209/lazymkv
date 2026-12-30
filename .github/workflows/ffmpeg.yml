@@ -15,7 +15,8 @@ name: FFmpeg
 #
 # A pull request that changes none of the build's inputs takes main's finished build of them from the cache in place of
 # building twice; its files are held to SHA256SUMS and to the manifest all the same, and the smoke job runs as ever. A
-# run for a tag always builds, so what is released never comes from a cache (docs/ci.md).
+# run for a tag always builds, so no released program comes from a cache; the sources may, held to their SHA-256
+# (docs/ci.md).
 #
 # The smoke job runs the programs on Windows (call 5): -version for both and ffmpeg -hide_banner -layouts, then the
 # whole of layer 2 (crates/fake-tools/tests/layer2.rs) with the three programs that ship as the tools under test: the
@@ -25,18 +26,18 @@ name: FFmpeg
 # owner's item 3). The test program links lazymkvctl's crate, so the job restores the OCR (optical character
 # recognition) model cache as ci.yml's test job does; on a miss the models' build script downloads them by their pins.
 #
-# It runs on a push to main that changes the manifest, packaging/ffmpeg, packaging/release/archive.ps1 (the smoke
-# job's mkvmerge code) or this file (the workflow is part of what builds the bytes), which saves the build for the pull
-# requests after it; by hand; and when release.yml calls it (workflow_call), which is how a pull request that changes
-# one of these files runs it. The push trigger names a branch because GitHub does not apply a path filter to a tag
-# push, so without it every tag would also start a standalone run beside the one release.yml starts for a v* tag (the
-# review of pull request #21 (X4)).
+# It runs on a push to main that changes the manifest, packaging/ffmpeg, packaging/release/archive.ps1 (the smoke job's
+# mkvmerge code), the action that hands the build its sources, or this file (the workflow is part of what builds the
+# bytes), which saves the build for the pull requests after it; by hand; and when release.yml calls it (workflow_call),
+# which is how a pull request that changes one of these files runs it. The push trigger names a branch because GitHub
+# does not apply a path filter to a tag push, so without it every tag would also start a standalone run beside the one
+# release.yml starts for a v* tag (the review of pull request #21 (X4)).
 
 on:
   push:
     branches: [main]
     paths: ['packaging/tools.json', 'packaging/ffmpeg/**', 'packaging/release/archive.ps1',
-            '.github/workflows/ffmpeg.yml']
+            '.github/workflows/ffmpeg.yml', '.github/actions/kept-downloads/**']
   workflow_dispatch:
   workflow_call:
 
@@ -69,7 +70,8 @@ jobs:
       - name: The build's key
         id: key
         env:
-          FILES: ${{ hashFiles('packaging/ffmpeg/**', '.github/workflows/ffmpeg.yml') }}
+          FILES: >-
+            ${{ hashFiles('packaging/ffmpeg/**', '.github/workflows/ffmpeg.yml', '.github/actions/kept-downloads/**') }}
         run: |
           set -euo pipefail
           digest="$(bash packaging/ffmpeg/inputs-digest.sh)"
@@ -92,13 +94,23 @@ jobs:
           cd "$RUNNER_TEMP/out1"
           sha256sum --check --strict SHA256SUMS
 
+      # The script takes a source from main's kept copies when a good one is there, by the curl put in front of the real
+      # one, and checks its SHA-256 as ever. So a server that is down stops neither a pull request nor a release.
+      - name: Use main's kept downloads
+        if: steps.finished.outputs.cache-hit != 'true'
+        uses: ./.github/actions/kept-downloads
+
       - name: First build
         if: steps.finished.outputs.cache-hit != 'true'
-        run: bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out1"
+        run: |
+          export PATH="$PWD/.github/actions/kept-downloads/bin:$PATH"
+          bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out1"
 
       - name: Second build, from clean
         if: steps.finished.outputs.cache-hit != 'true'
-        run: bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out2"
+        run: |
+          export PATH="$PWD/.github/actions/kept-downloads/bin:$PATH"
+          bash packaging/ffmpeg/build.sh "$RUNNER_TEMP/out2"
 
       # K4: the two builds of the same inputs must give the same bytes, or nothing is kept.
       - name: The two builds are byte-identical
@@ -209,6 +221,9 @@ jobs:
           $full = (Get-Command ffmpeg.exe).Source
           & $full -version | Select-Object -First 1
           "LAZYMKV_TEST_FFMPEG_FULL=$full" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Use main's kept downloads
+        uses: ./.github/actions/kept-downloads
 
       # Release step 2's own code (packaging/release/archive.ps1, the review of pull request #21 (X8)): the manifest's
       # portable archive, its SHA-256 checked, mkvmerge.exe alone extracted and its version checked.

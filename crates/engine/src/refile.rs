@@ -15,7 +15,7 @@ use lazymkv_core::review_doc::RipCheck;
 use lazymkv_core::settings::configured_root;
 use lazymkv_platform::{Reach, ShareConnector};
 
-use crate::cleanup::DAY_SECONDS;
+use crate::cleanup::kept_until;
 use crate::owner::{panic_text, JobContext};
 use crate::steps::{has_staged_file, mkv_files, staged_dir_of};
 
@@ -48,7 +48,7 @@ impl RipState {
 /// Filed with a `filed_unix`, `now_unix` is later than that end, and its dataset copy is not pending (design part 5.9,
 /// S40; C2). `cleanup::retention_due` is this being Some, so the two cannot differ. Def: T33-12.
 pub(crate) fn retention_ended(record: &JobRecord, retention_days: u32, now_unix: u64) -> Option<u64> {
-    let ended = record.filed_unix?.saturating_add(u64::from(retention_days) * DAY_SECONDS);
+    let ended = kept_until(record.filed_unix?, retention_days);
     let due = record.state == State::Filed && now_unix > ended && record.tuning_copy != Some(TuningCopy::Pending);
     due.then_some(ended)
 }

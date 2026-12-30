@@ -234,6 +234,7 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         expected_disc_out_unix: None,
         expected_in_library_unix: None,
         expected: None,
+        answered: false,
     }
 }
 
