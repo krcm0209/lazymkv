@@ -399,6 +399,21 @@ pub fn process_session() -> Option<u32> {
     }
 }
 
+/// The names, without the domain, of this process's account and of the account of its linked token, each once. Under
+/// Windows' Administrator protection a raised program's two are the hidden account and the user. A name that Windows
+/// does not give is left out, and elsewhere than Windows there is none. Def: Administrator protection, task 6. Use:
+/// `lazymkvctl report`.
+pub fn account_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::account_names()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// A text value of the machine's registry, 64-bit view: the value `value` of the key `key` below
 /// `HKEY_LOCAL_MACHINE`; `None` when it is not there or is not text (`REG_SZ`), and always elsewhere than Windows.
 /// Def: menu runtime step 3, Task 7. Use: `menu_java::find_menu_java`.

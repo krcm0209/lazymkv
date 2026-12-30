@@ -34,6 +34,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use super::mutex::look_up_account;
 use super::{wide, LocalMemory};
 use crate::security::{user_behind, ElevationType, TokenFacts};
 
@@ -59,6 +60,33 @@ pub fn real_user_sid() -> io::Result<String> {
         None
     };
     Ok(user_behind(&own, linked.as_ref()).to_string())
+}
+
+/// The names behind `account_names`: of the own token's user and of the linked token's, where there is one. Each is
+/// read by itself, so a failure with one does not hide the other. Def: Administrator protection, task 6. Use:
+/// `account_names`.
+pub(crate) fn account_names() -> Vec<String> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let Ok(token) = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY) else {
+        return Vec::new();
+    };
+    let linked = linked_token(token.as_raw_handle()).ok();
+    let mut names: Vec<String> = Vec::new();
+    for token in std::iter::once(token).chain(linked) {
+        let Some(name) = user_name(token.as_raw_handle()) else { continue };
+        if !names.iter().any(|there| there.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The name, without the domain, of the user of `token`, opened with `TOKEN_QUERY`; None when Windows gives none.
+fn user_name(token: HANDLE) -> Option<String> {
+    let user = variable(token, TokenUser).ok()?;
+    // SAFETY: a TokenUser read starts with a TOKEN_USER, whose SID points into the same buffer, alive here.
+    let (_, name) = look_up_account(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid }).ok()?;
+    Some(name).filter(|name| !name.is_empty())
 }
 
 /// This process's session (`TokenSessionId`), from its token, opened with `TOKEN_QUERY` and closed on every path.
@@ -444,6 +472,8 @@ mod tests {
     use std::os::windows::io::AsRawHandle;
 
     use super::*;
+    use crate::setup::{AccountName, SetupPc};
+    use crate::win::ThisPc;
 
     #[test]
     fn the_process_token_is_read_and_printed() {
@@ -463,6 +493,16 @@ mod tests {
     #[test]
     fn the_token_of_this_process_read_by_its_id_equals_the_process_token() {
         assert!(token_of_process(std::process::id()).unwrap() == own_token().unwrap());
+    }
+
+    /// Held against the name that Setup's check gives for the own SID. A failure prints no name.
+    #[test]
+    fn the_names_of_the_accounts_hold_the_own_one() {
+        let AccountName::Named(own) = ThisPc::new().account(&own_token().unwrap().user_sid) else {
+            panic!("Windows gave no name for the own SID");
+        };
+        let own = own.rsplit('\\').next().unwrap();
+        assert!(account_names().iter().any(|name| name == own), "the own account's name is not among them");
     }
 
     /// AP-R1, where Administrator protection is off, as in CI. A failure does not print the SIDs.
