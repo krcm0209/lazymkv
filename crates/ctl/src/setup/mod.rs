@@ -169,6 +169,8 @@ fn came<T>(receiver: Receiver<T>, most: Option<Duration>) -> Result<T, Option<Re
 /// - `start`: starts the engine and waits until it answers.
 /// - `undo [--all]`: deletes what agent mode set up and the app's folder, and with `--all` also the passwords, the logs
 ///   of agent mode and the data folder. Exit 1 when something is left, with a line for each thing.
+/// - `forget`: deletes the passwords of the account that runs it. It needs no administrator rights: with
+///   Administrator protection `undo` starts it as the user.
 pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
     let words = argv.get(2..).unwrap_or_default();
     let command = match argv.get(1).map(String::as_str) {
@@ -177,8 +179,12 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
         Some("stop") => read_stop(words).map_err(|message| ("setup stop", message)),
         Some("start") => unrecognized(words).map(|()| Command::Start).map_err(|message| ("setup start", message)),
         Some("undo") => read_undo(words).map_err(|message| ("setup undo", message)),
+        Some("forget") => unrecognized(words).map(|()| Command::Forget).map_err(|message| ("setup forget", message)),
         Some(other) => Err(("setup", format!("unknown command {other}"))),
-        None => Err(("setup", "the following arguments are required: check, who, stop, start or undo".to_string())),
+        None => {
+            let message = "the following arguments are required: check, who, stop, start, undo or forget";
+            Err(("setup", message.to_string()))
+        }
     };
     let command = match command {
         Ok(command) => command,
@@ -194,6 +200,7 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
         Command::Stop { how, removal, watch } => run_stop(needs, how, removal, watch),
         Command::Start => run_start(needs),
         Command::Undo { all } => run_undo(needs.pc, all),
+        Command::Forget => run_forget(needs.pc),
     };
     let _ = writeln!(env.out, "{sentence}");
     code
@@ -215,6 +222,7 @@ enum Command {
         /// Whether the user's own data goes too.
         all: bool,
     },
+    Forget,
 }
 
 fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
@@ -274,6 +282,13 @@ fn run_undo(pc: &dyn SetupPc, all: bool) -> (i32, String) {
         (0, "What was to be deleted is gone.".to_string())
     } else {
         (1, left.join("\n"))
+    }
+}
+
+fn run_forget(pc: &dyn SetupPc) -> (i32, String) {
+    match pc.forget_passwords() {
+        Ok(()) => (0, "The stored passwords are gone.".to_string()),
+        Err(reason) => (1, format!("The stored passwords are still there: {reason}")),
     }
 }
 
@@ -616,7 +631,10 @@ mod tests {
     #[test]
     fn a_wrong_word_is_an_argument_error() {
         for (argv, error) in [
-            (&["setup"][..], "setup: error: the following arguments are required: check, who, stop, start or undo"),
+            (
+                &["setup"][..],
+                "setup: error: the following arguments are required: check, who, stop, start, undo or forget",
+            ),
             (&["setup", "nonsense"], "setup: error: unknown command nonsense"),
             (&["setup", "check", "extra"], "setup check: error: unrecognized arguments: extra"),
             (&["setup", "check", "--installed"], "setup check: error: argument --installed: expected one argument"),
@@ -652,6 +670,7 @@ mod tests {
             &["setup", "start"],
             &["setup", "undo"],
             &["setup", "undo", "--all"],
+            &["setup", "forget"],
         ] {
             assert_eq!(ctl(argv, None), (4, String::new(), "lazymkvctl: setup works on Windows only\n".into()));
         }
@@ -685,6 +704,9 @@ mod tests {
     fn who_names_the_user_and_never_the_hidden_account() {
         let who = |pc: &FakePc| ctl(&["setup", "who"], Some(pc));
         assert_eq!(who(&fresh().protected()), said(0, "Ada"));
+        // It asks for no rights, unlike the check.
+        let ordinary = FakePc { raised: false, ..fresh() };
+        assert_eq!(who(&ordinary), said(0, "Ada"));
         let unknown = FakePc { user: Err("no token".into()), ..fresh() };
         assert_eq!(who(&unknown), said(1, "Windows did not say which account this is: no token"));
         let mut nameless = fresh();
@@ -789,5 +811,21 @@ mod tests {
         assert_eq!(begins, ["What agent mode set up is still there", "The logs of agent mode are still there"]);
         assert!(out.ends_with(".\n"), "{out}");
         assert_eq!(ctl(&["setup", "undo"], Some(&runs(APP))), said(1, "lazymkv still runs, so nothing was deleted."));
+    }
+
+    /// A removal starts this as the user, so it asks for no rights (AP-R9).
+    #[test]
+    fn forget_says_what_became_of_the_passwords() {
+        let forget = |passwords| {
+            let pc = FakePc { raised: false, passwords, ..fresh() };
+            let answer = ctl(&["setup", "forget"], Some(&pc));
+            assert!(pc.passwords_forgotten() && pc.started().is_empty());
+            answer
+        };
+        assert_eq!(forget(Ok(())), said(0, "The stored passwords are gone."));
+        let stay = said(1, "The stored passwords are still there: Windows' error 5");
+        assert_eq!(forget(Err("Windows' error 5".into())), stay);
+        let extra = "lazymkvctl setup forget: error: unrecognized arguments: now\n".to_string();
+        assert_eq!(ctl(&["setup", "forget", "now"], Some(&fresh())), (2, String::new(), extra));
     }
 }

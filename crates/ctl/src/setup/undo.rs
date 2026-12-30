@@ -2,7 +2,8 @@
 //! which is what agent mode set up, the stored passwords and lazymkv's two folders in `C:\ProgramData`. It deletes a
 //! user's data, so it goes by the names of `lazymkv_core::data_folder` alone, never by what it finds, and it leaves the
 //! folders that the user chose for movies, shows and rips. Below the user's own folder this program deletes nothing:
-//! there it starts `menu-remove` with the user's own rights.
+//! there it starts `menu-remove` with the user's own rights. With Administrator protection the user has a store of
+//! passwords of their own, which `setup forget` empties, started in the same way.
 
 use std::fs;
 use std::io;
@@ -20,7 +21,7 @@ use crate::menu_remove::{
     why, LAUNCHER_CHANGEABLE, LOCK_LEFT, NOT_TAKEN_DOWN, NO_LAUNCHER, NO_WORK_FOLDER, RUNS_DIR, USER_LOCK, WORK_DIR,
 };
 
-/// How long `menu-remove` may take.
+/// How long a program that is started as the user may take.
 const MOST: Duration = Duration::from_secs(120);
 /// The user's own folder as a line names it when it is not known. Windows' Explorer understands it.
 const USER_FOLDER: &str = r"%LOCALAPPDATA%\lazymkv";
@@ -57,7 +58,7 @@ pub(crate) fn undo(pc: &dyn SetupPc, all: bool) -> Vec<String> {
             let place = shown.join(RUNS_DIR).display().to_string();
             left.push(format!("The logs of agent mode are still there: {reason}. You find them in {place}."));
         }
-        if let Err(reason) = pc.forget_passwords() {
+        if let Err(reason) = forget(pc) {
             left.push(format!(
                 "The stored passwords are still there ({reason}). You find them in Windows' Credential Manager. Their \
                  names begin with {CREDENTIAL_PREFIX}"
@@ -92,6 +93,26 @@ fn menu_remove(pc: &dyn SetupPc, args: &[&str], user: Option<&Path>, made: &[&st
             let used = user.is_none_or(|user| made.iter().any(|name| !is_gone(&user.join(name))));
             used.then_some((None, reason))
         }
+    }
+}
+
+/// Deletes the passwords that this program sees, and with Administrator protection the user's own too, which only a
+/// program that runs as the user sees (AP-R9). Both are tried. Err is the first reason why some are still there.
+fn forget(pc: &dyn SetupPc) -> Result<(), String> {
+    let own = pc.forget_passwords();
+    let users = forget_as_user(pc);
+    own.and(users)
+}
+
+/// Starts `setup forget` as the user, when the user is not the account that this program runs as.
+fn forget_as_user(pc: &dyn SetupPc) -> Result<(), String> {
+    if pc.own_sid()? == pc.user_sid()? {
+        return Ok(());
+    }
+    match pc.as_user(&pc.own_program()?, &["setup", "forget"], MOST)? {
+        Some(0) => Ok(()),
+        Some(_) => Err("the program that deletes them did not do it".to_string()),
+        None => Err("it did not end".to_string()),
     }
 }
 
@@ -601,6 +622,39 @@ mod tests {
         assert!(pc.started().is_empty() && !pc.passwords_forgotten());
         assert_eq!(names(&data(pc)).len(), DATA_FILES.len() + DATA_FOLDERS.len() + 1);
         assert_eq!(names(&app(pc)).len(), APP_FILES.len() + 1);
+    }
+
+    /// AP-R9.
+    #[test]
+    fn with_the_protection_the_users_own_passwords_go_too() {
+        let forget = vec!["setup".to_string(), "forget".to_string()];
+        let pc = installed().protected();
+        assert_eq!(undo(&pc, true), Vec::<String>::new());
+        assert!(pc.passwords_forgotten() && pc.started().contains(&forget));
+        // Without it, and without "all", nobody is asked to.
+        for (pc, all) in [(installed(), true), (installed().protected(), false)] {
+            undo(&pc, all);
+            assert!(!pc.started().contains(&forget));
+        }
+    }
+
+    /// Review Focus 4. The first two starts are `menu-remove`'s.
+    #[test]
+    fn passwords_that_stay_with_the_user_are_named() {
+        let gone = || Ok(Some(0));
+        for (answer, reason) in [
+            (Err("no desktop of the user was found".to_string()), "no desktop of the user was found"),
+            (Ok(Some(1)), "the program that deletes them did not do it"),
+            (Ok(None), "it did not end"),
+        ] {
+            let pc = FakePc { user_codes: vec![gone(), gone(), answer], ..installed() }.protected();
+            let line = format!(
+                "The stored passwords are still there ({reason}). You find them in Windows' Credential Manager. Their \
+                 names begin with lazymkv:"
+            );
+            assert_eq!(undo(&pc, true), [line]);
+            assert!(!data(&pc).join("settings.json").exists(), "the rest goes on");
+        }
     }
 
     /// `menu-remove` can take minutes, and lazymkv's icons are still there.

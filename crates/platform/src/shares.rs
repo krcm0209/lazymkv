@@ -84,6 +84,18 @@ pub fn removal_result(target: &str, error: &io::Error, still_stored: impl FnOnce
     ))
 }
 
+/// What `CredentialStore::set` answers when Windows took the entry: `value` was stored, `read` is what reads back.
+/// With Administrator protection, Windows may take a password that the hidden account stores without keeping it, and
+/// reading it at once kept it in the trial (AP-R8). Err never holds a value.
+/// Def: Administrator protection, task 4. Use: `win::CredentialStore`.
+pub fn stored_result(value: &str, read: Option<&str>) -> Result<(), String> {
+    if read == Some(value) {
+        Ok(())
+    } else {
+        Err("Credential Manager took the entry but does not give it back; try once more".to_string())
+    }
+}
+
 /// The secret name of a share's credential: "share:" and the share (design parts 6.1, 9.4; Ruling T7-f).
 /// Def: T3-14. Use: T3-14.
 pub fn share_secret_name(share: &str) -> String {
@@ -424,6 +436,15 @@ mod tests {
     fn another_refused_delete_keeps_its_text_and_reads_nothing() {
         let refused = removal_result(TARGET, &io::Error::from_raw_os_error(5), || panic!("the entry was read")).unwrap_err();
         assert_eq!(refused, format!("Credential Manager could not remove the entry: {}", e(5)));
+    }
+
+    /// AP-R8.
+    #[test]
+    fn a_password_counts_as_stored_only_when_it_reads_back() {
+        let refused = Err("Credential Manager took the entry but does not give it back; try once more".to_string());
+        assert_eq!(stored_result("a sentinel", Some("a sentinel")), Ok(()));
+        assert_eq!(stored_result("a sentinel", None), refused);
+        assert_eq!(stored_result("a sentinel", Some("another")), refused);
     }
 
     /// A scripted ShareApi: `probe` answers from `answers` in order and repeats the last one, `connect` and `free` give

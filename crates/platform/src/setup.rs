@@ -126,7 +126,8 @@ pub trait SetupPc {
     /// Runs `program` with the ordinary rights of the user at the desktop: its exit code, or None when it did not end
     /// within `most` and was ended. Err when it did not start or its end is not known.
     fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String>;
-    /// Deletes every password that lazymkv stored for the user of this program.
+    /// Deletes every password that lazymkv stored in the store of the account that this program runs as. With
+    /// Administrator protection that is not the user's store.
     fn forget_passwords(&self) -> Result<(), String>;
     /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. False when there is no
     /// such program, and Err when it can't be watched; `then` is not called for either.
