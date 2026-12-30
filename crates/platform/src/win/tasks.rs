@@ -95,7 +95,7 @@ fn look() -> Result<(), String> {
 }
 
 /// Windows' folder of system programs, as Windows itself names it and not the environment.
-fn system_folder() -> Result<PathBuf, String> {
+pub(super) fn system_folder() -> Result<PathBuf, String> {
     let folder = windows_folder().ok_or("the Windows folder is not known")?;
     Ok(PathBuf::from(OsString::from_wide(&folder)).join("System32"))
 }
@@ -132,6 +132,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::security::{owner_allowed, task_sddl, test_name, ADMINISTRATORS_SID, SYSTEM_SID};
     use crate::tasks::task_xml;
+    use crate::win::app::tests::{limit, value, Stand, AS_APP};
+    use crate::win::job::tests::{ended_within, open_process};
     use crate::win::{protect_data_folder, read_descriptor, Descriptor, ReadBack, WinHost};
 
     /// Both tasks and their names in Task Scheduler.
@@ -345,6 +347,24 @@ pub(crate) mod tests {
         assert_eq!(trial.tasks.run(TaskKind::App), Err(RunError::Missing));
         assert!(!there(&trial.name("engine")));
         assert_eq!(trial.tasks.remove(), Ok(()), "with nothing left to remove");
+    }
+
+    /// Ruling SP-E12. The app asks for a start while the old engine still ends, and again while the new one comes up.
+    /// Task Scheduler ignores that; were it an error too, the first of these would end the start at once. The engine is
+    /// played by the stand-in of `win::app` that stays until its `Stand` is dropped.
+    #[test]
+    fn a_start_of_a_task_that_still_runs_is_no_error() {
+        let trial = Trial::protected();
+        let stand = Stand::new(&trial.tasks.programs);
+        trial.make_engine(AS_APP.join(" "));
+        assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));
+        let started = stand.came("app-", 1, limit());
+        assert!(started, "the task did not start its program: {}", trial.state("engine"));
+        let process = open_process(value(&stand.first("app-"), "pid ").parse().unwrap());
+
+        let again = trial.tasks.run(TaskKind::Engine);
+        assert!(!ended_within(&process, Duration::ZERO), "proves nothing, the program had ended: {again:?}");
+        assert_eq!(again, Ok(()), "{}", trial.state("engine"));
     }
 
     #[test]

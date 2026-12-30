@@ -4,8 +4,18 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# A made-up page for every state (samples), for the tests, the trial program and the pictures of crates/ui, and for this
+# crate's own tests. No release has it.
+samples = []
+
 [dependencies]
-# First used by the desktop app's third pull request; named now so that the frozen lock moves once.
+# The engine's messages.
 lazymkv-core = { path = "../core" }
-# The token's facts, which decide how the app starts.
+# The token's facts, which decide how the app starts, and the client's end of the engine's pipe.
 lazymkv-platform = { path = "../platform" }
+serde_json.workspace = true
+
+[dev-dependencies]
+# The pipe in memory; platform is already a dependency, so the lock does not change.
+lazymkv-platform = { path = "../platform", features = ["fakes"] }

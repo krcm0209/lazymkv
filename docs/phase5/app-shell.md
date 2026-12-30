@@ -48,9 +48,10 @@ window, and that is tested without a window.
 Minimize, Maximize and Close, because the app tells it which part of the bar is which.
 
 **What it writes.** The folder `lazymkv-app` beside the engine's data folder, which only administrators can change. It
-holds `app.log`, `app.previous.log`, and the empty file `app-closed-once`. `app.previous.log` is the last run's log, or
-the earlier part of a long run's, since `app.log` is turned over at 2 MB. No title and no path is in the log. Of GPUI's
-reason for a window that did not open only Windows' error code is there (SH-E45).
+holds `app.log`, `app.previous.log`, the empty file `app-closed-once`, and since pull request 3 `app-zoom`.
+`app.previous.log` is the last run's log, or the earlier part of a long run's, since `app.log` is turned over at 2 MB.
+No title and no path is in the log. Of GPUI's reason for a window that did not open only Windows' error code is there
+(SH-E45).
 
 ## What CI runs, and what it measured
 
@@ -314,22 +315,23 @@ So both files give our own crates the same version of every crate they name. The
   - `hello` and `ui_quit` are answered by the engine;
   - one version constant is in `core` (`lazymkv_core::VERSION`);
   - the engine's reason for not starting is in `start-refused.json`.
-- **Pull request 3:** the pipe, the status page, the bulbs, titles that get smaller, the real text of the icon's
-  tooltip, the page for "not running"; a click on a message that leads to its job (SH-E9); the release zip with the app,
-  the fonts' licences and the app's notices. Also:
+- **Pull request 3**, in two halves. The first is done, see [its notes](app-status.md): the pipe, the status page, the
+  bulbs, titles that get smaller, the page for "not running". The second takes the real text of the icon's tooltip; a
+  click on a message that leads to its job (SH-E9); the release zip with the app, the fonts' licences and the app's
+  notices. Also:
   - `release.yml` leaves out changes of `crates/ui` and `crates/app-model` as long as the zip holds nothing of the app.
     These two exceptions go;
   - CI starts the shipped program once. Until now it starts only the trial program;
-  - `Page::ALL` becomes the one list of the pages. The bar still names each page by itself;
-  - a button, a card and a `Live` text take a name that is made while the program runs, as a list of jobs needs. Today
-    it has to stand in the source;
+  - done in the first half: `Page::ALL` is the one list of the pages;
+  - done in the first half: a button, a card and a `Live` text take a name that is made while the program runs, as a
+    list of jobs needs;
   - version information in `app.rc`.
 - **Pull request 4:** all optical drives, mapped drive letters, the helper with ordinary rights for keys, Windows'
   folder dialog; another way to open a page if its address has a query (SH-E13).
 - **Pull request 5:** Help, and the checks by hand.
-- **The first pull request with a page longer than the window:** a scrollbar that one can see, with a contrast of 3 to 1
-  and 24 px to press on (SH-E31). With it goes a small fault: after a zoom the focused Status or Help can be out of view
-  until the next Tab.
+- **The first pull request with a page longer than the window:** done, see [the status page's notes](app-status.md):
+  a scrollbar that one can see, with a contrast of 3 to 1 and 24 px to press on (SH-E31), and a focus that stays in view
+  after a zoom.
 - **Every later control:** a look under the mouse and one while it is pressed (SH-E34).
 
 **The pull request with the installer:**
@@ -351,7 +353,6 @@ So both files give our own crates the same version of every crate they name. The
 
 ## What stays open
 
-- Whether the zoom is remembered between starts, and where. Today it is not.
 - Windows 11 can put a new icon behind the small arrow beside the clock. "You find it beside the clock" is then not
   quite true. In the trial the icon was found.
 - A program that takes the app's name first keeps it from starting (SH-E12).

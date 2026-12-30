@@ -59,7 +59,7 @@ impl Lock {
     }
 }
 
-/// Our own crates get the same version of each crate they name in both lock files (design part 4). They name nine
+/// Our own crates get the same version of each crate they name in both lock files (design part 4). They name ten
 /// today, not counting each other.
 #[test]
 fn our_crates_use_the_same_versions_in_both_locks() {
@@ -78,5 +78,5 @@ fn our_crates_use_the_same_versions_in_both_locks() {
             compared += 1;
         }
     }
-    assert!(compared >= 9, "only {compared} compared, so the reading of the lock files is broken");
+    assert!(compared >= 10, "only {compared} compared, so the reading of the lock files is broken");
 }

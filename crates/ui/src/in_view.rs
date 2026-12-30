@@ -1,0 +1,85 @@
+//! Keeps what has the focus where it is seen. The kit scrolls to a control only after a key that moves the focus. It
+//! does not when the text grows, when something above the control comes or goes, or when the page gives the focus to
+//! another part by itself.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::{App, FocusHandle, ParentElement, Pixels, ScrollHandle, Window, point, px};
+use lazymkv_app_model::layout::into_view;
+
+use crate::parts::RING;
+use crate::skin::Skin;
+
+/// What is less than this out of view, in pixels, comes from rounding.
+const ROUNDING: f32 = 1.0;
+
+/// Scrolls the page to what has the focus. The page calls [`begin`](InView::begin) at each drawing, and then passes
+/// every part that can have the focus and that scrolls through [`watched`](InView::watched).
+pub(crate) struct InView {
+    scroll: ScrollHandle,
+    last: Rc<RefCell<Option<Last>>>,
+    /// Whether the page goes to what has the focus in this drawing.
+    follows: bool,
+}
+
+/// What had the focus in the last drawing, how far the page was scrolled then, and whether all of it was seen.
+struct Last {
+    focus: FocusHandle,
+    offset: Pixels,
+    seen: bool,
+}
+
+impl InView {
+    /// For the page that this handle scrolls.
+    pub(crate) fn new(scroll: &ScrollHandle) -> InView {
+        InView { scroll: scroll.clone(), last: Rc::default(), follows: false }
+    }
+
+    /// Begins a drawing. `lead` takes the page to what has the focus, wherever that is. Otherwise the page follows only
+    /// what was seen in the last drawing. Whoever scrolled away from it wants to see something else, and a page that
+    /// moves while the mouse presses a button on it would lose the click. `given` says that the page itself moved the
+    /// focus since then, which counts as the same.
+    pub(crate) fn begin(&mut self, lead: bool, given: bool, window: &Window, cx: &App) {
+        let offset = self.scroll.offset().y;
+        let focus = window.focused(cx);
+        let mut last = self.last.borrow_mut();
+        let followed = |last: &Last| {
+            let same = given || focus.as_ref() == Some(&last.focus);
+            last.seen && last.offset == offset && same
+        };
+        self.follows = lead || last.as_ref().is_some_and(followed);
+        // What is in the bar never scrolls, so nothing below tells that it is not seen.
+        *last = focus.map(|focus| Last { focus, offset, seen: true });
+    }
+
+    /// `part`, which has the focus ring and this handle. When it has the focus, the page goes to it or remembers
+    /// whether it is seen.
+    pub(crate) fn watched<T: ParentElement>(&self, part: T, focus: &FocusHandle, skin: &Skin, window: &Window) -> T {
+        if !focus.is_focused(window) {
+            return part;
+        }
+        let (scroll, last, follows) = (self.scroll.clone(), self.last.clone(), self.follows);
+        // The bounds that come are those inside the ring.
+        let ring = px(RING / 2.0 * skin.factor());
+        part.on_prepaint(move |bounds, window, cx| {
+            let ends = |top: Pixels, bottom: Pixels| (f32::from(top), f32::from(bottom));
+            let view = scroll.bounds();
+            let up = into_view(ends(bounds.top() - ring, bounds.bottom() + ring), ends(view.top(), view.bottom()));
+            let seen = up.abs() < ROUNDING;
+            if follows && !seen {
+                let offset = scroll.offset();
+                let to = (offset.y - px(up)).clamp(-scroll.max_offset().y, px(0.0));
+                if to != offset.y {
+                    scroll.set_offset(point(offset.x, to));
+                    // This drawing has its places already, and asks in vain for another one before it is done.
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            }
+            if let Some(last) = last.borrow_mut().as_mut() {
+                *last = Last { focus: last.focus.clone(), offset: scroll.offset().y, seen: seen || follows };
+            }
+        })
+    }
+}

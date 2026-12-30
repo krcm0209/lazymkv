@@ -136,21 +136,30 @@ impl TaskSet {
         }
     }
 
-    /// Asks Task Scheduler to start the task `kind`. Ok says that it took the request, not that the program runs.
+    /// The names under which the task `kind` may be there: the set's own, then, for the engine's only, the earlier one,
+    /// which starts no app.
+    fn names(&self, kind: TaskKind) -> impl Iterator<Item = String> {
+        let earlier = self.earlier.clone().filter(|_| kind == TaskKind::Engine);
+        std::iter::once(self.task(kind)).chain(earlier)
+    }
+
+    /// Asks Task Scheduler to start the task `kind`: the set's own or, for the engine's, else the earlier one
+    /// (SP-R4). Ok says that it took the request, not that the program runs.
     pub(crate) fn start(&self, kind: TaskKind, call: Call) -> Result<(), RunError> {
-        let task = self.task(kind);
-        if !is_there(call, &task).map_err(RunError::Failed)? {
-            return Err(RunError::Missing);
+        for task in self.names(kind) {
+            if is_there(call, &task).map_err(RunError::Failed)? {
+                let what = format!("the task {task} could not be started");
+                return step(call, &what, &["/Run", "/TN", &task]).map_err(RunError::Failed);
+            }
         }
-        step(call, &format!("the task {task} could not be started"), &["/Run", "/TN", &task]).map_err(RunError::Failed)
+        Err(RunError::Missing)
     }
 
     /// How the task `kind` stands: the set's own or, for the engine's, else the earlier one. The one that is there is
     /// then read, since only its XML says whether it is switched off. Err when that is not known: a task that no lookup
     /// found is missing only when `look` then says that Task Scheduler answers.
     pub(crate) fn state(&self, kind: TaskKind, call: Call, look: Look) -> Result<TaskState, String> {
-        let earlier = self.earlier.clone().filter(|_| kind == TaskKind::Engine);
-        for task in std::iter::once(self.task(kind)).chain(earlier) {
+        for task in self.names(kind) {
             if is_known(call, &task)? {
                 let xml = xml_of(call, &task).map_err(|error| format!("the task {task} could not be read: {error}"))?;
                 let never = kind == TaskKind::Engine && xml.triggers_off.is_empty();
@@ -883,6 +892,27 @@ mod tests {
         assert_eq!(start(&Scheduler::with(&[BOTH[1]])), Err(RunError::Missing));
         let refused = r"the task lazymkv\app could not be started: schtasks.exe ended with code 1: ERROR: no";
         assert_eq!(start(&Scheduler::with(&BOTH).refusing(&["/Run"])), Err(RunError::Failed(refused.into())));
+    }
+
+    /// SP-R4: on a PC with only the older task, "Start lazymkv" runs that one. It starts no app.
+    #[test]
+    fn the_earlier_task_is_started_when_the_new_one_is_not_there() {
+        let set = TaskSet::release();
+        let start = |scheduler: &Scheduler, kind| set.start(kind, &|arguments| scheduler.call(arguments));
+        let ran = |scheduler: &Scheduler| {
+            let calls = scheduler.calls.borrow();
+            calls.iter().filter(|call| call.starts_with("/Run")).cloned().collect::<Vec<_>>()
+        };
+
+        let older = Scheduler::with(&[EARLIER]);
+        assert_eq!(start(&older, TaskKind::Engine), Ok(()));
+        assert_eq!(ran(&older), ["/Run /TN lazymkv-engine"]);
+        assert_eq!(start(&older, TaskKind::App), Err(RunError::Missing));
+        assert_eq!(ran(&older), ["/Run /TN lazymkv-engine"], "nothing was run for the app");
+
+        let both = Scheduler::with(&[EARLIER, BOTH[1]]);
+        assert_eq!(start(&both, TaskKind::Engine), Ok(()));
+        assert_eq!(ran(&both), [r"/Run /TN lazymkv\engine"]);
     }
 
     /// A schtasks.exe that gives no answer does not say that a task is missing.

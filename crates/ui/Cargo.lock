@@ -3921,6 +3921,7 @@ version = "0.0.0"
 dependencies = [
  "lazymkv-core",
  "lazymkv-platform",
+ "serde_json",
 ]
 
 [[package]]
