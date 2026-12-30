@@ -343,7 +343,7 @@ fn passwords_that_stay_with_the_user_are_named() {
   - Why Windows loses a password is not known. One of nine was gone later in spite of the read-back.
   - A key for TMDb can't be stored by an engine from a start task, on any PC, until the app's set-up has part 9.9.
 - [ ] **Step 2: Older documents.**
-  - `docs/phase5/tasks-and-setup.md:163`: the limit is gone, with a link to the notes.
+  - `docs/phase5/tasks-and-setup.md:163`, and the same known limit in part 5's `docs/phase5/installer.md`: the limit is gone, with a link to the notes.
   - `docs/superpowers/specs/2026-10-04-lazymkv-design.md`: the row at 637 gets `5053`; 4.1 gets one sentence about the two accounts. `crates/fake-tools/tests/engine_command.rs:436` reads this document, so its tests are run.
   - `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md:220`: the list of codes gets `5053`; 9.6 names `setup forget`.
   - `docs/superpowers/specs/2026-12-29-installer-design.md`: "As built" at 5.6 and 5.7.
@@ -356,21 +356,24 @@ fn passwords_that_stay_with_the_user_are_named() {
 
 With the owner at the PC. Each line is asked by name before it is done. The protection is on there.
 
-- [ ] **Step 1: Put it there.** The zip of this pull request's dry run and `lazymkv.exe` of `app.yml`, checked against their digests, in `C:\Program Files\lazymkv`. MKVToolNix, unless the release has FFmpeg do its work by then. Setup itself, if the installer's pull request is merged by then.
-- [ ] **Step 2: Install.** `setup check`, `--install-tasks`, `setup start` from a raised window. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front.
+- [ ] **Step 1: Put it there.** The Setup file of this pull request's dry run, checked against its digest. MKVToolNix, unless the release has FFmpeg do its work by then.
+- [ ] **Step 2: Install.** Setup, started by a double click, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front.
 - [ ] **Step 3: Self-test:** MakeMKV and the drive are fine, and the key is found. Then the key is changed to a wrong one in MakeMKV and back: the next check says so without a restart, and is fine again (Review Focus 2).
 - [ ] **Step 4: The NAS:** `share-login` in an ordinary window, then the self-test, a restart, and the self-test again. Only a test folder that the owner names is written to.
 - [ ] **Step 5: One disc,** from the tray to the library folder.
 - [ ] **Step 6: The protection off, restart, on, restart:** the engine starts by itself each time (Review Focus 1).
-- [ ] **Step 7: Remove:** `--remove-tasks`, `setup undo --all`. No task, no `lazymkv:` entry in the user's Credential Manager and no lazymkv folder is left but those the user chose. Entries of other programs are counted before and after.
+- [ ] **Step 7: Remove** through Windows' list of apps, with "Yes" to the user's own data. No task, no `lazymkv:` entry in the user's Credential Manager and no lazymkv folder is left but those the user chose. Entries of other programs are counted before and after.
 - [ ] **Step 8: Afterwards:** results into the notes; what failed is fixed first. The README's "You need" gets: "Windows' Administrator protection may be on. Agent mode does not work with it yet." Then ask the owner to mark the pull request ready and to merge it, and whether the spare PC is put back as it was (the protection, the SSH access, the trial's folders).
 
-## Overlaps with other pull requests
+## Order, and overlaps with other work
 
-| Pull request | What meets |
+The installer's part 5 is merged first, this pull request after it. Part 5 is approved and being built. Its session has this split. Tasks 1 to 6 can be built before that. Main is merged in before Task 7, and Task 8 uses the real Setup.
+
+| Work | What meets |
 |---|---|
-| The installer (part 5, being built) | `ctl/src/setup/mod.rs` (`--answer`), `platform/src/{tasks,security}.rs`, `win/tasks.rs`. Whoever is second merges main. Each change here is a few lines |
-| The app's icon and messages (#157) | None of the lines above |
+| The installer (part 5) | It changes `tasks.rs:303`, `security.rs:75-83`, `win/tasks.rs:568`, and `--answer` in `ctl/src/setup/mod.rs`. Everything about the real user is built here alone: the tasks' account, `check.rs`, `undo.rs` and `setup forget` |
+| The app's icon and messages (#157) | None of the files that this plan changes (checked at `56bf564d`) |
+| The folders that lazymkv takes over at its first start | It is about `protect_folder` in `win/folder.rs`, which this plan does not change. With the protection on, what a raised program makes still belongs to Administrators, so `owner_allowed` stays right as it is |
 | FFmpeg in place of mkvmerge (#156) | `engine/src/selftest.rs`, at other checks |
 
 ## What only the sitting can show
