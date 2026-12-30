@@ -167,8 +167,8 @@ impl Session<'_> {
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
     /// `NO_CHANGE` when none changes an item (nothing while the folder is left open or no library folder is set: the
-    /// job may then be held again). A film picked at the identity question comes first, as `the film: <film>`, and then
-    /// the folder (`folder_line`).
+    /// job may then be held again). A film picked at the identity question comes first, as `the movie: <movie>`, and
+    /// then the folder (`folder_line`).
     pub(super) fn print_answers(&mut self, said: &[(String, Given)], identity: Option<&str>) {
         let items = self.sheet_items();
         let changed: Vec<(&String, &Item, &str)> = items

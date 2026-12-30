@@ -2689,7 +2689,7 @@ fn show_doc() -> ReviewDoc {
     };
     doc.titles = SHOWN.iter().map(|each| show_title(&show, *each)).collect();
     let mut identity = identity_point();
-    identity.sentence = "Which show: TMDb has two shows and one film called \"Made Up\".".to_string();
+    identity.sentence = "Which show: TMDb has two shows and one movie called \"Made Up\".".to_string();
     let episodes = Point {
         kind: PointKind::Titles,
         reasons: vec![ReviewReason::TvUnmapped],

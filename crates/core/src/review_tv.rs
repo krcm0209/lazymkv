@@ -818,7 +818,7 @@ fn capital(text: &str) -> String {
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// `one show`, `two shows and one film`: the list's kinds, counted.
+/// `one show`, `two shows and one movie`: the list's kinds, counted.
 fn counted(identity: &DocIdentity) -> String {
     let of = |kind: TmdbKind| identity.candidates.iter().filter(|each| each.kind == kind).count();
     let mut parts = Vec::new();
@@ -832,7 +832,7 @@ fn counted(identity: &DocIdentity) -> String {
     parts.join(" and ")
 }
 
-/// The identity point's sentence on a show's sheet (sentence 2): `Which show` (`Which film or show` with no identity
+/// The identity point's sentence on a show's sheet (sentence 2): `Which show` (`Which movie or show` with no identity
 /// standing), then what TMDb's list holds and the name it was searched by: the plan's title, else the first row's.
 /// With no list, that the show could not be told when a reason raised the point, else that nothing is open.
 pub(crate) fn identity_sentence(

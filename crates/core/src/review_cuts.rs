@@ -152,7 +152,7 @@ pub fn diff_words(diff: &TmdbDiff) -> String {
     }
 }
 
-/// A proposal as the title's row says it: `the film?` or `a named cut?`; None for an item with no proposal.
+/// A proposal as the title's row says it: `the movie?` or `a named cut?`; None for an item with no proposal.
 pub(crate) fn proposal_words(item: &Item) -> Option<&'static str> {
     match item.proposed.as_deref()? {
         PROPOSED_FILM => Some("the movie?"),

@@ -382,8 +382,8 @@ pub fn shown_text(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() && !is_hiding_mark(*c)).collect()
 }
 
-/// A row of the identity's list (sentence 3), numbered `number`: `<n>. film   <Title> (<year>)   TMDb <id>`, or `TV
-/// show` for `film`. The sheet and the terminal's search rows print it. Def: the fix wave of the whole-branch review
+/// A row of the identity's list (sentence 3), numbered `number`: `<n>. movie   <Title> (<year>)   TMDb <id>`, or `TV
+/// show` for `movie`. The sheet and the terminal's search rows print it. Def: the fix wave of the whole-branch review
 /// of pull request 4.
 pub fn identity_row(number: usize, found: &IdentityCandidate) -> String {
     format!("{number}. {}   {}   TMDb {}", kind_words(found.kind), titled(&found.title, found.year), found.id)
@@ -3947,7 +3947,7 @@ fn role_words(role: &str) -> String {
     }
 }
 
-/// `film` or `TV show` (sentence 3).
+/// `movie` or `TV show` (sentence 3).
 fn kind_words(kind: TmdbKind) -> &'static str {
     match kind {
         TmdbKind::Movie => "movie",
@@ -4235,11 +4235,11 @@ fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
     out.push_str(&format!("{indent}{said}: {stands}.\n"));
 }
 
-/// A titles point's rows (sentence 1): each title's key, facts and role (`the film?` or `a named cut?` for a proposal),
-/// TMDb's difference when it has one, and its path to watch; then the roles as they stand. An extra that was not copied
-/// from the disc says why. A point with no title item has none. At a hold after the copy, where nothing stands, a
-/// title's row gives its segment map and sentence 17 where it applies in place of its role, then its file of the copy
-/// to play.
+/// A titles point's rows (sentence 1): each title's key, facts and role (`the movie?` or `a named cut?` for a
+/// proposal), TMDb's difference when it has one, and its path to watch; then the roles as they stand. An extra that was
+/// not copied from the disc says why. A point with no title item has none. At a hold after the copy, where nothing
+/// stands, a title's row gives its segment map and sentence 17 where it applies in place of its role, then its file of
+/// the copy to play.
 fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) {
     if items.is_empty() {
         return;

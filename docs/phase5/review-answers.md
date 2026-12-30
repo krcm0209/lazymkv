@@ -171,7 +171,7 @@ sentence that did not change.
 | … which one carries the film's dialogue. | … which one carries the movie's dialogue. |
 | nothing is open here, and the film can still be changed. | nothing is open here, and the movie can still be changed. |
 | The disc was copied whole. Say which title is the film. … | The disc was copied whole. Say which title is the movie. … |
-| Which film (before the identity's question) | Which movie |
+| Which film (the label on the sheet) | Which movie |
 | Titles … would be filed as one file. Say which is the film, … | Titles … would be filed as one file. Say which is the movie, … |
 | dropped: its timing does not follow the film's dialogue, … | dropped: its timing does not follow the movie's dialogue, … |
 | dropped: it covers only part of the film | dropped: it covers only part of the movie |
@@ -190,7 +190,7 @@ sentence that did not change.
 | TMDb gives this film … min. … | TMDb gives this movie … min. … |
 | If the film is a title that was not ripped, discard the job and remember the film: the disc is then planned as a film when you put it in again. | If the movie is a title that was not ripped, discard the job and remember the movie: the disc is then planned as a movie when you put it in again. |
 | TMDb has … one film / … films called "…" | TMDb has … one movie / … movies called "…" |
-| Which film or show (before the question of a show's sheet) | Which movie or show |
+| Which film or show (the label on the sheet) | Which movie or show |
 | The scan lists … not ripped, because the disc was planned as a film. … | The scan lists … not ripped, because the disc was planned as a movie. … |
 | … and files this film there. Type replace to go on, … | … and files this movie there. Type replace to go on, … |
 | … r discard it and remember the film (the last question) | … r discard it and remember the movie |
@@ -203,7 +203,10 @@ sentence that did not change.
 | which film this is (named as not answered) | which movie this is |
 | "identity" for the film (in the help for `--answer`) | "identity" for the movie |
 
-The two lines on how little of the movie a disc holds still say "film". They change with the status page's work.
+Two lines still say "film". The status page's branch changes them:
+
+- "This disc holds … of a film that runs …. It may be one of two discs."
+- "The title filed as the film runs …, and the film runs …. Another title on this disc is long enough to be the film."
 
 ### New in the terminal
 
