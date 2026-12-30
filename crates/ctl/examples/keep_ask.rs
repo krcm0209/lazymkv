@@ -49,6 +49,7 @@ fn engine(ipc: &MemoryIpc) {
             discs_waiting: Vec::new(),
             engine: EngineInfo::default(),
             drives: Vec::new(),
+            new_version: None,
         };
         let snapshot = Snapshot { jobs: Vec::new(), overview };
         // A write fails only when lazymkvctl has gone, and then the next read ends this connection.
