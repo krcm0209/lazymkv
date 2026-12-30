@@ -5,13 +5,16 @@ These are the notes of the first pull request for the desktop app's review page.
 [plan](../superpowers/plans/2026-12-29-review-answers-in-one-place.md) is "the plan". The owner approved the plan on
 2026-12-30. It has two halves, each with its own pull request:
 
-- **1a, the document and the engine**: krcm0209/lazymkv#154, these notes so far.
-- **1b, the conversation and the words**: the questions as one piece in `core` that the page and `lazymkvctl` both use,
-  and the page's sentences.
+- **1a, the document and the engine**: krcm0209/lazymkv#154.
+- **1b, the conversation and the words**: krcm0209/lazymkv#162. The questions are one piece in `core`
+  (`core::review_flow`) that the page and `lazymkvctl` both use, and the page's sentences are written
+  (`core::review_words`, [all of them](review-words.md)).
 
-No page is built in either half. What a user of `lazymkvctl` sees changes in the six things listed below.
+No page is built in either half. What a user of `lazymkvctl` sees changes in the things listed below.
 
 ## What changed for a user of lazymkvctl
+
+With the first half:
 
 - An answer to a sheet that is no longer the disc's is refused, and nothing is saved. The refusal says whether the disc
   was answered already or whether it changed.
@@ -25,6 +28,14 @@ No page is built in either half. What a user of `lazymkvctl` sees changes in the
   meanwhile. Before, it was reported as taken and then partly ignored.
 - When the file with the disc's earlier answers can't be read, the sheet is refused with the reason. Before, only the
   approval was.
+
+With the second half:
+
+- If the disc changed while the user answered, `lazymkvctl review` says so, sends nothing, and starts again with the
+  present sheet.
+- It no longer asks about a file in the way that a new movie, folder, version, season or episode has moved away from.
+- For a disc that was copied whole, a movie is sent with the answer too, as a show was before.
+- It says "movie" where it said "film". The sentences are at the end of these notes.
 
 ## The stamp
 
@@ -116,6 +127,16 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E21 | `place` asks that the tracks matched, not that the whole check passed |
 | RF-E22 | A correction that asked TMDb is refused when the first answer has its place for the drive meanwhile |
 | RF-E23 | A silent TMDb is known by its code only, no longer by its text |
+| RF-E24 | An answer about a file in the way whose video goes elsewhere is taken and not sent, without a refusal |
+| RF-E25, RF-E29 | Numbers that the user typed stay when another show is picked: the season, the first episode and the videos' numbers. The question about the episodes then counts as new, so that the user looks at them again |
+| RF-E26, RF-E30, RF-E31 | `lazymkvctl` offers and sends what it did before, also where the page will do more: `r` only where videos stayed on the disc, no favourite after a whole copy, and no two tracks that play first |
+| RF-E27 | "Delete this copy and remember" stands only where the disc was copied as the other kind and videos stayed on it. Elsewhere lazymkv would copy the same videos again. This corrects the design's part 6.1 |
+| RF-E28 | After a whole copy a video starts as the movie only where lazymkv has a favourite: its own proposal, else the only candidate, else the only one with TMDb's length. Otherwise all start as left out, and the page asks |
+| RF-E32 | A folder or season typed as `01` is named as `1` |
+| RF-E33 | The page with all sentences is made by the tests, so no made-up disc is in the released program |
+| RF-E34 | Days are written out; two episodes are "1 and 2"; where lazymkv proposes numbers, it "is not sure" and does not say that it "does not know" |
+| RF-E35 | An approved sentence that can be untrue gives way to a true one, and the owner is shown both. One that is only a matter of taste stays |
+| RF-E36, RF-E37 | `says` gives all sentences of a question, each once and with the video it stands at. `notes` gives those of the last page that belong to no question |
 
 ## The tests
 
@@ -123,21 +144,28 @@ GitHub's run for afbfd1d1 (2026-12-30) passed: 8,771 tests on Ubuntu and 9,012 o
 tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)). On a Mac the tests of the changed crates ran
 while this was built. Nothing here was tried on the mini PC or with a real disc.
 
-## What the second half has to know
+## What the page's own pull requests have to know
 
+- A question that stays open for hours must not cost the page its connection to the engine. That gets a test from the
+  start.
+- `Flow::missing` does not list a field that must be chosen and has no answer. It is a field with `must_choose` and
+  nothing in `given`.
+- A sentence of `says` with a video stands at that video's row, and under the sign where the question has no such row.
+- `track` says what the job decided. On a sheet for another movie or show, and after an answer about the track, that is
+  not what will be filed, and the page must not show it as such.
 - `about` can name something that the sheet does not show. The sentence then stands without a place.
 - `built_for.first` can name an episode that no video uses.
-- A suggested video whose number changes within its season keeps the old number's path and its file in the way on the
-  new sheet. RF-R17's "another number" has to cover a new first episode too.
 - To list the tracks as a player does, take the kept ones and sort them by `order`. A left-out sound track that the user
   keeps goes before the commentary with the same number. The order of two of them is the rules', and no number says it.
-- On a sheet for another movie or show, `tracks` still says what was decided for the old one: which language counts and
-  what plays first can change with the answer. The page must not show it there as what will be filed.
-- A group of episodes carries a reason once for each episode. The page says it once.
-- `short_movie` does not name the short video. It is the wanted one whose length is `held.seconds`.
 - A subtitle track that was left out has no number of lines.
+- `discard_preview` gives the present time for files that are kept for 0 days. The dialog about deleting a copy would
+  say that they stay until today.
 - These sentences of the sheet have no fact, since the page does not need them: the proposal from TMDb's running time,
   how many videos could be episodes, and how many discs have the numbers that are taken.
+- These words are not written yet: the buttons, the hints beside the fields, the lines about the search and about the
+  season, "lazymkv remembers this for the movie", most of "Look it over", and the dialogs of the design's part 8.
+- Parts that the set-up uses too (a text field, a list of answers, a switch, a list of steps) are built by whichever
+  of the two comes first.
 
 ## Later work
 
