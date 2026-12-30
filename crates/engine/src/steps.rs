@@ -5171,7 +5171,7 @@ impl Step<'_> {
     ) -> Result<(Layout, VerifyReport, FileLook), String> {
         let (scan, typed) = work.scan.as_ref().map_err(String::clone)?;
         let staged = self.staged_report(scan, typed, extra)?;
-        let layout = keep_all(typed.title(extra.title)?, &staged);
+        let layout = keep_all(typed.title(extra.title)?, &staged, &BTreeSet::new());
         let mine = FileLook::remuxed(&layout, &staged, &self.staged_ident(&extra.key)?);
         Ok((layout, staged, mine))
     }

@@ -6,6 +6,8 @@
 //! Tasks 8 (audio) and 10 (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file
 //! against the layout, Task 13 puts it in the `FileDecision`, Task 16 prints it.
 
+use std::collections::BTreeSet;
+
 use crate::disc::{Flags, StreamKind, Title};
 use crate::keep::{Answers, FirstSubtitles, Languages};
 use crate::lang::Wanted;
@@ -125,18 +127,18 @@ pub fn layout(
     Layout { tracks, chapters_kept: true }
 }
 
-/// Every stream of `title` that has a track in `staged.pairs` (KP6-R13), and the title's chapters: an extra's layout.
+/// Every stream of `title` that has a track in `staged.pairs` (KP6-R13) and is no copy, and the title's chapters: an extra's layout.
 /// MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `remux_args` refuses a stream
 /// without a track. The tracks keep the scan's order and their language tags and get no names. The first picture and
-/// the first sound track play; `forced` is set on a subtitle track the disc marks as forced only. Def: what-to-keep
-/// plan 6, T4.
-pub fn keep_all(title: &Title, staged: &VerifyReport) -> Layout {
+/// the first sound track play; `forced` is set on a subtitle track the disc marks as forced only. The streams of
+/// `copies` are left out (`keep::repeats::copies`). Def: what-to-keep plan 6, T4.
+pub fn keep_all(title: &Title, staged: &VerifyReport, copies: &BTreeSet<u32>) -> Layout {
     let has_track = |number: u32| staged.pairs.iter().any(|&(stream, track)| stream == number && track.is_some());
     let (mut picture, mut sound) = (true, true);
     let tracks = title
         .streams
         .iter()
-        .filter(|stream| has_track(stream.number))
+        .filter(|stream| has_track(stream.number) && !copies.contains(&stream.number))
         .map(|stream| OutputTrack {
             stream: stream.number,
             kind: stream.kind,
@@ -933,7 +935,8 @@ mod tests {
                 stream(10, StreamKind::Video, None, AVC),
             ],
         );
-        let kept = keep_all(&title, &staged(&[0, 1, 2, 3, 4, 5, 7, 10], &[6]));
+        let staged = staged(&[0, 1, 2, 3, 4, 5, 7, 10], &[6]);
+        let kept = keep_all(&title, &staged, &BTreeSet::new());
         let track = |stream: u32, kind, language: Option<&str>, default, forced| OutputTrack {
             stream,
             kind,
@@ -962,6 +965,12 @@ mod tests {
                 chapters_kept: true,
             }
         );
+        // Without the tracks that are copies of others. The first sound that stays plays.
+        let mut fewer = kept;
+        fewer.tracks.retain(|track| ![1, 4].contains(&track.stream));
+        fewer.tracks[1].default = true;
+        assert_eq!(fewer.tracks[1].stream, 2);
+        assert_eq!(keep_all(&title, &staged, &BTreeSet::from([1, 4])), fewer);
     }
 
     /// A rip's report that pairs `found` with file tracks and lacks the expected `missing`.
