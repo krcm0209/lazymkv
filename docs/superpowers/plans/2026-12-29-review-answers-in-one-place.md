@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval. Nothing is built before it.
+**Status:** approved by the owner on 2026-12-30 ("Approve, subagents"), with the recommended answers to the four questions below.
 
 **Goal:** Everything the app's review page needs is in `core` and the engine, and `lazymkvctl review` already runs on it. An answer to a question that has changed since is refused, never used.
 
