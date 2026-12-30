@@ -2137,6 +2137,29 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(record.plan, stored);
     }
 
+    /// The season and the first episode a show's sheet was made for (the review page's answers, task 3).
+    #[test]
+    fn the_show_sheet_says_its_season_and_first_episode() {
+        let (disc, record) = three();
+        let made = |given: &Given| sheet(&record, &disc, given).built_for.unwrap();
+        let season_and_first = |given: &Given| (made(given).season, made(given).first);
+        let own = made(&Given::default());
+        assert_eq!((own.identity, own.year), (Some(show_identity()), Some(2005)));
+        assert_eq!(own.title.as_deref(), Some("Made Up"));
+        assert_eq!((own.season, own.first, own.another), (Some(3), Some(1), false));
+        let with = ReviewWith { season: Some(4), first: Some(5), ..ReviewWith::default() };
+        assert_eq!(season_and_first(&Given { with, ..Given::default() }), (Some(4), Some(5)));
+        // With another disc's episodes in the season, the sheet assumes the next one.
+        let sessions = vec![session(3, OTHER, 1..=11)];
+        assert_eq!(season_and_first(&Given { sessions, ..Given::default() }), (Some(3), Some(12)));
+        // A later disc whose first episode is asked for: the sheet assumes none.
+        let mut later = record.clone();
+        later.plan.as_mut().unwrap().evidence.name = disc_name(None, Some("MADE_UP_S3_D2"));
+        let asked = sheet(&later, &disc, &Given::default());
+        assert!(matches!(asked.show.as_ref().unwrap().first, Some(FirstEpisode::Ask(2))));
+        assert_eq!(asked.built_for.unwrap().first, None);
+    }
+
     /// Review Focus 5: a title whose role stands, as an episode or as not wanted, is not suggested again.
     #[test]
     fn a_title_that_stands_is_not_suggest_titles_again() {
@@ -3872,11 +3895,11 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
             assert!(check(&doc, &Overrides::default()).is_err());
             assert_eq!(check(&doc, &every), Ok(()));
         }
-        // Filed or under another show, the path is the title's again.
+        // The path is of the job's own show, so a sheet for another one has none.
         let other = TmdbIdentity { kind: TmdbKind::Tv, id: 900402 };
         let with = ReviewWith { identity: Some(other), ..ReviewWith::default() };
         let doc = sheet(&record, &disc, &Given { with, ..given });
-        assert_eq!(doc.titles[0].final_path.as_deref(), Some("X:/decided/0.mkv"));
+        assert_eq!(doc.titles[0].final_path, None);
     }
 
     #[test]
@@ -6007,7 +6030,9 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         as_film.plan.as_mut().unwrap().kind = Kind::Movie;
         let today = copy_sheet(&as_film, &Given { tmdb: None, ..Given::default() }, &disc);
         assert!(!today.tv && today.show.is_none());
-        assert_eq!(doc, today);
+        // The same sheet, but for what each says it was made for.
+        assert_eq!(doc.built_for.as_ref().map(|made| made.another), Some(true));
+        assert_eq!(ReviewDoc { built_for: None, ..doc.clone() }, ReviewDoc { built_for: None, ..today });
         assert!(doc.titles.iter().all(|title| title.items[0].kind == ItemKind::Title && title.episode.is_none()));
         assert!(doc.points.iter().all(|point| point.answerable), "{:?}", doc.points);
         // A film's copy plan built for a show: a show's sheet over the plan's offered titles, none of whose roles

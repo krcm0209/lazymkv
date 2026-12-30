@@ -197,6 +197,39 @@ pub struct ReviewDoc {
     /// answers, task 2. Use: `lazymkvctl review`, the desktop app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
+    /// What the sheet was made for. Every document that `document` gives has it; one from before it was said reads as
+    /// None. Def: the review page's answers, task 3. Use: the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_for: Option<BuiltFor>,
+    /// The disc's own name, its volume label: a name from outside, raw as the scan has it, so whoever prints it cleans
+    /// it (`shown_text`). Left out when the scan has none. Def: the review page's answers, task 3. Use: the desktop
+    /// app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_name: Option<String>,
+}
+
+/// The movie or show a sheet was built for (the review page's design, part 9): the request's, else the job's own.
+/// `title` is as TMDb or the plan has it, so whoever prints it cleans it. Def: the review page's answers, task 3. Use:
+/// the desktop app.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BuiltFor {
+    /// None when neither the request nor the plan names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<TmdbIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    /// A show's season on this sheet; None for a movie, or when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<u32>,
+    /// The episode the sheet takes for the disc's first; None for a movie, or when the sheet asks for it (PU-15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u32>,
+    /// Whether that is another movie or show than the job's own.
+    pub another: bool,
+    /// Whether the sheet was asked for with `all`.
+    pub all: bool,
 }
 
 /// An extra that a film's sheet only counts (`ReviewDoc.extras`): what an answer for it would name it by. Def:
@@ -1922,10 +1955,14 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<Refusal> {
 /// and no part in a shared path. Neither does a title whose path is in a library folder that is gone
 /// (`in_a_folder_that_is_gone`), but a path that two titles share there is still said, since they would be one file in
 /// any folder. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a
-/// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). Err is `nothing_to_review`'s refusal first, and
-/// Err for a title or stream the scan lacks. A title whose final path is in `nothing_at` (and holds no file) has its
-/// collision point without an item and says nothing is there (phase 3 design, part 6.7). A job held after its copy gets
-/// `after_copy`'s document. The identity's list on a filed job's sheet has no session default (Z4-7). On a held film's
+/// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). On a sheet built for another movie or show than
+/// the job's own, and for a title whose season is not the one the request names, no title takes its decision's path:
+/// no `final_path`, no collision item or point and no shared path (the review page's design, part 9). Such a sheet for
+/// another movie or show leaves path_collision out of the job's reasons on its points; `ReviewDoc.reasons` stays. Err
+/// is `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose final path is in
+/// `nothing_at` (and holds no file) has its collision point without an item and says nothing is there (phase 3 design,
+/// part 6.7). A job held after its copy gets `after_copy`'s document. The identity's list on a filed job's sheet has no
+/// session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
 /// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1), or that another
@@ -1999,8 +2036,13 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         Some(_) => library.is_some_and(|folder| folder.open),
         None => !filed && (library.is_some_and(|folder| folder.open) || asks_for_the_folder(record)),
     };
+    // A decision's path is of the job's own movie or show, in the season the title has there.
+    let elsewhere = |key: &str| other.is_some() || in_another_season(plan, &inputs.with, key);
     // No reason raises a point on a filed job, so a shared path is the titles point's only on a held one.
-    let shared = if filed { Vec::new() } else { shared_paths(record, plan, moved) };
+    let shared = match filed {
+        true => Vec::new(),
+        false => shared_paths(record, plan, |key| moved(key) || elsewhere(key)),
+    };
 
     let mut ordered: Vec<&TitleRecord> = record.titles.iter().collect();
     ordered.sort_by(|a, b| a.key.cmp(&b.key));
@@ -2056,7 +2098,8 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         // The final path of a title whose collision point has nothing at it: no collision item, only the sentence.
         let mut nothing_at: Option<String> = None;
         // LF-R6: a title of a job held at filing does not take the path it had in a folder that is gone either.
-        let not_taken = moved(&title.key) || in_a_folder_that_is_gone(inputs, plan, title);
+        // Nor does one a path that the sheet's movie, show or season would not give it.
+        let not_taken = moved(&title.key) || elsewhere(&title.key) || in_a_folder_that_is_gone(inputs, plan, title);
         // Whether the title's path_collision is no point of its own: its path is one another title's decision holds too
         // (T34-R9), or one it does not take.
         let mut no_collision = not_taken;
@@ -2173,8 +2216,12 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         .filter(|minutes| review_cuts::long_enough(inputs.disc, inputs.settings, *minutes).is_empty());
     identity_shown.short = review_cuts::short_for_film(&titles, &plan.versions_left_out, runtime);
     if other.is_some() {
-        let its_own =
-            [ReviewReason::FilmTooShort, ReviewReason::EpisodeMisnumbered, ReviewReason::EpisodeLengthOff];
+        let its_own = [
+            ReviewReason::FilmTooShort,
+            ReviewReason::EpisodeMisnumbered,
+            ReviewReason::EpisodeLengthOff,
+            ReviewReason::PathCollision,
+        ];
         job_reasons.retain(|reason| !its_own.contains(reason));
     }
     let job_reasons = sorted_unique(job_reasons);
@@ -2328,6 +2375,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     // Spec 8.8's order: the kinds follow the table's order of reasons; within a kind, the job's point, then by title.
     points.sort_by(|a, b| (a.kind, &a.title_key).cmp(&(b.kind, &b.title_key)));
 
+    let made_for = made_for(inputs, plan, show.as_ref());
     Ok(ReviewDoc {
         format: DOC_FORMAT.to_string(),
         job: record.id.clone(),
@@ -2348,7 +2396,37 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         extras_kept,
         extras,
         stamp: None,
+        built_for: Some(made_for),
+        disc_name: inputs.disc.volume_label.clone(),
     })
+}
+
+/// Whether the request names another season than the one the plan has for the title `key`; never for a title that is
+/// no episode or has no season.
+fn in_another_season(plan: &Plan, with: &ReviewWith, key: &str) -> bool {
+    let planned = plan.titles.iter().find(|planned| planned.key == key);
+    let own = planned.and_then(|planned| match &planned.role {
+        PlannedRole::Episode(episode) => episode.season,
+        _ => None,
+    });
+    with.season.zip(own).is_some_and(|(asked, own)| asked != own)
+}
+
+/// `ReviewDoc.built_for`. `show` is the sheet's show block, which says the season and the first episode it assumes,
+/// those of the request among them; a movie's sheet has neither.
+fn made_for(inputs: &DocInputs<'_>, plan: &Plan, show: Option<&DocShow>) -> BuiltFor {
+    let identity = inputs.with.identity.or(plan.identity.tmdb);
+    let work = identity.and_then(|identity| review_tv::work_of(inputs, plan, identity));
+    BuiltFor {
+        identity,
+        year: work.as_ref().and_then(|work| work.year),
+        title: work.map(|work| work.title),
+        season: show.and_then(|show| show.season),
+        // A sheet that asks for the first episode assumes none.
+        first: show.filter(|show| !matches!(show.first, Some(FirstEpisode::Ask(_)))).map(|show| show.start),
+        another: !review_tv::own_identity(plan, &inputs.with),
+        all: inputs.all,
+    }
 }
 
 /// What a look at the library gave for the film or show the sheet is built for; None when there was no look, or one for
@@ -2633,6 +2711,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         items: ids,
         group: Vec::new(),
     });
+    let made_for = made_for(inputs, plan, show.as_ref());
     Ok(ReviewDoc {
         format: DOC_FORMAT.to_string(),
         job: record.id.clone(),
@@ -2653,6 +2732,8 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         extras_kept,
         extras,
         stamp: None,
+        built_for: Some(made_for),
+        disc_name: inputs.disc.volume_label.clone(),
     })
 }
 
@@ -4672,6 +4753,7 @@ mod tests {
         ];
         let doc_keys = [
             "format", "job", "held", "since_unix", "identity", "reasons", "notes", "points", "titles", "cannot_refile",
+            "built_for",
         ];
         let identity_keys = ["step", "confidence", "title", "year", "tmdb", "candidates", "searched"];
         let point_keys = ["kind", "reasons", "title_key", "sentence", "answerable", "items"];
@@ -4991,8 +5073,8 @@ mod tests {
         let read: ReviewDoc = serde_json::from_str(&text).unwrap();
         assert_eq!(read.cannot_refile, None);
         assert_eq!(read, doc);
-        // The key, when set, is written last and read back.
-        let mut refused = doc;
+        // The key, when set, is written last of those of its time and read back.
+        let mut refused = ReviewDoc { built_for: None, ..doc };
         refused.cannot_refile = Some(RIP_GONE.to_string());
         let text = serde_json::to_string(&refused).unwrap();
         assert!(text.ends_with(&format!(",\"cannot_refile\":\"{RIP_GONE}\"}}")), "{text}");
@@ -7640,7 +7722,8 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         assert!(point.sentence.ends_with(&format!("mark it not wanted. {ONE_FITS}")), "{}", point.sentence);
         // What stands is unchanged: both titles still stand as the film.
         assert!(doc.titles.iter().all(|title| title.items[0].stands == "feature" && title.role == "feature"));
-        let text = serde_json::to_string_pretty(&doc).unwrap();
+        // The recorded document is from before a sheet said what it was made for.
+        let text = serde_json::to_string_pretty(&ReviewDoc { built_for: None, ..doc }).unwrap();
         assert_eq!(text, PROPOSAL_GOLDEN.replace("\r\n", "\n").trim_end(), "\n{text}");
     }
 
@@ -7891,6 +7974,105 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id }), ..ReviewWith::default() }
     }
 
+    // ---- What the sheet was made for (the review page's answers, task 3) ----
+
+    /// What `made_for` says of a sheet built for `identity` with `title` and `year`, with no season or first episode.
+    fn made(identity: Option<TmdbIdentity>, title: Option<&str>, year: Option<i32>, another: bool) -> BuiltFor {
+        let title = title.map(str::to_string);
+        BuiltFor { identity, title, year, season: None, first: None, another, all: false }
+    }
+
+    #[test]
+    fn the_sheet_says_what_it_was_made_for() {
+        let disc = film_disc();
+        let held = record(&disc);
+        let movie = |id| Some(TmdbIdentity { kind: TmdbKind::Movie, id });
+        // The job's own movie, from the plan; the same when the request names it.
+        for with in [ReviewWith::default(), named(1)] {
+            let doc = built_for(&held, &disc, with, None);
+            assert_eq!(doc.built_for, Some(made(movie(1), Some("F"), Some(2000), false)));
+        }
+        // Another movie, from its record; the plan's title is not said of it. A season means nothing for a movie.
+        let record_of_it = TmdbRecord {
+            title: "Marmalade Station".to_string(),
+            year: Some(1999),
+            ..tmdb_of(TmdbKind::Movie, 2, Some(119))
+        };
+        let with = ReviewWith { season: Some(2), first: Some(3), ..named(2) };
+        let doc = built_for(&held, &disc, with, Some(&record_of_it));
+        assert_eq!(doc.built_for, Some(made(movie(2), Some("Marmalade Station"), Some(1999), true)));
+        let doc = built_for(&held, &disc, named(2), None);
+        assert_eq!(doc.built_for, Some(made(movie(2), None, None, true)));
+        // No identity at all.
+        let mut unknown = held.clone();
+        unknown.plan.as_mut().unwrap().identity.tmdb = None;
+        let doc = built_for(&unknown, &disc, ReviewWith::default(), None);
+        assert_eq!(doc.built_for, Some(made(None, None, None, false)));
+        // Whether `all` was asked for, and the JSON of what is None.
+        let doc = sheet(&held, &disc, true);
+        assert_eq!(doc.built_for.map(|made| made.all), Some(true));
+        let json = serde_json::to_value(made(None, None, None, false)).unwrap();
+        assert_eq!(json, serde_json::json!({"another": false, "all": false}));
+    }
+
+    #[test]
+    fn the_disc_s_own_name_is_the_scan_s_label() {
+        let mut disc = film_disc();
+        let held = record(&disc);
+        assert_eq!(sheet(&held, &disc, false).disc_name, None);
+        disc.volume_label = Some("SEVEN_QUIET_KETTLES".to_string());
+        assert_eq!(sheet(&held, &disc, false).disc_name.as_deref(), Some("SEVEN_QUIET_KETTLES"));
+    }
+
+    /// No final path, no file in the way, no two titles said to be one file and no point for a path.
+    fn assert_no_old_path(doc: &ReviewDoc) {
+        assert!(doc.titles.iter().all(|title| title.final_path.is_none()), "{:?}", doc.titles);
+        let items = doc.titles.iter().flat_map(|title| &title.items);
+        assert!(items.into_iter().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
+        for point in &doc.points {
+            assert_ne!(point.kind, PointKind::Collision, "{point:?}");
+            assert!(!point.reasons.contains(&ReviewReason::PathCollision), "{point:?}");
+            assert!(!point.sentence.contains("filed as one file"), "{point:?}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_for_another_movie_has_nothing_of_the_old_one() {
+        // One title whose path is taken: its collision item and point.
+        let disc = film_disc();
+        let mut one = record(&disc);
+        decided(&mut one).reviews = vec![ReviewReason::PathCollision];
+        // Two titles with one path: the titles point's sentence and reason.
+        let rival = rival_disc();
+        for (job, scan) in [(one, &disc), (rivals(&rival), &rival)] {
+            let own = built_for(&job, scan, ReviewWith::default(), None);
+            assert!(own.points.iter().any(|point| point.reasons.contains(&ReviewReason::PathCollision)));
+            assert!(own.titles.iter().all(|title| title.final_path.is_some()));
+            let doc = built_for(&job, scan, named(2), None);
+            assert_no_old_path(&doc);
+            assert_eq!(doc.reasons, own.reasons);
+        }
+    }
+
+    #[test]
+    fn a_sheet_for_another_season_keeps_no_old_path() {
+        let disc = film_disc();
+        let mut held = mapped_tv_with_a_path(&disc);
+        let episode = crate::plan::tv::Episode { season: Some(2), episodes: vec![4], name: None };
+        held.plan.as_mut().unwrap().titles[0].role = PlannedRole::Episode(episode);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        let season = |season| ReviewWith { season: Some(season), ..ReviewWith::default() };
+        // The title's own season, named or not, is the job's own sheet.
+        for with in [ReviewWith::default(), season(2)] {
+            let doc = built_for(&held, &disc, with, None);
+            assert!(doc.titles[0].final_path.is_some());
+            assert!(doc.points.iter().any(|point| point.kind == PointKind::Collision));
+        }
+        let doc = built_for(&held, &disc, season(3), None);
+        assert_no_old_path(&doc);
+        assert_eq!(doc.reasons, vec![ReviewReason::PathCollision]);
+    }
+
     fn identity_point(doc: &ReviewDoc) -> &Point {
         doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap()
     }
@@ -8137,7 +8319,8 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     #[test]
     fn a_gate_document_has_no_new_key() {
         let disc = film_disc();
-        let doc = sheet(&record(&disc), &disc, false);
+        // The recorded document is from before a sheet said what it was made for.
+        let doc = ReviewDoc { built_for: None, ..sheet(&record(&disc), &disc, false) };
         let text = serde_json::to_string_pretty(&doc).unwrap();
         assert_eq!(text, GATE_GOLDEN.replace("\r\n", "\n").trim_end(), "\n{text}");
         assert!(!text.contains("segments") && !text.contains("missing_from_copy"), "{text}");

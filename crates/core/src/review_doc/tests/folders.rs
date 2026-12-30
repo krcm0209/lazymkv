@@ -603,8 +603,8 @@ fn a_sheet_for_another_film_has_that_films_folders() {
     }
 }
 
-/// The final paths of a document are those of the job's own film. A sheet for another film does not print them, but for
-/// one that says that the job cannot be filed again, on which nothing is answered: it prints what it did.
+/// The final paths of a job are those of its own film, so a sheet for another film holds and prints none, also one that
+/// says that the job cannot be filed again (the review page's answers, task 3).
 #[test]
 fn a_sheet_for_another_film_names_no_file_of_the_jobs_own() {
     let disc = film_disc();
@@ -615,12 +615,12 @@ fn a_sheet_for_another_film_names_no_file_of_the_jobs_own() {
     for job in [held_for_the_folder(&disc), filed_job(&disc)] {
         for folder in [&settled, &open] {
             let mut doc = sheet_for_another(&job, &disc, folder, with());
-            assert!(doc.titles[0].final_path.is_some(), "the document keeps it");
+            assert_eq!(doc.titles[0].final_path, None);
             let text = render(&doc);
             assert!(!text.contains("Files as:"), "{text}");
             doc.cannot_refile = Some(too_late.to_string());
             let text = render(&doc);
-            assert!(text.contains("\nFiles as: ") && text.ends_with(&format!("\n{too_late}\n")), "{text}");
+            assert!(!text.contains("Files as:") && text.ends_with(&format!("\n{too_late}\n")), "{text}");
         }
     }
     let mut filed = sheet_for_another(&filed_job(&disc), &disc, &settled, with());

@@ -124,6 +124,8 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         extras_kept: false,
         extras: Vec::new(),
         stamp: None,
+        built_for: None,
+        disc_name: None,
     }
 }
 
