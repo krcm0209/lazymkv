@@ -31,10 +31,12 @@ With the first half:
 
 With the second half:
 
-- If the disc changed while the user answered, `lazymkvctl review` says so, sends nothing, and starts again with the
-  present sheet.
+- If the disc was decided again while the user answered, `lazymkvctl review` says so, sends nothing, and starts again
+  with the present sheet. Answers given in one line are refused with the advice to run the command again. If somebody
+  else answered the disc meanwhile, it says so and ends.
 - It no longer asks about a file in the way that a new movie, folder, version, season or episode has moved away from.
-- For a disc that was copied whole, a movie is sent with the answer too, as a show was before.
+- For a disc that was copied whole, a movie is sent with the answer too, as a show was before. The engine takes the
+  job's own movie without asking TMDb again, so a TMDb that does not answer stops no approval.
 - It says "movie" where it said "film". The sentences are at the end of these notes.
 
 ## The stamp
@@ -129,7 +131,8 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E23 | A silent TMDb is known by its code only, no longer by its text |
 | RF-E24 | An answer about a file in the way whose video goes elsewhere is taken and not sent, without a refusal |
 | RF-E25, RF-E29 | Numbers that the user typed stay when another show is picked: the season, the first episode and the videos' numbers. The question about the episodes then counts as new, so that the user looks at them again |
-| RF-E26, RF-E30, RF-E31 | `lazymkvctl` offers and sends what it did before, also where the page will do more: `r` only where videos stayed on the disc, no favourite after a whole copy, and no two tracks that play first |
+| RF-E26, RF-E30 | `lazymkvctl` offers what it did before, also where the page will do more: `r` only where videos stayed on the disc, no favourite after a whole copy, and no two tracks that play first |
+| RF-E31 | Words about a title that the same command leaves out are not sent any more: its tracks and its group's label. Nor is a season beside a movie. Nothing filed changes by it |
 | RF-E27 | "Delete this copy and remember" stands only where the disc was copied as the other kind and videos stayed on it. Elsewhere lazymkv would copy the same videos again. This corrects the design's part 6.1 |
 | RF-E28 | After a whole copy a video starts as the movie only where lazymkv has a favourite: its own proposal, else the only candidate, else the only one with TMDb's length. Otherwise all start as left out, and the page asks |
 | RF-E32 | A folder or season typed as `01` is named as `1` |
@@ -137,6 +140,8 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E34 | Days are written out; two episodes are "1 and 2"; where lazymkv proposes numbers, it "is not sure" and does not say that it "does not know" |
 | RF-E35 | An approved sentence that can be untrue gives way to a true one, and the owner is shown both. One that is only a matter of taste stays |
 | RF-E36, RF-E37 | `says` gives all sentences of a question, each once and with the video it stands at. `notes` gives those of the last page that belong to no question |
+| RF-E40 | The plan's own movie is not fetched from TMDb again when it stands in an answer and the job has its record. This amends T43-E32 |
+| RF-E41 | An answer that has to be chosen and is not is in `missing`, so that no page approves a damaged copy that nobody said yes to |
 
 ## The tests
 
@@ -148,8 +153,13 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
 
 - A question that stays open for hours must not cost the page its connection to the engine. That gets a test from the
   start.
-- `Flow::missing` does not list a field that must be chosen and has no answer. It is a field with `must_choose` and
-  nothing in `given`.
+- `missing` comes before `approval`, which refuses less. `missing` is empty for a copy that the answers delete.
+- "The old one" deletes the copy where no other video is kept, also when a later answer leaves the last other one out.
+  Its `confirm` is false, so before it sends anything the page asks by `deletes()`.
+- After a copy of the whole disc the movie or show has to be in the answers, also where the sheet does not ask for it.
+  The page then calls `accept("identity")` itself.
+- `Renewed.new` can name a question that has an answer: something new is said there.
+- `refusal` takes the place that a refusal is about, since "needs an answer" has other words at each.
 - A sentence of `says` with a video stands at that video's row, and under the sign where the question has no such row.
 - `track` says what the job decided. On a sheet for another movie or show, and after an answer about the track, that is
   not what will be filed, and the page must not show it as such.
