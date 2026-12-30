@@ -1,7 +1,7 @@
 # Java
 
-Some Blu-ray discs have small programs for their menus. Without Java, MakeMKV may not read all of such a disc.
-lazymkv works without Java, and you can add it at any time.
+On some discs MakeMKV uses Java to tell the real movie from copies made to mislead. lazymkv works without Java, and
+you can add it at any time.
 
 ## Install it
 

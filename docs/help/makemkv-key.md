@@ -9,7 +9,7 @@ MakeMKV's free trial.
 The trial lasts 30 days, and you get it once on a PC. Put a Blu-ray in the drive. In lazymkv, choose "Open MakeMKV".
 If nothing opens, start MakeMKV from the Start menu. In MakeMKV's window, open the disc with the large button that
 has a picture of a disc. MakeMKV asks you about the trial: say yes. Then close MakeMKV and choose "Check again" in
-lazymkv.
+lazymkv. If a disc already waits, choose "Try again" beside it on the status page.
 
 ## Get a key
 
@@ -26,7 +26,7 @@ lazymkv.
 3. In lazymkv, choose "Open MakeMKV". If nothing opens, start MakeMKV from the Start menu.
 4. In MakeMKV's window, choose "Help", then "Register", and paste the key, with no space at its end.
 5. Close MakeMKV. lazymkv can't use it while its window is open.
-6. In lazymkv, choose "Check again".
+6. In lazymkv, choose "Check again". If a disc already waits, choose "Try again" beside it on the status page.
 
 ## If MakeMKV does not accept the key
 
