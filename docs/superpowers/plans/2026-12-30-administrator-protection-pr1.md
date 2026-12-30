@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval.
+**Status:** approved by the owner on 2026-12-30, to be built with subagents. The yes covers one draft pull request and the pushes to it.
 
 **Goal:** lazymkv can be installed, started, used for a rip and removed on a Windows 11 PC on which Administrator protection is switched on, and nothing changes where it is off.
 
