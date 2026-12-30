@@ -1033,7 +1033,8 @@ fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
 }
 
 /// MakeMKV counts to the end while it looks for the drives, and again from nothing while it opens the disc and while it
-/// copies. A client hears of the copy alone, so the share of the disc never falls.
+/// copies. A client hears of the copy alone, so the share of the disc never falls. While the disc opens for the second
+/// title, a client that is there and one that comes then hold the share of the first.
 #[test]
 fn the_share_of_the_disc_does_not_fall_while_makemkv_opens_it_for_the_next_title() {
     let h = stand_in(&[DISC_A, "movie-direct-rivals"]);
@@ -1050,11 +1051,26 @@ fn the_share_of_the_disc_does_not_fall_while_makemkv_opens_it_for_the_next_title
     let (mut c, _) = opened(&h);
     h.insert("tok0", DISC_A);
     h.deliver();
-    let progress = progress_until(&mut c, "NeedsReview");
-    let of_the_second = of_step(&progress, "RipTitle", "t01-00801");
-    assert_eq!(of_the_second.first().map(|payload| &payload["fraction"]), Some(&json!(0.5)), "{progress:?}");
-    let shares: Vec<f64> = progress.iter().filter_map(|payload| payload["overall"].as_f64()).collect();
-    assert!(shares.is_sorted(), "{shares:?}");
+    let mut progress = Vec::new();
+    while progress.last().is_none_or(|payload: &Value| payload["title"] != json!("t01-00801")) {
+        let envelope = c.push();
+        if envelope.kind == "progress" {
+            progress.push(envelope.payload);
+        }
+    }
+    let (mut late, _) = opened(&h);
+    let first = late.push();
+    assert_eq!((first.kind.as_str(), Some(&first.payload)), ("progress", progress.last()));
+    progress.extend(progress_until(&mut c, "NeedsReview"));
+    let mut of_the_late = vec![first.payload];
+    of_the_late.extend(progress_until(&mut late, "NeedsReview"));
+    for progress in [&progress, &of_the_late] {
+        let of_the_second = of_step(progress, "RipTitle", "t01-00801");
+        let fractions: Vec<&Value> = of_the_second.iter().map(|payload| &payload["fraction"]).take(2).collect();
+        assert_eq!(fractions, [&json!(0.0), &json!(0.5)], "{progress:?}");
+        let shares: Vec<f64> = progress.iter().filter_map(|payload| payload["overall"].as_f64()).collect();
+        assert!(shares[0] > 0.0 && shares.is_sorted(), "{shares:?}");
+    }
 }
 
 // ---- The drives ----

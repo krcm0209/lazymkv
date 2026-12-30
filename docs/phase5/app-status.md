@@ -392,7 +392,8 @@ The page and its values:
   it once, as a message, and keeps nothing of it.
 - A folder that could not be used after the engine's start goes on calling for the user when it is back, until "Check
   again" or the engine's next start (SP-E107).
-- An app that starts in the middle of a copy shows 0% for about a second.
+- An app that starts in the middle of a copy shows 0% for about a second. Between two titles of a disc it is some
+  seconds, until the disc is opened for the next one. From then on it shows what is copied.
 - One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
 - A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
   engine can't write that disc's record when its turn comes.

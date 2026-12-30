@@ -5662,7 +5662,12 @@ impl Owner {
             return;
         }
         match news {
-            News::Began(work) => self.paces.watch.began(id, work, self.parts.host.now_ms()),
+            News::Began(work) => {
+                self.paces.watch.began(id, work, self.parts.host.now_ms());
+                if let Some(line) = self.copied_before(id) {
+                    self.parts.clients.broadcast(&line);
+                }
+            }
             News::Done { work, .. } => self.paces.watch.ended(id, &work),
         }
         self.paces.due = true;
@@ -5955,9 +5960,24 @@ impl Owner {
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
+    /// The `progress` of a job whose disc MakeMKV opens for a later title: the share of the disc that the titles before
+    /// it make. The opening itself is not told on and can take more than a minute, so a client without a share would
+    /// say meanwhile that the copy has just started (SP-E111). None when nothing is copied yet, since that is true
+    /// then. It is no fraction of MakeMKV's: the expected times do not count it, and it goes past the gate of
+    /// `on_progress`, which would hold back the first share of the copy.
+    fn copied_before(&self, id: &str) -> Option<String> {
+        let title = self.paces.watch.opening(id)?.title.clone();
+        let (step, fraction) = ("RipTitle".to_string(), 0.0);
+        let overall = progress::overall(&self.jobs.get(id)?.record, &step, title.as_deref(), fraction);
+        let overall = Some(overall.filter(|share| *share > 0.0)?);
+        let progress = Progress { job: id.to_string(), step, title, fraction, overall, part: None, limit_s: None };
+        Some(push_line(&Push::Progress(progress), None))
+    }
+
     /// A client the serve thread accepted (design part 9.2): added to the clients and sent the snapshot before
-    /// anything else, then read by its own reader thread. The clients already there get the snapshot's overview first,
-    /// if it is news to them: it counts as the one that went out last, so they would not hear of it later (EP-R2).
+    /// anything else, with what is copied of a disc that is being opened again (`copied_before`), then read by its own
+    /// reader thread. The clients already there get the snapshot's overview first, if it is news to them: it counts as
+    /// the one that went out last, so they would not hear of it later (EP-R2).
     fn on_connect(&mut self, stream: IpcStream) {
         let IpcStream { reader, writer } = stream;
         let clients = Arc::clone(&self.parts.clients);
@@ -5968,6 +5988,9 @@ impl Owner {
         let jobs = jobs.into_iter().map(|summary| self.with_expected(self.with_sentence(summary), &expected)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
+        for line in self.jobs.keys().filter_map(|id| self.copied_before(id)) {
+            clients.send(client, line);
+        }
         spawn_reader(client, reader, clients, self.sender.clone());
     }
 

@@ -353,6 +353,13 @@ impl Watch {
         self.jobs.get(job)?.running.as_ref().map(|piece| piece.work.kind)
     }
 
+    /// The rip of `job` that runs and has no fraction yet, because MakeMKV still opens the disc for it.
+    pub(crate) fn opening(&self, job: &str) -> Option<&Work> {
+        let piece = self.jobs.get(job)?.running.as_ref()?;
+        let opens = piece.fraction.is_none() && piece.work.kind.of_movie() == PaceKind::Rip;
+        opens.then_some(&piece.work)
+    }
+
     /// The job of `record` as `estimate` takes it, at `now_ms` and in `state`, which can be a later one than the
     /// record's. None for a job that is over. The files in `job_dir` are read at the first line after a new plan, and
     /// those of the passes after each piece of news.
