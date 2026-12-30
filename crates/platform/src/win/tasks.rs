@@ -10,13 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::folder::windows_folder;
-use super::task_service::{reach, register_task};
+use super::task_service::{reach, register as register_task};
 use super::{own_token, JobProcessGuard};
 use crate::tasks::{answer_within, refuse_changeable, run_to_end, Ended};
 use crate::{did_not_answer, within, Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
-/// How long one registration may take, one look at Task Scheduler itself, and one run of schtasks.exe.
-const LIMIT: Duration = Duration::from_secs(30);
+/// How long one call to Task Scheduler itself may take, and one run of schtasks.exe.
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
 /// rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the names of the set.

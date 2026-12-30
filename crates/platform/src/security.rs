@@ -51,6 +51,14 @@ pub fn task_sddl(kind: TaskKind, user_sid: &str) -> String {
     format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;{rights};;;{user_sid})")
 }
 
+/// The descriptor of lazymkv's folder in Task Scheduler (the installer's design, part 6.5): owner Administrators, full
+/// access for SYSTEM and Administrators, and read and execute for `user_sid`, whose programs without raised rights
+/// start the app through its task there. They can make, change and remove nothing in it. What is made in it inherits
+/// the list, unless it gets one of its own. Def: the installer's tasks, task 1. Use: the same, task 2.
+pub fn tasks_folder_sddl(user_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;{user_sid})")
+}
+
 /// The data folder's access list: protected from the parent's, inherited by everything below, full control for
 /// SYSTEM and Administrators, read for `reader_sid` (design part 3.5, Ruling W6). Def: T3-2. Use: T3-3, T3-24.
 pub fn folder_sddl(reader_sid: &str) -> String {
@@ -295,6 +303,16 @@ mod tests {
         assert_eq!(
             run_folder_sddl(OWN),
             "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
+        );
+    }
+
+    /// The user may read the folder in Task Scheduler and start what is in it, and make, change and remove nothing
+    /// there. The owner is named, since an owner can change the list.
+    #[test]
+    fn the_descriptor_of_the_tasks_folder_names_its_owner_and_lets_the_user_only_read() {
+        assert_eq!(
+            tasks_folder_sddl(OWN),
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
         );
     }
 

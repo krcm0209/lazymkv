@@ -274,6 +274,34 @@ fn tag_end(tag: &str) -> Option<usize> {
     })
 }
 
+/// What a folder in Task Scheduler is like. Def: the installer's tasks, task 1. Use: the same, task 2.
+#[allow(dead_code)] // Until task 2 of the installer's tasks reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TasksFolder {
+    /// Whether Administrators or Windows own it and an ordinary program of the user may not write to it (TS-R4).
+    pub(crate) ours: bool,
+    /// The names of all tasks in it, the hidden ones too, and of the folders.
+    pub(crate) holds: Vec<String>,
+}
+
+/// Task Scheduler itself. A name is a path without the first backslash, such as `lazymkv\engine`. Err names the step
+/// that failed and its code, or says that no answer came in time.
+/// Def: the installer's tasks, task 1. Use: the same, task 2.
+#[allow(dead_code)] // Until task 2 of the installer's tasks calls it.
+pub(crate) trait TaskService {
+    /// The content of a task; None when it is not there.
+    fn xml(&self, task: &str) -> Result<Option<String>, String>;
+    /// Makes a task with this content and this descriptor. Err when there is one of that name, which stays as it was.
+    fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String>;
+    /// Ok also when it is not there.
+    fn delete(&self, task: &str) -> Result<(), String>;
+    /// None when it is not there.
+    fn folder(&self, name: &str) -> Result<Option<TasksFolder>, String>;
+    /// Err when there is one of that name.
+    fn make_folder(&self, name: &str, sddl: &str) -> Result<(), String>;
+    fn delete_folder(&self, name: &str) -> Result<(), String>;
+}
+
 /// Makes the task of this full name with this XML and this descriptor. Err names the step that failed; a name that is
 /// taken is an error, and leaves the task that has it as it was (Ruling SH-E23).
 type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
@@ -449,16 +477,24 @@ pub(crate) fn step_failed(step: &str, code: i32) -> String {
     format!("{step} failed with {code:#010x}")
 }
 
-/// What `register` gives, run on a thread of its own. After `limit` it is an error that leaves open what happened,
-/// since a call to Task Scheduler cannot be taken back and may still end later.
+/// Whether the result code `code` (an HRESULT) of a look for something, or of its removal, says that it is not there:
+/// 0x80070002 (no such file) or 0x80070003 (no such path). Every other failure leaves that open (TS-R2).
+/// Def: the installer's tasks, task 1. Use: `win::task_service`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn answer_within(
+pub(crate) fn is_not_there(code: i32) -> bool {
+    matches!(code as u32, 0x8007_0002 | 0x8007_0003)
+}
+
+/// What `call` gives, run on a thread of its own. After `limit` it is an error that leaves open what happened, since a
+/// call to Task Scheduler cannot be taken back and may still end later.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn answer_within<T: Send + 'static>(
     limit: Duration,
-    register: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
-    within(limit, register).unwrap_or_else(|| {
+    call: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    within(limit, call).unwrap_or_else(|| {
         let silent = did_not_answer("Task Scheduler", limit);
-        Err(format!("{silent}, so it is not known whether the task is registered"))
+        Err(format!("{silent}, so it is not known what came of it"))
     })
 }
 
@@ -1147,14 +1183,26 @@ mod tests {
         assert_eq!(step_failed("RegisterTask", 0x0004_131B), "RegisterTask failed with 0x0004131b");
     }
 
-    /// The call may still end later, so the task may be there or not.
+    /// Every other code leaves open whether the thing is there (TS-R2).
     #[test]
-    fn a_registration_without_an_answer_is_neither_done_nor_failed() {
+    fn only_two_codes_say_that_something_is_not_there() {
+        for code in [0x8007_0002_u32, 0x8007_0003] {
+            assert!(is_not_there(code as i32), "{code:#010x}");
+        }
+        for code in [0, 1, 2, 3, 0x8007_0005, 0x8007_00b7, 0x8004_1315, 0x8003_0002, u32::MAX] {
+            assert!(!is_not_there(code as i32), "{code:#010x}");
+        }
+    }
+
+    /// The call may still end later, so what it was to do may be done or not.
+    #[test]
+    fn a_call_without_an_answer_is_neither_done_nor_failed() {
         assert_eq!(answer_within(limit(), || Ok(())), Ok(()));
-        assert_eq!(answer_within(limit(), || Err("refused".into())), Err("refused".to_string()));
+        assert_eq!(answer_within(limit(), || Ok(Some("its answer"))), Ok(Some("its answer")));
+        assert_eq!(answer_within(limit(), || Err::<(), _>("refused".into())), Err("refused".to_string()));
         let (_held, never) = std::sync::mpsc::channel::<()>();
         let error = answer_within(Duration::from_millis(100), move || never.recv().map_err(|error| error.to_string()));
-        let expected = "Task Scheduler did not answer within 0.1 s, so it is not known whether the task is registered";
+        let expected = "Task Scheduler did not answer within 0.1 s, so it is not known what came of it";
         assert_eq!(error, Err(expected.to_string()));
     }
 
