@@ -758,6 +758,17 @@ mod tests {
         assert_eq!(app.came(asked()), [due_in(5)]);
     }
 
+    /// The app's clock has whole seconds, so what comes 4.1 seconds after the first can read as five.
+    #[test]
+    fn a_text_that_comes_just_before_the_message_is_shown_joins_it() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(disc_out());
+        app.now += 4;
+        assert_eq!(app.came(asked()), []);
+        // The timer is over in the same second.
+        assert_eq!(app.session.on(Event::MessagesDue, app.now), [message("The disc is out. Which movie is it?")]);
+    }
+
     #[test]
     fn a_message_that_came_later_is_shown_later() {
         let mut app = App::connected(all_well(), Vec::new());

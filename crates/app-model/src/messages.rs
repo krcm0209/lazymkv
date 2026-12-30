@@ -67,7 +67,7 @@ impl Messages {
             return;
         }
         let job = &notice.job_id;
-        let same = self.waiting.iter_mut().find(|other| job.is_some() && other.job == *job && !other.is_due(now_ms));
+        let same = self.waiting.iter_mut().find(|other| job.is_some() && other.job == *job && other.can_grow(now_ms));
         match same {
             Some(other) => other.said.push(said),
             None => {
@@ -97,6 +97,12 @@ impl Messages {
 }
 
 impl Waiting {
+    /// Whether another text may join it at `now_ms`: up to the last moment of its time, and not when the PC's clock was
+    /// set back. The caller has whole seconds, so a text that comes 4.1 seconds after the first can read as five.
+    fn can_grow(&self, now_ms: u64) -> bool {
+        now_ms == self.due || !self.is_due(now_ms)
+    }
+
     /// Whether its time has come. That is so too when it would wait longer than any message does: the PC's clock was
     /// set back meanwhile.
     fn is_due(&self, now_ms: u64) -> bool {
