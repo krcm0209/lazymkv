@@ -207,8 +207,12 @@ impl Flow {
     /// The list's proposal, else the job's own movie or show. None after "It is another movie": the job's own is the
     /// one that it is not.
     pub(super) fn proposed_identity(&self) -> Option<String> {
-        let own = self.doc.identity.tmdb.filter(|_| !self.says(WHOLE_ID, ANOTHER_MOVIE));
-        self.listed_identity().or(own).map(identity_word)
+        self.listed_identity().or(self.own_identity()).map(identity_word)
+    }
+
+    /// The job's own movie or show; None once it is said that it is another one.
+    pub(super) fn own_identity(&self) -> Option<TmdbIdentity> {
+        self.doc.identity.tmdb.filter(|_| !self.says(WHOLE_ID, ANOTHER_MOVIE))
     }
 
     /// The show of the last disc filed, which the list proposes.
@@ -435,7 +439,7 @@ impl Flow {
     }
 
     /// Whether the titles of `point` are asked as one: always for the point of a single title.
-    pub(super) fn is_asked_as_one(&self, point: &Point) -> bool {
+    pub fn is_asked_as_one(&self, point: &Point) -> bool {
         !point.group.iter().any(|key| self.alone.contains(&(point.kind, key.clone())))
     }
 

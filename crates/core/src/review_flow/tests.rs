@@ -21,7 +21,7 @@ use crate::remembered::{
 use crate::review::ReviewReason;
 use crate::review_doc::tests::choices::{self, Movie};
 use crate::review_doc::tests::{self as movie, extras, folders, FINAL, FIRST_ID as FIRST_TITLE, KEY, RIVAL, SECOND_ID};
-use crate::review_doc::{answers_of, build, check_after, DocInputs, FirstEpisode};
+use crate::review_doc::{answers_of, build, check_after, DocInputs, FirstEpisode, IdentityCandidate};
 use crate::review_facts::Fact;
 use crate::review_tv::tests as show;
 use crate::tracks::SubtitleRole;
@@ -754,6 +754,116 @@ fn only_one_track_plays_first() {
     click(&mut flow, AUDIO_1, DEFAULT);
     assert_eq!(flow.given(AUDIO_8).unwrap().word, KEEP);
     assert_eq!(first(&flow), Vec::<u32>::new());
+}
+
+/// RF-E26: a program at a terminal gives each word as it was typed, so a second track that plays first does not take
+/// that from the one before it, and the engine refuses the two.
+#[test]
+fn typed_words_change_no_other_answer() {
+    let words = |words: &[(&str, &str)]| -> Vec<(String, String)> {
+        words.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect()
+    };
+    let (one, two) = (choices::sound_id(1), choices::sound_id(2));
+    let both = words(&[(&one, DEFAULT), (&two, DEFAULT)]);
+    let mut in_one = Flow::new(two_sounds());
+    in_one.answer_typed(&both).unwrap();
+    let mut one_by_one = Flow::new(two_sounds());
+    both.iter().for_each(|(id, word)| one_by_one.keep_typed(id, word));
+    let mut on_the_page = Flow::new(two_sounds());
+    both.iter().for_each(|(id, word)| click(&mut on_the_page, id, word));
+    let first = |flow: &Flow| flow.answers().unwrap().named.values().filter(|word| *word == DEFAULT).count();
+    assert_eq!((first(&in_one), first(&one_by_one), first(&on_the_page)), (2, 2, 1));
+
+    // One word that is no answer refuses them all, in the engine's words. So does one that only a `Flow` has.
+    let rows = [
+        (subtitles_asked(true), (SUB_9, "loud"), RefusalCode::NotAChoice),
+        (subtitles_asked(true), ("t00-00801 sub 99", "sdh"), RefusalCode::NotOnSheet),
+        (file_in_the_way(), (FILE, KEEP_OLD), RefusalCode::NotAChoice),
+        (damaged(), (DAMAGE_ID, DELETE), RefusalCode::NotOnSheet),
+    ];
+    for (doc, wrong, code) in rows {
+        let mut flow = Flow::new(doc);
+        let given = words(&[(IDENTITY_ID, "movie 2"), wrong]);
+        assert_eq!(refused(flow.answer_typed(&given)), (code, at(wrong.0)));
+        assert!(flow.given.is_empty(), "{wrong:?}");
+    }
+    // A word that is kept without a look at it is refused with the answers.
+    let mut flow = Flow::new(subtitles_asked(true));
+    flow.keep_typed(SUB_9, "loud");
+    assert_eq!(refused(flow.answers()), (RefusalCode::NotAChoice, at(SUB_9)));
+    // One that has another form is kept in the one that the rules here know.
+    let mut flow = Flow::new(a_group());
+    flow.keep_typed("t00-00001 episode", " N ");
+    assert_eq!(flow.given("t00-00001 episode"), Some(&Given { word: NOT_WANTED.to_string(), by: By::User }));
+}
+
+/// The list can propose another show than the job's own, which is then left as it is.
+#[test]
+fn the_jobs_own_show_can_be_passed_where_the_list_proposes_another() {
+    let mut doc = whole_show(true, show::Given::default());
+    let own = identity_word(doc.identity.tmdb.unwrap());
+    let other = IdentityCandidate {
+        kind: TmdbKind::Tv,
+        id: 900499,
+        title: "Made Up Else".to_string(),
+        year: None,
+        last_filed: true,
+        by_label: false,
+    };
+    (doc.identity.candidates, doc.identity.default) = (vec![other], Some(0));
+    let mut flow = Flow::new(doc);
+    assert_eq!(flow.proposed_identity().as_deref(), Some("tv 900499"));
+    flow.answer(IDENTITY_ID, &own, By::Proposal).unwrap();
+    assert_eq!(flow.given(IDENTITY_ID), Some(&Given { word: own.clone(), by: By::Proposal }));
+    assert_eq!(flow.sent().first(), Some(&(IDENTITY_ID.to_string(), Given { word: own, by: By::Proposal })));
+    // The movie that it is not cannot be passed.
+    let mut flow = Flow::new(too_short(true));
+    click(&mut flow, WHOLE_ID, ANOTHER_MOVIE);
+    let own = identity_word(flow.doc.identity.tmdb.unwrap());
+    assert_eq!(refused(flow.answer(IDENTITY_ID, &own, By::Proposal)).0, RefusalCode::NotAChoice);
+}
+
+/// What the request says, each with who gave it: a group's answer for each title that is kept, and what stands beside
+/// it. The words that only a `Flow` has are not among it.
+#[test]
+fn what_is_sent_can_be_listed() {
+    let mut flow = Flow::new(a_group());
+    let keys = flow.questions().pop().unwrap().titles;
+    click(&mut flow, &format!("{} sub 3", keys[0]), "sdh");
+    click(&mut flow, &format!("{} episode", keys[0]), NOT_WANTED);
+    let given = |word: &str, by: By| Given { word: word.to_string(), by };
+    let mut expected = vec![(format!("{} episode", keys[0]), given(NOT_WANTED, By::User))];
+    for key in &keys[1..] {
+        expected.push((format!("{key} sub 2"), given("regular", By::Proposal)));
+        expected.push((format!("{key} sub 3"), given("sdh", By::User)));
+    }
+    assert_eq!(flow.sent(), expected);
+
+    let mut flow = Flow::new(file_in_the_way());
+    click(&mut flow, FILE, KEEP_OLD);
+    assert!(flow.sent().iter().all(|(id, _)| id != FILE));
+}
+
+/// The sheet only suggests to leave this title out, so it can still be kept: a track that the user names in one command
+/// is sent, or the answer would be lost without a word. Once the title is answered as left out, it is not.
+#[test]
+fn a_track_of_a_title_that_is_only_suggested_to_leave_out_is_sent() {
+    let mut doc = a_group();
+    let line = doc.titles[0].episode.as_mut().unwrap();
+    (line.episodes, line.fits, line.file) = (Vec::new(), None, None);
+    line.left_out = Some(crate::plan::tv::LeftOut::Picture);
+    let (title, key) = (doc.titles[0].scan_title, doc.titles[0].key.clone());
+    let mut flow = Flow::new(doc);
+    assert_eq!(proposed(&flow, &format!("{key} episode")).as_deref(), Some(NOT_WANTED));
+    flow.keep_typed(&format!("{key} sub 3"), "drop");
+    let of_the_title = |flow: &Flow| {
+        let subtitles = flow.answers().unwrap().overrides.subtitles;
+        subtitles.into_iter().filter(|entry| entry.title == title).map(|entry| entry.action).collect::<Vec<_>>()
+    };
+    assert_eq!(of_the_title(&flow), [SubtitleOverride::Drop]);
+    assert!(flow.sent().iter().any(|(id, given)| *id == format!("{key} sub 3") && given.word == "drop"));
+    next(&mut flow);
+    assert_eq!(of_the_title(&flow), []);
 }
 
 // ---- What an answer does to another question ----

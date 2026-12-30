@@ -15,7 +15,7 @@ use crate::review_doc::{
     DocTitle, HeldAs, Item, ItemKind, PointKind, FOLDER_ID, IDENTITY_ID, SEASON_ID,
 };
 use crate::review_facts::NotChangeable;
-use crate::review_tv::{self, NOT_WANTED};
+use crate::review_tv::{self, EXTRA, NOT_WANTED};
 use crate::settings::same_path;
 
 use super::questions::{is_a_proposal, members};
@@ -191,6 +191,20 @@ impl Flow {
         Ok(answers)
     }
 
+    /// The answers in the sheet's words as `answers` reads them, each with the ID it answers and who gave it. So those
+    /// that only a `Flow` has are not among them, nor those about the tracks of a title that is left out
+    /// (`is_settled_as_left`). The tracks of a group's titles are all there, also where they are left as they stand.
+    /// Use: `lazymkvctl review`, which lists what is answered and prints the command that gives it again.
+    pub fn sent(&self) -> Vec<(String, Given)> {
+        let Words { given, by_enter } = self.words();
+        let by = |id: &String| if by_enter.contains(id) { By::Proposal } else { By::User };
+        let is_left = |id: &String| {
+            self.item(id).is_some_and(|(title, item)| is_track(item) && self.is_settled_as_left(title))
+        };
+        let kept = given.into_iter().filter(|(id, _)| !is_left(id));
+        kept.map(|(id, word)| (id.clone(), Given { by: by(&id), word })).collect()
+    }
+
     /// The payload of `review_action` for `answers` to this sheet, with its stamp (RF-R3). A key without a value is
     /// left out.
     pub fn payload(&self, answers: &Answers) -> Value {
@@ -257,7 +271,7 @@ impl Flow {
                 None => {}
             }
         }
-        let is_left = self.is_left(&title.key);
+        let is_left = self.is_settled_as_left(title);
         for item in title.items.iter().filter(|item| is_track(item)) {
             let (given, in_a_group) = self.track_answer(title, item);
             match given.filter(|_| !is_left) {
@@ -272,6 +286,14 @@ impl Flow {
                 _ => {}
             }
         }
+    }
+
+    /// Whether `title` is left out by an answer, or stands so. One that the sheet only suggests to leave out can still
+    /// be kept, so what the user said about its tracks is sent.
+    fn is_settled_as_left(&self, title: &DocTitle) -> bool {
+        let is_out = |row: &Item| [NOT_WANTED, EXTRA].contains(&row.stands.as_str());
+        let is_settled = row_of(title).is_some_and(|row| self.given.contains_key(&row.id) || is_out(row));
+        self.keeps_the_old(&title.key) || (is_settled && self.is_left(&title.key))
     }
 
     /// Whether `given` only accepts numbers of the row that no answer word can write: the row then stands as shown.

@@ -23,9 +23,9 @@ use crate::plan::movie::is_theatrical;
 use crate::refusal::{Refusal, RefusalCode};
 use crate::remembered::TitleRole;
 use crate::review_doc::{
-    cut_needs_name, cut_word, folder_answer, has_no_file, identity_of, no_item, not_copied_for, not_in_copy, offered,
-    DocTitle, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, FOLDER_ID, FOLDER_NEW, IDENTITY_ID,
-    SEASON_ID,
+    answers_given, cut_needs_name, cut_word, folder_answer, has_no_file, identity_of, no_item, not_copied_for,
+    not_in_copy, offered, DocTitle, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, FOLDER_ID,
+    FOLDER_NEW, IDENTITY_ID, SEASON_ID,
 };
 use crate::review_tv::{self, EXTRA, FIRST_ID, NOT_WANTED};
 
@@ -110,7 +110,8 @@ impl Flow {
     }
 
     /// Answers `field` with `word`. A word that is no answer is refused as the engine refuses it, and nothing changes.
-    /// So is one that is given as the proposal and is not it: what is only passed is sent as what stands.
+    /// So is one that is given as the proposal and is not it: what is only passed is sent as what stands. The job's own
+    /// movie or show can be passed too where the list proposes another one.
     ///
     /// A few answers change another one. Another movie or show takes back what was only proposed for the season and the
     /// first episode, and that the copy is deleted and the movie or show remembered; another season takes back what was
@@ -121,7 +122,8 @@ impl Flow {
     pub fn answer(&mut self, field: &str, word: &str, by: By) -> Result<(), Refusal> {
         let mut word = self.read(field, word.trim())?;
         if by == By::Proposal {
-            if self.proposal(field)?.as_ref() != Some(&word) {
+            let is_own = field == IDENTITY_ID && self.own_identity().map(identity_word).as_ref() == Some(&word);
+            if !is_own && self.proposal(field)?.as_ref() != Some(&word) {
                 let message = format!("\"{word}\" is not what is proposed for {field}");
                 return Err(Refusal::new(RefusalCode::NotAChoice, message).about(field));
             }
@@ -129,6 +131,25 @@ impl Flow {
         }
         self.put(field, Given { word, by });
         Ok(())
+    }
+
+    /// Takes the words of one command, each with the ID it answers, as the user typed them: all of them, or none when
+    /// the engine would refuse to read them. So the words that only a `Flow` has are none. Use: `lazymkvctl review`.
+    pub fn answer_typed(&mut self, words: &[(String, String)]) -> Result<(), Refusal> {
+        answers_given(&self.doc, words, &BTreeSet::new())?;
+        words.iter().for_each(|(field, word)| self.keep_typed(field, word));
+        Ok(())
+    }
+
+    /// Keeps `word`, which the user typed for `field`, without a refusal: `answers` refuses it, or the engine. Unlike
+    /// `answer` it takes no other answer back, so of two sound tracks that are both to play first neither gives way,
+    /// and the engine refuses them (RF-E26). Use: `lazymkvctl review`, which asks one question after the other and has
+    /// its answers read together.
+    pub fn keep_typed(&mut self, field: &str, word: &str) {
+        let word = word.trim();
+        let word = self.read(field, word).unwrap_or_else(|_| word.to_string());
+        self.given.insert(field.to_string(), Given { word, by: By::User });
+        self.settle();
     }
 
     /// Next or Enter on `field`: its proposal becomes the answer. An answer that is there already stays. Refused where

@@ -980,8 +980,8 @@ pub fn counted_extra_of<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a CountedE
     doc.extras.iter().find(|extra| Some(extra.key.as_str()) == key)
 }
 
-/// The refusal of an answer for the item `id`, which `doc` does not have.
-pub(crate) fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
+/// The refusal of an answer for the item `id`, which `doc` does not have. Use: `review_flow`, `lazymkvctl review`.
+pub fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
     match counted_extra_of(doc, id) {
         Some(extra) => extra_takes_no_answer(extra.scan_title, id),
         None => Refusal::new(RefusalCode::NotOnSheet, format!("no item \"{id}\" on this sheet")).about(id),
@@ -3120,8 +3120,9 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
 
 /// `answers_of` for `words` of which Enter gave the ones for the IDs in `by_enter`: they are answers as the others are,
 /// but the user named nothing by them (KP3-E1). `Answers.named` leaves out these IDs and the ones that a group's answer
-/// from Enter is repeated for. The overrides, the labels and the refusals are the same.
-pub fn answers_given(
+/// from Enter is repeated for. The overrides, the labels and the refusals are the same. Use: `answers_of`,
+/// `review_flow`.
+pub(crate) fn answers_given(
     doc: &ReviewDoc,
     words: &[(String, String)],
     by_enter: &BTreeSet<String>,
@@ -4024,8 +4025,8 @@ fn named_first(body: &str) -> (&str, &str) {
 /// is open whatever its reasons, since nothing is extracted until it is answered. So is a held titles point with a
 /// title that waits for an answer nothing stands for, or when nothing can be filed for want of a library folder (phase
 /// 4 design, part 8.6), and the identity point of a sheet whose film is too long for the disc (PU-1). Def: the review
-/// page's answers, task 7. Use: `render`, `review_flow`.
-pub(crate) fn is_open(doc: &ReviewDoc, point: &Point) -> bool {
+/// page's answers, task 7. Use: `render`, `review_flow`, `lazymkvctl review`.
+pub fn is_open(doc: &ReviewDoc, point: &Point) -> bool {
     let waits_for = |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
     let waiting = || doc.held != HeldAs::Filed && point.items.iter().any(waits_for);
     !point.reasons.is_empty()

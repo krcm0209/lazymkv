@@ -1130,3 +1130,68 @@ fn a_second_disc_put_in_first_is_asked_for_its_first_episode() {
         [named("S01E04 - Fourth"), named("S01E05-E06"), named("S01E07 - Seventh"), named("S01E08 - Eighth")];
     assert_eq!(files_below(&harness.shows()), wanted);
 }
+
+/// The answers that the job `id` saved.
+fn saved(harness: &Harness, id: &str) -> Value {
+    json_of(&fs::read_to_string(harness.job_dir(id).join("review.json")).unwrap())["overrides"].clone()
+}
+
+/// The review page's answers, task 8: `lazymkvctl review` asks the questions of `core::review_flow`, and the engine
+/// takes the answers of each kind of held disc and files it. A movie is held for its two subtitle tracks, of which the
+/// first is dropped. A show's episodes are answered and filed; its three episodes have the same tracks, so their sound
+/// is one question, and its answer is saved for each. A movie's disc was copied whole; there Enter at the movie sends
+/// it, with the title that is the film (RF-R16).
+#[test]
+fn the_shared_questions_answer_a_real_engine() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let queued = "Accepted. The job is queued to file; watch it with: lazymkvctl watch\n";
+
+    let harness = engine_over(&["movie-direct", "movie-direct-two-subs"]);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let dropped = first_kept_subtitle(&harness, &id);
+    file_with_one_subtitle(&harness, &id);
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"d\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with(queued), "{out}");
+    filed(&harness, &id);
+    let title = harness.record(&id).titles[0].scan_title;
+    let subtitles = json!([{"title": title, "stream": dropped, "action": "drop"}]);
+    assert_eq!(saved(&harness, &id)["subtitles"], subtitles);
+    assert_eq!(remux_subtitle_tracks(&harness).len(), 1);
+
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
+    let harness = Harness::with_shows(fake_tool, &all, json!({}));
+    common::answer_show(&harness);
+    common::answer_film_result(&harness);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    filed(&harness, &id);
+    harness.settle();
+    let files = files_below(&harness.shows());
+    // The sheet of the filed show asks the show, the season and the four titles, then the sound of the three episodes
+    // as one question.
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\n\n\n\n\nk\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches("track 1 is:").count(), 1, "{out}");
+    assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
+    assert_eq!(files_below(&harness.shows()), files);
+    let sound = saved(&harness, &id)["audio"].as_array().unwrap().clone();
+    let titles: Vec<u64> = sound.iter().map(|entry| entry["title"].as_u64().unwrap()).collect();
+    assert_eq!(titles, [0, 1, 2], "{sound:?}");
+
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The titles are extracted from the copy now.\n"), "{out}");
+    filed(&harness, &id);
+    let answers = saved(&harness, &id);
+    assert_eq!(answers["identity"], json!({"kind": "movie", "id": 900001}), "{answers}");
+    assert_eq!(answers["titles"], json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]));
+    assert!(harness.library().join(FINAL).is_file());
+}

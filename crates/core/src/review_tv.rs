@@ -1303,7 +1303,7 @@ const NOT_A_SEASON: &str = "Not a season. Type a number, or 0 for the specials."
 const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.";
 
 /// The place of a refusal of the first episode on a disc (PU-15), which is given with the request and is no item.
-pub(crate) const FIRST_ID: &str = "first";
+pub const FIRST_ID: &str = "first";
 
 /// Sentence 26 for the item `id`'s `word`, with the word for an extra while `extras` are kept.
 fn not_an_episode(id: &str, word: &str, extras: bool) -> Refusal {
@@ -1521,9 +1521,9 @@ fn stands_in_another_season(job: &str, title: &DocTitle, standing: u32, episodes
 /// answers with every other title named as it stands (`named_as_shown`); else a title with numbers that stand and no
 /// season is refused with the season's sentence, and any other with sentence 20, the first in title order. Ok with
 /// no title answered, and at a hold after the copy, where a title the answers do not name is not wanted (T44-R19).
-/// Def: the final review's fix wave (T43-E55). Use: `check_episodes`, `lazymkvctl review`. Changed: phase 4 pull
+/// Def: the final review's fix wave (T43-E55). Use: `check_episodes`, `review_flow`. Changed: phase 4 pull
 /// request 4, Task 7.
-pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
+pub(crate) fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
     if overrides.titles.is_empty() || doc.held == HeldAs::AfterCopy {
         return Ok(());
     }
