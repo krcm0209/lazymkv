@@ -119,33 +119,43 @@ impl TaskSet {
     /// engine nor the app that does the repair.
     ///
     /// The engine's task comes after the others, so in a folder of ours nothing of it is touched when one of them
-    /// cannot be made, and the earlier task goes last. From the removal of the engine's task until it is made again
-    /// only the earlier task, if there is one, starts an engine at sign-in. That stays so until the next installation
-    /// when it cannot be made, and perhaps when making it ends with a positive code, such as
-    /// SCHED_S_SOME_TRIGGERS_FAILED, which is an error here: the new task is there then and may not start at sign-in.
-    /// Two such tasks are left when only the last removal fails, or when the engine's registration gave no answer in
-    /// time and is done later all the same. Err names the step that failed and, for a task or a folder that could not
-    /// be made anew, what follows from it.
+    /// cannot be made, and the earlier task goes last. A folder that is not ours loses all our tasks first, the
+    /// engine's as the last one. From the removal of the engine's task until it is made again only the earlier task, if
+    /// there is one, starts an engine at sign-in. That stays so until the next installation when it cannot be made, and
+    /// perhaps when making it ends with a positive code, such as SCHED_S_SOME_TRIGGERS_FAILED, which is an error here:
+    /// the new task is there then and may not start at sign-in. Two such tasks are left when only the last removal
+    /// fails, or when the engine's registration gave no answer in time and is done later all the same.
+    ///
+    /// Err names the step that failed and, when a task could not be made, what follows from it. It ends with the other
+    /// tasks of ours that went with a folder that was not ours and are still missing.
     pub(crate) fn install(&self, specs: &[TaskSpec], service: &dyn TaskService) -> Result<(), String> {
+        let mut missing = Vec::new();
+        self.make(specs, service, &mut missing).map_err(|error| match &missing[..] {
+            [] => error,
+            _ => format!("{error}; now missing: {}", missing.join(", ")),
+        })
+    }
+
+    /// The steps of `install`. `missing` always holds the tasks that `empty` removed and that are not made anew yet,
+    /// but not the one that an error about its registration names.
+    fn make(&self, specs: &[TaskSpec], service: &dyn TaskService, missing: &mut Vec<String>) -> Result<(), String> {
         // Without a task there is nothing to make, and nobody to make the folder for.
         let Some(user) = specs.first().map(|spec| &spec.user_sid) else { return Ok(()) };
         self.refuse_other_data(service)?;
-        let make = || {
+        let make_folder = || {
             let made = service.make_folder(&self.folder, &tasks_folder_sddl(user));
             made.map_err(|error| self.folder_failed("made", &error))
         };
         match self.look_at_folder(service)? {
-            None => make()?,
+            None => make_folder()?,
             Some(folder) if folder.ours => {}
             Some(folder) => {
-                self.empty(folder, service)?;
-                let anew = match self.remove_folder(service) {
-                    Ok(true) => make(),
+                self.empty(&folder, service, missing)?;
+                if !self.remove_folder(service)? {
                     // It may also be a folder with the name of one of our tasks.
-                    Ok(false) => Err(self.not_ours("that Windows does not show")),
-                    Err(error) => Err(error),
-                };
-                anew.map_err(|error| format!("{error}; the tasks in it are now missing"))?;
+                    return Err(self.not_ours("that Windows does not show"));
+                }
+                make_folder()?;
             }
         }
         let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
@@ -153,6 +163,7 @@ impl TaskSet {
         for spec in others.into_iter().chain(engine) {
             let task = self.task(spec.kind);
             remove(service, &task)?;
+            missing.retain(|name| *name != task);
             service.register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid)).map_err(|error| {
                 // No promise that it helps: the name may be taken by something that cannot be removed.
                 let gone = "the task is now missing, or not to be relied on: install again, and if that fails too, \
@@ -166,40 +177,53 @@ impl TaskSet {
     /// Removes the set's tasks, the earlier one too, and then their folder, each if it is there. The engine's task is
     /// the last one (TS-R6): when one cannot be removed, nothing more is done, and the engine's is most likely still
     /// there to start the engine again. A folder that holds something else stays, which is no failure: nothing of
-    /// lazymkv is left in it. Err names the step that failed.
+    /// lazymkv is left in it. Err names the step that failed, and says so when only the folder is left.
     pub(crate) fn uninstall(&self, service: &dyn TaskService) -> Result<(), String> {
         for task in self.own(false).chain(self.earlier.clone()).chain(self.own(true)) {
             remove(service, &task)?;
         }
-        match self.look_at_folder(service)? {
+        let folder = self.look_at_folder(service).and_then(|folder| match folder {
             // It stays too when it holds something that Windows does not show.
             Some(folder) if folder.holds.is_empty() => self.remove_folder(service).map(|_gone| ()),
             _ => Ok(()),
-        }
+        });
+        folder.map_err(|error| format!("{error}; its tasks are removed"))
     }
 
-    /// Err when the earlier task starts the engine with a data folder of its own, or when it cannot be read: it could
-    /// not be removed later either (TS-R8).
+    /// Err when the earlier task starts the engine with a data folder of its own, or when that is not known: Windows
+    /// does not give the task, and then it could not be removed later either (TS-R8), or its XML is not read to its
+    /// end.
     fn refuse_other_data(&self, service: &dyn TaskService) -> Result<(), String> {
         let Some(earlier) = &self.earlier else { return Ok(()) };
-        let xml = service.xml(earlier).map_err(|detail| not_removed(earlier, &detail))?;
-        let arguments = xml.and_then(|xml| text_of(&xml, "Exec", "Arguments"));
-        if arguments.is_some_and(|arguments| other_data_folder(&arguments)) {
+        let Some(xml) = service.xml(earlier).map_err(|detail| not_removed(earlier, &detail))? else { return Ok(()) };
+        if text_of(&xml, "Exec", "Arguments").is_some_and(|arguments| other_data_folder(&arguments)) {
             return Err(DATA_OF_ITS_OWN.to_string());
+        }
+        if !read(&xml, |_, _| {}) {
+            return Err(format!("the task {earlier} could not be read to its end"));
         }
         Ok(())
     }
 
-    /// Removes our tasks from `folder`, which is not ours. Err, before anything is changed, when it holds something
-    /// else.
-    fn empty(&self, folder: TasksFolder, service: &dyn TaskService) -> Result<(), String> {
-        let mut others = folder.holds;
-        others.retain(|name| !self.kinds.iter().any(|kind| kind.name() == name.as_str()));
+    /// Removes our tasks from `folder`, which is not ours, and adds each one that was there to `missing`. Err, before
+    /// anything is changed, when it holds something else.
+    fn empty(&self, folder: &TasksFolder, service: &dyn TaskService, missing: &mut Vec<String>) -> Result<(), String> {
+        let ours: Vec<String> = self.own(false).chain(self.own(true)).collect();
+        // Windows finds a task without regard to case.
+        let is = |task: &String, name: &String| task.eq_ignore_ascii_case(&format!(r"{}\{name}", self.folder));
+        let mut others: Vec<&str> =
+            folder.holds.iter().filter(|name| !ours.iter().any(|task| is(task, name))).map(String::as_str).collect();
         if !others.is_empty() {
-            others.sort();
+            others.sort_unstable();
             return Err(self.not_ours(&format!("else: {}", others.join(", "))));
         }
-        self.own(false).chain(self.own(true)).try_for_each(|task| remove(service, &task))
+        for task in ours {
+            remove(service, &task)?;
+            if folder.holds.iter().any(|name| is(&task, name)) {
+                missing.push(task);
+            }
+        }
+        Ok(())
     }
 
     /// What the set's folder is like; None when it is not there.
@@ -903,6 +927,8 @@ mod tests {
         changes: RefCell<Vec<String>>,
         /// The step on this name fails with this error, which begins with Windows' name of the step.
         refuses: Option<(&'static str, &'static str)>,
+        /// It does so only once the task of that name was removed.
+        later: bool,
         /// The folder holds something that Windows does not show, such as a task that administrators may not read.
         hides: bool,
         /// Another program makes this task as soon as it was removed.
@@ -936,16 +962,26 @@ mod tests {
             Desk { refuses: Some((name, error)), ..self }
         }
 
+        fn later(self) -> Desk {
+            Desk { later: true, ..self }
+        }
+
         fn hiding(self) -> Desk {
             Desk { hides: true, ..self }
         }
 
         /// The outcome of the step that Windows calls `step`, before anything is changed.
         fn step(&self, step: &str, name: &str) -> Result<(), String> {
+            let begun = !self.later || self.changes.borrow().contains(&format!("delete {name}"));
             match self.refuses {
-                Some((refused, error)) if refused == name && error.starts_with(step) => Err(error.to_string()),
+                Some((refused, error)) if begun && refused == name && error.starts_with(step) => Err(error.to_string()),
                 _ => Ok(()),
             }
+        }
+
+        /// The task `task` by the name that it has there: Windows finds it without regard to case.
+        fn known(&self, task: &str) -> Option<String> {
+            self.tasks.borrow().keys().find(|name| name.eq_ignore_ascii_case(task)).cloned()
         }
 
         fn changed(&self, how: &str, name: &str) {
@@ -973,7 +1009,7 @@ mod tests {
 
         fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String> {
             self.step("RegisterTask", task)?;
-            if self.tasks.borrow().contains_key(task) {
+            if self.known(task).is_some() {
                 return Err("RegisterTask failed with 0x800700b7".into());
             }
             // Windows would make the folder, with rights that are not ours.
@@ -988,7 +1024,8 @@ mod tests {
 
         fn delete(&self, task: &str) -> Result<(), String> {
             self.step("DeleteTask", task)?;
-            if self.tasks.borrow_mut().remove(task).is_some() {
+            if let Some(name) = self.known(task) {
+                self.tasks.borrow_mut().remove(&name);
                 self.changed("delete", task);
             }
             if self.comes_back == Some(task) {
@@ -1072,17 +1109,23 @@ mod tests {
             assert_eq!(desk.changes(), [""; 0]);
             assert_eq!(install(&Desk::with(others).ours()), Ok(()));
         }
+
+        // Windows would find it by our name too, so it is ours.
+        let desk = Desk::with(&[r"lazymkv\Engine"]).theirs();
+        assert_eq!(install(&desk), Ok(()));
+        assert_eq!(desk.holds(), ["app", "engine"]);
     }
 
     /// What Windows does not show is met only when the folder is to go, and then the tasks in it have gone already.
     #[test]
     fn a_folder_with_something_that_windows_does_not_show_stays() {
         let error = "the folder lazymkv in Task Scheduler is not lazymkv's own, and it holds something that Windows \
-                     does not show; the tasks in it are now missing";
+                     does not show";
         let removed = [r"delete lazymkv\app", r"delete lazymkv\engine"];
         let desk = Desk::with(&BOTH).theirs().hiding();
-        assert_eq!(install(&desk), Err(error.to_string()));
+        assert_eq!(install(&desk), Err(format!(r"{error}; now missing: lazymkv\app, lazymkv\engine")));
         assert_eq!(desk.changes(), removed);
+        assert_eq!(install(&Desk::default().theirs().hiding()), Err(error.to_string()));
         assert_eq!(install(&Desk::with(&BOTH).ours().hiding()), Ok(()));
 
         let desk = Desk::with(&BOTH).ours().hiding();
@@ -1099,6 +1142,21 @@ mod tests {
             let expected = if refused { Err(DATA_OF_ITS_OWN.to_string()) } else { Ok(()) };
             assert_eq!(install(&desk), expected, "{arguments}");
             assert_eq!(desk.changes().is_empty(), refused, "{arguments}");
+        }
+    }
+
+    /// With the task its data folder would be forgotten, so what was not read counts.
+    #[test]
+    fn an_earlier_task_that_is_not_read_to_its_end_stops_it_before_anything_changes() {
+        let whole = Desk::default().earlier("--no-window").tasks.take().remove(EARLIER).unwrap();
+        let cut = |at: &str| whole.split_once(at).unwrap().0.to_string();
+        for xml in [cut("<Actions"), cut("window</Arguments>"), cut("</Task>"), whole.replace("<Exec>", "<Exec><!--"),
+            whole.replace("</Command>", "</Program>"), String::new()] {
+            let desk = Desk::with(&[APP]).ours();
+            desk.tasks.borrow_mut().insert(EARLIER.to_string(), xml.clone());
+            let error = "the task lazymkv-engine could not be read to its end";
+            assert_eq!(install(&desk), Err(error.to_string()), "{xml}");
+            assert_eq!(desk.changes(), [""; 0], "{xml}");
         }
     }
 
@@ -1147,22 +1205,26 @@ mod tests {
         assert_eq!(shared.changes(), [r"delete lazymkv\app", r"delete lazymkv\engine"]);
     }
 
-    /// The step that fails is the last one, so the engine's task is only touched once the app's is made, and the
-    /// earlier task only once the engine's is. Both looks come before every change (TS-R3).
+    /// The step that fails is the last one, so in a folder of ours the engine's task is only touched once the app's is
+    /// made, and the earlier task only once the engine's is. Both looks come before every change (TS-R3). Our tasks
+    /// that went with a folder that was not ours are named as long as they are missing.
     #[test]
     fn a_step_that_fails_is_named_and_nothing_follows_it() {
         let stuck =
             |task: &str, detail: &str| format!("Windows does not let lazymkv remove the task {task}. ({detail})");
         let making = |task: &str, detail: &str| format!("registering the task {task}: {detail}{GONE}");
         let folder = |what: &str| format!("the folder lazymkv in Task Scheduler could not be {what}");
+        // The first is Windows' answer for a task that leaves out administrators (TS-R8).
         let (get_task, delete) = ("GetTask failed with 0x80070005", "DeleteTask failed with 0x80070005");
         let (register, get_folder) = ("RegisterTask failed with 0x80070005", "GetFolder failed with 0x80070005");
         let (make, delete_folder) = ("CreateFolder failed with 0x800700b7", "DeleteFolder failed with 0x80070005");
-        let missing = "; the tasks in it are now missing";
+        let missing = |error: String, tasks: &str| format!("{error}; now missing: {tasks}");
+        let both = r"lazymkv\app, lazymkv\engine";
 
         let first = Desk::default;
         let update = || Desk::with(&[APP, ENGINE, EARLIER]).ours();
         let anew = || Desk::with(&[APP, ENGINE, EARLIER]).theirs();
+        let anew_with = |tasks: &[&str]| Desk::with(tasks).theirs();
         // The last number says how many of its changes such an installation made before the step.
         for (desk, name, refusal, error, made) in [
             (first(), "lazymkv", make, format!("{}: {make}", folder("made")), 0),
@@ -1174,9 +1236,20 @@ mod tests {
             (update(), ENGINE, register, making(ENGINE, register), 3),
             (update(), EARLIER, delete, stuck(EARLIER, delete), 4),
             (anew(), APP, delete, stuck(APP, delete), 0),
-            (anew(), ENGINE, delete, stuck(ENGINE, delete), 1),
-            (anew(), "lazymkv", delete_folder, format!("{}: {delete_folder}{missing}", folder("removed")), 2),
-            (anew(), "lazymkv", make, format!("{}: {make}{missing}", folder("made")), 3),
+            (anew(), ENGINE, delete, missing(stuck(ENGINE, delete), APP), 1),
+            (anew(), "lazymkv", delete_folder, missing(format!("{}: {delete_folder}", folder("removed")), both), 2),
+            (anew(), "lazymkv", make, missing(format!("{}: {make}", folder("made")), both), 3),
+            (anew().later(), APP, delete, missing(stuck(APP, delete), both), 4),
+            (anew(), APP, register, missing(making(APP, register), ENGINE), 4),
+            (anew().later(), ENGINE, delete, missing(stuck(ENGINE, delete), ENGINE), 5),
+            (anew(), ENGINE, register, making(ENGINE, register), 5),
+            (anew(), EARLIER, delete, stuck(EARLIER, delete), 6),
+            // Only what was there is missing.
+            (anew_with(&[APP]), "lazymkv", make, missing(format!("{}: {make}", folder("made")), APP), 2),
+            (anew_with(&[r"lazymkv\Engine"]), APP, register, missing(making(APP, register), ENGINE), 3),
+            (anew_with(&[EARLIER]), "lazymkv", delete_folder, format!("{}: {delete_folder}", folder("removed")), 0),
+            (anew_with(&[EARLIER]), "lazymkv", make, format!("{}: {make}", folder("made")), 1),
+            (anew_with(&[EARLIER]), APP, register, making(APP, register), 2),
         ] {
             let whole = Desk { tasks: desk.tasks.clone(), folder: desk.folder.clone(), ..Desk::default() };
             assert_eq!(install(&whole), Ok(()));
@@ -1186,7 +1259,7 @@ mod tests {
         }
 
         for (what, refusal) in [("looked at", get_folder), ("removed", delete_folder)] {
-            let error = format!("{}: {refusal}", folder(what));
+            let error = format!("{}: {refusal}; its tasks are removed", folder(what));
             assert_eq!(uninstall(&update().refusing("lazymkv", refusal)), Err(error));
         }
     }
