@@ -187,8 +187,6 @@ fn counts(dir: &Scratch) -> serde_json::Value {
 
 const IDENTIFY: &str = r#"{"responses":[{"args_contain":["-J"]}]}"#;
 
-/// A stand-in killed after it made the counter file and before it wrote it has counted no run, so the next run must
-/// count from there. It ended with exit code 2 and no output, which a job reports as a failed run of the tool.
 /// FM-R29: a stand-in with both answer files. `<tool>-files.json` is asked first and counts its own runs.
 #[test]
 fn a_stand_in_reads_both_of_its_answer_files() {
@@ -210,6 +208,8 @@ fn a_stand_in_reads_both_of_its_answer_files() {
     assert_eq!(answers, ["first", "probe", "second", "second"]);
 }
 
+/// A stand-in killed after it made the counter file and before it wrote it has counted no run, so the next run must
+/// count from there. It ended with exit code 2 and no output, which a job reports as a failed run of the tool.
 #[test]
 fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
     let dir = Scratch::new("fake-count-empty");
