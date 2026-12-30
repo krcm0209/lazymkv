@@ -72,9 +72,9 @@ impl Words {
 
 impl Flow {
     /// What has to be answered before an approval does more than hold the job again, in the order of the questions.
-    /// What stands counts, but where it may be bad (`Field.must_choose`), and what is only proposed does not until it is
-    /// accepted. It is about the sheet in hand, so while another one is wanted (`wants`) that comes first. Empty for a
-    /// copy that is deleted.
+    /// What stands counts, but where it may be bad (`Field.must_choose`), and what is only proposed does not until it
+    /// is accepted. It is about the sheet in hand, so while another one is wanted (`wants`) that comes first. Empty for
+    /// a copy that is deleted.
     pub fn missing(&self) -> Vec<Missing> {
         if self.deletes() {
             return Vec::new();
