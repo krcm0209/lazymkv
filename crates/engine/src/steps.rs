@@ -22,6 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lazymkv_clients::{run_round, HttpTransport, LookupBook, LookupState, PendingReason};
+use lazymkv_core::audio::pass::track_hashes;
 use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{
     filed_role, remember, same_path_reviews, Disposition, FileDecision, Made, COPY_LABEL_MAX, KEEP_BOTH_COPY,
@@ -30,7 +31,9 @@ use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Dis
 use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
-use lazymkv_core::keep::{menu_languages, Pass, PassesFile, PASSES_FILE};
+use lazymkv_core::keep::repeats::{self, Rip, Sums};
+use lazymkv_core::keep::{menu_languages, Answers, Pass, PassesFile, PASSES_FILE};
+use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::tmdb::TmdbKind;
 use lazymkv_core::menu::{identity, DiscId, Identity};
 use lazymkv_core::naming::{extra_name, extra_path, extra_title, NamedPath};
@@ -76,8 +79,9 @@ use lazymkv_platform::{
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
     backup_args, copy, drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args,
-    remux, remux_args, rip, rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, CopyOutcome,
-    Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
+    remux, remux_args, rip, rip_args, run_ffmpeg, save_debug_log, scan, scan_args, snapshot, track_hash_args,
+    with_suffix, CancelToken, CopyOutcome, Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source,
+    StagingHealth, Struggle, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -174,6 +178,9 @@ const PARTIAL_IDENT: &str = "partial-mkvmerge.json";
 
 /// `mkvmerge -J` of the last file that was found at a path an extra could take.
 const FOUND_IDENT: &str = "found-mkvmerge.json";
+
+/// The checksum of each track of an extra's rip, in the title's folder (`Step::extra_sums`).
+const EXTRA_HASHES: &str = "extra-streamhash.txt";
 
 /// Why the filed file of a title no longer wanted is left when the record has no `in_library` for it, which a record
 /// written before that key existed lacks (the whole-branch review's B4).
@@ -1542,6 +1549,53 @@ struct ExtrasWork<'a> {
     /// By path, each foreign file that was read in this filing, so that none is read twice: its size and time before it
     /// was read, and its look. A file of another size or time is another one and is read again.
     looks: RefCell<BTreeMap<String, (FileStamp, Option<FileLook>)>>,
+}
+
+/// What was read of the extras before the first of them is filed (`Step::read_extras`), to find what only repeats.
+struct Compared {
+    /// Each extra whose header could be read.
+    rips: Vec<Rip>,
+    /// By title key, the checksums of the tracks of each extra that was read.
+    sums: BTreeMap<String, Sums>,
+    /// The user's answers. None, and nothing is left out, when they cannot be read.
+    answers: Option<Answers>,
+    /// The languages of the movie or show.
+    work: Wanted,
+}
+
+impl Compared {
+    /// The streams of the extra `key` that are copies of another one, and what job.log says of them.
+    fn copies(&self, key: &str) -> (BTreeSet<u32>, Option<String>) {
+        let rip = self.rips.iter().find(|rip| rip.key == key);
+        let (Some(rip), Some(sums), Some(answers)) = (rip, self.sums.get(key), &self.answers) else {
+            return (BTreeSet::new(), None);
+        };
+        let copies = repeats::copies(rip, sums, answers, &self.work);
+        let words = repeats::copies_words(rip, &copies);
+        (copies, words)
+    }
+}
+
+/// One extra on its way into the library.
+struct OneExtra<'a> {
+    extra: &'a PlannedTitle,
+    /// The names it could have.
+    path: &'a dyn Fn(Option<u32>) -> NamedPath,
+    /// Whether it has a name of its own.
+    named: bool,
+    /// The streams that are left out as copies, and what job.log says of them.
+    copies: BTreeSet<u32>,
+    copies_words: Option<String>,
+}
+
+/// What the new file of an extra is made of (`Step::extra_layout`).
+struct NewExtra {
+    layout: Layout,
+    /// The report of the rip.
+    staged: VerifyReport,
+    /// How the library's file of this extra may look: first as the new one does, then, when that one leaves out copies,
+    /// with every track.
+    looks: Vec<FileLook>,
 }
 
 /// Why an extra is not filed.
@@ -4911,10 +4965,10 @@ impl Step<'_> {
     }
 
     /// The end of `file` (the what-to-keep design, part 9.5; KP6-R4 to R9): each extra that has its rip is remuxed with
-    /// all its tracks and put beside the film, one after another in plan order. The film is filed, and nothing here
-    /// changes that. An extra that cannot be filed is left out of this filing, with a note and a line in job.log; a
-    /// later filing of the job tries it again. Err only for a root that does not answer: ShareLost, and the job goes
-    /// on among the extras once the share is back.
+    /// all its tracks but copies of others (`read_extras`) and put beside the film, one after another in plan order. The
+    /// film is filed, and nothing here changes that. An extra that cannot be filed is left out of this filing, with a
+    /// note and a line in job.log; a later filing of the job tries it again. Err only for a root that does not answer:
+    /// ShareLost, and the job goes on among the extras once the share is back.
     ///
     /// A cancel leaves out the extra it meets and all later ones (KP6-R7), and the step ends in FileDone all the same.
     /// Their lines in job.log are the owner thread's (`stopped_lines`), since the end of the engine, which leaves out
@@ -4946,6 +5000,8 @@ impl Step<'_> {
             looks: RefCell::default(),
             filing,
         };
+        let with_rip: Vec<&PlannedTitle> = plan.extras().filter(|extra| left_out(&extra.key).is_none()).collect();
+        let compared = self.read_extras(&work, plan, &with_rip)?;
         let show = show_disc(plan, &self.job.record.fingerprint);
         let mut unnamed = 0;
         for extra in plan.extras() {
@@ -4957,8 +5013,10 @@ impl Step<'_> {
             }
             let name = extra_name(name.as_deref(), unnamed, extra.seconds, show.as_ref());
             let path = |copy: Option<u32>| extra_path(film, *kind, &name, copy);
+            let (copies, copies_words) = compared.copies(&extra.key);
+            let one = OneExtra { extra, path: &path, named, copies, copies_words };
             let mut made = None;
-            let ended = self.file_extra(&mut work, extra, &path, named, &mut made);
+            let ended = self.file_extra(&mut work, &one, &mut made);
             self.extra_ended(&work, &extra.key, ended, made.as_deref())?;
             // Filed, found there already or left out: its final file is not to come any more (KP6-E24).
             self.is_over(title_piece(PaceKind::Remux, Some(plan), &extra.key), None);
@@ -4971,16 +5029,104 @@ impl Step<'_> {
         self.job.record.titles.iter().find(|title| title.key == key)
     }
 
-    /// One extra from its rip to its place in the library. `path` gives the names it could have, `named` says whether
-    /// it has a name of its own, and `made` gets the path for which its folder was made.
+    /// What can be known of `extras` before the first is filed: which of them hold a track that is a copy of another
+    /// one. Their headers say which leave that open (`repeats::to_read`), and only those are read, once (the design of
+    /// 2026-12-30). One that cannot be read is filed with every track, and job.log says why. Err is ShareLost.
+    fn read_extras(
+        &self,
+        work: &ExtrasWork<'_>,
+        plan: &Plan,
+        extras: &[&PlannedTitle],
+    ) -> Result<Compared, StepResult> {
+        let main = plan.main_titles().next().map_or("", |main| main.key.as_str());
+        let mut compared = Compared {
+            rips: extras.iter().filter_map(|extra| self.extra_rip(work, extra)).collect(),
+            sums: BTreeMap::new(),
+            answers: self.job.settings.answers().ok(),
+            work: job_work(&Ctx::from_process(), &self.job.job_dir, plan, main),
+        };
+        let Some(answers) = &compared.answers else {
+            return Ok(compared);
+        };
+        let to_read = repeats::to_read(&compared.rips, answers);
+        let ffmpeg = OnceCell::new();
+        for rip in compared.rips.iter().filter(|rip| to_read.contains(&rip.key)) {
+            match self.extra_sums(&ffmpeg, rip) {
+                Ok(sums) => {
+                    compared.sums.insert(rip.key.clone(), sums);
+                }
+                Err(NotFiled::Lost(message)) => return Err(with(Event::ShareLost, message)),
+                // `file_extra` meets the cancel too, and leaves out each extra.
+                Err(NotFiled::Stopped) => break,
+                Err(NotFiled::LeftOut(why) | NotFiled::NoPlace { why, .. }) => {
+                    self.log(&format!("{}: its tracks were not compared: {why}", rip.key));
+                }
+            }
+        }
+        Ok(compared)
+    }
+
+    /// The rip of `extra` as the scan and the header in the job folder describe it. None when one of them cannot be
+    /// read: `file_extra` then says so.
+    fn extra_rip(&self, work: &ExtrasWork<'_>, extra: &PlannedTitle) -> Option<Rip> {
+        let PlannedRole::Extra { kind, name } = &extra.role else { return None };
+        let (scan, typed) = work.scan.as_ref().ok()?;
+        let staged = self.staged_report(scan, typed, extra).ok()?;
+        let title = typed.title(extra.title).ok()?;
+        let name = name.clone().filter(|name| extra_title(Some(name)).is_some()).map(|name| (*kind, name));
+        Some(Rip::new(&extra.key, name, title, &staged, &self.staged_ident(&extra.key).ok()?))
+    }
+
+    /// The checksums of the tracks of `rip`: those that an earlier filing of the job has left in the job folder, else
+    /// FFmpeg's, which `ffmpeg` holds once it was looked for.
+    fn extra_sums(&self, ffmpeg: &OnceCell<Result<PathBuf, String>>, rip: &Rip) -> Result<Sums, NotFiled> {
+        let key = rip.key.as_str();
+        let out = self.job.job_dir.join(key).join(EXTRA_HASHES);
+        let tracks: Vec<i64> = rip.tracks.iter().map(|track| track.id).collect();
+        let read = || {
+            let text = fs::read_to_string(&out).map_err(|error| shown(&out, error))?;
+            track_hashes(&text, &tracks).map_err(|error| shown(&out, error))
+        };
+        if self.exit_code_of(key, EXTRA_HASHES) == Some(0) {
+            if let Ok(sums) = read() {
+                return Ok(sums);
+            }
+        }
+        let roots = [self.job.settings.staging_root.as_deref()];
+        self.roots_answer(key, &roots)?;
+        let failed = |message: String| self.extra_failed(key, &roots, message);
+        let raw = self.staged_file(key).map_err(|error| match error.timed_out {
+            true => self.not_stopped().err().unwrap_or_else(|| extra_lost(key, &error.message)),
+            false => failed(error.message),
+        })?;
+        let looked_for = ffmpeg.get_or_init(|| {
+            let missing = || "ffmpeg was not found".to_string();
+            self.usable(Tool::Ffmpeg).map_err(|result| result.message.unwrap_or_else(missing))
+        });
+        self.not_stopped()?;
+        let ffmpeg = looked_for.as_ref().map_err(|why| NotFiled::LeftOut(why.clone()))?;
+        let name = format!("{key}/{EXTRA_HASHES}");
+        let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
+        let args = track_hash_args(&raw, &tracks);
+        self.started(&name, ffmpeg, &args);
+        let ceiling = pass_ceiling(&self.limits, rip.seconds.max(0.0) as u64);
+        let ran = self.ctx(&no_progress, |ctx| run_ffmpeg(ctx, ffmpeg, &args, &out, None, ceiling));
+        match &ran {
+            Ok(_) => self.ended_from_file(&name, &out),
+            Err(error) => self.not_run(&name, error),
+        }
+        let ran = ran.unwrap_or_else(|error| Err(format!("ffmpeg could not run: {error}")));
+        ran.and_then(|_| read()).map_err(failed)
+    }
+
+    /// One extra from its rip to its place in the library. `made` gets the path for which its folder was made.
     fn file_extra(
         &self,
         work: &mut ExtrasWork<'_>,
-        extra: &PlannedTitle,
-        path: &dyn Fn(Option<u32>) -> NamedPath,
-        named: bool,
+        one: &OneExtra<'_>,
         made: &mut Option<String>,
     ) -> Result<(), NotFiled> {
+        let extra = one.extra;
         let key = extra.key.as_str();
         let root = work.film.root.as_str();
         let partial = partial_path(root, self.id, key);
@@ -5015,10 +5161,10 @@ impl Step<'_> {
         if let Some(error) = &work.unwritten {
             return Err(NotFiled::LeftOut(error.clone()));
         }
-        let (layout, staged, mine) = self.extra_layout(work, extra).map_err(NotFiled::LeftOut)?;
+        let new = self.extra_layout(work, one).map_err(NotFiled::LeftOut)?;
         let mut size = None;
         for _ in 0..PLACE_TRIES {
-            let place = match self.place_for(work, key, path, named, &mine, &roots)? {
+            let place = match self.place_for(work, one, &new.looks, &roots)? {
                 Place::Free(place) => place,
                 Place::SameExtra(place) => {
                     let why = format!("{} is already there and is the same", place.path);
@@ -5026,24 +5172,65 @@ impl Step<'_> {
                 }
                 Place::NoneFree => return Err(NotFiled::LeftOut(NONE_FREE.to_string())),
             };
-            if let Some(own) = self.own_at(key, &place.path) {
-                // Its file is where it belongs, and every remux of an extra gives the same file.
+            let own = self.own_at(key, &place.path).cloned();
+            if let Some(own) = own.as_ref().filter(|own| !self.has_copies(work, key, own, &new.looks)) {
                 self.keep_entry(work, key, own.clone());
                 return Ok(());
             }
-            let bytes = match size {
-                Some(bytes) => bytes,
-                None => {
-                    self.film_folder(key, &place, &roots)?;
-                    *size.insert(self.remux_extra(work, extra, &layout, &staged, &partial, &roots)?)
+            let placed = self.make_extra(work, one, &new, &place, own.as_slice(), &mut size, made, &roots);
+            match (placed, own) {
+                (Ok(true), _) => return self.extra_placed(work, key, &place),
+                (Ok(false), _) => {}
+                // The file it has, with every track, is better than none.
+                (Err(NotFiled::LeftOut(why)), Some(own)) => {
+                    self.log(&format!("{key}: its file in the library stays as it is: {why}"));
+                    self.keep_entry(work, key, own);
+                    return Ok(());
                 }
-            };
-            let entry = FiledFile { path: place.path.clone(), size: bytes, mtime_unix: 0 };
-            if self.place_extra(work, key, &partial, entry, made, &roots)? {
-                return self.extra_placed(work, key, &place);
+                (Err(ended), _) => return Err(ended),
             }
         }
         Err(NotFiled::LeftOut(ALL_TAKEN.to_string()))
+    }
+
+    /// The new file of an extra, made once for all tries (`size` gets its bytes) and put to `place`, over a file of
+    /// `own` alone. Ok(false): something else has come to that path meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn make_extra(
+        &self,
+        work: &mut ExtrasWork<'_>,
+        one: &OneExtra<'_>,
+        new: &NewExtra,
+        place: &NamedPath,
+        own: &[FiledFile],
+        size: &mut Option<u64>,
+        made: &mut Option<String>,
+        roots: &[Option<&str>],
+    ) -> Result<bool, NotFiled> {
+        let key = one.extra.key.as_str();
+        let partial = partial_path(&work.film.root, self.id, key);
+        let bytes = match *size {
+            Some(bytes) => bytes,
+            None => {
+                self.film_folder(key, place, roots)?;
+                if let Some(words) = &one.copies_words {
+                    self.log(&format!("{key}: {words}"));
+                }
+                *size.insert(self.remux_extra(work, one.extra, &new.layout, &new.staged, &partial, roots)?)
+            }
+        };
+        let entry = FiledFile { path: place.path.clone(), size: bytes, mtime_unix: 0 };
+        self.place_extra(work, key, &partial, entry, own, made, roots)
+    }
+
+    /// Whether the job's own file `own` of the extra `key` was made before copies were left out, so that the extra is
+    /// made again. Without copies every remux of an extra gives the same file. A header that cannot be read says
+    /// nothing, and the file stays.
+    fn has_copies(&self, work: &ExtrasWork<'_>, key: &str, own: &FiledFile, looks: &[FileLook]) -> bool {
+        let [new, _with_every_track] = looks else { return false };
+        let Ok(mkvmerge) = self.mkvmerge_for_extras(work) else { return false };
+        let header = self.run_ident(key, FOUND_IDENT, &mkvmerge, Path::new(&own.path));
+        header.is_ok_and(|header| FileLook::of(&header).tracks != new.tracks)
     }
 
     /// What `file_extra` gave for the extra `key`, put into the record and job.log. Every end deletes the partial file,
@@ -5162,39 +5349,37 @@ impl Step<'_> {
         work.mkvmerge.get_or_init(|| found).clone().map_err(NotFiled::LeftOut)
     }
 
-    /// The layout of the extra's new file, its rip's report, and the look of the file the remux will make. All of it is
-    /// read from the job folder.
-    fn extra_layout(
-        &self,
-        work: &ExtrasWork<'_>,
-        extra: &PlannedTitle,
-    ) -> Result<(Layout, VerifyReport, FileLook), String> {
+    /// What the extra's new file is made of. All of it is read from the job folder.
+    fn extra_layout(&self, work: &ExtrasWork<'_>, one: &OneExtra<'_>) -> Result<NewExtra, String> {
         let (scan, typed) = work.scan.as_ref().map_err(String::clone)?;
-        let staged = self.staged_report(scan, typed, extra)?;
-        let layout = keep_all(typed.title(extra.title)?, &staged, &BTreeSet::new());
-        let mine = FileLook::remuxed(&layout, &staged, &self.staged_ident(&extra.key)?);
-        Ok((layout, staged, mine))
+        let staged = self.staged_report(scan, typed, one.extra)?;
+        let title = typed.title(one.extra.title)?;
+        let header = self.staged_ident(&one.extra.key)?;
+        let layout = keep_all(title, &staged, &one.copies);
+        let mut looks = vec![FileLook::remuxed(&layout, &staged, &header)];
+        if !one.copies.is_empty() {
+            looks.push(FileLook::remuxed(&keep_all(title, &staged, &BTreeSet::new()), &staged, &header));
+        }
+        Ok(NewExtra { layout, staged, looks })
     }
 
-    /// The place of the extra `key` in the library (`place_of`), from what stands there now.
+    /// The place of an extra in the library (`place_of`), from what stands there now.
     fn place_for(
         &self,
         work: &ExtrasWork<'_>,
-        key: &str,
-        path: &dyn Fn(Option<u32>) -> NamedPath,
-        named: bool,
-        mine: &FileLook,
+        one: &OneExtra<'_>,
+        looks: &[FileLook],
         roots: &[Option<&str>],
     ) -> Result<Place, NotFiled> {
         // What ends the search early counts as a free name there and is read here.
         let ended = RefCell::new(None);
         let look = |place: &NamedPath| {
-            self.found_at(work, key, place, roots).unwrap_or_else(|why| {
+            self.found_at(work, &one.extra.key, place, roots).unwrap_or_else(|why| {
                 ended.replace(Some(why));
                 Found::Nothing
             })
         };
-        let place = place_of(path, named, mine, &look);
+        let place = place_of(one.path, one.named, looks, &look);
         ended.into_inner().map_or(Ok(place), Err)
     }
 
@@ -5334,14 +5519,16 @@ impl Step<'_> {
 
     /// The partial file of the extra `key` renamed to `entry`'s path, whose folder is made with `create_dir`: when the
     /// film's folder is gone, no second one is made (KP6-R8). `entry` goes into `filing.json` first (KP6-R14), and out
-    /// again when nothing was placed; it stays while nobody knows. No file is ever replaced: Ok(false) is a file that
-    /// has come to that path meanwhile.
+    /// again when nothing was placed; it stays while nobody knows. Only a file of `own`, unchanged, is ever replaced:
+    /// Ok(false) is another one that has come to that path meanwhile.
+    #[allow(clippy::too_many_arguments)]
     fn place_extra(
         &self,
         work: &mut ExtrasWork<'_>,
         key: &str,
         partial: &Path,
         entry: FiledFile,
+        own: &[FiledFile],
         made: &mut Option<String>,
         roots: &[Option<&str>],
     ) -> Result<bool, NotFiled> {
@@ -5367,7 +5554,7 @@ impl Step<'_> {
         }
         let rename = |from: &Path, to: &Path| self.steps.rename_into_place(from, to);
         let replace = |from: &Path, to: &Path| self.steps.replace_into_place(from, to);
-        match place_with(partial, target, &[], &rename, &replace) {
+        match place_with(partial, target, own, &rename, &replace) {
             Ok(_) => Ok(true),
             Err(NotPlaced::Taken) => {
                 self.forget_entry(work, key);

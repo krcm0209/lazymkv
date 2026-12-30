@@ -81,7 +81,8 @@ pub type Sums = BTreeMap<i64, String>;
 pub fn to_read(rips: &[Rip], answers: &Answers) -> BTreeSet<String> {
     let twice = |rip: &Rip, kind: StreamKind| {
         let tracks: Vec<&RipTrack> = rip.of(kind).collect();
-        let mut pairs = tracks.iter().enumerate().flat_map(|(at, one)| tracks[at + 1..].iter().map(move |two| (one, two)));
+        let later = |(at, one)| tracks[at + 1..].iter().map(move |two| (one, two));
+        let mut pairs = tracks.iter().enumerate().flat_map(later);
         pairs.any(|(one, two)| alike(one, two) && (kind == StreamKind::Audio || same_subtitles(one, two)))
     };
     let mut keys = BTreeSet::new();
@@ -434,7 +435,8 @@ mod tests {
         assert_eq!(read(&[&dubs], &leave), "", "two languages");
         let (twice, _) = with("a", None, &[(Some("eng"), ""), (Some("eng"), "")]);
         assert_eq!(read(&[&twice], &leave), "a");
-        let keep = Answers { same_track_twice: KeepOrLeave::Keep, further_subtitles: KeepOrLeave::Keep, ..leave.clone() };
+        let (same_track_twice, further_subtitles) = (KeepOrLeave::Keep, KeepOrLeave::Keep);
+        let keep = Answers { same_track_twice, further_subtitles, ..leave.clone() };
         assert_eq!(read(&[&twice], &keep), "");
         let (two, _) = rip("two", None, &sounds);
         assert_eq!(read(&[&two], &keep), "");
@@ -444,7 +446,8 @@ mod tests {
         let (b, _) = with("b", Some("B"), &[(Some("jpn"), "")]);
         assert_eq!(read(&[&a, &b], &keep), "a b");
         assert_eq!(read(&[&a, &Rip { seconds: 300.2, ..b.clone() }], &keep), "", "another length");
-        assert_eq!(read(&[&Rip { name: Some((ExtraKind::Other, "A".into())), ..a.clone() }, &b], &keep), "", "two names");
+        let other_name = Rip { name: Some((ExtraKind::Other, "A".into())), ..a.clone() };
+        assert_eq!(read(&[&other_name, &b], &keep), "", "two names");
         let mut other = b.clone();
         other.tracks[1].counts.frames = Some(99);
         assert_eq!(read(&[&a, &other], &keep), "", "another sound");
@@ -540,7 +543,10 @@ mod tests {
 
     #[test]
     fn the_words_say_what_is_missing() {
-        let words = |lacks: &[&str]| same_words("Making of", &lacks.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        let words = |lacks: &[&str]| {
+            let lacks: Vec<String> = lacks.iter().map(|name| name.to_string()).collect();
+            same_words("Making of", &lacks)
+        };
         assert_eq!(words(&[]), "same picture, sound and subtitles as Making of");
         assert_eq!(
             words(&["Japanese"]),

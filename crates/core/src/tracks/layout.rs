@@ -127,8 +127,8 @@ pub fn layout(
     Layout { tracks, chapters_kept: true }
 }
 
-/// Every stream of `title` that has a track in `staged.pairs` (KP6-R13) and is no copy, and the title's chapters: an extra's layout.
-/// MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `remux_args` refuses a stream
+/// Every stream of `title` that has a track in `staged.pairs` (KP6-R13) and is no copy, and the title's chapters: an
+/// extra's layout. MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `remux_args` refuses a stream
 /// without a track. The tracks keep the scan's order and their language tags and get no names. The first picture and
 /// the first sound track play; `forced` is set on a subtitle track the disc marks as forced only. The streams of
 /// `copies` are left out (`keep::repeats::copies`). Def: what-to-keep plan 6, T4.
