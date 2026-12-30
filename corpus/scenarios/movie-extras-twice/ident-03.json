@@ -1,3 +1,0 @@
-{"container":{"properties":{"duration":180000000000}},"chapters":[{"num_entries":2}],"tracks":[
- {"id":0,"type":"video","codec":"AVC/H.264/MPEG-4p10","properties":{"language":"eng","tag_number_of_frames":"2","tag_number_of_bytes":"8000"}},
- {"id":1,"type":"audio","codec":"AC-3","properties":{"language":"eng","audio_channels":2,"tag_number_of_frames":"2","tag_number_of_bytes":"8000"}}]}

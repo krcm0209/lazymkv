@@ -55,7 +55,7 @@ fn create_files(dir: &Path, creates: &[Create], args: &[String]) -> Result<(), S
         let target = create.target(args)?;
         let parent = target.parent().unwrap_or(Path::new(""));
         if create.arg_after.is_some() {
-            // Like mkvmerge -o: the output's folder is the caller's to make.
+            // As a tool that writes to a path it is given: the output's folder is the caller's to make.
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 return Err(format!("creates: {} does not exist", parent.display()));
             }

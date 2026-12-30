@@ -67,10 +67,10 @@ impl From<HeaderError> for String {
     }
 }
 
-/// The header of `file` with `ffprobe`, in the shape `mkvmerge -J` gave (FM-R1), under `limits.header`, below normal
-/// priority, recorded into `out`. Exit code 0 parses the standard output, unless `not_read_to_its_end` has a sentence:
-/// the answer may then lack chapters or tags (FM-R9). It has none for a read error other than EIO, of which `ffprobe`
-/// says nothing. A cancel, the time limit or any other exit code gives the `Err` text, as with `probe`.
+/// The header of `file` with `ffprobe`, in the shape the plan and the checks read (FM-R1), under `limits.header`, below
+/// normal priority, recorded into `out`. Exit code 0 parses the standard output, unless `not_read_to_its_end` has a
+/// sentence: the answer may then lack chapters or tags (FM-R9). It has none for a read error other than EIO, of which
+/// `ffprobe` says nothing. A cancel, the time limit or any other exit code gives the `Err` text, as with `probe`.
 ///
 /// `Unreadable` is only a run that ended by itself with another exit code and wrote an error (`said_an_error`). A run
 /// that Windows killed ends with 1 too, as one does that cannot read the file, but it says nothing (FM-R27). Def: FM-3.
@@ -113,7 +113,7 @@ pub fn packets_args(stream: i64, evidence: &Path) -> Vec<String> {
 }
 
 /// The packet listing of `args`, below normal priority, killed once `ceiling` has passed since its start (T35-R11;
-/// design part 5.3's 120 s covers only the header calls `mkvmerge -J` and `ffprobe -show_streams`), recorded into
+/// design part 5.3's 120 s covers only the header calls, `ffprobe -show_streams` among them), recorded into
 /// `out`, which is the listing `subs\sub-<n>.packets.json` names, read later by `core::verify::read_packets_file`.
 /// Exit code 0 gives `Ok`, unless `not_read_to_its_end` has a sentence for the file, the last of `args`: the listing
 /// then holds only a part of the packets, or may (FM-R9). `Ok` does not say that the listing is whole, since `ffprobe`

@@ -717,12 +717,11 @@ fn a_held_job_of_an_older_engine_is_filed() {
     let id = common::held(&h, DISC);
     common::swap_header(&h, &id, KEY);
     common::file_with_both_subtitles(&h, &id);
-    for headers in [common::RAW_HEADERS, common::PARTIAL_HEADERS] {
-        let ident = fs::read(h.tools().join(headers[0])).unwrap();
-        let mut ident: serde_json::Value = serde_json::from_slice(&ident).unwrap();
+    for name in [common::RAW_HEADER, common::PARTIAL_HEADER] {
+        let mut ident = common::ident_of(&h.tools().join(name));
         assert_eq!(ident["chapters"][0]["num_entries"], json!(12));
         ident["chapters"][0]["num_entries"] = json!(11);
-        common::write_header(&h, headers, &ident);
+        common::write_header(&h, name, &ident);
     }
     h.restart();
     let mut c = Client::open(&h);

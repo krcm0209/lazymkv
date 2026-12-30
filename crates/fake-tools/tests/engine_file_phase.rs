@@ -2547,12 +2547,12 @@ fn two_subs_drop_answer(h: &Harness, id: &str) -> (u32, u32, Value) {
     let decision = title.decision.expect("the held title was decided");
     assert_eq!(decision.subtitles.kept.len(), 2, "both subtitle streams are kept before the answer");
     let (dropped, other) = (&decision.subtitles.kept[0], &decision.subtitles.kept[1]);
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/partial-ident.json");
-    let mut ident: Value = serde_json::from_str(&fs::read_to_string(base).unwrap()).unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/header-partial.json");
+    let mut ident = common::ident_of(&base);
     let sdh = other.role == lazymkv_core::tracks::SubtitleRole::Sdh;
     ident["tracks"].as_array_mut().unwrap().push(json!({"id": 2, "type": "subtitles", "codec": "HDMV PGS", "properties": {
         "language": "eng", "track_name": other.name, "forced_track": other.forced, "flag_hearing_impaired": sdh}}));
-    common::write_header(h, common::PARTIAL_HEADERS, &ident);
+    common::write_header(h, common::PARTIAL_HEADER, &ident);
     let answer = json!({"subtitles": [{"title": title.scan_title, "stream": dropped.stream, "action": "drop"}]});
     (title.scan_title, dropped.stream, answer)
 }
@@ -3968,7 +3968,7 @@ fn two_titles_are_extracted_one_after_the_other() {
 #[test]
 fn a_title_whose_extraction_does_not_verify_is_extracted_again() {
     let h = copy_harness(None);
-    let mut short = json_of(&h.tools().join("ident-raw.json"));
+    let mut short = common::ident_of(&h.tools().join(common::RAW_HEADER));
     short["container"]["properties"]["duration"] = json!(60_000_000_000u64);
     let short = lazymkv_core::testsupport::header_json(&short.to_string());
     fs::write(h.tools().join("header-short.json"), short).unwrap();
@@ -4423,7 +4423,7 @@ mod due_passes {
     fn a_sound_track_that_makemkv_removed_is_not_measured() {
         let h = harness(&[TWO], json!({"keep": {"sound_tracks": "first"}}));
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct");
-        let headers = [common::RAW_HEADERS, common::PARTIAL_HEADERS].concat();
+        let headers = [common::RAW_HEADER, common::PARTIAL_HEADER];
         for file in headers.into_iter().chain(["ffprobe-streams.json"]) {
             fs::copy(base.join(file), h.tools().join(file)).unwrap();
         }
@@ -4725,9 +4725,9 @@ mod due_passes {
     #[test]
     fn a_new_measure_leaves_nothing_of_the_earlier_one() {
         let (h, id) = waits_measured(ALIKE, |h| {
-            let mut file = json_of(&h.tools().join("ident-raw.json"));
+            let mut file = common::ident_of(&h.tools().join(common::RAW_HEADER));
             file["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1");
-            common::write_header(h, common::RAW_HEADERS, &file);
+            common::write_header(h, common::RAW_HEADER, &file);
         });
         let first = passes(&h, &id);
         assert_eq!((first.levels.due, first.checksums.due), (true, false));
@@ -4804,12 +4804,12 @@ mod copy_check {
 
     /// Gives every track of the rip MakeMKV's numbers, the ones that `ffmpeg` says of it.
     fn with_makemkvs_numbers(h: &Harness) {
-        let mut rip = json_of(&h.tools().join("ident-raw.json"));
+        let mut rip = common::ident_of(&h.tools().join(common::RAW_HEADER));
         for track in rip["tracks"].as_array_mut().unwrap() {
             track["properties"]["tag_number_of_frames"] = json!("1000");
             track["properties"]["tag_number_of_bytes"] = json!("4000000");
         }
-        common::write_header(h, common::RAW_HEADERS, &rip);
+        common::write_header(h, common::RAW_HEADER, &rip);
     }
 
     fn retried(h: &Harness, id: &str) {
@@ -4933,9 +4933,9 @@ mod copy_check {
         // By MakeMKV's length of its pictures the film has three minutes. Each listing holds two packets of a track.
         let short = |packets: u32| {
             let h = harness(&[], json!({}));
-            let mut rip = json_of(&h.tools().join("ident-raw.json"));
+            let mut rip = common::ident_of(&h.tools().join(common::RAW_HEADER));
             rip["tracks"][0]["properties"]["tag_duration"] = json!("00:03:00.000000000");
-            common::write_header(&h, common::RAW_HEADERS, &rip);
+            common::write_header(&h, common::RAW_HEADER, &rip);
             report(&h, |report| report.replace("1000 packets", &format!("{packets} packets")));
             h
         };

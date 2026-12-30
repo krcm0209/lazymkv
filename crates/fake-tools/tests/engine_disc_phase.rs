@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    copy_only, end_hangs_after_10_s, hanging, header_answer, hold_without_watchdogs, wait_taken, write_header, Client,
-    PARTIAL_HEADERS, RAW_HEADERS,
+    copy_only, end_hangs_after_10_s, hanging, header_answer, hold_without_watchdogs, ident_of, wait_taken, write_header,
+    Client, PARTIAL_HEADER, RAW_HEADER,
 };
 use lazymkv_clients::record_url;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
@@ -887,13 +887,13 @@ fn a_second_verify_failure_goes_on_and_records_verify_failed() {
     assert_eq!(found, vec![Event::TitleVerifyFailed { second: false, last: true }, Event::TitleVerifyFailed { second: true, last: true }]);
 }
 
-/// The stand-ins' `headers` of `movie-direct`, made to list 11 chapters in place of 12.
-fn one_chapter_fewer(h: &Harness, headers: [&str; 2]) {
-    let mut header = json_of(&h.tools().join(headers[0]));
+/// The stand-ins' header `name` of `movie-direct`, made to list 11 chapters in place of 12.
+fn one_chapter_fewer(h: &Harness, name: &str) {
+    let mut header = ident_of(&h.tools().join(name));
     let chapters = &mut header["chapters"][0]["num_entries"];
-    assert_eq!(*chapters, json!(12), "{headers:?}");
+    assert_eq!(*chapters, json!(12), "{name}");
     *chapters = json!(11);
-    write_header(h, headers, &header);
+    write_header(h, name, &header);
 }
 
 /// FM-R5: a rip whose header lists one chapter fewer than the scan's 12, as ffprobe does after a repeated mark, is not
@@ -902,8 +902,8 @@ fn one_chapter_fewer(h: &Harness, headers: [&str; 2]) {
 #[test]
 fn a_repeated_chapter_mark_is_ripped_once() {
     let h = harness(&[], json!({}));
-    one_chapter_fewer(&h, RAW_HEADERS);
-    one_chapter_fewer(&h, PARTIAL_HEADERS);
+    one_chapter_fewer(&h, RAW_HEADER);
+    one_chapter_fewer(&h, PARTIAL_HEADER);
     let id = run_to(&h, "Filed");
     h.settle();
     let title = &h.record(&id).titles[0];
@@ -921,7 +921,7 @@ fn a_repeated_chapter_mark_is_ripped_once() {
 #[test]
 fn a_failed_rip_gets_its_chapter_note_too() {
     let h = harness(&["movie-direct-verify-twice"], json!({}));
-    one_chapter_fewer(&h, RAW_HEADERS);
+    one_chapter_fewer(&h, RAW_HEADER);
     let id = run_to(&h, "Ejected");
     assert_eq!(h.record(&id).titles[0].verify_failures, 2);
     let log = job_log_of(&h, &id);

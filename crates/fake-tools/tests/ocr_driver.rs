@@ -135,9 +135,9 @@ fn run_worker_limited_adds_the_2_gib_limit_and_nothing_else() {
 #[test]
 fn no_other_tool_gets_an_environment_variable() {
     let dir = Scratch::new("ocr-env-other");
-    let tool = dir.0.join(format!("mkvmerge{}", std::env::consts::EXE_SUFFIX));
+    let tool = dir.0.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &tool).unwrap();
-    dir.write("mkvmerge.json", r#"{"responses":[{"args_contain":["-J"],"stdout":"out.txt"}]}"#);
+    dir.write("ffprobe.json", r#"{"responses":[{"args_contain":["-J"],"stdout":"out.txt"}]}"#);
     dir.write("out.txt", "{}\n");
     let guard = Recording::default();
     let host = FakeHost::new("2026-11-06", NOW);

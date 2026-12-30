@@ -881,12 +881,12 @@ fn harness_with_two_sounds(first: Option<&str>) -> Harness {
     probed["streams"][1]["tags"] = first.map_or(json!({}), |code| json!({"language": code}));
     probed["streams"].as_array_mut().unwrap().push(second);
     fs::write(h.tools().join("ffprobe-streams.json"), probed.to_string()).unwrap();
-    let mut ident = json_file(&h.tools().join("ident-raw.json"));
+    let mut ident = common::ident_of(&h.tools().join(common::RAW_HEADER));
     let mut second = ident["tracks"][1].clone();
     (second["id"], second["properties"]["language"]) = (json!(2), json!("ger"));
     ident["tracks"][1]["properties"]["language"] = json!(first.unwrap_or("und"));
     ident["tracks"].as_array_mut().unwrap().push(second);
-    common::write_header(&h, common::RAW_HEADERS, &ident);
+    common::write_header(&h, common::RAW_HEADER, &ident);
     let hashes = "0,a,MD5=0f343b0931126a20f133d67c2b018a3b\n1,a,MD5=1f343b0931126a20f133d67c2b018a3b\n";
     fs::write(h.tools().join("streamhash-1.txt"), hashes).unwrap();
     h

@@ -1830,17 +1830,17 @@ fn counted() -> Job {
         json!({"id": id, "type": "subtitles", "codec": "HDMV PGS", "properties": properties})
     };
     let with_german = |file: &str, tracks: [Value; 2]| {
-        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(file)).unwrap()).unwrap();
+        let mut ident = common::ident_of(&h.tools().join(file));
         ident["tracks"].as_array_mut().unwrap().extend(tracks);
         ident
     };
     let frames = |frames: &str| json!({"tag_number_of_frames": frames});
-    let mut raw = with_german("ident-raw.json", [german(3, frames("3000")), german(4, frames("60"))]);
+    let mut raw = with_german(common::RAW_HEADER, [german(3, frames("3000")), german(4, frames("60"))]);
     raw["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1900000000");
     let short = json!({"track_name": "German (Forced)", "forced_track": true});
-    let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
-    common::write_header(&h, common::RAW_HEADERS, &raw);
-    common::write_header(&h, common::PARTIAL_HEADERS, &made);
+    let made = with_german(common::PARTIAL_HEADER, [german(3, short), german(4, json!({"track_name": "German"}))]);
+    common::write_header(&h, common::RAW_HEADER, &raw);
+    common::write_header(&h, common::PARTIAL_HEADER, &made);
     // The rip's numbers, and the finished file's in its order, where the forced subtitles come first.
     let track = (1000, 4_000_000);
     let report = common::copy_report(&[track, track, (1000, 1_900_000_000), (3000, 4000), (60, 900)], &[0, 1, 2, 4, 3]);
@@ -2136,10 +2136,10 @@ fn what_a_replay_gives_for_each_stand_in_job() {
 #[test]
 fn a_job_from_before_ffprobe_checked_the_rip_replays_the_same() {
     let job = job("two-subs");
-    let old = common::mkvmerges_header(job.json("t00-00800/header.json").to_string().as_bytes());
+    let old = include_str!("old-job/mkvmerge.json");
     let mut files = job.files.files.clone();
     files.retain(|(name, _)| !name.starts_with("t00-00800/header.json"));
-    files.push(("t00-00800/mkvmerge.json".to_string(), old.into_bytes()));
+    files.push(("t00-00800/mkvmerge.json".to_string(), old.as_bytes().to_vec()));
     let made = full_report(&JobFiles { files, unreadable: Vec::new() }, &job.pc, VERSION).unwrap();
     assert_eq!(made.left_out, Vec::<String>::new());
     let ran = replay(&write(&made.report), &tmdb_for(job));

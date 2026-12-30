@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_first, answer_number, approve_titles, change_answer, collision_item, copy_report, ctl_as, episodes,
+    answer_first, ident_of, answer_number, approve_titles, change_answer, collision_item, copy_report, ctl_as, episodes,
     extracted_keys, files_under, final_args_of, header_answer, held, held_after_copy, hold_without_watchdogs, job_log,
     job_of, limits, logged_state, lose_at_spawn, not_wanted, pieces_listed, put, refiling_end, remux_of, remuxes_of,
     remuxes_run, rips, run_job, samples, seen, swap_header_in, times, title, wait_filed, wait_taken, with_pace, Client,
@@ -634,11 +634,11 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
     let seconds = minutes.by_ref().fold(0, |all, part| all * 60 + part);
     // The new file of title 4 as an extra, whose sound track has no name, and as the film or a version of it.
     for (from, to) in [
-        ("ident-raw.json", "ident-04.json"),
-        ("partial-ident-01.json", "partial-ident-04.json"),
-        ("partial-ident.json", "partial-ident-04-film.json"),
+        ("header-raw.json", "ident-04.json"),
+        ("header-partial-01.json", "partial-ident-04.json"),
+        ("header-partial.json", "partial-ident-04-film.json"),
     ] {
-        let mut ident: Value = serde_json::from_str(&read(from)).unwrap();
+        let mut ident = ident_of(&tool(from));
         ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
         ident["chapters"][0]["num_entries"] = json!(12);
         put(&tool(to), ident.to_string().as_bytes());
@@ -1934,7 +1934,6 @@ fn an_old_job_s_extra_is_not_filed_twice() {
     let fields: Vec<(&str, &str)> = of_dts.iter().map(String::as_str).zip(of_ac3.iter().map(String::as_str)).collect();
     change("scan.txt", &fields);
     change("header-03.json", &[(r#""codec_name":"dts","profile":"DTS-HD MA""#, r#""codec_name":"ac3""#)]);
-    change("partial-ident-03.json", &[("DTS-HD Master Audio", "AC-3 Dolby Surround EX")]);
     let numbers = r#""tags":{"DURATION":"00:05:00.032000000","NUMBER_OF_FRAMES":"9376","language":"eng""#;
     let of_the_library = [
         (r#""codec_name":"dts","profile":"DTS-HD MA""#, r#""codec_name":"ac3""#),
@@ -2299,7 +2298,7 @@ fn an_extra_left_in_another_folder_brings_no_forgotten_folder_back() {
 /// The headers of the new files once title 0 of `copied_whole` is an extra, which keeps its sound track
 /// without a name, and title 4 is the film.
 fn the_film_and_the_long_one_change_places(h: &Harness) {
-    let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join("partial-ident-01.json")).unwrap()).unwrap();
+    let mut ident = ident_of(&h.tools().join("header-partial-01.json"));
     ident["container"]["properties"]["duration"] = json!(7150_u64 * 1_000_000_000);
     ident["chapters"][0]["num_entries"] = json!(12);
     put(&h.tools().join("as-an-extra.json"), ident.to_string().as_bytes());
@@ -2683,13 +2682,13 @@ fn an_episode_and_an_extra_change_places(h: &Harness, trouble: impl FnOnce(&Harn
     }
     // As an extra title 0 keeps its sound track without a name; as an episode title 4 has one.
     let ident = |name: &str, seconds: u64, chapters: u32| {
-        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(name)).unwrap()).unwrap();
+        let mut ident = ident_of(&h.tools().join(name));
         ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
         ident["chapters"][0]["num_entries"] = json!(chapters);
         ident.to_string()
     };
-    fs::write(h.tools().join("as-an-extra.json"), ident("partial-ident-t04.json", 2640, 5)).unwrap();
-    fs::write(h.tools().join("as-an-episode.json"), ident("partial-ident-44.json", 1620, 3)).unwrap();
+    fs::write(h.tools().join("as-an-extra.json"), ident("header-partial-t04.json", 2640, 5)).unwrap();
+    fs::write(h.tools().join("as-an-episode.json"), ident("header-partial-44.json", 1620, 3)).unwrap();
     new_file_is(h, "t00-00801.mkv.partial", "as-an-extra.json");
     new_file_is(h, "t03-00810.mkv.partial", "as-an-episode.json");
     let extra = |title: u32| json!({"title": title, "role": "extra"});

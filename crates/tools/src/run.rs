@@ -1,4 +1,4 @@
-//! The ways of running a tool that the drivers of mkvmerge, ffprobe and ffmpeg share (design part 5.3): below normal
+//! The ways of running a tool that the drivers of ffprobe and ffmpeg share (design part 5.3): below normal
 //! priority and recorded, with the pause of S56 after a kill; under a time limit, or for as long as the work moves on.
 //! And what a finished run's errors say of a read that stopped early (FM-R9).
 

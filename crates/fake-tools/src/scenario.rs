@@ -59,7 +59,7 @@ pub struct Pause {
 
 /// A file a response creates (design part 12.2). Exactly one of `dir_arg`, `dir_arg_from_end`, `arg_after` and
 /// `in_cwd` says where: the first two name the output folder (the file is `name` inside it), `arg_after` names the
-/// file itself, as the argument after `mkvmerge`'s `-o`, and `in_cwd` names a file of the working folder.
+/// file itself, as the argument after `ffmpeg`'s `-f matroska`, and `in_cwd` names a file of the working folder.
 /// Def: T10. Use: T11, T13, T14, T23.
 #[derive(Debug, Deserialize)]
 pub struct Create {

@@ -396,7 +396,6 @@ fn an_older_engine_s_file_without_copies_is_not_made_again() {
     let id = run_job(&h, "tok0", DISC);
     film_is_filed(&h, &id);
     let old = EXTRAS.map(|key| title(&h.record(&id), key).in_library.clone());
-    old_name(&h.tools().join("partial-ident-01.json"));
     let folder = h.job_dir(&id).join(EXTRAS[0]);
     swap_header_in(&folder);
     old_name(&folder.join("mkvmerge.json"));

@@ -1,4 +1,4 @@
-//! lazymkv-tools: the makemkvcon, mkvmerge, ffprobe and ffmpeg drivers, their capture-style recorded runs under ProcessGuard, the tool lookup of design part 3.6, and the disc snapshot's file I/O moved from capture (design part 4.1, R-B2).
+//! lazymkv-tools: the makemkvcon, ffprobe and ffmpeg drivers, their capture-style recorded runs under ProcessGuard, the tool lookup of design part 3.6, and the disc snapshot's file I/O moved from capture (design part 4.1, R-B2).
 
 /// The quick check of a finished file against its rip: the counts of the whole copy and three pieces compared packet by
 /// packet (FM-R16 to FM-R20). Def: FM-5. Use: FM-6, FM-13.
@@ -23,9 +23,6 @@ mod menu_files;
 pub mod menu_java;
 /// Sessions through a contained runtime and the disc tree they play (agent mode step 4, pull request 2).
 pub mod menu_run;
-/// The mkvmerge drivers: the identification, the remux and step 10's subtitle extraction (design parts 5.3, 5.7,
-/// 5.11). Def: T14, T5-13. Use: T23, T24, T5-14.
-pub mod mkvmerge;
 /// The OCR worker's driver: its arguments, its one environment variable, its time cap and how its run ended (design
 /// parts 5.3, 10.7, 10.8; K2). Def: T5-9. Use: T5-10, T5-15.
 pub mod ocr;
@@ -52,7 +49,6 @@ pub use makemkv::{
     Struggle,
 };
 pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES_DIR, MENU_FILES_NEW};
-pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, frame_args, ocr_args, parse_frames, run_worker, FramesEnd, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{
     run_kept, run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, Keep, LineAction, Limits,
