@@ -221,7 +221,7 @@ fn said(event: &NotifyEvent, about: &About<'_>) -> (Option<String>, Said) {
             Said::same("I can go on. Put the disc in again.")
         }
         NotifyEvent::Resumed => Said::same("I am going on again."),
-        NotifyEvent::Failed { class } => failed(*class, record, id),
+        NotifyEvent::Failed { class } => failed(*class, about, id),
         // A disc that could not be read comes out too, and it is not done.
         NotifyEvent::EjectFailed if record.is_some_and(|record| matches!(record.state, State::Failed { .. })) => {
             Said::same("the drive did not let the disc go. Take it out by hand.")
@@ -595,7 +595,9 @@ fn reason_words<'a>(reason: ReviewReason, about: &About<'a>) -> &'a str {
 /// how that message starts, whatever the class. The general sentence says that the disc is not filed only while no
 /// title has a filed path: a title has one from the check of its partial file on, and keeps it while its job is filed
 /// again. A step of the disc phase runs again only with the disc in the drive, and a copy starts from its beginning.
-fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> Said {
+/// The plain text asks for the disc only while it is out (SP-E87), since nobody has to put in what is there.
+fn failed(class: FailureClass, about: &About<'_>, id: &str) -> Said {
+    let record = about.record;
     let message = record.and_then(|record| record.message.as_deref());
     // The state the failed step started from.
     let from = record.and_then(|record| match &record.state {
@@ -603,9 +605,10 @@ fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> Said {
         _ => None,
     });
     let needs_disc = from.is_some_and(State::is_disc_phase);
+    let asks_for_it = needs_disc && about.disc_out;
     let disc = if needs_disc { ", with the disc in the drive" } else { "" };
     if message == Some(CANCELLED) {
-        let first = if needs_disc { " To start it again, put the disc in the drive first." } else { "" };
+        let first = if asks_for_it { " To start it again, put the disc in the drive first." } else { "" };
         return Said::two(
             format!("stopped, as you asked. To start it again{disc}: lazymkvctl retry {id}"),
             format!("stopped, as you asked.{first}"),
@@ -641,7 +644,7 @@ fn failed(class: FailureClass, record: Option<&JobRecord>, id: &str) -> Said {
             let details = message.map_or_else(|| format!("class {}", class.as_str()), str::to_string);
             let none = record.is_none_or(|record| record.titles.iter().all(|title| title.filed.is_none()));
             let not_filed = if none { ", and this disc is not filed" } else { "" };
-            let first = if needs_disc { " Before you try again, put the disc in the drive." } else { "" };
+            let first = if asks_for_it { " Before you try again, put the disc in the drive." } else { "" };
             Said::two(
                 format!("something went wrong{not_filed}. To try again{disc}: lazymkvctl retry {id}."),
                 format!("something went wrong{not_filed}.{first}"),
@@ -1903,25 +1906,35 @@ mod tests {
         assert_eq!(answers_wait("D:").1, expected);
     }
 
-    /// Without the disc phase the disc is not needed again.
+    /// The parts of the failure of a job from `from`, with its disc in a drive and with it out. The whole text is the
+    /// same in both, since its command needs the disc either way.
+    fn failure_in_and_out(from: State, sentence: &str) -> [Plain; 2] {
+        let record = failed_from(from, sentence);
+        let event = failed(FailureClass::Unknown);
+        let about = |disc_out: bool| About { disc_out, ..in_d(&record) };
+        assert_eq!(message(&event, &about(true)), message(&event, &about(false)));
+        [false, true].map(|disc_out| plain(&event, &about(disc_out)))
+    }
+
+    /// SP-E87: the disc is asked for only when it is out, and never without the disc phase, which needs it no more.
     #[test]
     fn a_stopped_job_is_said_without_the_command() {
         let asked = "Stopped, as you asked.";
-        let with_disc = format!("{asked} To start it again, put the disc in the drive first.");
-        for (from, said) in [(State::Inspecting, asked), (State::Ripping, &with_disc), (State::Copying, &with_disc)] {
-            let record = failed_from(from, CANCELLED);
-            assert_eq!(parts(failed(FailureClass::Unknown), &record), of_the_lighthouse(said, None));
+        let put_it_in = format!("{asked} To start it again, put the disc in the drive first.");
+        for (from, out) in [(State::Inspecting, asked), (State::Ripping, &put_it_in), (State::Copying, &put_it_in)] {
+            assert_eq!(failure_in_and_out(from, CANCELLED), [asked, out].map(|said| of_the_lighthouse(said, None)));
         }
     }
 
+    /// SP-E87, as for a stopped one.
     #[test]
     fn any_other_failure_is_said_without_the_command() {
         let wrong = "Something went wrong, and this disc is not filed.";
-        let with_disc = format!("{wrong} Before you try again, put the disc in the drive.");
-        for (from, said) in [(State::Inspecting, wrong), (State::Ripping, &with_disc)] {
-            let record = failed_from(from, "made-up sentence");
-            assert_eq!(parts(failed(FailureClass::Unknown), &record),
-                of_the_lighthouse(said, Some("made-up sentence")));
+        let put_it_in = format!("{wrong} Before you try again, put the disc in the drive.");
+        for (from, out) in [(State::Inspecting, wrong), (State::Ripping, &put_it_in)] {
+            let details = Some("made-up sentence");
+            assert_eq!(failure_in_and_out(from, "made-up sentence"),
+                [wrong, out].map(|said| of_the_lighthouse(said, details)));
         }
         // Without the record's message the details name the class, and a job that was filed before is not said to be
         // not filed.

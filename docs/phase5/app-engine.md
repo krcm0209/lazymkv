@@ -73,6 +73,8 @@ more, in `plain`:
 - `message` and `sentence` keep the whole text, letter for letter, but for one word: "movie" stands where "film" stood.
 - Of `folders_closed`, `engine_restarted`, `new_version`, `new_question` and `test`, `said` is all of the text but its
   command and its details.
+- `said` of a failed copy asks for the disc only while the disc is in no drive. The whole text always has a command that
+  needs the disc.
 - An engine from before this change sends no `plain`. A client then shows the whole text.
 - [All sentences without their command](app-status-words.md#what-lazymkv-says-about-a-disc) are listed for the app.
 
@@ -385,7 +387,7 @@ Windows' Task Scheduler:
 | EP-E30 | Closed is what does not open or takes no file. Little room and `session_login` are not closed. | The user hears of a login that is gone only after the next restart. |
 | EP-E31 | The second look asks only the folders that were closed, with the settings of its own time, and counts only a folder that the settings still have at its end. | A folder that closes between the two looks is not in the message. |
 | EP-E32 | A stop does not wait for a folder. The row in work and those after it are `cancelled`; those that are done keep their word. | One more thread for each check. |
-| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. `plain` comes from the same call and differs in the same cases. | In these three cases the page and the message say it differently. |
+| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. `plain` comes from the same call and differs in the same cases, and when the disc of a failed copy came out or went in after the message. | In these three cases the page and the message say it differently. |
 | EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Five more sentences to keep in step with the form's. |
 | EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
 | EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |

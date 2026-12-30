@@ -272,8 +272,6 @@ pub const WAITING_NONE: &str = "Nothing. If lazymkv is not sure about a disc, it
 pub const WAITING_BELOW: &str = "Other discs go on while this one waits.";
 /// Beside a title whose copy stopped since its disc is not in the drive.
 pub const WAITING_FOR_DISC: &str = "Put the disc in again. lazymkv goes on with it.";
-/// After the engine's sentence on a failed copy, when its disc is not in the drive.
-pub const DISC_FIRST: &str = "Put the disc in again.";
 /// After the engine's sentence on a failed copy, in the place of [`BUTTON_TRY_AGAIN`], once that was pressed and the
 /// work on another disc comes first (SP-E68).
 pub const WAITING_FOR_TURN: &str = "lazymkv tries this one again when the work before it is done.";

@@ -1147,7 +1147,7 @@ fn with_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
     let entry = |(key, title): (&str, &str)| Entry {
         key: key.to_owned(),
         title: title.to_owned(),
-        said: words::DISC_FIRST.to_owned(),
+        said: words::LINE_NOT_COPIED.to_owned(),
         details: None,
         buttons: vec![PageButton {
             label: words::BUTTON_TRY_AGAIN,
@@ -1440,7 +1440,7 @@ fn the_page_does_not_jump_when_an_entry_goes(cx: &mut TestAppContext) {
         draw(&mut cx);
         let after = part(&mut cx, "main").top();
         assert!(f32::from(after - before).abs() <= 1.0, "by mouse: {by_mouse}, {before:?}, then {after:?}");
-        assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 9", words::DISC_FIRST));
+        assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 9", words::LINE_NOT_COPIED));
         press(&mut cx, "tab");
         assert_eq!(focused_label(&mut cx).as_deref(), Some("Try again, Marmalade Station 9"));
     }
@@ -1462,7 +1462,7 @@ fn lead_to_shows_the_job(cx: &mut TestAppContext) {
     let below = title(&mut cx, "Marmalade Station 11");
     assert!(!is_in_page(&mut cx, below));
     lead_to(&mut cx, "job 11");
-    assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 11", words::DISC_FIRST));
+    assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 11", words::LINE_NOT_COPIED));
     let there = title(&mut cx, "Marmalade Station 11");
     assert!(is_in_page(&mut cx, there), "{there:?}");
     press(&mut cx, "tab");

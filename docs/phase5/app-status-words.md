@@ -185,7 +185,6 @@ This card stands first while no disc is in work.
 | Nothing. If lazymkv is not sure about a disc, it asks you here. | nothing waits |
 | Other discs go on while this one waits. | below a disc with a question |
 | Put the disc in again. lazymkv goes on with it. | the disc was taken out before its copy was done |
-| Put the disc in again. | after the reason why a copy failed or was stopped, when the disc is out |
 | lazymkv tries this one again when the work before it is done. | after the reason why a copy failed, in place of the button: you chose "Try again", and the work on another disc comes first |
 | Put the disc in again. lazymkv then copies it once more. | you chose "Copy it again" |
 | A setting | the title, when a setting is wrong; the reason stands below it |
@@ -335,10 +334,12 @@ are.
 | Text | When | Today, where the words differ |
 |---|---|---|
 | Stopped, as you asked. | you stopped the work on a copy | stopped, as you asked. To start it again: lazymkvctl retry {job} |
-| Stopped, as you asked. To start it again, put the disc in the drive first. | you stopped the copy of the disc | stopped, as you asked. To start it again, with the disc in the drive: lazymkvctl retry {job} |
+| Stopped, as you asked. | you stopped the copy of the disc, and the disc is in the drive | stopped, as you asked. To start it again, with the disc in the drive: lazymkvctl retry {job} |
+| Stopped, as you asked. To start it again, put the disc in the drive first. | the same, and the disc is out | the same as in the line above |
 | Something went wrong, and this disc is not filed. | the work on a copy failed | something went wrong, and this disc is not filed. To try again: lazymkvctl retry {job}. |
-| Something went wrong, and this disc is not filed. Before you try again, put the disc in the drive. | the disc is needed again | something went wrong, and this disc is not filed. To try again, with the disc in the drive: lazymkvctl retry {job}. |
-| Something went wrong. | the movie is in the library already, from an earlier filing; the sentence about the disc follows here too when it is needed | something went wrong. To try again: lazymkvctl retry {job}. |
+| Something went wrong, and this disc is not filed. | the copy of the disc failed, and the disc is in the drive | something went wrong, and this disc is not filed. To try again, with the disc in the drive: lazymkvctl retry {job}. |
+| Something went wrong, and this disc is not filed. Before you try again, put the disc in the drive. | the same, and the disc is out | the same as in the line above |
+| Something went wrong. | the movie is in the library already, from an earlier filing; the sentence about the disc follows here too when the disc is needed and out | something went wrong. To try again: lazymkvctl retry {job}. |
 | The drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If that does not help, try the other drive. | the disc has a bad spot | |
 | The drive could not read the whole disc. Clean the disc and put it in again, and I try again. If that does not help, try the other drive. | the same, while the whole disc was copied at once | |
 | This drive cannot read this kind of disc. Try the other drive. | such as a 4K disc in a drive for Blu-ray | |

@@ -5720,8 +5720,9 @@ impl Owner {
     /// the job's state (`words::event_of`), made by the same function from the record as it is now. So it can differ
     /// from the message that was sent in three cases (S84): a file that was there already, or a library folder that was
     /// gone, at filing; a lookup that is still pending an hour later for another reason; and a library folder that was
-    /// set after the message. Every summary that goes to a client passes here. Def: the desktop app's engine part, task
-    /// 14. Use: `publish`, the snapshot and `history`.
+    /// set after the message. And the parts of a failed copy ask for its disc only while that is out (SP-E87). Every
+    /// summary that goes to a client passes here. Def: the desktop app's engine part, task 14. Use: `publish`, the
+    /// snapshot and `history`.
     fn with_sentence(&self, summary: JobSummary) -> JobSummary {
         let told = self.jobs.get(&summary.id).and_then(|job| {
             let event = words::event_of(&job.record.state, &job.record)?;

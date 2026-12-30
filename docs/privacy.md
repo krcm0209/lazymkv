@@ -101,9 +101,17 @@ film is made up):
   "title": "Film",
   "drive": "D:",
   "message": "Film: it is in the library. The file is \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv",
-  "time": 1767225600
+  "time": 1767225600,
+  "plain": {
+    "about": "Film",
+    "said": "It is in the library. The file is \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv."
+  }
 }
 ```
+
+`plain` is the same message once more, cut into its parts, for a program that shows it with buttons: what it is about,
+the sentence without a command to type, and, in some messages, `details`, the technical text that also stands in
+`message`. It tells nothing that `message` or `title` does not.
 
 As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with

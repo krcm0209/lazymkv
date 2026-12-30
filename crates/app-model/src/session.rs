@@ -954,7 +954,7 @@ mod tests {
         assert_eq!(said(&app), "It failed. lazymkv tries this one again when the work before it is done.");
         overview.drives[0] = drive(E, DriveState::Empty, None);
         app.came(Incoming::Overview(Box::new(overview)));
-        assert_eq!(said(&app), "It failed. Put the disc in again.");
+        assert_eq!(said(&app), "It failed.");
     }
 
     /// Of a disc that waits for something else the engine's own sentence says what it waits for (SP-E68).

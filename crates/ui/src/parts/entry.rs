@@ -64,7 +64,7 @@ mod tests {
         let shown = Entry {
             key: "job 7".into(),
             title: "The Paper Lighthouse".into(),
-            said: words::DISC_FIRST.into(),
+            said: words::LINE_NOT_COPIED.into(),
             details: None,
             buttons: Vec::new(),
         };
@@ -115,6 +115,6 @@ mod tests {
         let heard = heard(&mut cx);
         let group = heard.iter().find(|part| part["role"] == "Group" && part["label"] == "The Paper Lighthouse");
         let group = group.unwrap_or_else(|| panic!("no group in {heard:?}"));
-        assert_eq!(group["description"], words::DISC_FIRST);
+        assert_eq!(group["description"], words::LINE_NOT_COPIED);
     }
 }

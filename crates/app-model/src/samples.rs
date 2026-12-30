@@ -461,7 +461,7 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
             ended(
                 FailureClass::Unknown,
                 CANCELLED,
-                "Stopped, as you asked. To start it again, put the disc in the drive first.",
+                "Stopped, as you asked.",
                 None,
             )
             .page(),

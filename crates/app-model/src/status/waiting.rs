@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use lazymkv_core::check_text::check_text;
-use lazymkv_core::ipc::{DiscWaiting, JobSummary, SelfTestCheck};
+use lazymkv_core::ipc::{DiscWaiting, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
 use lazymkv_core::settings::SettingsProblem;
 
@@ -82,11 +82,9 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             let own_words = if was_stopped(job) { words::LINE_STOPPED } else { words::LINE_NOT_COPIED };
             let mut said = told.unwrap_or(own_words).to_string();
             let capable = *class != FailureClass::DriveIncapable;
+            // The engine's sentence then asks for the disc itself (SP-E87).
             let disc_missing = needs_disc(&job.summary.state) && !view.picture.disc_in(job);
-            if capable && disc_missing && !has_a_younger_job(view, job) {
-                said = followed_by(&said, words::DISC_FIRST);
-            }
-            // Without its disc the engine lets it go when its turn comes, so that sentence comes first (SP-E68).
+            // Without its disc the engine lets it go when its turn comes (SP-E68).
             let waits_its_turn = job.waits_its_turn && !disc_missing;
             if waits_its_turn {
                 said = followed_by(&said, words::WAITING_FOR_TURN);
@@ -109,15 +107,6 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
     };
     let said = told.map_or(own_words, str::to_string);
     Some(Entry { details, ..entry(id.clone(), view.title(job), said, buttons) })
-}
-
-/// Whether the disc of `job` has a younger job. The engine makes a new one when a disc comes back whose copy was
-/// stopped, so the user has put it in already (SP-E29). A job without a fingerprint may be of any disc.
-fn has_a_younger_job(view: &View, job: &KnownJob) -> bool {
-    let JobSummary { id, fingerprint, .. } = &job.summary;
-    // The jobs come oldest first.
-    let mut younger = view.picture.jobs().skip_while(|other| other.summary.id != *id).skip(1);
-    !fingerprint.is_empty() && younger.any(|other| other.summary.fingerprint == *fingerprint)
 }
 
 /// What the engine says of `job`, and the technical details. The whole text, which has a command to type and the

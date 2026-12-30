@@ -649,36 +649,25 @@ fn a_new_disc_ends_the_sign_of_a_failed_one() {
     assert_eq!((page.sign.title.as_str(), entries(&page)[0].title.as_str()), ("Put a disc in", LIGHTHOUSE));
 }
 
-/// SP-E29: the engine makes a new job of a disc whose copy was stopped, so the old one no longer asks for it.
+/// SP-E87: the engine's sentence asks for the disc itself, and only when it is out.
 #[test]
-fn a_disc_that_is_back_is_not_asked_for() {
-    let stop = |job: &mut JobSummary| {
-        (job.message, job.sentence) = (Some(CANCELLED.into()), Some("Stopped, as you asked.".into()));
-    };
-    let old = |story: &Story| {
-        let page = story.page();
-        let entry = entries(&page).iter().find(|entry| entry.key == "lighthouse").expect("the old job").clone();
-        (entry.said.clone(), labels(&entry).join(", "))
-    };
-    let asks = || ("Stopped, as you asked. Put the disc in again.".to_string(), "Delete this copy".to_string());
-    let silent = || ("Stopped, as you asked.".to_string(), "Delete this copy".to_string());
-    let back = |fingerprint: &str| {
-        let out = in_state(failed(FailureClass::Unknown, State::Ripping), false, |job| {
-            stop(job);
-            job.fingerprint = fingerprint.into();
-        });
-        assert_eq!(old(&out), asks());
-        let again = job("again", Some(LIGHTHOUSE), at(20, 13), State::Ripping);
-        let again = JobSummary { fingerprint: fingerprint.into(), ..again };
-        (out.disc(at(20, 11), Some(LABEL), again.clone()).job(again.clone()), again)
-    };
-    let (copied, again) = back("the same disc");
-    assert_eq!(copied.page().sign.title, LIGHTHOUSE);
-    assert_eq!(old(&copied), silent());
-    let filed = JobSummary { state: State::Filed, updated_unix: at(20, 16), filed_unix: Some(at(20, 16)), ..again };
-    assert_eq!(old(&copied.drive(at(20, 15), E, Empty, None).job(filed)), silent());
-    // Without a fingerprint nobody knows whether it is the same disc.
-    assert_eq!(old(&back("").0), asks());
+fn a_failed_copy_says_exactly_the_engines_sentence() {
+    let (unread, unknown) = (FailureClass::MediaReadError, FailureClass::Unknown);
+    for (message, class, said) in [
+        (CANCELLED, unknown, "Stopped, as you asked. To start it again, put the disc in the drive first."),
+        ("made up", unread, "The drive could not read the whole disc."),
+        ("made up", unknown, "Something went wrong, and this disc is not filed. Before you try again, put the disc in \
+            the drive."),
+    ] {
+        for (disc_in, buttons) in [(false, vec!["Delete this copy"]), (true, vec!["Try again", "Delete this copy"])] {
+            let story = in_state(failed(class, State::Ripping), disc_in, |job| {
+                (job.message, job.plain) = (Some(message.into()), Some(parts(LIGHTHOUSE, said, None)));
+            });
+            let page = story.page();
+            let entry = &entries(&page)[0];
+            assert_eq!((entry.said.as_str(), labels(entry)), (said, buttons), "{class:?}, in the drive: {disc_in}");
+        }
+    }
 }
 
 /// SP-E73: nobody has a movie that is not in the library yet. SP-E30: and none whose copy failed.
@@ -870,14 +859,11 @@ fn an_entry_says_the_engines_message_in_parts() {
     let held = || State::NeedsReview { held: Held::DispositionGate };
     let shown = |said: &str, details: Option<&str>| (LIGHTHOUSE.into(), said.into(), details.map(str::to_string));
     let full = parts(LIGHTHOUSE, "One question.", Some("A detail."));
-    assert_eq!(entry(held(), Some(full.clone())), shown("One question.", Some("A detail.")));
+    assert_eq!(entry(held(), Some(full)), shown("One question.", Some("A detail.")));
     assert_eq!(entry(held(), Some(parts(LIGHTHOUSE, "One question.", None))), shown("One question.", None));
     assert_eq!(entry(held(), None), shown("The whole text.", None));
     // Empty parts leave no hole.
     assert_eq!(entry(held(), Some(parts(LIGHTHOUSE, " ", Some(" ")))), shown("Waiting for your answers", None));
-    // What the app adds itself stands after the sentence, not after the details.
-    let failure = failed(FailureClass::MediaReadError, State::Ripping);
-    assert_eq!(entry(failure, Some(full)), shown("One question. Put the disc in again.", Some("A detail.")));
 }
 
 /// In the place of a title the engine names the disc, or its drive, also once the disc is out and the app no longer
@@ -952,8 +938,7 @@ fn a_button_stands_only_where_the_engine_takes_it() {
     }
     for class in [FailureClass::MediaReadError, FailureClass::Unknown] {
         let out = entry(failed(class, State::Ripping), false);
-        let said = "It failed. Put the disc in again.";
-        assert_eq!((labels(&out), out.said.as_str()), (vec!["Delete this copy"], said), "{class:?}");
+        assert_eq!((labels(&out), out.said.as_str()), (vec!["Delete this copy"], "It failed."), "{class:?}");
         let with_disc = entry(failed(class, State::Ripping), true);
         let both = vec!["Try again", "Delete this copy"];
         assert_eq!((labels(&with_disc), with_disc.said.as_str()), (both, "It failed."), "{class:?}");
