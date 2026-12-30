@@ -51,6 +51,7 @@ Three trials on 2026-12-30, on a spare PC with Windows 11 Home 26H2 (26300), wit
   - Agent mode: "agent mode does not work yet while Windows' Administrator protection is on"
   - A stored password that does not read back: "Credential Manager took the entry but does not give it back; try once more"
   - `setup forget`: "The stored passwords are gone." and "The stored passwords are still there: *reason*"
+  - `setup who`: the name alone, or "Windows did not say which account this is: *reason*"
   - In `setup undo`, as the reason: "the program that deletes them did not do it", "it did not end", or the start's own reason
   - After a licence message in the self-test: "; MakeMKV's key could not be copied for lazymkv: *reason*"
 - MakeMKV's key is never printed, logged, put in an error or in a test's output.
@@ -69,7 +70,7 @@ Three trials on 2026-12-30, on a spare PC with Windows 11 Home 26H2 (26300), wit
 4. The removal runs where nobody is signed in at the desktop, so no program can be started as the user. The removal goes on and says that the passwords are still there. (Task 4)
 5. Names and folders with letters outside ASCII in the user's environment. (Task 3)
 
-## This plan's rulings (AP-R1 to AP-R14)
+## This plan's rulings (AP-R1 to AP-R15)
 
 Rulings made while building are AP-E1 onwards, in the notes.
 
@@ -87,6 +88,7 @@ Rulings made while building are AP-E1 onwards, in the notes.
 - **AP-R12.** A key that can't be copied stops nothing. MakeMKV then prints its licence message, the job waits as for any key problem, and the self-test says why.
 - **AP-R13.** `5053` becomes the sixth licence message, on every PC. MakeMKV printed it where no key was entered and no trial had begun. Today lazymkv says only that the scan failed.
 - **AP-R14.** The problem report cuts the names of both accounts, whichever of them makes it.
+- **AP-R15.** Setup's page "lazymkv will be installed for *account* on this PC" takes the name from `lazymkvctl setup who`, since Inno Setup's own function gives the hidden account's. Without an answer the page leaves out "for *account*".
 
 ## Files
 
@@ -94,7 +96,8 @@ Rulings made while building are AP-E1 onwards, in the notes.
 |---|---|
 | `crates/platform/src/security.rs`, `src/win/token.rs`, `src/win/mod.rs` | who the user is |
 | `crates/platform/src/win/{tasks,instance}.rs`, `crates/engine/src/native.rs`, `crates/ui/src/start.rs` | they ask it |
-| `crates/platform/src/setup.rs`, `src/win/setup.rs`, `src/fakes.rs`, `crates/ctl/src/setup/check.rs` | the set-up's check and the check before a removal |
+| `crates/platform/src/setup.rs`, `src/win/setup.rs`, `src/fakes.rs`, `crates/ctl/src/setup/{mod,check}.rs` | the set-up's check, the check before a removal, `setup who` |
+| `packaging/installer/lazymkv.iss` (from the installer's part 5) | the name on Setup's page |
 | `crates/platform/src/cmdline.rs`, `src/win/user_start.rs`, `src/win/app.rs`, `Cargo.toml`, `crates/engine/src/{menu_map,selftest_menu}.rs` | a program started as the user; agent mode's sentence |
 | `crates/platform/src/shares.rs`, `src/win/creds.rs`, `crates/ctl/src/setup/{mod,undo}.rs`, `crates/ctl/src/lib.rs` | passwords |
 | `crates/platform/src/lib.rs`, `src/win/host.rs`, `crates/tools/src/makemkv.rs`, `crates/engine/src/selftest.rs`, `crates/core/src/robot/lines.rs`, `crates/fake-tools/tests/makemkv_driver.rs` | MakeMKV's key, `5053` |
@@ -146,11 +149,11 @@ fn the_user_behind_a_raised_process_is_the_one_of_its_ordinary_half() {
 ### Task 2: The set-up's check, and the check before a removal
 
 **Files:**
-- Modify: `crates/platform/src/setup.rs:83-84`, `src/win/setup.rs:77-79,103-109`, `src/fakes.rs:1110-1226,1331`, `crates/ctl/src/setup/check.rs`
+- Modify: `crates/platform/src/setup.rs:83-84`, `src/win/setup.rs:77-79,103-109`, `src/fakes.rs:1110-1226,1331`, `crates/ctl/src/setup/{check,mod}.rs`, `crates/ctl/src/lib.rs:91`, `crates/ctl/src/tests.rs:411`
 
 **Interfaces:**
 - Consumes: `win::real_user_sid`.
-- Produces: `SetupPc::user_sid(&self) -> Result<String, String>`, "the user of this program: its own account, or with Administrator protection the one behind it". `own_sid` stays. `FakePc.user: Result<String, String>` (Ada in `fresh`), `FakePc::HIDDEN: &str = "S-1-5-21-1000-2000-3000-1009"`, named `ADMIN_Ada` in `accounts`, and `FakePc::protected(self) -> FakePc`, which sets `own` to `HIDDEN`.
+- Produces: `SetupPc::user_sid(&self) -> Result<String, String>`, "the user of this program: its own account, or with Administrator protection the one behind it". `own_sid` stays. `FakePc.user: Result<String, String>` (Ada in `fresh`), `FakePc::HIDDEN: &str = "S-1-5-21-1000-2000-3000-1009"`, named `ADMIN_Ada` in `accounts`, and `FakePc::protected(self) -> FakePc`, which sets `own` to `HIDDEN`. For Task 7: `lazymkvctl setup who`, 0 with the user's name as `SetupPc::account` gives it, 1 with the sentence, and the codes 2 and 4 as for the other `setup` commands.
 
 - [ ] **Step 1: Failing tests** in `check.rs`:
 
@@ -174,8 +177,9 @@ fn no_sentence_names_the_hidden_account() {
 }
 ```
 
-- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup::check`. Expected: it does not compile, `protected` is missing. With the trait and the stand-in in place, both fail with the sentence about another account.
-- [ ] **Step 3: Implement.** In `check.rs`, `own_account` asks `user_sid`; its error sentence stays, and `an_account_that_is_not_known_passes_no_check` sets `user` in place of `own`. `ThisPc::user_sid` is `real_user_sid`. The closure in `ThisPc::tasks` that gives "this program's own account" gives the user's.
+  And in the tests of `setup/mod.rs`, `who_names_the_user_and_never_the_hidden_account`: `fresh().protected()` gives 0 and "Ada\n"; with `user: Err("no token".into())` 1 and "Windows did not say which account this is: no token\n"; with an account that Windows does not name 1 and "Windows did not say which account this is: it has no name\n"; `setup who now` gives 2.
+- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup::`. Expected: it does not compile, `protected` is missing. With the trait and the stand-in in place, both fail with the sentence about another account.
+- [ ] **Step 3: Implement.** In `check.rs`, `own_account` asks `user_sid`; its error sentence stays, and `an_account_that_is_not_known_passes_no_check` sets `user` in place of `own`. `ThisPc::user_sid` is `real_user_sid`. The closure in `ThisPc::tasks` that gives "this program's own account" gives the user's. `setup who` joins the help's line and the usage error, as "check, who, stop, start or undo".
 - [ ] **Step 4:** All of `setup::` passes, and the Windows type check.
 - [ ] **Step 5: Commit** `feat: Setup's check knows the user behind Administrator protection`.
 
@@ -292,7 +296,7 @@ fn passwords_that_stay_with_the_user_are_named() {
 
   In the tests of `setup/mod.rs`, `forget_says_what_became_of_the_passwords`: with `passwords: Ok(())` the code is 0 and the output "The stored passwords are gone.\n"; with `Err("Windows' error 5")` it is 1 and "The stored passwords are still there: Windows' error 5\n"; `setup forget now` gives 2. It works with `raised: false`.
 - [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup`. Expected: the new tests fail, since nothing starts `setup forget` and the command is unknown.
-- [ ] **Step 3: Implement.** `CredentialStore::set` ends with `stored_result(value, self.get(name).as_deref())`. In `undo.rs` a function `forget(pc) -> Result<(), String>` calls `forget_passwords`, and if `own_sid` and `user_sid` differ also `as_user(own_program, ["setup", "forget"], MOST)`; both are tried, and the first error counts. An error of `user_sid` is a reason too. The help's line becomes `  setup check|stop|start|undo|forget  for the installer`. The usage error, which `a_wrong_word_is_an_argument_error` pins, becomes "the following arguments are required: check, stop, start, undo or forget".
+- [ ] **Step 3: Implement.** `CredentialStore::set` ends with `stored_result(value, self.get(name).as_deref())`. In `undo.rs` a function `forget(pc) -> Result<(), String>` calls `forget_passwords`, and if `own_sid` and `user_sid` differ also `as_user(own_program, ["setup", "forget"], MOST)`; both are tried, and the first error counts. An error of `user_sid` is a reason too. The help's line becomes `  setup check|who|stop|start|undo|forget  for the installer`. The usage error, which `a_wrong_word_is_an_argument_error` pins, becomes "the following arguments are required: check, who, stop, start, undo or forget".
 - [ ] **Step 4:** The tests pass, and the Windows type check. In CI the vault's tests in `win::creds` pass with the read-back in place.
 - [ ] **Step 5: Commit** `fix: a stored password is read back, and a removal finds the user's own`.
 
@@ -335,29 +339,30 @@ fn passwords_that_stay_with_the_user_are_named() {
 - [ ] **Step 4:** The test passes, and the Windows type check.
 - [ ] **Step 5: Commit** `fix: a problem report cuts the names of both accounts`.
 
-### Task 7: Documents, review, CI
+### Task 7: Setup's page, documents, review, CI
 
-- [ ] **Step 1: Notes** in `docs/phase5/administrator-protection.md`: what was built, the trials' table, AP-R and AP-E, known limits, and what pull request 2 takes. The known limits:
+- [ ] **Step 1: Setup's page,** after main with part 5 is merged in. In `packaging/installer/lazymkv.iss`, `CurPageChanged(wpReady)` extracts `lazymkvctl.exe`, as `PrepareToInstall` does, and runs `setup who` through `RunOurs`. Code 0: its answer stands in place of `GetUserNameString`. Any other, or an exception: "lazymkv will be installed on this PC. ..." with the rest as it is (AP-R15). The install test's part `window` looks for the runner's account on the page. Commit `feat: Setup names the user behind Administrator protection`.
+- [ ] **Step 2: Notes** in `docs/phase5/administrator-protection.md`: what was built, the trials' table, AP-R and AP-E, known limits, and what pull request 2 takes. The known limits:
   - Over SSH a raised `lazymkvctl` is the user and the engine the hidden account, so the engine refuses it. At the PC's own screen it works.
   - MakeMKV's other settings do not reach the hidden account (AP-R10). MakeMKV's trial, begun without a key, was not tried there.
   - Why Windows loses a password is not known. One of nine was gone later in spite of the read-back.
   - A key for TMDb can't be stored by an engine from a start task, on any PC, until the app's set-up has part 9.9.
-- [ ] **Step 2: Older documents.**
+- [ ] **Step 3: Older documents.**
   - `docs/phase5/tasks-and-setup.md:163`, and the same known limit in part 5's `docs/phase5/installer.md`: the limit is gone, with a link to the notes.
   - `docs/superpowers/specs/2026-10-04-lazymkv-design.md`: the row at 637 gets `5053`; 4.1 gets one sentence about the two accounts. `crates/fake-tools/tests/engine_command.rs:436` reads this document, so its tests are run.
   - `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md:220`: the list of codes gets `5053`; 9.6 names `setup forget`.
   - `docs/superpowers/specs/2026-12-29-installer-design.md`: "As built" at 5.6 and 5.7.
   - `docs/superpowers/specs/2026-12-27-tray-app-design.md:275`: a PC without key and trial prints `5053`, so there are six messages.
-- [ ] **Step 3: Shared notes** for the installer's session and the app's: `setup forget`, `5053`, and that Setup itself runs as the hidden account, so its script must use no folder or registry part of "the user".
-- [ ] **Step 4: Draft pull request**, CI green on three systems, `app.yml` and the release's dry run among it.
-- [ ] **Step 5: A review of the whole branch** by a fresh Opus reviewer with this plan. It builds nothing. It looks above all for a place that still takes its own account and means the user, for the reverse, and for a way in which an ordinary program chooses what a raised one writes. Fix what is real.
+- [ ] **Step 4: Shared notes** for the installer's session and the app's: `setup forget`, `5053`, and that Setup itself runs as the hidden account, so its script must use no folder or registry part of "the user".
+- [ ] **Step 5: Draft pull request**, CI green on three systems, `app.yml` and the release's dry run among it.
+- [ ] **Step 6: A review of the whole branch** by a fresh Opus reviewer with this plan. It builds nothing. It looks above all for a place that still takes its own account and means the user, for the reverse, and for a way in which an ordinary program chooses what a raised one writes. Fix what is real.
 
 ### Task 8: The sitting at the spare PC
 
 With the owner at the PC. Each line is asked by name before it is done. The protection is on there.
 
 - [ ] **Step 1: Put it there.** The Setup file of this pull request's dry run, checked against its digest. MKVToolNix, unless the release has FFmpeg do its work by then.
-- [ ] **Step 2: Install.** Setup, started by a double click, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front.
+- [ ] **Step 2: Install.** Setup, started by a double click, names the user on its page, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front.
 - [ ] **Step 3: Self-test:** MakeMKV and the drive are fine, and the key is found. Then the key is changed to a wrong one in MakeMKV and back: the next check says so without a restart, and is fine again (Review Focus 2).
 - [ ] **Step 4: The NAS:** `share-login` in an ordinary window, then the self-test, a restart, and the self-test again. Only a test folder that the owner names is written to.
 - [ ] **Step 5: One disc,** from the tray to the library folder.
@@ -367,11 +372,11 @@ With the owner at the PC. Each line is asked by name before it is done. The prot
 
 ## Order, and overlaps with other work
 
-The installer's part 5 is merged first, this pull request after it. Part 5 is approved and being built. Its session has this split. Tasks 1 to 6 can be built before that. Main is merged in before Task 7, and Task 8 uses the real Setup.
+The installer's part 5 is merged first, this pull request after it. Part 5 is approved and being built. Its session agreed to this split on 2026-12-30. Tasks 1 to 6 can be built before that. Main is merged in before Task 7, and Task 8 uses the real Setup.
 
 | Work | What meets |
 |---|---|
-| The installer (part 5) | It changes `tasks.rs:303`, `security.rs:75-83`, `win/tasks.rs:568`, and `--answer` in `ctl/src/setup/mod.rs`. Everything about the real user is built here alone: the tasks' account, `check.rs`, `undo.rs` and `setup forget` |
+| The installer (part 5) | It changes `tasks.rs:303`, `security.rs:75-83`, `win/tasks.rs:568`, `ctl/src/setup/start.rs`, `--answer` in `ctl/src/setup/mod.rs`, and perhaps `platform/src/fakes.rs`. Everything about the real user is built here alone: the tasks' account, `check.rs`, `undo.rs`, `setup who` and `setup forget`, and the name on Setup's page |
 | The app's icon and messages (#157) | None of the files that this plan changes (checked at `56bf564d`) |
 | The folders that lazymkv takes over at its first start | It is about `protect_folder` in `win/folder.rs`, which this plan does not change. With the protection on, what a raised program makes still belongs to Administrators, so `owner_allowed` stays right as it is |
 | FFmpeg in place of mkvmerge (#156) | `engine/src/selftest.rs`, at other checks |
