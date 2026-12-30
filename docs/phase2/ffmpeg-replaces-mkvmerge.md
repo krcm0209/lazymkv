@@ -45,7 +45,9 @@ What differs in the headers, and why it is left so:
 
 **The look.** The owner played the three copies from a folder on the staging share. The DVD's was played on 2026-12-29: its picture is 4:3. The other two were played on 2026-12-30 in VLC on a Mac, and both play fine. VLC shows neither Dolby Vision nor Atmos, so nobody has yet seen those two come on in a player; that the copy has them is known from the marks and the packets, which are equal to the rip's.
 
-**Never seen in a rip:** VC-1 (question 5 of the plan), FLAC, AAC, MP2 and DTS-HD High Resolution. For VC-1 the plan asks for a disc before the second pull request. Until one was tried, such a film is either copied right or refused at its first pictures (FM-R12).
+**VC-1, on 2026-12-30.** A Blu-ray of the owner's with VC-1 pictures was ripped by lazymkv: the film and eight extras. MakeMKV stores the times of all nine in decoding order, FM-R12's good case: more than half of the pictures looked at are of the kind that is shown before one stored ahead of it, and no stored time is at or before the one ahead of it. The film (19.50 GiB, 31 tracks, 27 chapters) and the smallest extra (0.11 GiB, 30 tracks) were copied and compared as above: all 61 tracks have the same packets with the same times, and the three jumps into each land on the same picture. The film's copy took 21 minutes, its quick check 45 s. The bitmap header in the VC-1 track's set-up data says 0 pixels per metre in place of 1, a field no player uses for a film. FFmpeg needs no patch for VC-1.
+
+**Never seen in a rip:** FLAC, AAC, MP2 and DTS-HD High Resolution.
 
 ### What is not checked, and what cannot be filed
 
