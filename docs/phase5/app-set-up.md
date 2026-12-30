@@ -107,7 +107,7 @@ The owner has not ruled on these.
 | SU-E7 | `Z:` without a folder counts as a drive. `Z:Movies`, which means "the folder that is open on Z:", does not. | One condition. |
 | SU-E8 | A drive's name is given only when it is a share's. The page shows it before it is saved, since any program of the user can write it. | – |
 | SU-E9 | A key that was taken away and a trial that ended wake no waiting disc. | One condition. |
-| SU-E10 | After a start of the engine the first look at the key is no change. Else every start would scan a waiting disc again. So a key that was entered while the engine did not run, or while MakeMKV's window was open at its start, wakes nothing by itself; "Try again" does. | The hash would have to be kept in a file. |
+| SU-E10 | After a start of the engine the first look at the key is no change. Else every start would scan a waiting disc again. So a key that was entered while the engine did not run, or while MakeMKV's window was open at its start, wakes a disc by itself only if MakeMKV's version or message at the listing changed with it. "Try again" wakes it in any case. | The hash would have to be kept in a file. |
 | SU-E11 | A listing that was cut short is not looked at for the key or the trial. | – |
 | SU-E12 | The message of a disc that waits for MakeMKV is new. It said "MakeMKV's key has run out", which is wrong for somebody who never had one, and "I go on by myself after that", which is not always so (SU-E10). It is one text for the phone and the app. | One text, or two after krcm0209/lazymkv#157. |
 | SU-E13 | Spaces and tabs around a key or an address that somebody types or pastes into `store-secret` are removed. A share's name and password stay as typed. | One line. |
