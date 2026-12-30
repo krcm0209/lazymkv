@@ -131,6 +131,7 @@ fn remove(removal: &Removal) -> Result<String, (i32, String)> {
         // A folder that this run made does not stay behind a refusal; only an empty one goes.
         if made {
             let _ = fs::remove_dir(&spelled);
+            drop_if_empty(local);
         }
     })?;
 
@@ -138,12 +139,14 @@ fn remove(removal: &Removal) -> Result<String, (i32, String)> {
     if !is_folder(&work) || fs::remove_dir_all(&work).is_err() {
         let work = work.display();
         let sentence = format!(
-            "the container profile is removed, but the folder {work} could not be deleted; delete it as an administrator"
+            "the container profile is removed, but the folder {work} could not be deleted; \
+             delete it as an administrator"
         );
         return Err((WORK_FOLDER_LEFT, sentence));
     }
     let lock = local.join(USER_LOCK);
     if !lock_is_gone(&lock) {
+        drop_if_empty(local);
         return Err((LOCK_LEFT, format!("the lock file {} is still there", lock.display())));
     }
     drop_if_empty(local);
@@ -169,12 +172,15 @@ fn users_folder<'a>(removal: &'a Removal) -> Result<&'a Path, (i32, String)> {
         .ok_or_else(|| (NO_USER_FOLDER, "the user's own folder is not known (LOCALAPPDATA is not set)".to_string()))
 }
 
-/// `menu-remove --runs`: deletes the runs' folders, and nothing through a link. Nothing there is fine.
+/// `menu-remove --runs`: deletes the runs' folders, and nothing through a link, in their own place or in that of
+/// lazymkv's folder. Nothing there is fine.
 fn remove_runs(removal: &Removal) -> Result<String, (i32, String)> {
     let local = users_folder(removal)?;
-    let runs = local.join(USER_DIR).join(RUNS_DIR);
-    let gone = fs::symlink_metadata(&runs).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-    if !gone && (!is_folder(&runs) || fs::remove_dir_all(&runs).is_err()) {
+    let user_dir = local.join(USER_DIR);
+    let runs = user_dir.join(RUNS_DIR);
+    let gone = |path: &Path| fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    let linked = !gone(&user_dir) && !is_folder(&user_dir);
+    if linked || (!gone(&runs) && (!is_folder(&runs) || fs::remove_dir_all(&runs).is_err())) {
         return Err((RUNS_LEFT, format!("the folder {} could not be deleted", runs.display())));
     }
     drop_if_empty(local);
@@ -231,10 +237,9 @@ fn take_down(removal: &Removal, launcher: &Path, spelled: &Path, made: bool) -> 
 }
 
 /// The exit code and the sentence for a removal that the launcher's last line, `None` when it gave none, does not call
-/// done. A failure that the
-/// launcher reports can end every removal alike, as a session's folder that it cannot open does, so the sentence for
-/// one names the way out: the work folder `in_the_way` deleted by an administrator. It is `None` where that would help
-/// nobody.
+/// done. A failure that the launcher reports can end every removal alike, as a session's folder that it cannot open
+/// does, so the sentence for one names the way out: the work folder `in_the_way` deleted by an administrator. It is
+/// `None` where that would help nobody.
 fn refusal(last: Option<&str>, in_the_way: Option<&Path>) -> (i32, String) {
     let failed = last.filter(|line| line.starts_with("SBRUN teardown failed "));
     if failed.is_some_and(|line| line.split_whitespace().any(|word| word == "call=busy")) {
@@ -512,14 +517,29 @@ mod tests {
         assert!(fs::symlink_metadata(&runs).is_ok() && outside.join("kept.txt").is_file());
     }
 
-    /// An empty folder behind a link is not ours to take away: Windows' own removal of a folder would take the link.
+    /// A link in the place of lazymkv's folder leads elsewhere: nothing behind it is deleted, and it stays.
     #[test]
     fn a_link_in_the_place_of_lazymkvs_folder_stays() {
         let machine = Machine::new("ctl-menu-remove-runs-user-link");
-        fs::create_dir(machine.top.join("elsewhere")).unwrap();
-        link(&machine.top.join("elsewhere"), &machine.user_dir());
-        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
-        assert!(fs::symlink_metadata(machine.user_dir()).is_ok());
+        machine.scratch.write("elsewhere/menu-agent/kept.txt", "x");
+        let elsewhere = machine.top.join("elsewhere");
+        link(&elsewhere, &machine.user_dir());
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        let runs = machine.user_dir().join("menu-agent");
+        let said = format!("lazymkvctl: the folder {} could not be deleted\n", runs.display());
+        assert_eq!((ran.code, ran.err, ran.out), (RUNS_LEFT, said, String::new()));
+        assert!(fs::symlink_metadata(machine.user_dir()).is_ok() && elsewhere.join("menu-agent/kept.txt").is_file());
+    }
+
+    #[test]
+    fn runs_leaves_a_file_in_the_place_of_the_runs_folder() {
+        let machine = Machine::new("ctl-menu-remove-runs-file");
+        machine.scratch.write("local/lazymkv/menu-agent", "a file");
+        let runs = machine.user_dir().join("menu-agent");
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        let said = format!("lazymkvctl: the folder {} could not be deleted\n", runs.display());
+        assert_eq!((ran.code, ran.err, ran.out), (RUNS_LEFT, said, String::new()));
+        assert_eq!(fs::read_to_string(runs).unwrap(), "a file");
     }
 
     #[test]
@@ -528,7 +548,8 @@ mod tests {
         let runs = machine.runs("job/log.txt");
         machine.raised = true;
         let ran = machine.ran(&["menu-remove", "--runs"]);
-        let said = "lazymkvctl: menu-remove must be run without administrator rights; it works on your own account's folders\n";
+        let said = "lazymkvctl: menu-remove must be run without administrator rights; \
+                    it works on your own account's folders\n";
         assert_eq!((ran.code, ran.err.as_str(), ran.out.as_str()), (4, said, ""));
         assert!(runs.join("job").join("log.txt").is_file());
     }
@@ -660,7 +681,10 @@ mod tests {
                 fs::create_dir_all(machine.work()).unwrap();
             }
             machine.answer = Some((64, "SBRUN teardown failed call=ascii error=0\n".to_string()));
-            machine.refuses(NOT_TAKEN_DOWN, "the set-up could not be removed: SBRUN teardown failed call=ascii error=0");
+            machine.refuses(
+                NOT_TAKEN_DOWN,
+                "the set-up could not be removed: SBRUN teardown failed call=ascii error=0",
+            );
         }
     }
 
@@ -669,7 +693,10 @@ mod tests {
     fn a_failed_teardown_over_a_folder_this_run_made_names_no_way_out() {
         let mut machine = Machine::new("ctl-menu-remove-failed-made");
         machine.answer = Some((70, "SBRUN teardown failed call=walk_depth error=111\n".to_string()));
-        machine.refuses(NOT_TAKEN_DOWN, "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111");
+        machine.refuses(
+            NOT_TAKEN_DOWN,
+            "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111",
+        );
         assert!(!machine.work().exists());
     }
 
@@ -796,7 +823,8 @@ mod tests {
     #[test]
     fn a_refused_removal_takes_away_only_the_empty_folder_it_made() {
         let busy = Some((70, "SBRUN teardown failed call=busy error=32\n"));
-        for (there, answer, code) in [(false, busy, SESSION_RUNS), (false, None, NOT_TAKEN_DOWN), (true, None, NOT_TAKEN_DOWN)] {
+        let refused = [(false, busy, SESSION_RUNS), (false, None, NOT_TAKEN_DOWN), (true, None, NOT_TAKEN_DOWN)];
+        for (there, answer, code) in refused {
             let mut machine = Machine::new("ctl-menu-remove-refused-folder");
             if there {
                 fs::create_dir_all(machine.work()).unwrap();
@@ -804,6 +832,7 @@ mod tests {
             machine.answer = answer.map(|(code, output)| (code, output.to_string()));
             assert_eq!(machine.remove().code, code);
             assert_eq!(machine.work().exists(), there, "{answer:?}");
+            assert_eq!(machine.user_dir().exists(), there, "{answer:?}");
         }
     }
 
@@ -891,6 +920,7 @@ mod tests {
             }
             machine.refuses(LOCK_LEFT, &format!("the lock file {} is still there", machine.lock().display()));
             assert!(machine.lock().exists());
+            assert!(!machine.user_dir().exists());
         }
     }
 }

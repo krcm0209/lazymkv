@@ -469,9 +469,10 @@ The runs' folders hold the logs and pictures of your discs. When you no longer w
 lazymkvctl menu-remove --runs
 ```
 
-It deletes `%LOCALAPPDATA%\lazymkv\menu-agent` and nothing else, removes a link in it without following it, and leaves a
-link that stands in its place. Run it as the command above, in an ordinary prompt and while the engine is not working on
-a disc. It needs no launcher. When it worked, or when there was nothing to delete, it prints one line and ends with 0:
+It deletes `%LOCALAPPDATA%\lazymkv\menu-agent` and nothing else, and removes a link in it without following it. It
+deletes nothing when a link stands in its place or in that of the folder `lazymkv`. Run it as the command above, in an
+ordinary prompt and while the engine is not working on a disc. It needs no launcher. When it worked, or when there was
+nothing to delete, it prints one line and ends with 0:
 
 ```text
 removed: C:\Users\...\lazymkv\menu-agent
@@ -494,7 +495,7 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 | `the set-up could not be removed: lazymkv-menu-launch could not be started (error <n>)` | 15 | `<n>` is Windows' error number. Check that the program beside `lazymkvctl` is the release's own |
 | `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 16 | See below the table |
 | `the lock file <path> is still there` | 17 | Look at it. lazymkv's own is an empty file and can be deleted; another program's file of that name is not touched |
-| `the folder <path> could not be deleted` (`--runs` only) | 18 | Look at what stands there. A link or a file in the folder's place is left as it is |
+| `the folder <path> could not be deleted` (`--runs` only) | 18 | Look at what stands there. A link or a file in the place of that folder, or of the folder `lazymkv`, is left as it is |
 
 Any other argument after `menu-remove` is an error of the command line, exit 2. Of the sentences above, `--runs` has the
 first three and its own.
