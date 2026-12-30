@@ -1,7 +1,7 @@
-//! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, registers the tasks
-//! through Task Scheduler's own interface (`task_service`), and looks them up, reads, starts and removes them with
-//! Windows' schtasks.exe. When that finds no task, the interface says whether Task Scheduler answers at all. The steps
-//! and their order are in `crate::tasks`.
+//! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, makes and removes the
+//! tasks and their folder through Task Scheduler's own interface (`task_service`), and starts the tasks and looks how
+//! they stand with Windows' schtasks.exe. When that finds no task, the interface says whether Task Scheduler answers at
+//! all. The steps and their order are in `crate::tasks`.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::folder::windows_folder;
-use super::task_service::{reach, register as register_task};
+use super::task_service::{reach, Service};
 use super::{own_token, JobProcessGuard};
-use crate::tasks::{answer_within, refuse_changeable, run_to_end, Ended};
+use crate::tasks::{refuse_changeable, run_to_end, Ended};
 use crate::{did_not_answer, within, Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
 /// How long one call to Task Scheduler itself may take, and one run of schtasks.exe.
@@ -21,11 +21,9 @@ pub(super) const LIMIT: Duration = Duration::from_secs(30);
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
 /// rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the names of the set.
 /// `install` first checks that each program is there and that no ordinary program could change it (Ruling SH-R13), and
-/// changes nothing when one fails; then it removes each task that is there and makes it anew, so that content, owner
-/// and access list are ours, whoever made a task of that name before (Ruling SH-E23); last it removes the earlier task.
-/// The set's folder in Task Scheduler gets the access list that Windows lets it inherit and not that of our tasks, as
-/// the trial showed; one that is there keeps its own. `remove` leaves it there, empty, since schtasks.exe cannot remove
-/// one.
+/// changes nothing when one fails. Then it makes the tasks and their folder in Task Scheduler (`TaskSet::install`), so
+/// that content, owner and access list are ours, whoever made something of that name before. `remove` takes away the
+/// tasks, the earlier one too, and the folder (`TaskSet::uninstall`).
 /// Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
@@ -49,12 +47,11 @@ impl Autostart for SchTasks {
             refuse_changeable(&spec.program, &*self.host)
                 .map_err(|reason| format!("{reason}, so no task is made for it (SH-R13)"))?;
         }
-        // Until here nothing was changed.
-        self.set.register(&specs, &register, &schtasks)
+        self.set.install(&specs, &Service)
     }
 
     fn remove(&self) -> Result<(), String> {
-        self.set.unregister(&schtasks)
+        self.set.uninstall(&Service)
     }
 
     fn run(&self, kind: TaskKind) -> Result<(), RunError> {
@@ -82,14 +79,7 @@ impl SchTasks {
     }
 }
 
-/// Makes the task `task` with `register_task`, at most for `LIMIT` and on a thread of its own, since the caller's
-/// may be a window's, which has COM in another form.
-fn register(task: &str, xml: &str, sddl: &str) -> Result<(), String> {
-    let (task, xml, sddl) = (task.to_string(), xml.to_string(), sddl.to_string());
-    answer_within(LIMIT, move || register_task(&task, &xml, &sddl))
-}
-
-/// Whether Task Scheduler itself answers, asked as `register` does it. Err names the step that failed, or the limit.
+/// Whether Task Scheduler itself answers, asked as `Service` does it. Err names the step that failed, or the limit.
 fn look() -> Result<(), String> {
     within(LIMIT, reach).unwrap_or_else(|| Err(did_not_answer("Task Scheduler", LIMIT)))
 }
@@ -131,7 +121,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::security::{owner_allowed, task_sddl, test_name, ADMINISTRATORS_SID, SYSTEM_SID};
-    use crate::tasks::task_xml;
+    use crate::tasks::{task_xml, TaskService, TasksFolder, DATA_OF_ITS_OWN};
     use crate::win::app::tests::{limit, value, Stand, AS_APP};
     use crate::win::job::tests::{ended_within, open_process};
     use crate::win::{protect_data_folder, read_descriptor, Descriptor, ReadBack, WinHost};
@@ -198,11 +188,22 @@ pub(crate) mod tests {
             assert!(there(task));
         }
 
-        /// Registers the earlier task, as an older version left it. Its program is Windows' own: a run that is cut off
-        /// leaves no task with raised rights whose program anyone can change.
+        /// Registers the earlier task, as an older version left it.
         fn make_earlier(&self) {
-            let spec = TaskSpec { program: stand_in(), ..self.tasks.spec(TaskKind::Engine, &self.user) };
+            self.make_earlier_with("--no-window");
+        }
+
+        /// The same with these arguments. Its program is Windows' own: a run that is cut off leaves no task with raised
+        /// rights whose program anyone can change.
+        fn make_earlier_with(&self, arguments: &str) {
+            let arguments = arguments.to_string();
+            let spec = TaskSpec { program: stand_in(), arguments, ..self.tasks.spec(TaskKind::Engine, &self.user) };
             self.register(self.earlier(), &task_xml(&spec));
+        }
+
+        /// What Task Scheduler says of the tasks' folder; None when it is not there.
+        fn folder(&self) -> Option<TasksFolder> {
+            Service.folder(&self.tasks.set.folder).unwrap()
         }
 
         /// Registers both tasks as a program of the user could: the user owns them and may do everything with them.
@@ -224,7 +225,8 @@ pub(crate) mod tests {
         /// Makes only the engine's task, whose program gets `arguments` in place of the engine's.
         pub(crate) fn make_engine(&self, arguments: String) {
             let spec = TaskSpec { arguments, ..self.tasks.spec(TaskKind::Engine, &self.user) };
-            let made = register(&self.name("engine"), &task_xml(&spec), &task_sddl(TaskKind::Engine, &self.user));
+            let sddl = task_sddl(TaskKind::Engine, &self.user);
+            let made = Service.register(&self.name("engine"), &task_xml(&spec), &sddl);
             assert_eq!(made, Ok(()));
         }
 
@@ -382,13 +384,39 @@ pub(crate) mod tests {
         trial.check_descriptors();
     }
 
-    /// Rulings SH-E15 and SH-E23: who owned the tasks that were there before has no hold on the new ones.
+    /// Rulings SH-E15 and SH-E23: who owned the tasks that were there before has no hold on the new ones. Their folder
+    /// is one that schtasks.exe made, to which every user may write.
     #[test]
     fn tasks_that_the_user_owns_are_taken_over() {
         let trial = Trial::protected();
         trial.make_theirs();
+        assert!(!trial.folder().unwrap().ours, "proves nothing: the folder is ours already");
         assert_eq!(trial.tasks.install(), Ok(()));
         trial.check_descriptors();
+        assert!(trial.folder().unwrap().ours);
+    }
+
+    /// The content comes from Task Scheduler, which writes it in its own way.
+    #[test]
+    fn an_earlier_task_with_a_data_folder_is_refused_and_stays() {
+        let trial = Trial::protected();
+        trial.make_earlier_with(r#"--no-window "--data" "D:\Zoé & Co""#);
+        assert_eq!(trial.tasks.install(), Err(DATA_OF_ITS_OWN.to_string()));
+        assert!(there(trial.earlier()), "the earlier task was removed");
+        assert_eq!(trial.folder(), None);
+    }
+
+    #[test]
+    fn the_removal_takes_the_earlier_task_and_the_folder() {
+        let trial = Trial::protected();
+        assert_eq!(trial.tasks.install(), Ok(()));
+        trial.make_earlier();
+        assert_eq!(trial.tasks.remove(), Ok(()));
+        assert!(!there(trial.earlier()), "the earlier task is still there");
+        for (_, name) in TASKS {
+            assert!(!there(&trial.name(name)), "{name} is still there");
+        }
+        assert_eq!(trial.folder(), None);
     }
 
     #[test]
@@ -412,17 +440,45 @@ pub(crate) mod tests {
         let kept = || (trial.descriptor("app").1, trial.content("app").1);
         let before = kept();
         let xml = task_xml(&trial.tasks.spec(TaskKind::App, &trial.user));
-        let done = register(&trial.name("app"), &xml, &task_sddl(TaskKind::App, &trial.user));
+        let done = Service.register(&trial.name("app"), &xml, &task_sddl(TaskKind::App, &trial.user));
         assert_eq!(done, Err("RegisterTask failed with 0x800700b7".into()));
         assert_eq!(kept(), before);
+    }
+
+    /// Task Scheduler, which is given a content that is no XML.
+    struct NoXml;
+
+    impl TaskService for NoXml {
+        fn xml(&self, task: &str) -> Result<Option<String>, String> {
+            Service.xml(task)
+        }
+
+        fn register(&self, task: &str, _: &str, sddl: &str) -> Result<(), String> {
+            Service.register(task, "no XML", sddl)
+        }
+
+        fn delete(&self, task: &str) -> Result<(), String> {
+            Service.delete(task)
+        }
+
+        fn folder(&self, name: &str) -> Result<Option<TasksFolder>, String> {
+            Service.folder(name)
+        }
+
+        fn make_folder(&self, name: &str, sddl: &str) -> Result<(), String> {
+            Service.make_folder(name, sddl)
+        }
+
+        fn delete_folder(&self, name: &str) -> Result<bool, String> {
+            Service.delete_folder(name)
+        }
     }
 
     #[test]
     fn a_content_that_task_scheduler_refuses_is_an_error_with_its_step_and_code() {
         let trial = Trial::protected();
         let specs = [trial.tasks.spec(TaskKind::App, &trial.user)];
-        let no_xml = |task: &str, _: &str, sddl: &str| register(task, "no XML", sddl);
-        let error = trial.tasks.set.register(&specs, &no_xml, &schtasks).unwrap_err();
+        let error = trial.tasks.set.install(&specs, &NoXml).unwrap_err();
         let start = format!("registering the task {}: RegisterTask failed with 0x8", trial.name("app"));
         let digits = error.strip_prefix(&start).and_then(|rest| rest.split(';').next()).unwrap_or_default();
         assert!(digits.len() == 7 && digits.chars().all(|digit| digit.is_ascii_hexdigit()), "{error}");
@@ -539,7 +595,7 @@ pub(crate) mod tests {
             ..trial.tasks.spec(TaskKind::Engine, &trial.user)
         };
         let engine = trial.name("engine");
-        let made = register(&engine, &task_xml(&spec), &task_sddl(TaskKind::Engine, &trial.user));
+        let made = Service.register(&engine, &task_xml(&spec), &task_sddl(TaskKind::Engine, &trial.user));
         assert_eq!(made, Ok(()));
         let _ends_both = EndsBoth;
         assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));

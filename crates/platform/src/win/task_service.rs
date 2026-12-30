@@ -19,7 +19,9 @@ use std::os::windows::io::OwnedHandle;
 use std::ptr::{null, null_mut, NonNull};
 
 use windows_sys::core::{IUnknown_Vtbl, BSTR, GUID, HRESULT};
-use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, SysStringLen, E_OUTOFMEMORY, S_OK};
+use windows_sys::Win32::Foundation::{
+    SysAllocStringLen, SysFreeString, SysStringLen, ERROR_DIR_NOT_EMPTY, E_OUTOFMEMORY, S_OK,
+};
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -48,6 +50,9 @@ const INTERACTIVE_TOKEN: i32 = 3;
 const HIDDEN_TOO: i32 = 1;
 /// The parts of a folder's descriptor that `is_ours` needs: the owner, the group and the access list.
 const PARTS: i32 = (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION) as i32;
+
+/// What `DeleteFolder` gives for a folder that is not empty: ERROR_DIR_NOT_EMPTY as an HRESULT, 0x80070091.
+const NOT_EMPTY: HRESULT = (0x8007_0000 | ERROR_DIR_NOT_EMPTY) as HRESULT;
 
 /// One entry of a table that is not called here.
 type Entry = *const c_void;
@@ -141,8 +146,8 @@ const _: () = {
 };
 
 /// Task Scheduler on this PC, with the rights of this process. Each call runs the function of its name on a thread of
-/// its own, at most for `LIMIT`. Def: the installer's tasks, task 1. Use: the same, task 2.
-#[allow(dead_code)] // Until task 2 of the installer's tasks uses it.
+/// its own, at most for `LIMIT`: the caller's may be a window's, which has COM in another form.
+/// Def: the installer's tasks, task 1. Use: `SchTasks`.
 pub(super) struct Service;
 
 impl TaskService for Service {
@@ -171,7 +176,7 @@ impl TaskService for Service {
         answer_within(LIMIT, move || make_folder(&name, &sddl))
     }
 
-    fn delete_folder(&self, name: &str) -> Result<(), String> {
+    fn delete_folder(&self, name: &str) -> Result<bool, String> {
         let name = name.to_string();
         answer_within(LIMIT, move || delete_folder(&name))
     }
@@ -200,7 +205,7 @@ pub(super) fn xml(task: &str) -> Result<Option<String>, String> {
 /// access list as they were, whatever `sddl` says. Needs raised rights for a task that asks for the highest. Folders of
 /// `path` that are missing are made too. The same part gives them `sddl` as well, but in the trial such a folder had
 /// the access list that it inherits. One that is there keeps its own.
-/// Def: the desktop app's shell, task 5. Use: `SchTasks`, `Service`.
+/// Def: the desktop app's shell, task 5. Use: `Service`.
 pub(super) fn register(path: &str, xml: &str, sddl: &str) -> Result<(), String> {
     let (path, xml, sddl) = (Text::new(path)?, Text::new(xml)?, Text::new(sddl)?);
     let nothing = VARIANT::default();
@@ -282,15 +287,19 @@ fn create_folder(name: &str, rights: VARIANT) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes the folder `name`. Def: the installer's tasks, task 1. Use: `Service`.
-pub(super) fn delete_folder(name: &str) -> Result<(), String> {
+/// Removes the folder `name`. False when it stays because it is not empty, which Windows also says when `folder` lists
+/// nothing in it. Def: the installer's tasks, task 1. Use: `Service`.
+pub(super) fn delete_folder(name: &str) -> Result<bool, String> {
     let name = Text::new(name)?;
     let com = Com::start()?;
     let root = root_folder(&com)?;
     // SAFETY: `root` is a live ITaskFolder and `name` a live BSTR, which the call only reads. The flags must be 0.
     let code = unsafe { (root.table().delete_folder)(root.raw(), name.0, 0) };
+    if code == NOT_EMPTY {
+        return Ok(false);
+    }
     succeeded("DeleteFolder", code)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Asks Task Scheduler for its own folder, and so says whether it answers. It changes nothing.
@@ -678,6 +687,7 @@ mod tests {
         assert_eq!(Service.register(&made.inside("hidden"), &content(true), ""), Ok(()));
         assert_eq!(Service.make_folder(&made.inside("inner"), &tasks_folder_sddl(&user())), Ok(()));
         assert_eq!(sorted(made.found().holds), ["hidden", "inner"]);
+        assert_eq!(Service.delete_folder(&made.name), Ok(false));
     }
 
     /// The design, part 6.5, point 5: what the maker of a folder can still do once it was made anew.
@@ -696,8 +706,8 @@ mod tests {
         let folder = made.found();
         assert!(!folder.ours && folder.holds == ["theirs"], "{:?}: {shown}", folder.holds);
 
-        assert_eq!(Service.delete_folder(&theirs), Ok(()));
-        assert_eq!(Service.delete_folder(name), Ok(()));
+        assert_eq!(Service.delete_folder(&theirs), Ok(true));
+        assert_eq!(Service.delete_folder(name), Ok(true));
         assert_eq!(Service.make_folder(name, &tasks_folder_sddl(&user())), Ok(()));
         let made_theirs = as_ordinary_user(|| create_folder(&theirs, VARIANT::default()));
         assert_eq!(made_theirs, Err("CreateFolder failed with 0x80070005".into()));
@@ -728,7 +738,7 @@ mod tests {
         print(format!("TS-R8, the task without administrators: Service.xml {xml:?}"));
         assert_eq!(Service.delete(&task), Err("DeleteTask failed with 0x80070005".into()));
         assert!(made.found().holds.is_empty());
-        assert_eq!(Service.delete_folder(&made.name), Err("DeleteFolder failed with 0x80070091".into()));
+        assert_eq!(Service.delete_folder(&made.name), Ok(false));
     }
 
     /// The design, part 6.5, point 5: a folder as an ordinary program could leave it is made anew, or the error names

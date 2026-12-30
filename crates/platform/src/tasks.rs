@@ -1,14 +1,14 @@
 //! The desktop app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): `engine`, which starts the
 //! engine at sign-in, and `app`, which starts the app with raised rights when it is asked to. Here is what needs no
 //! Windows call, compiled and tested on every system: the XML of a task, the check of the program it starts, the order
-//! of the steps, how a task stands, and the bounds on a registration and on a run of schtasks.exe. `win::SchTasks` puts
-//! them together.
+//! of the steps, how a task stands, and the bounds on a call to Task Scheduler and on a run of schtasks.exe.
+//! `win::SchTasks` puts them together.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::security::task_sddl;
+use crate::security::{task_sddl, tasks_folder_sddl};
 use crate::tray::fit_units;
 use crate::{did_not_answer, within, Host, ProcessGuard, Spawn, APP_PROGRAM};
 
@@ -85,7 +85,12 @@ impl TaskSet {
     }
 }
 
-/// The steps. `register` registers one task, and `call` runs schtasks.exe with the arguments it is given.
+/// Why nothing is installed over an earlier task whose arguments name a data folder: the new one would use the usual
+/// folder. Def: the installer's tasks, task 2. Use: `TaskSet::install`; the installer's tasks, task 5.
+pub const DATA_OF_ITS_OWN: &str =
+    "This PC starts lazymkv with a data folder of its own. Remove the task lazymkv-engine first.";
+
+/// The steps. `service` is Task Scheduler itself, and `call` runs schtasks.exe with the arguments it is given.
 #[cfg_attr(not(windows), allow(dead_code))]
 impl TaskSet {
     /// The full name of the task `kind`.
@@ -93,47 +98,128 @@ impl TaskSet {
         format!(r"{}\{}", self.folder, kind.name())
     }
 
-    /// Makes the tasks of `specs`, in place of tasks of the same names, and then removes the earlier task. Windows
-    /// gives a task its owner and access list only when it makes it: a registration over a task that is there replaces
-    /// the content and leaves both, so whoever made that one could still change ours. So each task is removed first and
-    /// then made anew (Ruling SH-E23), and `register` refuses a name that is taken: a task that another program puts in
-    /// between is an error, never taken over and not tried again. Removing a task does not end the program that it
-    /// started (Microsoft's page of `schtasks /delete`), so a repair disturbs neither a working engine nor the app that
-    /// does the repair.
+    /// The full names of the set's own tasks: the engine's, or all others.
+    fn own(&self, engines: bool) -> impl Iterator<Item = String> + '_ {
+        let kinds = self.kinds.iter().filter(move |&&kind| (kind == TaskKind::Engine) == engines);
+        kinds.map(|&kind| self.task(kind))
+    }
+
+    /// Makes the tasks of `specs`, which are one user's, in place of tasks of the same names, and then removes the
+    /// earlier task. It looks first and changes nothing until then (TS-R3): an earlier task with a data folder of its
+    /// own ends it, and so does a folder that is not ours and holds something else.
     ///
-    /// The engine's task comes after the others, so nothing of it is touched when one of them cannot be made, and the
-    /// earlier task goes last. From the removal of the engine's task until it is made again only the earlier task, if
-    /// there is one, starts an engine at sign-in. That stays so until the next installation when it cannot be made, and
-    /// perhaps when making it ends with a positive code, such as SCHED_S_SOME_TRIGGERS_FAILED, which is an error here:
-    /// the new task is there then and may not start at sign-in. Two such tasks are left when only the last removal
-    /// fails, or when the engine's registration gave no answer in time and is done later all the same. Err names the
-    /// step that failed and, for a task that could not be made, what follows from it.
-    pub(crate) fn register(&self, specs: &[TaskSpec], register: Register, call: Call) -> Result<(), String> {
+    /// The folder is made with our rights. One that is there with others is emptied of our tasks, removed and made
+    /// anew, since whoever made it could still change it. In one that is ours nothing else matters (TS-R5).
+    ///
+    /// Windows gives a task its owner and access list only when it makes it: a registration over a task that is there
+    /// replaces the content and leaves both, so whoever made that one could still change ours. So each task is removed
+    /// first and then made anew (Ruling SH-E23), and `TaskService::register` refuses a name that is taken: a task that
+    /// another program puts in between is an error, never taken over and not tried again. Removing a task does not end
+    /// the program that it started (Microsoft's page of `schtasks /delete`), so a repair disturbs neither a working
+    /// engine nor the app that does the repair.
+    ///
+    /// The engine's task comes after the others, so in a folder of ours nothing of it is touched when one of them
+    /// cannot be made, and the earlier task goes last. From the removal of the engine's task until it is made again
+    /// only the earlier task, if there is one, starts an engine at sign-in. That stays so until the next installation
+    /// when it cannot be made, and perhaps when making it ends with a positive code, such as
+    /// SCHED_S_SOME_TRIGGERS_FAILED, which is an error here: the new task is there then and may not start at sign-in.
+    /// Two such tasks are left when only the last removal fails, or when the engine's registration gave no answer in
+    /// time and is done later all the same. Err names the step that failed and, for a task or a folder that could not
+    /// be made anew, what follows from it.
+    pub(crate) fn install(&self, specs: &[TaskSpec], service: &dyn TaskService) -> Result<(), String> {
+        // Without a task there is nothing to make, and nobody to make the folder for.
+        let Some(user) = specs.first().map(|spec| &spec.user_sid) else { return Ok(()) };
+        self.refuse_other_data(service)?;
+        let make = || {
+            let made = service.make_folder(&self.folder, &tasks_folder_sddl(user));
+            made.map_err(|error| self.folder_failed("made", &error))
+        };
+        match self.look_at_folder(service)? {
+            None => make()?,
+            Some(folder) if folder.ours => {}
+            Some(folder) => {
+                self.empty(folder, service)?;
+                let anew = match self.remove_folder(service) {
+                    Ok(true) => make(),
+                    // It may also be a folder with the name of one of our tasks.
+                    Ok(false) => Err(self.not_ours("that Windows does not show")),
+                    Err(error) => Err(error),
+                };
+                anew.map_err(|error| format!("{error}; the tasks in it are now missing"))?;
+            }
+        }
         let (engine, others): (Vec<&TaskSpec>, Vec<&TaskSpec>) =
             specs.iter().partition(|spec| spec.kind == TaskKind::Engine);
         for spec in others.into_iter().chain(engine) {
             let task = self.task(spec.kind);
-            remove(call, &task)?;
-            register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid)).map_err(|error| {
-                // No promise that it helps: a task that can be neither removed nor looked up keeps its name.
+            remove(service, &task)?;
+            service.register(&task, &task_xml(spec), &task_sddl(spec.kind, &spec.user_sid)).map_err(|error| {
+                // No promise that it helps: the name may be taken by something that cannot be removed.
                 let gone = "the task is now missing, or not to be relied on: install again, and if that fails too, \
                             remove the task by hand in Task Scheduler first";
                 format!("registering the task {task}: {error}; {gone}")
             })?;
         }
-        self.earlier.as_deref().map_or(Ok(()), |earlier| remove(call, earlier))
+        self.earlier.as_deref().map_or(Ok(()), |earlier| remove(service, earlier))
     }
 
-    /// Removes the set's tasks, each one that is there. The earlier task is not touched. One that cannot be removed
-    /// does not keep the next; Err names every such one.
-    pub(crate) fn unregister(&self, call: Call) -> Result<(), String> {
-        let failed: Vec<String> =
-            self.kinds.iter().filter_map(|&kind| remove(call, &self.task(kind)).err()).collect();
-        if failed.is_empty() {
-            Ok(())
-        } else {
-            Err(failed.join("; "))
+    /// Removes the set's tasks, the earlier one too, and then their folder, each if it is there. The engine's task is
+    /// the last one (TS-R6): when one cannot be removed, nothing more is done, and the engine's is most likely still
+    /// there to start the engine again. A folder that holds something else stays, which is no failure: nothing of
+    /// lazymkv is left in it. Err names the step that failed.
+    pub(crate) fn uninstall(&self, service: &dyn TaskService) -> Result<(), String> {
+        for task in self.own(false).chain(self.earlier.clone()).chain(self.own(true)) {
+            remove(service, &task)?;
         }
+        match self.look_at_folder(service)? {
+            // It stays too when it holds something that Windows does not show.
+            Some(folder) if folder.holds.is_empty() => self.remove_folder(service).map(|_gone| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Err when the earlier task starts the engine with a data folder of its own, or when it cannot be read: it could
+    /// not be removed later either (TS-R8).
+    fn refuse_other_data(&self, service: &dyn TaskService) -> Result<(), String> {
+        let Some(earlier) = &self.earlier else { return Ok(()) };
+        let xml = service.xml(earlier).map_err(|detail| not_removed(earlier, &detail))?;
+        let arguments = xml.and_then(|xml| text_of(&xml, "Exec", "Arguments"));
+        if arguments.is_some_and(|arguments| other_data_folder(&arguments)) {
+            return Err(DATA_OF_ITS_OWN.to_string());
+        }
+        Ok(())
+    }
+
+    /// Removes our tasks from `folder`, which is not ours. Err, before anything is changed, when it holds something
+    /// else.
+    fn empty(&self, folder: TasksFolder, service: &dyn TaskService) -> Result<(), String> {
+        let mut others = folder.holds;
+        others.retain(|name| !self.kinds.iter().any(|kind| kind.name() == name.as_str()));
+        if !others.is_empty() {
+            others.sort();
+            return Err(self.not_ours(&format!("else: {}", others.join(", "))));
+        }
+        self.own(false).chain(self.own(true)).try_for_each(|task| remove(service, &task))
+    }
+
+    /// What the set's folder is like; None when it is not there.
+    fn look_at_folder(&self, service: &dyn TaskService) -> Result<Option<TasksFolder>, String> {
+        service.folder(&self.folder).map_err(|error| self.folder_failed("looked at", &error))
+    }
+
+    /// Removes the set's folder. False when it stays because it is not empty.
+    fn remove_folder(&self, service: &dyn TaskService) -> Result<bool, String> {
+        service.delete_folder(&self.folder).map_err(|error| self.folder_failed("removed", &error))
+    }
+
+    /// The error for a step with the set's folder.
+    fn folder_failed(&self, what: &str, error: &str) -> String {
+        format!("the folder {} in Task Scheduler could not be {what}: {error}", self.folder)
+    }
+
+    /// The error for a folder that must be made anew and holds something `held`.
+    fn not_ours(&self, held: &str) -> String {
+        format!("the folder {} in Task Scheduler is not lazymkv's own, and it holds something {held}", self.folder)
     }
 
     /// The names under which the task `kind` may be there: the set's own, then, for the engine's only, the earlier one,
@@ -186,48 +272,15 @@ struct Switches {
 }
 
 impl Switches {
-    /// Reads `xml`, which may also be a part of a task that begins with `Settings` or with a trigger. It knows as much
-    /// of XML as Task Scheduler writes, and passes over comments and the like. It ends at the first tag that does not
-    /// fit.
+    /// Reads `xml`, which may also be a part of a task that begins with `Settings` or with a trigger.
     fn of(xml: &str) -> Switches {
         let mut found = Switches::default();
-        // The names of the elements around the place that is read, and the text since the last start tag.
-        let (mut open, mut text) = (Vec::new(), String::new());
-        let mut rest = xml;
-        while let Some((before, tag)) = rest.split_once('<') {
-            text.push_str(before);
-            let passed = [("?", "?>"), ("!--", "-->"), ("![CDATA[", "]]>")]
-                .into_iter()
-                .find_map(|(start, end)| tag.strip_prefix(start).map(|inside| inside.split_once(end)));
-            if let Some(passed) = passed {
-                let Some((_, after)) = passed else { return Switches { whole: false, ..found } };
-                rest = after;
-                continue;
-            }
-            let Some(end) = tag_end(tag) else { return Switches { whole: false, ..found } };
-            let inside = &tag[..end];
-            rest = &tag[end + 1..];
-            if let Some(name) = inside.strip_prefix('/').map(str::trim_end) {
-                if open.pop() != Some(name) {
-                    return Switches { whole: false, ..found };
-                }
-                if name == "Enabled" {
-                    found.switch(&open, &text);
-                }
-                found.whole = open.is_empty() && name == "Task";
-            } else {
-                open.push(inside.trim_end_matches('/').split_whitespace().next().unwrap_or_default());
-                text.clear();
-                found.whole = false;
-                if is_trigger(&open) {
-                    found.triggers_off.push(false);
-                }
-                if inside.ends_with('/') && open.pop() == Some("Enabled") {
-                    found.switch(&open, "");
-                }
-            }
-        }
-        found
+        let whole = read(xml, |open, ended| match (open, ended) {
+            ([around @ .., "Enabled"], Some(text)) => found.switch(around, text),
+            (_, None) if is_trigger(open) => found.triggers_off.push(false),
+            _ => {}
+        });
+        Switches { whole, ..found }
     }
 
     /// Takes the value of an `Enabled` directly in the innermost of the elements `open`, if that is one of the two
@@ -249,6 +302,72 @@ impl Switches {
     fn off(&self) -> bool {
         self.task_off || (!self.triggers_off.is_empty() && self.triggers_off.iter().all(|&off| off))
     }
+}
+
+/// Reads `xml` up to its end or to the first tag that does not fit. It knows as much of XML as Task Scheduler writes,
+/// and passes over comments and the like. `seen` gets each element twice, with the names of the elements around it and
+/// its own as the last one: with None where it begins, and where it ends with the text since the last start tag, which
+/// is all of its text when it holds no other element. True when `xml` is one task from its beginning to its end.
+fn read(xml: &str, mut seen: impl FnMut(&[&str], Option<&str>)) -> bool {
+    let (mut open, mut text, mut whole) = (Vec::new(), String::new(), false);
+    let mut rest = xml;
+    while let Some((before, tag)) = rest.split_once('<') {
+        text.push_str(before);
+        let passed = [("?", "?>"), ("!--", "-->"), ("![CDATA[", "]]>")]
+            .into_iter()
+            .find_map(|(start, end)| tag.strip_prefix(start).map(|inside| inside.split_once(end)));
+        if let Some(passed) = passed {
+            let Some((_, after)) = passed else { return false };
+            rest = after;
+            continue;
+        }
+        let Some(end) = tag_end(tag) else { return false };
+        let inside = &tag[..end];
+        rest = &tag[end + 1..];
+        if let Some(name) = inside.strip_prefix('/').map(str::trim_end) {
+            if open.last() != Some(&name) {
+                return false;
+            }
+            seen(&open, Some(&text));
+            open.pop();
+            whole = open.is_empty() && name == "Task";
+        } else {
+            open.push(inside.trim_end_matches('/').split_whitespace().next().unwrap_or_default());
+            text.clear();
+            whole = false;
+            seen(&open, None);
+            if inside.ends_with('/') {
+                seen(&open, Some(""));
+                open.pop();
+            }
+        }
+    }
+    whole
+}
+
+/// The text of the first element `name` directly in an element `parent`, with the letters that XML writes in another
+/// way read back. None when there is none. Def: the installer's tasks, task 2. Use: the same; task 5.
+pub(crate) fn text_of(xml: &str, parent: &str, name: &str) -> Option<String> {
+    let mut found = None;
+    read(xml, |open, ended| {
+        if let (None, [.., around, own], Some(text)) = (&found, open, ended) {
+            if *around == parent && *own == name {
+                found = Some(text.to_string());
+            }
+        }
+    });
+    // `&amp;` is the last one, so that `&amp;lt;` becomes `&lt;` and no more.
+    let letters = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")];
+    found.map(|text| letters.iter().fold(text, |text, (written, letter)| text.replace(written, letter)))
+}
+
+/// Whether these arguments of an engine name a data folder (TS-R7), in any way that the engine reads (`Args` of
+/// lazymkv-dev): in quotes, with `=`, or as a beginning of the word such as `--dat`, since no other word of the engine
+/// begins so. Def: the installer's tasks, task 2. Use: the same; task 5.
+pub(crate) fn other_data_folder(arguments: &str) -> bool {
+    let words = arguments.replace('"', "");
+    let mut flags = words.split_whitespace().map(|word| word.split('=').next().unwrap_or_default());
+    flags.any(|flag| flag.len() > "--".len() && "--data".starts_with(flag))
 }
 
 /// Whether the innermost of the elements `open` is a trigger. All have names such as `LogonTrigger`, which only a part
@@ -275,7 +394,6 @@ fn tag_end(tag: &str) -> Option<usize> {
 }
 
 /// What a folder in Task Scheduler is like. Def: the installer's tasks, task 1. Use: the same, task 2.
-#[allow(dead_code)] // Until task 2 of the installer's tasks reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TasksFolder {
     /// Whether Administrators or Windows own it and an ordinary program of the user may not write to it (TS-R4).
@@ -288,7 +406,6 @@ pub(crate) struct TasksFolder {
 /// Task Scheduler itself. A name is a path without the first backslash, such as `lazymkv\engine`. Err names the step
 /// that failed and its code, or says that no answer came in time.
 /// Def: the installer's tasks, task 1. Use: the same, task 2.
-#[allow(dead_code)] // Until task 2 of the installer's tasks calls it.
 pub(crate) trait TaskService {
     /// The content of a task; None when it is not there.
     fn xml(&self, task: &str) -> Result<Option<String>, String>;
@@ -300,12 +417,10 @@ pub(crate) trait TaskService {
     fn folder(&self, name: &str) -> Result<Option<TasksFolder>, String>;
     /// Err when there is one of that name.
     fn make_folder(&self, name: &str, sddl: &str) -> Result<(), String>;
-    fn delete_folder(&self, name: &str) -> Result<(), String>;
+    /// True when it was removed, and false when it stays because it is not empty. Err for everything else, also when it
+    /// is not there.
+    fn delete_folder(&self, name: &str) -> Result<bool, String>;
 }
-
-/// Makes the task of this full name with this XML and this descriptor. Err names the step that failed; a name that is
-/// taken is an error, and leaves the task that has it as it was (Ruling SH-E23).
-type Register<'a> = &'a dyn Fn(&str, &str, &str) -> Result<(), String>;
 
 /// One run of schtasks.exe with these arguments. Err when it could not be started or did not end by itself.
 type Call<'a> = &'a dyn Fn(&[&str]) -> Result<Ended, String>;
@@ -367,11 +482,14 @@ fn letters(output: &[u8]) -> String {
     }
 }
 
-/// Removes the task `task` if it is there. The removal comes first and the lookup only after one that failed, since a
-/// lookup can fail for other reasons than a missing task, and must not pass for a removal.
-fn remove(call: Call, task: &str) -> Result<(), String> {
-    let removed = step(call, &format!("the task {task} could not be removed"), &["/Delete", "/TN", task, "/F"]);
-    removed.or_else(|error| if is_there(call, task).unwrap_or(true) { Err(error) } else { Ok(()) })
+/// Removes the task `task` if it is there.
+fn remove(service: &dyn TaskService, task: &str) -> Result<(), String> {
+    service.delete(task).map_err(|detail| not_removed(task, &detail))
+}
+
+/// The error for a task that is in the way and stays (TS-R8), with Windows' reason.
+fn not_removed(task: &str, detail: &str) -> String {
+    format!("Windows does not let lazymkv remove the task {task}. ({detail})")
 }
 
 /// One call that must succeed. Err begins with `what`.
@@ -404,7 +522,7 @@ pub struct TaskSpec {
 /// registers: 30 seconds after sign-in, priority 7, one at a time. The app's has no trigger, priority 5, which is
 /// normal (Ruling SH-R5), and allows a second instance, which shows the window of the first (Ruling SH-R4). The
 /// descriptor is the one that the registration gets as well. Def: the desktop app's shell, task 5. Use:
-/// `TaskSet::register`.
+/// `TaskSet::install`.
 pub fn task_xml(spec: &TaskSpec) -> String {
     let program = spec.program.to_string_lossy();
     // Not Path::parent, which knows no backslash on Linux and macOS.
@@ -568,8 +686,8 @@ fn one_line(errors: &[u8], output: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::collections::BTreeSet;
+    use std::cell::{Cell, RefCell};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io::{self, Read};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -705,11 +823,10 @@ mod tests {
         }
     }
 
-    /// Stands in for Task Scheduler: the tasks that are there, every call so far, of its interface as of schtasks.exe,
-    /// and the calls that fail.
+    /// Stands in for schtasks.exe: the tasks that are there, every call so far, and the calls that fail.
     #[derive(Default)]
     struct Scheduler {
-        tasks: RefCell<BTreeSet<String>>,
+        tasks: BTreeSet<String>,
         calls: RefCell<Vec<String>>,
         /// A call that starts with one of these fails and changes nothing.
         refuses: Vec<&'static str>,
@@ -725,7 +842,7 @@ mod tests {
 
     impl Scheduler {
         fn with(tasks: &[&str]) -> Scheduler {
-            Scheduler { tasks: RefCell::new(tasks.iter().map(|task| task.to_string()).collect()), ..Default::default() }
+            Scheduler { tasks: tasks.iter().map(|task| task.to_string()).collect(), ..Default::default() }
         }
 
         fn refusing(self, refuses: &[&'static str]) -> Scheduler {
@@ -741,22 +858,6 @@ mod tests {
             Ok(!self.refuses.iter().any(|refused| line.starts_with(refused)))
         }
 
-        /// Refuses a name that is taken, as the real one does.
-        fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String> {
-            if !self.called(&format!("register {task}"))? {
-                return Err("RegisterTask failed with 0x80070005".into());
-            }
-            if self.tasks.borrow().contains(task) {
-                return Err("RegisterTask failed with 0x800700b7".into());
-            }
-            let kind = if task == BOTH[1] { TaskKind::Engine } else { TaskKind::App };
-            assert_eq!(xml, task_xml(&TaskSpec { kind, ..any() }), "{task}");
-            assert_eq!(sddl, task_sddl(kind, "S-1-5-21-1"), "{task}");
-            assert!(xml.contains(&format!("<SecurityDescriptor>{sddl}</SecurityDescriptor>")), "it has another: {xml}");
-            self.tasks.borrow_mut().insert(task.to_string());
-            Ok(())
-        }
-
         fn call(&self, arguments: &[&str]) -> Result<Ended, String> {
             let line = arguments.join(" ");
             let works = self.called(&line)?;
@@ -766,11 +867,9 @@ mod tests {
             if let (true, ["/Query", "/TN", _, "/XML"]) = (works, arguments) {
                 return Ok(Ended { code: Some(0), said: "<Task".into(), output: self.xml.clone() });
             }
-            let mut tasks = self.tasks.borrow_mut();
             let done = works
                 && match *arguments {
-                    ["/Query" | "/Run", "/TN", name] => tasks.contains(name),
-                    ["/Delete", "/TN", name, "/F"] => tasks.remove(name),
+                    ["/Query" | "/Run", "/TN", name] => self.tasks.contains(name),
                     ["/Query", "/TN", _, "/XML"] => false,
                     _ => panic!("schtasks.exe does not know {line}"),
                 };
@@ -783,142 +882,333 @@ mod tests {
             self.calls.borrow_mut().push("look".into());
             self.unanswered.map_or(Ok(()), |error| Err(error.to_string()))
         }
-
-        fn tasks(&self) -> Vec<String> {
-            self.tasks.borrow().iter().cloned().collect()
-        }
     }
 
-    /// `TaskSet::release` registered with `scheduler`.
-    fn registered(scheduler: &Scheduler) -> Result<(), String> {
-        registered_by(scheduler, &|task, xml, sddl| scheduler.register(task, xml, sddl))
-    }
-
-    /// The same with `register` for the registration.
-    fn registered_by(scheduler: &Scheduler, register: Register) -> Result<(), String> {
-        let set = TaskSet::release();
-        let specs: Vec<TaskSpec> = set.kinds.iter().map(|&kind| TaskSpec { kind, ..any() }).collect();
-        set.register(&specs, register, &|arguments| scheduler.call(arguments))
-    }
-
+    const APP: &str = r"lazymkv\app";
+    const ENGINE: &str = r"lazymkv\engine";
     const EARLIER: &str = "lazymkv-engine";
-    const BOTH: [&str; 2] = [r"lazymkv\app", r"lazymkv\engine"];
+    const BOTH: [&str; 2] = [APP, ENGINE];
     /// What follows the reason when a task could not be made.
     const GONE: &str = "; the task is now missing, or not to be relied on: install again, and if that fails too, \
                         remove the task by hand in Task Scheduler first";
 
-    #[test]
-    fn each_task_is_removed_and_made_anew_and_the_earlier_one_goes_last() {
-        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1], "another"]);
-        assert_eq!(registered(&scheduler), Ok(()));
-        assert_eq!(scheduler.tasks(), ["another", BOTH[0], BOTH[1]]);
-        let calls = [
-            r"/Delete /TN lazymkv\app /F", r"register lazymkv\app", r"/Delete /TN lazymkv\engine /F",
-            r"register lazymkv\engine", "/Delete /TN lazymkv-engine /F"];
-        assert_eq!(*scheduler.calls.borrow(), calls);
+    /// Stands in for Task Scheduler's own interface: the tasks and lazymkv's folder, and what was really changed. A
+    /// removal of what is not there changes nothing.
+    #[derive(Default)]
+    struct Desk {
+        /// The content of each task, by its full name.
+        tasks: RefCell<BTreeMap<String, String>>,
+        /// Whether lazymkv's folder is ours. None when it is not there.
+        folder: Cell<Option<bool>>,
+        changes: RefCell<Vec<String>>,
+        /// The step on this name fails with this error, which begins with Windows' name of the step.
+        refuses: Option<(&'static str, &'static str)>,
+        /// The folder holds something that Windows does not show, such as a task that administrators may not read.
+        hides: bool,
+        /// Another program makes this task as soon as it was removed.
+        comes_back: Option<&'static str>,
+    }
+
+    impl Desk {
+        fn with(tasks: &[&str]) -> Desk {
+            let tasks = tasks.iter().map(|task| (task.to_string(), task_xml(&any()))).collect();
+            Desk { tasks: RefCell::new(tasks), ..Desk::default() }
+        }
+
+        /// The folder is there as lazymkv makes it.
+        fn ours(self) -> Desk {
+            Desk { folder: Cell::new(Some(true)), ..self }
+        }
+
+        /// The folder is there, and an ordinary program may write to it.
+        fn theirs(self) -> Desk {
+            Desk { folder: Cell::new(Some(false)), ..self }
+        }
+
+        /// The earlier task is there with these arguments, written as in its XML.
+        fn earlier(self, arguments: &str) -> Desk {
+            let xml = task_xml(&spec(TaskKind::Engine, r"C:\tools\lazymkv-engine.exe", "HERE"));
+            self.tasks.borrow_mut().insert(EARLIER.to_string(), xml.replace("HERE", arguments));
+            self
+        }
+
+        fn refusing(self, name: &'static str, error: &'static str) -> Desk {
+            Desk { refuses: Some((name, error)), ..self }
+        }
+
+        fn hiding(self) -> Desk {
+            Desk { hides: true, ..self }
+        }
+
+        /// The outcome of the step that Windows calls `step`, before anything is changed.
+        fn step(&self, step: &str, name: &str) -> Result<(), String> {
+            match self.refuses {
+                Some((refused, error)) if refused == name && error.starts_with(step) => Err(error.to_string()),
+                _ => Ok(()),
+            }
+        }
+
+        fn changed(&self, how: &str, name: &str) {
+            self.changes.borrow_mut().push(format!("{how} {name}"));
+        }
+
+        fn changes(&self) -> Vec<String> {
+            self.changes.borrow().clone()
+        }
+
+        fn holds(&self) -> Vec<String> {
+            self.tasks.borrow().keys().filter_map(|task| Some(task.strip_prefix(r"lazymkv\")?.to_string())).collect()
+        }
+
+        fn is_empty(&self) -> bool {
+            self.tasks.borrow().is_empty() && self.folder.get().is_none()
+        }
+    }
+
+    impl TaskService for Desk {
+        fn xml(&self, task: &str) -> Result<Option<String>, String> {
+            self.step("GetTask", task)?;
+            Ok(self.tasks.borrow().get(task).cloned())
+        }
+
+        fn register(&self, task: &str, xml: &str, sddl: &str) -> Result<(), String> {
+            self.step("RegisterTask", task)?;
+            if self.tasks.borrow().contains_key(task) {
+                return Err("RegisterTask failed with 0x800700b7".into());
+            }
+            // Windows would make the folder, with rights that are not ours.
+            assert!(self.folder.get().is_some(), "{task} has no folder");
+            let kind = if task == ENGINE { TaskKind::Engine } else { TaskKind::App };
+            assert_eq!(xml, task_xml(&TaskSpec { kind, ..any() }), "{task}");
+            assert_eq!(sddl, task_sddl(kind, "S-1-5-21-1"), "{task}");
+            self.tasks.borrow_mut().insert(task.to_string(), xml.to_string());
+            self.changed("register", task);
+            Ok(())
+        }
+
+        fn delete(&self, task: &str) -> Result<(), String> {
+            self.step("DeleteTask", task)?;
+            if self.tasks.borrow_mut().remove(task).is_some() {
+                self.changed("delete", task);
+            }
+            if self.comes_back == Some(task) {
+                self.tasks.borrow_mut().insert(task.to_string(), "another program's".to_string());
+            }
+            Ok(())
+        }
+
+        fn folder(&self, name: &str) -> Result<Option<TasksFolder>, String> {
+            self.step("GetFolder", name)?;
+            assert_eq!(name, "lazymkv");
+            // Windows promises no order.
+            let holds = self.holds().into_iter().rev().collect();
+            Ok(self.folder.get().map(|ours| TasksFolder { ours, holds }))
+        }
+
+        fn make_folder(&self, name: &str, sddl: &str) -> Result<(), String> {
+            self.step("CreateFolder", name)?;
+            assert_eq!((name, sddl), ("lazymkv", tasks_folder_sddl("S-1-5-21-1").as_str()));
+            assert_eq!(self.folder.replace(Some(true)), None, "there is one of that name");
+            self.changed("make", name);
+            Ok(())
+        }
+
+        fn delete_folder(&self, name: &str) -> Result<bool, String> {
+            self.step("DeleteFolder", name)?;
+            assert_eq!(name, "lazymkv");
+            assert!(self.folder.get().is_some(), "there is no folder to remove");
+            if self.hides || !self.holds().is_empty() {
+                return Ok(false);
+            }
+            self.folder.set(None);
+            self.changed("delete-folder", name);
+            Ok(true)
+        }
+    }
+
+    /// `TaskSet::release` installed with `desk`.
+    fn install(desk: &Desk) -> Result<(), String> {
+        let set = TaskSet::release();
+        let specs: Vec<TaskSpec> = set.kinds.iter().map(|&kind| TaskSpec { kind, ..any() }).collect();
+        set.install(&specs, desk)
+    }
+
+    fn uninstall(desk: &Desk) -> Result<(), String> {
+        TaskSet::release().uninstall(desk)
     }
 
     #[test]
-    fn a_first_installation_finds_nothing_to_remove() {
-        let scheduler = Scheduler::default();
-        assert_eq!(registered(&scheduler), Ok(()));
-        assert_eq!(scheduler.tasks(), BOTH);
-        let calls = [
-            r"/Delete /TN lazymkv\app /F", r"/Query /TN lazymkv\app", r"register lazymkv\app",
-            r"/Delete /TN lazymkv\engine /F", r"/Query /TN lazymkv\engine", r"register lazymkv\engine",
-            "/Delete /TN lazymkv-engine /F", "/Query /TN lazymkv-engine"];
-        assert_eq!(*scheduler.calls.borrow(), calls);
+    fn a_first_installation_makes_the_folder_and_then_the_tasks() {
+        let desk = Desk::default();
+        assert_eq!(install(&desk), Ok(()));
+        assert_eq!(desk.changes(), ["make lazymkv", r"register lazymkv\app", r"register lazymkv\engine"]);
+    }
+
+    #[test]
+    fn an_update_makes_each_task_anew_and_takes_the_earlier_one_last() {
+        let desk = Desk::with(&[APP, ENGINE, EARLIER]).ours();
+        assert_eq!(install(&desk), Ok(()));
+        let expected = [r"delete lazymkv\app", r"register lazymkv\app", r"delete lazymkv\engine",
+            r"register lazymkv\engine", "delete lazymkv-engine"];
+        assert_eq!(desk.changes(), expected);
+    }
+
+    #[test]
+    fn a_folder_of_somebody_else_is_emptied_and_made_anew() {
+        let desk = Desk::with(&[APP, ENGINE]).theirs();
+        assert_eq!(install(&desk), Ok(()));
+        let expected = [r"delete lazymkv\app", r"delete lazymkv\engine", "delete-folder lazymkv", "make lazymkv",
+            r"register lazymkv\app", r"register lazymkv\engine"];
+        assert_eq!(desk.changes(), expected);
+    }
+
+    /// TS-R5.
+    #[test]
+    fn something_else_in_the_folder_matters_only_when_it_must_be_made_anew() {
+        let not_ours = "the folder lazymkv in Task Scheduler is not lazymkv's own, and it holds something else";
+        for (others, named) in [(&[r"lazymkv\backup"][..], "backup"), (&[r"lazymkv\a", r"lazymkv\b"][..], "a, b")] {
+            let desk = Desk::with(&[&[APP][..], others].concat()).theirs();
+            assert_eq!(install(&desk), Err(format!("{not_ours}: {named}")));
+            assert_eq!(desk.changes(), [""; 0]);
+            assert_eq!(install(&Desk::with(others).ours()), Ok(()));
+        }
+    }
+
+    /// What Windows does not show is met only when the folder is to go, and then the tasks in it have gone already.
+    #[test]
+    fn a_folder_with_something_that_windows_does_not_show_stays() {
+        let error = "the folder lazymkv in Task Scheduler is not lazymkv's own, and it holds something that Windows \
+                     does not show; the tasks in it are now missing";
+        let removed = [r"delete lazymkv\app", r"delete lazymkv\engine"];
+        let desk = Desk::with(&BOTH).theirs().hiding();
+        assert_eq!(install(&desk), Err(error.to_string()));
+        assert_eq!(desk.changes(), removed);
+        assert_eq!(install(&Desk::with(&BOTH).ours().hiding()), Ok(()));
+
+        let desk = Desk::with(&BOTH).ours().hiding();
+        assert_eq!(uninstall(&desk), Ok(()), "TS-R6");
+        assert_eq!(desk.changes(), removed);
+    }
+
+    #[test]
+    fn an_earlier_task_with_a_data_folder_stops_it_before_anything_changes() {
+        let cases = [("--no-window", false), ("", false), (r"--no-window --data D:\x", true),
+            (r#"&quot;--data&quot; &quot;D:\a &amp; b&quot;"#, true)];
+        for (arguments, refused) in cases {
+            let desk = Desk::with(&[APP]).ours().earlier(arguments);
+            let expected = if refused { Err(DATA_OF_ITS_OWN.to_string()) } else { Ok(()) };
+            assert_eq!(install(&desk), expected, "{arguments}");
+            assert_eq!(desk.changes().is_empty(), refused, "{arguments}");
+        }
+    }
+
+    /// TS-R7: the engine takes a shorter word and a value after `=` too (`lazymkv_dev::Args`).
+    #[test]
+    fn a_data_folder_counts_however_it_is_written() {
+        for arguments in [r"--data D:\x", r"--data=D:\x", r#""--data" "D:\a b""#, r#""--data=D:\a b" --no-window"#,
+            r#"--"data" x"#, "--dat x", "--d=x", "--no-window\t--data x", "--data"] {
+            assert!(other_data_folder(arguments), "{arguments}");
+        }
+        for arguments in ["", "--no-window", "--", "- x", "data", "--database x", r"--no-window D:\--data"] {
+            assert!(!other_data_folder(arguments), "{arguments}");
+        }
+    }
+
+    /// Whatever is left of an installation, the next one and the removal go through.
+    #[test]
+    fn half_an_installation_is_finished_or_removed() {
+        for there in [&[][..], &[APP], &[ENGINE], &[EARLIER], &[APP, EARLIER], &[ENGINE, EARLIER]] {
+            assert_eq!(install(&Desk::with(there).ours()), Ok(()), "{there:?}");
+            let desk = Desk::with(there).ours();
+            assert_eq!(uninstall(&desk), Ok(()), "{there:?}");
+            assert!(desk.is_empty(), "{there:?}");
+        }
+        assert_eq!(uninstall(&Desk::default()), Ok(()));
+    }
+
+    /// TS-R6.
+    #[test]
+    fn a_removal_leaves_the_engines_task_for_last() {
+        let desk = Desk::with(&[APP, ENGINE, EARLIER]).ours();
+        assert_eq!(uninstall(&desk), Ok(()));
+        let expected =
+            [r"delete lazymkv\app", "delete lazymkv-engine", r"delete lazymkv\engine", "delete-folder lazymkv"];
+        assert_eq!(desk.changes(), expected);
+
+        let stuck = Desk::with(&[APP, ENGINE, EARLIER]).ours().refusing(EARLIER, "DeleteTask failed with 0x80070005");
+        let error = uninstall(&stuck).unwrap_err();
+        let expected =
+            "Windows does not let lazymkv remove the task lazymkv-engine. (DeleteTask failed with 0x80070005)";
+        assert_eq!(error, expected);
+        assert_eq!(stuck.changes(), [r"delete lazymkv\app"]);
+
+        let shared = Desk::with(&[APP, ENGINE, r"lazymkv\backup"]).ours();
+        assert_eq!(uninstall(&shared), Ok(()));
+        assert_eq!(shared.changes(), [r"delete lazymkv\app", r"delete lazymkv\engine"]);
     }
 
     /// The step that fails is the last one, so the engine's task is only touched once the app's is made, and the
-    /// earlier task only once the engine's is.
+    /// earlier task only once the engine's is. Both looks come before every change (TS-R3).
     #[test]
     fn a_step_that_fails_is_named_and_nothing_follows_it() {
-        let removing = |task: &str| {
-            format!("the task {task} could not be removed: schtasks.exe ended with code 1: ERROR: no")
-        };
-        let making = |task: &str| format!("registering the task {task}: RegisterTask failed with 0x80070005{GONE}");
-        let all = vec![EARLIER, BOTH[0], BOTH[1]];
-        for (refused, error, left) in [
-            (r"/Delete /TN lazymkv\app", removing(BOTH[0]), all.clone()),
-            (r"register lazymkv\app", making(BOTH[0]), vec![EARLIER, BOTH[1]]),
-            (r"/Delete /TN lazymkv\engine", removing(BOTH[1]), all.clone()),
-            (r"register lazymkv\engine", making(BOTH[1]), vec![EARLIER, BOTH[0]]),
-            ("/Delete /TN lazymkv-engine", removing(EARLIER), all.clone()),
+        let stuck =
+            |task: &str, detail: &str| format!("Windows does not let lazymkv remove the task {task}. ({detail})");
+        let making = |task: &str, detail: &str| format!("registering the task {task}: {detail}{GONE}");
+        let folder = |what: &str| format!("the folder lazymkv in Task Scheduler could not be {what}");
+        let (get_task, delete) = ("GetTask failed with 0x80070005", "DeleteTask failed with 0x80070005");
+        let (register, get_folder) = ("RegisterTask failed with 0x80070005", "GetFolder failed with 0x80070005");
+        let (make, delete_folder) = ("CreateFolder failed with 0x800700b7", "DeleteFolder failed with 0x80070005");
+        let missing = "; the tasks in it are now missing";
+
+        let first = Desk::default;
+        let update = || Desk::with(&[APP, ENGINE, EARLIER]).ours();
+        let anew = || Desk::with(&[APP, ENGINE, EARLIER]).theirs();
+        // The last number says how many of its changes such an installation made before the step.
+        for (desk, name, refusal, error, made) in [
+            (first(), "lazymkv", make, format!("{}: {make}", folder("made")), 0),
+            (update(), EARLIER, get_task, stuck(EARLIER, get_task), 0),
+            (update(), "lazymkv", get_folder, format!("{}: {get_folder}", folder("looked at")), 0),
+            (update(), APP, delete, stuck(APP, delete), 0),
+            (update(), APP, register, making(APP, register), 1),
+            (update(), ENGINE, delete, stuck(ENGINE, delete), 2),
+            (update(), ENGINE, register, making(ENGINE, register), 3),
+            (update(), EARLIER, delete, stuck(EARLIER, delete), 4),
+            (anew(), APP, delete, stuck(APP, delete), 0),
+            (anew(), ENGINE, delete, stuck(ENGINE, delete), 1),
+            (anew(), "lazymkv", delete_folder, format!("{}: {delete_folder}{missing}", folder("removed")), 2),
+            (anew(), "lazymkv", make, format!("{}: {make}{missing}", folder("made")), 3),
         ] {
-            let scheduler = Scheduler::with(&all).refusing(&[refused]);
-            assert_eq!(registered(&scheduler), Err(error), "{refused}");
-            assert_eq!(scheduler.tasks(), left, "{refused}");
-            let calls = scheduler.calls.borrow();
-            let after = calls.iter().skip_while(|call| !call.starts_with(refused)).skip(1);
-            // Only the lookup that tells whether the task is there.
-            assert!(after.clone().count() <= 1 && after.clone().all(|call| call.starts_with("/Query")), "{calls:?}");
+            let whole = Desk { tasks: desk.tasks.clone(), folder: desk.folder.clone(), ..Desk::default() };
+            assert_eq!(install(&whole), Ok(()));
+            let desk = desk.refusing(name, refusal);
+            assert_eq!(install(&desk), Err(error), "{name}: {refusal}");
+            assert_eq!(desk.changes(), whole.changes()[..made], "{name}: {refusal}");
+        }
+
+        for (what, refusal) in [("looked at", get_folder), ("removed", delete_folder)] {
+            let error = format!("{}: {refusal}", folder(what));
+            assert_eq!(uninstall(&update().refusing("lazymkv", refusal)), Err(error));
         }
     }
 
     /// Without an earlier task no task starts an engine then. The next installation makes it.
     #[test]
     fn an_engine_task_that_could_not_be_made_anew_comes_back_with_the_next_installation() {
-        let scheduler = Scheduler::with(&BOTH).refusing(&[r"register lazymkv\engine"]);
-        let error = format!(r"registering the task lazymkv\engine: RegisterTask failed with 0x80070005{GONE}");
-        assert_eq!(registered(&scheduler), Err(error));
-        assert_eq!(scheduler.tasks(), [BOTH[0]]);
-        let scheduler = scheduler.refusing(&[]);
-        assert_eq!(registered(&scheduler), Ok(()));
-        assert_eq!(scheduler.tasks(), BOTH);
+        let desk = Desk::with(&BOTH).ours().refusing(ENGINE, "RegisterTask failed with 0x80070005");
+        assert!(install(&desk).is_err());
+        assert_eq!(desk.holds(), ["app"]);
+        let desk = Desk { refuses: None, ..desk };
+        assert_eq!(install(&desk), Ok(()));
+        assert_eq!(desk.holds(), ["app", "engine"]);
     }
 
     /// Ruling SH-E23: it has another owner, who could change it. There is no second try.
     #[test]
     fn a_task_that_another_program_puts_in_between_is_not_taken_over() {
-        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]);
-        let done = registered_by(&scheduler, &|task, xml, sddl| {
-            scheduler.tasks.borrow_mut().insert(task.to_string());
-            scheduler.register(task, xml, sddl)
-        });
+        let desk = Desk { comes_back: Some(APP), ..Desk::with(&BOTH).ours() };
         let error = format!(r"registering the task lazymkv\app: RegisterTask failed with 0x800700b7{GONE}");
-        assert_eq!(done, Err(error));
-        assert_eq!(*scheduler.calls.borrow(), [r"/Delete /TN lazymkv\app /F", r"register lazymkv\app"]);
-    }
-
-    /// A task that can be neither removed nor looked up counts as gone, but it keeps its name. So each installation
-    /// ends the same way, and the error must not promise that the next one helps.
-    #[test]
-    fn a_task_that_shows_nothing_and_stays_is_the_same_error_each_time() {
-        let hidden = [r"/Delete /TN lazymkv\app", r"/Query /TN lazymkv\app"];
-        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]).refusing(&hidden);
-        let error = format!(r"registering the task lazymkv\app: RegisterTask failed with 0x800700b7{GONE}");
-        for _ in 0..2 {
-            assert_eq!(registered(&scheduler), Err(error.clone()));
-            assert_eq!(scheduler.tasks(), [EARLIER, BOTH[0], BOTH[1]]);
-        }
-    }
-
-    #[test]
-    fn removing_takes_only_the_sets_own_tasks() {
-        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]);
-        for _ in 0..2 {
-            assert_eq!(TaskSet::release().unregister(&|arguments| scheduler.call(arguments)), Ok(()));
-            assert_eq!(scheduler.tasks(), [EARLIER]);
-        }
-    }
-
-    /// A lookup can fail although the task is there. It must not pass for a removal.
-    #[test]
-    fn a_lookup_that_fails_leaves_no_task_behind() {
-        let scheduler = Scheduler::with(&[EARLIER, BOTH[0], BOTH[1]]).refusing(&["/Query"]);
-        assert_eq!(TaskSet::release().unregister(&|arguments| scheduler.call(arguments)), Ok(()));
-        assert_eq!(scheduler.tasks(), [EARLIER]);
-        assert_eq!(registered(&scheduler), Ok(()));
-        assert_eq!(scheduler.tasks(), BOTH);
-    }
-
-    #[test]
-    fn a_task_that_cannot_be_removed_does_not_keep_the_other() {
-        let scheduler = Scheduler::with(&BOTH).refusing(&[r"/Delete /TN lazymkv\engine"]);
-        let error = TaskSet::release().unregister(&|arguments| scheduler.call(arguments)).unwrap_err();
-        assert!(error.starts_with(r"the task lazymkv\engine could not be removed: "), "{error}");
-        assert_eq!(scheduler.tasks(), [BOTH[1]]);
+        assert_eq!(install(&desk), Err(error));
+        assert_eq!(desk.changes(), [r"delete lazymkv\app"]);
     }
 
     #[test]
@@ -954,12 +1244,10 @@ mod tests {
 
     /// A schtasks.exe that gives no answer does not say that a task is missing.
     #[test]
-    fn no_answer_is_a_failure_everywhere() {
+    fn no_answer_is_a_failure() {
         let silent = Scheduler { silent: true, ..Scheduler::with(&BOTH) };
         let set = TaskSet::release();
         assert!(matches!(set.start(TaskKind::App, &|arguments| silent.call(arguments)), Err(RunError::Failed(_))));
-        assert!(set.unregister(&|arguments| silent.call(arguments)).is_err());
-        assert!(registered(&silent).is_err());
     }
 
     fn task_is_off(xml: &str) -> bool {
@@ -1027,6 +1315,31 @@ mod tests {
             let xml = changed(TaskKind::Engine, from, &to);
             assert!(!task_is_off(&xml) && Switches::of(&xml).whole, "{to}");
         }
+    }
+
+    #[test]
+    fn the_text_of_an_element_is_read_from_its_own_place() {
+        let xml = task_xml(&spec(TaskKind::Engine, r"C:\R&D\lazymkv-engine.exe", r#"--probe "a<b&c>&lt;""#));
+        let arguments = |xml: &str| text_of(xml, "Exec", "Arguments");
+        assert_eq!(arguments(&xml).as_deref(), Some(r#"--probe "a<b&c>&lt;""#));
+        assert_eq!(text_of(&xml, "Exec", "WorkingDirectory").as_deref(), Some(r"C:\R&D"));
+        assert_eq!(text_of(&xml, "Principal", "UserId").as_deref(), Some("S-1-5-21-1"));
+
+        let own = r#"<Arguments>--probe "a&lt;b&amp;c&gt;&amp;lt;"</Arguments>"#;
+        assert!(xml.contains(own), "{xml}");
+        for (written, read) in [
+            ("<Arguments>&quot;Zoé&apos;s&quot; &amp;amp;</Arguments>", Some(r#""Zoé's" &amp;"#)),
+            ("<Arguments></Arguments>", Some("")),
+            ("<Arguments />", Some("")),
+            ("", None),
+            ("<Arguments>one</Arguments></Exec><Exec><Arguments>two</Arguments>", Some("one")),
+        ] {
+            assert_eq!(arguments(&xml.replace(own, written)).as_deref(), read, "{written}");
+        }
+        // The trigger names a user too.
+        let without = xml.replace("<UserId>S-1-5-21-1</UserId><LogonType>", "<LogonType>");
+        assert_ne!(without, xml);
+        assert_eq!(text_of(&without, "Principal", "UserId"), None);
     }
 
     /// `kind` as `scheduler` has it.

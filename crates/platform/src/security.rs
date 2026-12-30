@@ -49,7 +49,7 @@ pub fn close_event_sddl() -> &'static str {
 /// since an owner can change the list (Ruling SH-E15), and full access for SYSTEM and Administrators. `user_sid`, whose
 /// programs without raised rights start the app through its task, may read and start that one, which includes ending
 /// it. The engine's task the user may only read, so that no such program can end the engine in the middle of a disc
-/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`, `TaskSet::register`.
+/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`, `TaskSet::install`.
 pub fn task_sddl(kind: TaskKind, user_sid: &str) -> String {
     let rights = match kind {
         TaskKind::Engine => "GR",
