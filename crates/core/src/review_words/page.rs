@@ -171,10 +171,20 @@ pub(super) fn with_sound(tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc
     with_tracks("audio", tracks, facts)
 }
 
-/// Two subtitle tracks; `how`: what was decided by, "alignment" for two that were compared and do not match.
-fn with_subtitles(how: &str, facts: Value) -> ReviewDoc {
-    let two = [(9, 1224), (10, 1410)].map(|(place, lines)| subtitles(1, place, "regular", lines, how));
+/// Two subtitle tracks that were compared and do not match.
+fn two_that_differ(facts: Value) -> ReviewDoc {
+    let two = [(9, 1224), (10, 1410)].map(|(place, lines)| subtitles(1, place, "regular", lines, "alignment"));
     with_tracks("subtitles", two.to_vec(), facts)
+}
+
+/// So many subtitle tracks with a doubt about what a track is for, which is about the first `doubted` of them. 0 is a
+/// sheet that does not say which ones.
+pub(super) fn subtitles_in_doubt(count: u32, doubted: u32) -> ReviewDoc {
+    let of = |place: u32| {
+        let (item, track) = subtitles(1, place, "regular", 1224, "count");
+        (with(item, json!({"in_doubt": place <= doubted})), track)
+    };
+    with_tracks("subtitles", (1..=count).map(of).collect(), json!(["subtitle_ambiguous"]))
 }
 
 /// Two sound tracks: the movie's own, and one that may be a commentary.
@@ -1114,21 +1124,23 @@ fn sounds(page: &mut Made) {
 fn subtitle_tracks(page: &mut Made) {
     page.paragraph("## The subtitles");
     let row = format!("{} sub 9", key(1));
-    let compared = |facts: Value| with_subtitles("alignment", facts);
-    page.disc("Two tracks do not match", compared(json!(["subtitle_ambiguous"])), &[&row]);
+    page.disc("Two tracks do not match", two_that_differ(json!(["subtitle_ambiguous"])), &[&row]);
     page.disc("Two episodes have the same tracks", a_group(), &[]);
     page.paragraph("The answers are the same as above.");
     let pass = |place: u32| json!([exact("not_measured", json!({"pass": {"pass": "subtitles", "streams": [place]}}))]);
-    let one_track = vec![subtitles(1, 9, "regular", 1224, "count")];
-    let single = with_tracks("subtitles", one_track, json!(["subtitle_ambiguous"]));
     page.reasons(vec![
-        ("lazymkv has another doubt about several tracks", with_subtitles("count", json!(["subtitle_ambiguous"]))),
-        ("lazymkv has a doubt about one track", single),
-        ("lazymkv could not read the tracks", compared(pass(9))),
-        ("the same, and it could not count the lines", compared(pass(40))),
-        ("you answered an earlier copy of the disc", compared(json!(["remembered_streams_differ"]))),
+        (
+            "lazymkv has another doubt, about all of several tracks, or it did not write down about which ones",
+            subtitles_in_doubt(3, 3),
+        ),
+        ("the same, about more than one of the tracks, but not all", subtitles_in_doubt(3, 2)),
+        ("the same, about one of several tracks", subtitles_in_doubt(3, 1)),
+        ("the same, and there is only one track", subtitles_in_doubt(1, 1)),
+        ("lazymkv could not read the tracks", two_that_differ(pass(9))),
+        ("the same, and it could not count the lines", two_that_differ(pass(40))),
+        ("you answered an earlier copy of the disc", two_that_differ(json!(["remembered_streams_differ"]))),
     ]);
-    let mut keeps = compared(json!([]));
+    let mut keeps = two_that_differ(json!([]));
     keeps.titles[0].items[0].commentary_stays = true;
     page.answers(vec![("you keep commentaries", Flow::new(keeps), row, Does::KeepAsCommentary)]);
 }
@@ -1183,8 +1195,8 @@ fn damage(page: &mut Made) {
         ("the copy is not complete", damaged(1, json!(["verify_failed"]))),
         ("the same, on a disc with several videos", damaged(2, json!(["verify_failed"]))),
         (
-            "the copy of the disc has errors; when the whole disc was copied, this stands at the question about the \
-             videos",
+            "the whole disc was copied, and the copy has errors; before you choose the videos, this stands at the \
+             question about them",
             damaged(1, json!(["copy_hash_errors"])),
         ),
     ]);

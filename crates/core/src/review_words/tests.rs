@@ -10,6 +10,7 @@ use super::*;
 use crate::lang::language_name;
 use crate::refusal::RefusalCode;
 use crate::review::ReviewReason;
+use crate::review_doc::HeldAs;
 use crate::review_facts::{Became, DocTrack, Fact};
 use crate::review_flow::{By, Does, Missing};
 use crate::tracks::subtitle::SubtitleDrop;
@@ -151,12 +152,13 @@ fn every_sheet() -> Vec<(String, Flow)> {
 }
 
 /// A person reads the questions one after the other. The same sentence can stand at two videos, each for its own, and
-/// at each question about tracks or a file, which is about one. A question that is not open is not read before the last
-/// page.
+/// at each question about tracks or a file, which is about one. A question that is not open need not be read, but where
+/// none is open they are all alike.
 #[test]
 fn no_sheet_says_a_sentence_twice_and_no_open_question_is_silent() {
     for (name, flow) in every_sheet() {
-        let mut before: Vec<Said> = Vec::new();
+        let (mut before, mut asked): (Vec<Said>, Vec<Said>) = (Vec::new(), Vec::new());
+        let none_is_open = !flow.questions().iter().any(|question| question.open);
         for question in flow.questions() {
             let said = says(&flow, &question);
             for (place, each) in said.iter().enumerate() {
@@ -175,10 +177,12 @@ fn no_sheet_says_a_sentence_twice_and_no_open_question_is_silent() {
                 let again = said.iter().find(|each| before.contains(each));
                 assert_eq!(again, None, "{name}, {:?}", question.id);
             }
-            before.extend(said.into_iter().filter(|_| question.open));
+            before.extend(said.iter().filter(|_| question.open || none_is_open).cloned());
+            asked.extend(said.into_iter().filter(|_| question.open));
         }
         let last = notes(&flow);
-        assert_eq!(last.iter().find(|each| before.contains(each)), None, "{name}, the last page");
+        // Where none is open the last page comes first.
+        assert_eq!(last.iter().find(|each| asked.contains(each)), None, "{name}, the last page");
     }
 }
 
@@ -408,6 +412,10 @@ fn a_row_of_the_page_has_its_own_sentence_alone() {
         "Several look alike, or the best match is much longer or shorter than the movie.",
         "lazymkv does not know which episodes these videos are.",
         "The disc has other subtitle tracks like it.",
+        "lazymkv can't tell what this subtitle track is for.",
+        "lazymkv can't tell what one of these subtitle tracks is for.",
+        "lazymkv can't tell what some of these subtitle tracks are for.",
+        "lazymkv can't tell what each of these subtitle tracks is for.",
     ];
     for said in once {
         assert_eq!(text.matches(said).count(), 1, "{said}");
@@ -450,7 +458,7 @@ fn a_fact_nobody_knows_has_the_general_sentence() {
     // A held job that asks nothing says the same on the last page, and a finished one does not.
     let mut doc = page::read(movie(json!([]), json!([])));
     assert_eq!(notes(&Flow::new(doc.clone())), [at(general, None)]);
-    doc.held = crate::review_doc::HeldAs::Filed;
+    doc.held = HeldAs::Filed;
     assert_eq!(notes(&Flow::new(doc)), []);
     let asked = Flow::new(page::three_episodes(json!(["tv_unmapped"])));
     assert_eq!(notes(&asked), []);
@@ -592,7 +600,7 @@ fn the_disc_list_is_explained_once() {
     assert_eq!(said_on(page::with_sound(vec![own()], json!(["commentary_detected"]))), [first]);
 }
 
-/// A question that is not open need not be read, so what it says does not count as said.
+/// A question that is not open need not be read, so what it says does not count as said beside one that is.
 #[test]
 fn only_an_open_question_counts_as_read() {
     const LIST: &str = "The disc list is thediscdb.com, a public list of what is on each disc.";
@@ -609,16 +617,24 @@ fn only_an_open_question_counts_as_read() {
         let ids = [1, 2].map(|place| format!("{} audio {place}", page::key(number)));
         point("audio", Some(number), &[&ids[0], &ids[1]], facts)
     };
-    let said = |first: serde_json::Value| {
-        let points = json!([ask(1, first), ask(2, json!(["commentary_detected"]))]);
-        let flow = Flow::new(page::read(movie(points, json!([two(1), two(2)]))));
+    let sheet = |facts: [serde_json::Value; 2]| {
+        let [first, second] = facts;
+        page::read(movie(json!([ask(1, first), ask(2, second)]), json!([two(1), two(2)])))
+    };
+    let said = |doc: ReviewDoc| {
+        let flow = Flow::new(doc);
         let questions = flow.questions();
         assert_eq!(questions.len(), 2);
-        texts(says(&flow, &questions[1]))
+        [0, 1].map(|at| texts(says(&flow, &questions[at])))
     };
-    let detected = "One sound track sounds like people talking about the movie.";
-    assert_eq!(said(json!(["commentary_detected"])), [detected]);
-    assert_eq!(said(json!([])), [detected, LIST]);
+    let detected = || json!(["commentary_detected"]);
+    let sounds = "One sound track sounds like people talking about the movie.";
+    assert_eq!(said(sheet([detected(), detected()])), [vec![sounds, LIST], vec![sounds]]);
+    assert_eq!(said(sheet([json!([]), detected()])), [vec![LIST], vec![sounds, LIST]]);
+    // None is open on the sheet of a finished job. Whoever changes something there reads them all alike.
+    let mut filed = sheet([json!([]), json!([])]);
+    filed.held = HeldAs::Filed;
+    assert_eq!(said(filed), [vec![LIST], vec![]]);
 }
 
 // ---- Sentences that were not true ----
@@ -704,6 +720,22 @@ fn subtitles_differ_only_where_they_were_compared() {
     assert_eq!(on(&["alignment", "count"]), [unclear]);
     let one = "lazymkv can't tell what this subtitle track is for.";
     assert_eq!([on(&["alignment"]), on(&["count"])], [[one], [one]]);
+}
+
+/// The question shows every track, and a doubt is often about one of them.
+#[test]
+fn a_doubt_about_subtitles_says_how_many_it_is_about() {
+    let on = |count: u32, doubted: u32| text_on(page::subtitles_in_doubt(count, doubted));
+    let only = "lazymkv can't tell what this subtitle track is for.";
+    let one = "lazymkv can't tell what one of these subtitle tracks is for.";
+    let some = "lazymkv can't tell what some of these subtitle tracks are for.";
+    let all = "lazymkv can't tell what each of these subtitle tracks is for.";
+    assert_eq!(on(1, 1), only);
+    assert_eq!([on(2, 1), on(5, 1)], [one, one]);
+    assert_eq!([on(3, 2), on(5, 4)], [some, some]);
+    assert_eq!([on(2, 2), on(5, 5)], [all, all]);
+    // A sheet that marks none is about all of them.
+    assert_eq!([on(1, 0), on(3, 0)], [only, all]);
 }
 
 /// That the subtitles were not read is the reason why lazymkv can't tell what they are for, so it is said alone.

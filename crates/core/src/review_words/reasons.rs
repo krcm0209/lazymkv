@@ -17,11 +17,13 @@ use crate::review_flow::{By, Flow, Question, QuestionId, COPIED_ID, WHOLE_ID};
 use crate::review_tv::{EXTRA, FIRST_ID, NOT_WANTED};
 use crate::tracks::SubtitleRole;
 
-use super::{episodes, kind_word, length, number, quoted, title_of, track, video, videos};
+use super::{episodes, item_of, kind_word, length, number, quoted, title_of, track, video, videos};
 
-/// A sentence, and the key of the one video that it stands at. None for what stands under the sign. A video that has no
-/// row at the question has no place of its own there, so its sentence stands under the sign too. Def: the review page's
-/// answers, task 9. Use: the desktop app.
+/// A sentence, and the key of the one video that it has to stand at, since it does not name that video itself. None for
+/// what can be read without a video beside it. At a question a sentence with a key stands at that video's row, and
+/// under the sign where the question has no such row, like those without a key. The last page has no rows: there it
+/// stands in the block of that video, or after the video's name (`video`). Def: the review page's answers, task 9.
+/// Use: the desktop app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
     pub text: String,
@@ -31,12 +33,15 @@ pub struct Said {
 /// What `question` says beside its sign, each sentence once: why it is asked, what else is to know about it, and what
 /// the disc list is where that is named first. What an open question before it has said, which videos were not copied
 /// and how short the movie is, is not said again: a person reads them one after the other, and need not read one that
-/// is not open. A sentence about one of several videos stands at that one, and so does each that says "this video".
-/// Empty for a file in the way, whose sign says it all. Def: the review page's answers, task 9. Use: the desktop app.
+/// is not open. Where none is open, as for a finished job, all of them are alike and each counts as read. A sentence
+/// about one of several videos has that one's key, and so does each that says "this video". Empty for a file in the
+/// way, whose sign says it all. Def: the review page's answers, task 9. Use: the desktop app.
 pub fn says(flow: &Flow, question: &Question) -> Vec<Said> {
     let doc = flow.doc();
-    let earlier = flow.questions().into_iter().take_while(|each| each.id != question.id);
-    let before: Vec<Question> = earlier.filter(|each| each.open).collect();
+    let questions = flow.questions();
+    let none_is_open = !questions.iter().any(|each| each.open);
+    let earlier = questions.into_iter().take_while(|each| each.id != question.id);
+    let before: Vec<Question> = earlier.filter(|each| each.open || none_is_open).collect();
     let mut said = own(flow, &before, question);
     let names_the_list = |before: &[Question], question: &Question| {
         let names = |text: &str| text.contains("disc list");
@@ -51,8 +56,9 @@ pub fn says(flow: &Flow, question: &Question) -> Vec<Said> {
 }
 
 /// What the last page says that no question has said: the facts of what takes no answer now, as that the file in the
-/// way is gone, and the general sentence where nothing at all is asked (design, part 6). Def: the review page's
-/// answers, task 9. Use: the desktop app.
+/// way is gone, and the general sentence where nothing at all is asked (design, part 6). Two videos can have the same
+/// sentence here, which only its key tells apart (`Said`). Def: the review page's answers, task 9. Use: the desktop
+/// app.
 pub fn notes(flow: &Flow) -> Vec<Said> {
     let doc = flow.doc();
     let questions = flow.questions();
@@ -61,7 +67,8 @@ pub fn notes(flow: &Flow) -> Vec<Said> {
     // A copy that may be damaged is a question, though its point takes no answer.
     for point in doc.points.iter().filter(|point| !point.answerable && point.kind != PointKind::Rip) {
         let is_new = |fact: &&Fact| !questions.iter().any(|question| question.facts.contains(fact));
-        let place = Place { titles: &titles, facts: &point.facts, rows: point.items.len(), is_group: false };
+        let in_doubt = point.items.iter().filter_map(|id| Some(item_of(doc, id)?.1.in_doubt)).collect();
+        let place = Place { titles: &titles, facts: &point.facts, in_doubt, is_group: false };
         said.extend(point.facts.iter().filter(is_new).filter_map(|fact| place.says(flow, fact)));
     }
     let is_asked = questions.iter().any(|question| question.open);
@@ -75,8 +82,8 @@ pub fn notes(flow: &Flow) -> Vec<Said> {
 struct Place<'a> {
     titles: &'a [String],
     facts: &'a [Fact],
-    /// How many videos or tracks are asked about.
-    rows: usize,
+    /// For each video or track that is shown, whether a reason is about it.
+    in_doubt: Vec<bool>,
     /// Whether several episodes with the same tracks are asked about as one.
     is_group: bool,
 }
@@ -85,7 +92,8 @@ impl<'a> Place<'a> {
     fn of(question: &'a Question) -> Place<'a> {
         let is_about_tracks = matches!(question.id, QuestionId::Sound(_) | QuestionId::Subtitles(_));
         let is_group = is_about_tracks && question.titles.len() > 1;
-        Place { titles: &question.titles, facts: &question.facts, rows: question.fields.len(), is_group }
+        let in_doubt = question.fields.iter().map(|field| field.in_doubt).collect();
+        Place { titles: &question.titles, facts: &question.facts, in_doubt, is_group }
     }
 
     /// The sentence of `fact`, at its video.
@@ -358,8 +366,7 @@ fn reason_words(doc: &ReviewDoc, place: &Place, reason: ReviewReason, title: Opt
                 "Two subtitle tracks do not say the same. lazymkv can't tell which one goes with the {whose}."
             );
         }
-        ReviewReason::SubtitleAmbiguous if place.rows == 1 => "lazymkv can't tell what this subtitle track is for.",
-        ReviewReason::SubtitleAmbiguous => "lazymkv can't tell what each of these subtitle tracks is for.",
+        ReviewReason::SubtitleAmbiguous => unclear_subtitles(&place.in_doubt),
         ReviewReason::RememberedStreamsDiffer => {
             "You answered this disc before, but its tracks are different now. So lazymkv asks again."
         }
@@ -388,6 +395,18 @@ fn not_mapped(doc: &ReviewDoc, titles: &[String]) -> String {
     match titles.iter().filter_map(|title| title_of(doc, title)).any(is_numbered) {
         true => format!("lazymkv is not sure {which}."),
         false => format!("lazymkv does not know {which}."),
+    }
+}
+
+/// Of how many subtitle tracks lazymkv can't tell what they are for; `in_doubt`: for each track that is shown, whether
+/// it is one of them. Where none is marked, as on the sheet of an older job, that is all of them.
+fn unclear_subtitles(in_doubt: &[bool]) -> &'static str {
+    let marked = in_doubt.iter().filter(|is_one| **is_one).count();
+    match (marked, in_doubt.len()) {
+        (_, 1) => "lazymkv can't tell what this subtitle track is for.",
+        (1, _) => "lazymkv can't tell what one of these subtitle tracks is for.",
+        (some, all) if (1..all).contains(&some) => "lazymkv can't tell what some of these subtitle tracks are for.",
+        _ => "lazymkv can't tell what each of these subtitle tracks is for.",
     }
 }
 

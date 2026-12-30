@@ -361,8 +361,10 @@ The answers are the same as above.
 
 | What it says | When |
 | - | - |
-| lazymkv can't tell what each of these subtitle tracks is for. | lazymkv has another doubt about several tracks |
-| lazymkv can't tell what this subtitle track is for. | lazymkv has a doubt about one track |
+| lazymkv can't tell what each of these subtitle tracks is for. | lazymkv has another doubt, about all of several tracks, or it did not write down about which ones |
+| lazymkv can't tell what some of these subtitle tracks are for. | the same, about more than one of the tracks, but not all |
+| lazymkv can't tell what one of these subtitle tracks is for. | the same, about one of several tracks |
+| lazymkv can't tell what this subtitle track is for. | the same, and there is only one track |
 | lazymkv did not read these subtitles, so it only knows how many lines they have. | lazymkv could not read the tracks |
 | lazymkv did not read these subtitles, so it can't tell what they are for. | the same, and it could not count the lines |
 | You answered this disc before, but its tracks are different now. So lazymkv asks again. | you answered an earlier copy of the disc |
@@ -422,7 +424,7 @@ The drive could not read parts of the disc.
 | The drive could not read parts of video 2. | the disc has several videos |
 | The copy of this video failed its check twice, so it may not be complete. | the copy is not complete |
 | The copy of video 2 failed its check twice, so it may not be complete. | the same, on a disc with several videos |
-| Parts of the copy are not right, so some picture or sound may be damaged. | the copy of the disc has errors; when the whole disc was copied, this stands at the question about the videos |
+| Parts of the copy are not right, so some picture or sound may be damaged. | the whole disc was copied, and the copy has errors; before you choose the videos, this stands at the question about them |
 
 ## What becomes of each track
 
