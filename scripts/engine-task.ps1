@@ -4,7 +4,8 @@
 #   scripts/box.sh cargo build --workspace --locked --release
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 [-Data DIR] [-AcceptWritableBuild]'
 # The desktop app, lazymkv.exe, is a workspace of its own, which that command does not build. It is copied from the
-# release folder when it is there:
+# release folder when it is there, and the script prints that file's time. Build it again before each deploy, without
+# the feature demo, since an old app or a trial one would be copied just the same:
 #   scripts/box.sh cargo build --manifest-path crates/ui/Cargo.toml --locked --release
 # or, to run a release zip's own tree rather than the build's programs (pull request 7's notes, call 10):
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 -Zip FILE -Sha256 HEX
@@ -403,7 +404,12 @@ try {
             }
             if (Test-Path -LiteralPath $from -PathType Leaf) {
                 Copy-Item -LiteralPath $from -Destination $run -Force
+                if ($program -eq $desktop) {
+                    $built = (Get-Item -LiteralPath $from).LastWriteTime.ToString('s')
+                    "copied $from, built $built"
+                }
             } else {
+                # Only the desktop app comes here: a required program that is not there stops the script above.
                 "$from is not there, so no desktop app is installed"
             }
         }

@@ -16,18 +16,17 @@
 #   3. Copies the minimal FFmpeg build's ffmpeg.exe and ffprobe.exe into resources\; the workflow checked their hashes.
 #   4. Copies the five programs of -Bin, the menu launcher of -MenuLaunch and the desktop app of -App into bin\ and
 #      fails if any of the seven holds the name VCRUNTIME140 or MSVCP140, read as bytes, since the zip carries no Visual
-#      C++ runtime. Copies the
-#      menu runtime's three files of -MenuRuntime into menu-runtime\, fails unless each copy has the SHA-256 that the
-#      manifest names for it in menu_runtime.built.files, and writes menu-runtime\runtime.json from those values.
-#      Then writes licenses\ (call 8): lazymkv's LICENSE and the crate notices as bytes; the ocrs models' part's body
-#      as lazymkvctl licenses --models writes it to a file; MKVToolNix's COPYING from its checked source archive;
-#      FFmpeg's two licence files, zlib's LICENSE, the build settings and the mingw-w64 runtime notice from the FFmpeg
-#      artifact; the menu runtime's eight files libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT,
+#      C++ runtime. Copies the menu runtime's three files of -MenuRuntime into menu-runtime\, fails unless each copy has
+#      the SHA-256 that the manifest names for it in menu_runtime.built.files, and writes menu-runtime\runtime.json from
+#      those values. Then writes licenses\ (call 8): lazymkv's LICENSE and the crate notices as bytes; the ocrs models'
+#      part's body as lazymkvctl licenses --models writes it to a file; MKVToolNix's COPYING from its checked source
+#      archive; FFmpeg's two licence files, zlib's LICENSE, the build settings and the mingw-w64 runtime notice from the
+#      FFmpeg artifact; the menu runtime's eight files libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT,
 #      freetype-FTL.TXT, freetype-other-notices.txt, gcc-runtime-copyright.txt, menu-runtime-notice.txt and
 #      menu-runtime-build-settings.txt; and SOURCES.txt, one "<sha256>  <asset name>" line per source archive; and the
 #      desktop app's four texts from the repository, byte for byte: Anton-OFL.txt, Barlow-OFL.txt and Jersey10-OFL.txt,
-#      the licences of its fonts, and app-crate-notices.txt, the notices of its crates (crates\ui). The
-#      menu runtime's artifact holds a mingw-w64 runtime notice too: the two must be equal as bytes, and one is shipped.
+#      the licences of its fonts, and app-crate-notices.txt, the notices of its crates (crates\ui). The menu runtime's
+#      artifact holds a mingw-w64 runtime notice too: the two must be equal as bytes, and one is shipped.
 #   5. Call 8's check, on bytes read as UTF-8: lazymkvctl licenses run from the tree exits 0, prints the committed
 #      crates/ctl/crate-notices.txt exactly once, one "Bundled tool licence: <name>" heading for each file of
 #      licenses\ that is not one of the three texts that lazymkvctl carries itself, and none for those three (T6-R9).
@@ -42,16 +41,15 @@
 # release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64, -MenuLaunch the folder that
 # packaging/menu-launch/build.sh wrote, -MenuRuntime the downloaded artifact menu-runtime-windows-x64, and -App the
 # folder that holds lazymkv.exe, the release build of crates/ui without the feature demo, which release.yml's app job
-# makes. The
-# release's launcher comes only from -MenuLaunch, which holds that one file. -Bin may hold a file of the same name from
-# another build, and it is never read: a build together with other packages can change the launcher's bytes, so it
-# would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied; the
-# ninth notice, the mingw-w64 runtime's, is only compared, and FFmpeg's copy is shipped. Its test programs and lists
-# never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven
-# files of the artifact lazymkv-release-dry-run. The tree, the downloads and the unpacked archives go to the folder
-# "<Out>-work" beside it, which must not exist. Where bytes matter, a native program writes its output to a file through
-# cmd.exe and the script reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native
-# output and changes its line ends.
+# makes. The release's launcher comes only from -MenuLaunch, which holds that one file. -Bin may hold a file of the same
+# name from another build, and it is never read: a build together with other packages can change the launcher's bytes,
+# so it would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied;
+# the ninth notice, the mingw-w64 runtime's, is only compared, and FFmpeg's copy is shipped. Its test programs and lists
+# never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven files of the artifact
+# lazymkv-release-dry-run. The tree, the downloads and the unpacked archives go to the folder "<Out>-work" beside it,
+# which must not exist. Where bytes matter, a native program writes its output to a file through cmd.exe and the script
+# reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native output and changes its
+# line ends.
 #
 # PowerShell 7 on the hosted Windows runner only; it needs curl.exe, 7z and cargo on PATH.
 # Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -MenuLaunch <dir> -MenuRuntime <dir>

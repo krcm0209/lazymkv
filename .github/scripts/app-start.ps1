@@ -822,10 +822,12 @@ function Test-Shipped([string]$Shipped) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $first = Start-Shipped '--elevated --quiet'
     # The app writes its log only while it holds its names, so a further start now hands over and ends.
+    # Wait-Until catches what its block throws, so an end of the program only ends the wait, and is told after it.
     Wait-Until 'the log of the shipped program' -Seconds 60 -Is {
-        if ($first.HasExited) { throw "it ended with code $($first.ExitCode)" }
-        (Test-Path -LiteralPath $shippedLog) -and (Get-Item -LiteralPath $shippedLog).LastWriteTimeUtc -ge $since
+        $first.HasExited -or
+        ((Test-Path -LiteralPath $shippedLog) -and (Get-Item -LiteralPath $shippedLog).LastWriteTimeUtc -ge $since)
     }
+    if ($first.HasExited) { throw "the shipped program ended with code $($first.ExitCode)" }
     $further = Start-Shipped '--elevated --quiet'
     if (-not $further.WaitForExit(5000)) { throw 'a further start of the shipped program did not end within 5 s' }
     if ($further.ExitCode -ne 0) { throw "a further start of the shipped program ended with code $($further.ExitCode)" }

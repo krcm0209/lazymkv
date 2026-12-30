@@ -1123,6 +1123,9 @@ fn a_copied_app_is_not_planted() {
         "$problem = Get-PlantedProblem $run $loose",
         "foreach ($program in $loose) {",
         "foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }",
+        // The build's app can be an old one, so its file's time is told.
+        "$built = (Get-Item -LiteralPath $from).LastWriteTime.ToString('s')",
+        "\"copied $from, built $built\"",
     ] {
         assert!(code.contains(&line), "the script lacks the line {line}");
     }
