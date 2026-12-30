@@ -52,8 +52,8 @@ impl std::str::FromStr for EditionStyle {
     }
 }
 
-/// Spec 14 "tool paths": overrides for 4.4's programs (MakeMKV, MKVToolNix, ffprobe, the Java runtime) plus ffmpeg
-/// (6.4 step 10a); None means auto. A settings file may name only the programs it overrides; an unknown program is
+/// Spec 14 "tool paths": overrides for 4.4's programs (MakeMKV, ffprobe, the Java runtime) plus ffmpeg (the copies and
+/// 6.4 step 10a); None means auto. A settings file may name only the programs it overrides; an unknown program is
 /// refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(from = "WrittenToolPaths")]
@@ -62,7 +62,7 @@ pub struct ToolPaths {
     pub makemkvcon: Option<String>,
     /// FFmpeg's `ffprobe` (4.4).
     pub ffprobe: Option<String>,
-    /// `ffmpeg`, which 6.4 step 10a runs.
+    /// `ffmpeg`, which 6.4 step 10a and the copies of steps 10 and 13 run.
     pub ffmpeg: Option<String>,
     /// The Java runtime MakeMKV uses for Blu-ray menus (4.4; 8.3 rule 2 needs it).
     pub java: Option<String>,

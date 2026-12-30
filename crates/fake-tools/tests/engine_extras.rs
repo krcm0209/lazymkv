@@ -14,11 +14,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_first, ident_of, answer_number, approve_titles, change_answer, collision_item, copy_report, ctl_as, episodes,
-    extracted_keys, files_under, final_args_of, header_answer, held, held_after_copy, hold_without_watchdogs, job_log,
-    job_of, limits, logged_state, lose_at_spawn, not_wanted, pieces_listed, put, refiling_end, remux_of, remuxes_of,
-    remuxes_run, rips, run_job, samples, seen, swap_header_in, times, title, wait_filed, wait_taken, with_pace, Client,
-    ProbeHold, FINAL, WAIT,
+    answer_first, answer_number, approve_titles, change_answer, collision_item, copy_report, ctl_as, episodes,
+    extracted_keys, files_under, final_args_of, header_answer, held, held_after_copy, hold_without_watchdogs, ident_of,
+    job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, pieces_listed, put, refiling_end, remux_of,
+    remuxes_of, remuxes_run, rips, run_job, samples, seen, swap_header_in, times, title, wait_filed, wait_taken,
+    with_pace, Client, ProbeHold, FINAL, WAIT,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport, TransportError};
 use lazymkv_core::ipc::{Notification, CANCELLED};
@@ -634,9 +634,9 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
     let seconds = minutes.by_ref().fold(0, |all, part| all * 60 + part);
     // The new file of title 4 as an extra, whose sound track has no name, and as the film or a version of it.
     for (from, to) in [
-        ("header-raw.json", "ident-04.json"),
-        ("header-partial-01.json", "partial-ident-04.json"),
-        ("header-partial.json", "partial-ident-04-film.json"),
+        ("header-raw.json", "raw-04.json"),
+        ("header-partial-01.json", "partial-04.json"),
+        ("header-partial.json", "partial-04-film.json"),
     ] {
         let mut ident = ident_of(&tool(from));
         ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
@@ -644,7 +644,7 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
         put(&tool(to), ident.to_string().as_bytes());
     }
     let mut ffprobe = of_the_disc("ffprobe-files.json");
-    for (file, ident) in [("title_t04.mkv", "ident-04.json"), ("-00801.mkv.partial", "partial-ident-04.json")] {
+    for (file, ident) in [("title_t04.mkv", "raw-04.json"), ("-00801.mkv.partial", "partial-04.json")] {
         let answer = json!({"args_contain": ["stream_disposition", file], "stdout": as_header(&h, ident)});
         ffprobe["responses"].as_array_mut().unwrap().insert(0, answer);
     }
@@ -2315,7 +2315,7 @@ fn the_film_and_the_long_one_change_places(h: &Harness) {
     ident["container"]["properties"]["duration"] = json!(7150_u64 * 1_000_000_000);
     ident["chapters"][0]["num_entries"] = json!(12);
     put(&h.tools().join("as-an-extra.json"), ident.to_string().as_bytes());
-    for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-ident-04-film.json")] {
+    for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-04-film.json")] {
         new_file_is(h, &format!("{file}.mkv.partial"), ident);
     }
 }
@@ -3281,7 +3281,7 @@ fn a_long_extra_of_a_copied_disc_can_be_named_a_version_later() {
     let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
     let (id, long) = with_a_long_extra(&h);
     assert!(title(&h.record(&id), &long).decision.is_none());
-    new_file_is(&h, "-00801.mkv.partial", "partial-ident-04-film.json");
+    new_file_is(&h, "-00801.mkv.partial", "partial-04-film.json");
     answered(&h, &id, &format!("{long} title=cut Extended Cut"), 1);
     let versions = ["Theatrical Cut", "Extended Cut"].map(|cut| format!("{FOLDER} - 1080p {cut}.mkv"));
     let files = versions.iter().map(String::as_str).chain(WITHOUT_THE_LONG_ONE);

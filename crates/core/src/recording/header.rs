@@ -172,8 +172,8 @@ fn track(stream: &Stream) -> Option<MkvTrack> {
 
 /// `mkvmerge`'s name of a codec from `ffprobe`'s `codec_name` and `profile`: the names of `codec::file_codec_names`,
 /// and those of the other text subtitles, by which `align::is_text` tells text from pictures. A codec that is not in
-/// this table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is "AC-3" here, and a "DTS-ES"
-/// may be "DTS" (FM-R3).
+/// this table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is "AC-3" here, and a
+/// "DTS-ES" may be "DTS" (FM-R3).
 fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
     match name {
         "hevc" => "HEVC/H.265/MPEG-H",

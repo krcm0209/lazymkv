@@ -544,13 +544,23 @@ fn level_pass(raw: &Path) -> Vec<String> {
     [progress_args(), ffmpeg_args(&raw.display().to_string(), &graph, true, Some("audio-proxy.mka.partial"))].concat()
 }
 
+/// The headers that two answers fit, by the scenario and the file. The rip of the first is made twice, and the second
+/// is another file. For the others the answer for this title stands before the one for every finished file.
+const HEADERS_TWICE: [(&str, &str); 5] = [
+    ("movie-direct-rerip", "title_t00.mkv"),
+    ("movie-direct-rivals-longer", "j-1-t01-00801.mkv.partial"),
+    ("movie-direct-three-alike", "j-1-t00-00800.mkv.partial"),
+    ("movie-direct-three-alike", "j-1-t01-00801.mkv.partial"),
+    ("tv-direct-unmapped-extra", "j-1-t03-00803.mkv.partial"),
+];
+
 /// FM-R29: in every scenario, laid as the tests lay it, no run of `ffmpeg` and `ffprobe` fits an answer of both of the
-/// two answer files. A header is answered once, or twice for two runs in turn; a copy once; a piece's packets once.
+/// two answer files. A header is answered once, but for `HEADERS_TWICE`; a copy once; a piece's packets once.
 /// One scenario is the exception on purpose: in `movie-direct-copy-differs` the first piece listed from the finished
 /// file differs from the rip's, and every later one is equal.
 #[test]
 fn no_run_fits_two_answers() {
-    let (mut stacked, mut copied, mut compared) = (0, 0, 0);
+    let (mut twice, mut compared) = (BTreeSet::new(), 0);
     for (name, scratch, tools) in laid("copy-answers") {
         let [ffmpeg, ffmpeg_files, ffprobe, ffprobe_files] =
             ["ffmpeg.json", "ffmpeg-files.json", "ffprobe.json", "ffprobe-files.json"].map(|f| answers(&tools, f));
@@ -561,13 +571,15 @@ fn no_run_fits_two_answers() {
         for file in files.identified(&ffprobe_files) {
             let args = header_args(&file);
             let now = (count(&ffprobe_files, &args), count(&ffprobe, &args));
-            assert!((1..=2).contains(&now.0) && now.1 == 0, "{name}: header of {}: {now:?}", file.display());
+            let top = name.rsplit(" + ").next().unwrap();
+            let known = HEADERS_TWICE.into_iter().find(|(scenario, of)| *scenario == top && file.ends_with(of));
+            twice.extend(known);
+            assert_eq!(now, (if known.is_some() { 2 } else { 1 }, 0), "{name}: header of {}", file.display());
         }
         for key in &files.keys {
             for args in [files.copy(key), evidence_args(&files.subtitles(key), &[3], &files.raw(key))] {
                 let now = (count(&ffmpeg_files, &args), count(&ffmpeg, &args));
-                assert!(now.0 <= 1 && now.1 == 0, "{name}: {args:?}: {now:?}");
-                copied += now.0;
+                assert_eq!(now, (1, 0), "{name}: {args:?}");
             }
             for file in [files.raw(key), files.partial(key)] {
                 for piece in [Piece::Whole, Piece::Start, Piece::Middle, Piece::End] {
@@ -584,7 +596,6 @@ fn no_run_fits_two_answers() {
             assert!(count(&ffmpeg, &args) <= 1, "{name}: ffmpeg {args:?}");
             compared += count(&ffmpeg, &args);
         }
-        stacked += 1;
 
         // The other runs. A clip is measured twice, with two answers in turn.
         let raw = files.raw("t00-00800");
@@ -608,7 +619,7 @@ fn no_run_fits_two_answers() {
             assert!(count(&ffprobe, &args) <= 1, "{name}: ffprobe {args:?}");
         }
     }
-    assert!(stacked > 30 && copied > 30, "{stacked} stacks, {copied} copies answered");
+    assert_eq!(twice.len(), HEADERS_TWICE.len(), "{twice:?}");
     assert_eq!(compared, 2, "rips whose checksums are answered: the two of `movie-extras-twice`");
 }
 
@@ -616,15 +627,15 @@ fn no_run_fits_two_answers() {
 /// answer names is there.
 #[test]
 fn the_copies_answers_are_whole() {
-    let mut copies = 0;
     for (name, scratch, tools) in laid("copy-said") {
         let answered = answers(&tools, "ffmpeg-files.json");
         let files = Files::new(&scratch.0, &answered);
         for key in &files.keys {
             for args in [files.copy(key), evidence_args(&files.subtitles(key), &[3], &files.raw(key))] {
-                let Some(answer) = fitting(&answered, &args).first().copied() else { continue };
+                let answer = fitting(&answered, &args).first().copied();
+                let answer = answer.unwrap_or_else(|| panic!("{name}: no answer for {args:?}"));
                 let shown = format!("{name}: {answer}");
-                assert!(answer["exit_code"].as_i64().unwrap_or(0) <= 1, "{shown}");
+                assert!((0..=1).contains(&answer["exit_code"].as_i64().unwrap_or(0)), "{shown}");
                 let made: Vec<Value> = ["creates_first", "creates"].into_iter()
                     .filter_map(|list| answer[list].as_array()).flatten()
                     .map(|create| create["copy_from"].clone()).collect();
@@ -636,11 +647,55 @@ fn the_copies_answers_are_whole() {
                 for file in named.filter_map(|file| file.as_str().map(String::from)) {
                     assert!(tools.join(&file).is_file(), "{shown}: {file}");
                 }
-                copies += 1;
             }
         }
     }
-    assert!(copies > 30, "{copies} copies answered");
+}
+
+/// The headers of finished files that are like no rip of their scenario: the first is longer than its rip on purpose,
+/// and the others are never asked for, since their title is never copied. Two rips fail their own check, and the last
+/// title is missing in the whole-disc copy.
+const LIKE_NO_RIP: [(&str, &str); 4] = [
+    ("movie-direct-partial-long", "header-partial.json"),
+    ("movie-direct-ident-error", "header-partial.json"),
+    ("movie-direct-verify-twice", "header-partial.json"),
+    ("movie-extras-copy", "header-partial-02.json"),
+];
+
+/// A finished file is a copy of a rip: its header has the length and the chapters of one of the scenario's rips, and no
+/// codec that this rip lacks. Which rip that is stands in no answer, since a copied disc lists its titles anew, and
+/// which tracks are kept is the decision's, so the tests of the engine hold these two.
+#[test]
+fn a_finished_files_header_has_the_facts_of_a_rip() {
+    let mut held = 0;
+    for (name, _scratch, tools) in laid("copy-headers") {
+        let headers = |of_a_rip: bool| {
+            let mut found = Vec::new();
+            for answer in answers(&tools, "ffprobe-files.json") {
+                let needles = answer["args_contain"].as_array().unwrap();
+                let has = |text: &str| needles.iter().any(|needle| needle.as_str().unwrap().contains(text));
+                if !has("stream_disposition") || !has(if of_a_rip { "title_t" } else { ".partial" }) {
+                    continue;
+                }
+                let file = answer["stdout"].as_str().unwrap_or_else(|| panic!("{name}: no header: {answer}"));
+                // A header that fails holds nothing.
+                let Ok(header) = file_header(&fs::read(tools.join(file)).unwrap()) else { continue };
+                let seconds = header.container.properties.duration / 1_000_000_000;
+                let chapters: Vec<_> = header.chapters.iter().map(|edition| edition.num_entries).collect();
+                let codecs: BTreeSet<String> = header.tracks.into_iter().map(|track| track.codec).collect();
+                found.push((file.to_string(), (seconds, chapters), codecs));
+            }
+            found
+        };
+        let rips = headers(true);
+        for (file, facts, codecs) in headers(false) {
+            let of = |(_, rips, all): &(String, _, BTreeSet<String>)| *rips == facts && codecs.is_subset(all);
+            let known = LIKE_NO_RIP.contains(&(name.rsplit(" + ").next().unwrap(), file.as_str()));
+            assert_eq!(rips.iter().any(of), !known, "{name}: {file}: {facts:?}, {codecs:?}: {rips:?}");
+            held += 1;
+        }
+    }
+    assert!(held > 100, "{held} headers of finished files");
 }
 
 /// The stand-in `ffmpeg` with a copy's own arguments: it prints its progress and its report and makes the file, and a

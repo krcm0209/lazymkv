@@ -810,6 +810,40 @@ fn a_job_that_an_older_version_left_waiting_for_mkvmerge_goes_on() {
     c.until_state(Some(&id), "Filed");
 }
 
+/// FM-14: the same of a job that waited for mkvmerge in its remux, which was mkvmerge's own step. `ffprobe`, for which
+/// the line reads, is there, but the step needs `ffmpeg` now. So the job waits until that is there too, and is filed.
+#[test]
+fn a_job_that_an_older_version_left_waiting_at_the_remux_needs_ffmpeg() {
+    let h = stand_in(&["movie-direct"], settings());
+    h.insert("tok0", DISC_A);
+    h.run_until("Remuxing");
+    let id = h.job_ids().pop().unwrap();
+    common::swap_header(&h, &id, "t00-00800");
+    let ffmpeg = h.tools().join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    fs::rename(&ffmpeg, ffmpeg.with_extension("aside")).unwrap();
+    h.restart();
+    h.wait("AwaitingTool", |h| h.state_of(&id) == "AwaitingTool");
+    h.settle();
+    let waits = h.record(&id).state;
+    let journal = h.job_dir(&id).join("transitions.jsonl");
+    let written = fs::read_to_string(&journal).unwrap();
+    let old = written.replace(r#""tool":"ffmpeg""#, r#""tool":"mkvmerge""#);
+    assert_ne!(old, written, "no line names the tool");
+    fs::write(&journal, old).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let lines = h.transitions(&id);
+    let missing = Event::ToolMissing { tool: Tool::Ffprobe };
+    assert!(lines.iter().any(|line| line.event.as_ref() == Some(&missing)));
+    c.ok("retry", json!({"job": id}));
+    h.settle();
+    assert_eq!((h.record(&id).state, h.transitions(&id).len()), (waits, lines.len()), "it went on without ffmpeg");
+    fs::rename(ffmpeg.with_extension("aside"), &ffmpeg).unwrap();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Filed");
+}
+
 /// Review round 1, V5 (RR1-8, S81): a rip waiting for the share because its title folder could not be made rips again
 /// after a retry once the folder can be made, counting one attempt.
 #[test]

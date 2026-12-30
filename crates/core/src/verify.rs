@@ -493,7 +493,7 @@ fn file_flag(track: &MkvTrack, key: &str) -> bool {
 /// in `title`: the names of `expected_codecs`, not compared for a codec the table does not know; property
 /// `audio_channels` against attribute 14 on audio; a stream the title lacks is a difference), language (`norm_lang` on
 /// both sides; never on video, whose language 8.10 does not set), name (`track_name`; absent is none), then the four
-/// flags of every track and, on a sound track only, the commentary and visual-impaired flags (`remux_args` writes them
+/// flags of every track and, on a sound track only, the commentary and visual-impaired flags (`final_args` writes them
 /// nowhere else). Spec 6.4 step 14, 8.10; the what-to-keep design, part 9.4.
 fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Compared {
     let mut found = Compared::default();
@@ -1969,7 +1969,7 @@ mod tests {
         let mut layout = spanish_layout();
         layout.tracks[2].commentary = true;
         layout.tracks[2].visual_impaired = true;
-        // Only a sound track is compared on the two: `remux_args` writes them nowhere else.
+        // Only a sound track is compared on the two: `final_args` writes them nowhere else.
         tracks[0]["properties"]["flag_commentary"] = json!(true);
         tracks[3]["properties"]["flag_visual_impaired"] = json!(true);
         let report = verify_final(&layout, &spanish_title(), &staged(7150.1, 22), &file(tracks, &[22], BLURAY_NS));

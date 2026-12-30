@@ -137,7 +137,7 @@ fn no_other_tool_gets_an_environment_variable() {
     let dir = Scratch::new("ocr-env-other");
     let tool = dir.0.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &tool).unwrap();
-    dir.write("ffprobe.json", r#"{"responses":[{"args_contain":["-J"],"stdout":"out.txt"}]}"#);
+    dir.write("ffprobe.json", r#"{"responses":[{"args_contain":["-show_streams"],"stdout":"out.txt"}]}"#);
     dir.write("out.txt", "{}\n");
     let guard = Recording::default();
     let host = FakeHost::new("2026-11-06", NOW);
@@ -150,9 +150,9 @@ fn no_other_tool_gets_an_environment_variable() {
         on_output: &|_: OutputStream, _: &str| {},
         on_progress: &|_: f64| {},
     };
-    let args = ["-J".to_string(), "title.mkv".to_string()];
+    let args = ["-show_streams".to_string(), "title.mkv".to_string()];
     for below_normal in [false, true] {
-        let out = dir.0.join(format!("ident-{below_normal}.json"));
+        let out = dir.0.join(format!("header-{below_normal}.json"));
         run_recorded(&ctx, &tool, &args, &out, None, below_normal, &mut |_| LineAction::Continue).unwrap();
     }
     let spawns = guard.0.lock().unwrap();
