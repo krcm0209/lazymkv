@@ -157,7 +157,7 @@ pub(super) fn of_work<'a>(view: &View<'a>, work: &[Work<'a>]) -> Option<(Told, O
     if let Work::Copy(job) = first {
         return Some(match scene(view, work) {
             Scene::DiscOut(job) => (Told::of(view.title(job), words::TITLE_DISC_OUT), None),
-            // Its disc has gone, or nobody knows where it is.
+            // Its disc has gone, or nobody knows where it is, or the sign tells of another disc.
             _ => (Told::of(view.title(job), words::LINE_NO_DISC), None),
         });
     }

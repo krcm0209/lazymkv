@@ -5763,16 +5763,18 @@ impl Owner {
     /// from the message that was sent in three cases (S84): a file that was there already, or a library folder that was
     /// gone, at filing; a lookup that is still pending an hour later for another reason; and a library folder that was
     /// set after the message. And the parts of a failed copy ask for its disc only while that is out (SP-E87). Where
-    /// the disc is (`place_of`) comes with them, since the record does not hold that either. Every summary that goes to
-    /// a client passes here. Def: the desktop app's engine part, task 14. Use: `publish`, the snapshot and `history`.
+    /// the disc is (`place_of`) comes with them, since the record does not hold that either; a message that calls the
+    /// disc by its drive then has the summary's. Every summary that goes to a client passes here. Def: the desktop
+    /// app's engine part, task 14. Use: `publish`, the snapshot and `history`.
     fn with_sentence(&self, summary: JobSummary) -> JobSummary {
         let Some(job) = self.jobs.get(&summary.id) else {
             return summary;
         };
-        let event = words::event_of(&job.record.state, &job.record);
-        let (sentence, plain) = event.map(|event| self.job_message(&event, job, &job.record.drive)).unzip();
         let (disc, drive) = self.place_of(job).unzip();
-        JobSummary { sentence, plain, disc, drive: drive.unwrap_or(summary.drive), ..summary }
+        let drive = drive.unwrap_or(summary.drive);
+        let event = words::event_of(&job.record.state, &job.record);
+        let (sentence, plain) = event.map(|event| self.job_message(&event, job, &drive)).unzip();
+        JobSummary { sentence, plain, disc, drive, ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running

@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E82, SP-E87 and SP-E88.
+SP-E80 to SP-E82 and SP-E87 to SP-E89.
 
 ## What this pull request delivers
 
@@ -261,10 +261,11 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E76 | "Starting…" is gone, since the page changes at once and the word could never show. | Nothing. |
 | SP-E77 | After an update the sign's line says what the card says: "lazymkv does the rest" once the restart was asked for, "Restart the PC to finish the update." when only that helps, else "Start it again to finish". | Nothing. |
 | SP-E80 | The engine says of each job whether its disc is in a drive or waits in line there, and of each drive whether its disc waits ([notes](app-engine.md#where-a-disc-is)). It replaces SP-E14, SP-E16, SP-E19 and the guess in SP-E75. A job whose disc waits in line asks for nothing. The app still notes by itself when a drive began to read and when a disc left, since the engine sends no times. | A mistake of the engine shows on the page at once. |
-| SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it. | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
+| SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it (SP-E89). | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
 | SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
+| SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
 
 ## What differs from the design
 

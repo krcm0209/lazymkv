@@ -20,6 +20,9 @@ use crate::checks::title_of_problem;
 use crate::picture::{needs_disc, Aside, AsideKind, KnownJob, Picture};
 use crate::words;
 
+/// The key of the entry about a new question on what to keep.
+const KEEP_NEWS: &str = "keep news";
+
 pub(super) fn card(view: &View) -> Card {
     let entries = entries(view);
     if entries.is_empty() {
@@ -28,7 +31,9 @@ pub(super) fn card(view: &View) -> Card {
     let held = view.picture.jobs().any(|job| matches!(job.summary.state, State::NeedsReview { .. }));
     let all_stopped =
         view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
-    let below = (held && !all_stopped).then(|| words::WAITING_BELOW.into());
+    // "This one" has to be a disc, and the new question is the last entry above the line (SP-E89).
+    let below_a_disc = entries.last().is_none_or(|entry| entry.key != KEEP_NEWS);
+    let below = (held && !all_stopped && below_a_disc).then(|| words::WAITING_BELOW.into());
     Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
 }
 
@@ -236,7 +241,7 @@ fn new_question(view: &View, others: &[Waiting]) -> Option<Entry> {
     let mut buttons = others.iter().flat_map(|waiting| &waiting.entry.buttons);
     let has_it = buttons.any(|button| button.press == Press::AnswerKeep);
     let answer = (!has_it).then(|| view.pending.button(words::BUTTON_ANSWER, Press::AnswerKeep, true));
-    Some(entry("keep news".into(), words::KEEP_NEWS_TITLE, said.into(), answer.into_iter().collect()))
+    Some(entry(KEEP_NEWS.into(), words::KEEP_NEWS_TITLE, said.into(), answer.into_iter().collect()))
 }
 
 /// The settings that are wrong. They have no button until the app has a page for them.

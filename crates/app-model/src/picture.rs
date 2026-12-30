@@ -176,8 +176,8 @@ impl Picture {
         self.since.get(drive).copied()
     }
 
-    /// The drives whose disc waits for the one in work (SP-E80), the one that was read first at the front. Those that
-    /// the app did not see begin to read come last.
+    /// The drives whose disc waits for its turn (SP-E80), the one that was read first at the front. Those that the app
+    /// did not see begin to read come last.
     pub fn in_line(&self) -> Vec<&DriveSummary> {
         let drives = self.overview.iter().flat_map(|overview| &overview.drives);
         let waits = |drive: &&DriveSummary| self.line_news.get(&drive.drive).copied().unwrap_or(drive.in_line);

@@ -1904,7 +1904,7 @@ fn each_link_has_its_cards() {
     assert_eq!(without.map(|link| page_of(&link, &lost).cards.len()), [0; 3]);
 }
 
-/// "Other discs go on" is not said while something stops them all.
+/// "Other discs go on while this one waits" is not said while something stops them all, or where no disc is above it.
 #[test]
 fn a_question_stops_no_other_disc() {
     let below = |story: &Story| match &card(&story.page(), "Waiting for you").body {
@@ -1914,6 +1914,10 @@ fn a_question_stops_no_other_disc() {
     let held = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |_| {});
     assert_eq!(below(&held).as_deref(), Some("Other discs go on while this one waits."));
     let wrong = SettingsProblem { key: "a".into(), problem: "no folder is set".into() };
+    // Below "What to keep" it would read as if it were about that (SP-E89).
+    let with_news = held.clone().keeps(at(20, 12), answered_before_the_extras());
+    assert_eq!(entries(&with_news.page()).last().map(|entry| entry.title.as_str()), Some("What to keep"));
+    assert_eq!(below(&with_news), None);
     assert_eq!(below(&held.then(at(20, 12), |overview| overview.problems = vec![wrong])), None);
     assert_eq!(below(&in_state(State::Ripping, false, |_| {})), None);
 }

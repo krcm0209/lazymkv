@@ -184,7 +184,7 @@ This card stands first while no disc is in work.
 |---|---|
 | Waiting for you | the heading |
 | Nothing. If lazymkv is not sure about a disc, it asks you here. | nothing waits |
-| Other discs go on while this one waits. | below a disc with a question |
+| Other discs go on while this one waits. | below a disc with a question; left out while something stops every disc, and while "What to keep" is the last thing above it |
 | Put the disc in again. lazymkv goes on with it. | the disc was taken out before its copy was done |
 | lazymkv tries this one again when the work before it is done. | after the reason why a copy failed, in place of the button: you chose "Try again", and the work on another disc comes first |
 | Put the disc in again. lazymkv then copies it once more. | you chose "Copy it again" |

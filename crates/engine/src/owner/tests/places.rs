@@ -305,6 +305,34 @@ fn after_an_engine_start_a_copied_disc_is_in_the_drive_that_holds_it() {
     assert_eq!(places(&peer.updates(&id, |_| true)), [(None, "tok0")]);
 }
 
+/// The drive could not read a disc without a name, and the user has put it into another drive, where it waits in line.
+/// The message calls it by the drive that stands beside it in the summary, not by the one in the record.
+#[test]
+fn a_disc_that_is_called_by_its_drive_is_called_by_the_one_it_is_in() {
+    let unreadable = ok(Event::ScanFailed { failure: failure(FailureClass::MediaReadError) });
+    let h = Harness::new_scripted(vec![("RunScan", unreadable), hang("RunScan")], json!({}));
+    h.insert("tok0", "disc-1");
+    let id = id_of(&h, "disc-1");
+    h.wait("Failed", |h| h.state_of(&id) == "Failed");
+    let named = |h: &Harness| {
+        let summary = shown(h, &id);
+        let sentence = summary["sentence"].as_str().expect("a sentence");
+        let about = summary["plain"]["about"].as_str().expect("what it is about");
+        assert!(sentence.starts_with(&format!("{about}: ")), "{sentence}");
+        [summary["drive"].as_str().expect("a drive").to_string(), about.to_string()]
+    };
+    assert_eq!(named(&h), ["tok0", "The disc in drive tok0"]);
+    h.remove("tok0");
+    h.insert("tok1", "disc-b");
+    h.wait("the other disc's scan", |h| h.steps().calls() == ["RunScan", "RunScan"]);
+    // While it is in no drive, only the record's is left to name.
+    assert_eq!(named(&h), ["tok0", "The disc in drive tok0"]);
+    h.insert("tok2", "disc-1");
+    h.wait("the disc in line", |h| is_queued(h, "tok2", "disc-1"));
+    assert_eq!(h.record(&id).drive, "tok0");
+    assert_eq!(named(&h), ["tok2", "The disc in drive tok2"]);
+}
+
 /// Every update of a job that `peer` got before the engine answers what it asks now.
 fn updates_until_now(peer: &mut Peer) -> Vec<Value> {
     let line = json!({"v": 1, "type": "history", "id": 7, "payload": {"before": null}});
