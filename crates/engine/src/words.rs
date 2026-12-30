@@ -1864,20 +1864,27 @@ mod tests {
         })
     }
 
+    /// The engine's sentences on the owner's page, each as its fixed pieces.
+    fn engines_sentences(page: &str) -> Vec<Vec<String>> {
+        let part = page.lines().skip_while(|line| *line != "## What lazymkv says about a disc").skip(1);
+        let part = part.take_while(|line| !line.starts_with("## "));
+        let cells = part.filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
+        // The second column says of these names that they are an example, or that shows have the same sentence.
+        let sentences = cells.filter(|cell| *cell != "Text").map(|cell| {
+            let cell = cell.replace("folders for movies and TV shows", "folders for {folders}");
+            fixed_pieces(&cell.replace("folder for movies", "folder for {kind}"))
+        });
+        sentences.collect()
+    }
+
     /// The owner reads the page and says yes to every sentence, so none may be missing there. Of the app's own
     /// sentences a test of app-model says the same.
     #[test]
     fn every_sentence_of_the_messages_is_on_the_owners_page() {
-        let page = include_str!("../../../docs/phase5/app-status-words.md");
-        let (_, part) = page.split_once("\n## What lazymkv says about a disc\n").expect("the engine's part");
-        let part = part.split("\n## ").next().expect("its text");
-        let cells = part.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
-        // The second column says of these names that they are an example, or that shows have the same sentence.
-        let on_page = cells.filter(|cell| *cell != "Text").map(|cell| {
-            let cell = cell.replace("folders for movies and TV shows", "folders for {folders}");
-            fixed_pieces(&cell.replace("folder for movies", "folder for {kind}"))
-        });
-        let mut sentences: Vec<Vec<String>> = on_page.collect();
+        // A checkout on Windows can have either line end.
+        let page = include_str!("../../../docs/phase5/app-status-words.md").replace("\r\n", "\n");
+        let mut sentences = engines_sentences(&page);
+        assert_eq!(engines_sentences(&page.replace('\n', "\r\n")), sentences);
         assert!(sentences.len() > 70, "{}", sentences.len());
         // The page says that the other reasons of a closed folder are the sentences of the check.
         for (at, root) in [(0, r"\\homeserver\media\Movies"), (2, r"C:\work")] {

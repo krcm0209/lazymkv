@@ -2220,17 +2220,27 @@ fn words_of_the_app() -> BTreeMap<&'static str, String> {
     constants.map(read).collect()
 }
 
+/// The app's sentences on the owner's page. One part of it has the engine's, which are not in the app's words.rs.
+fn apps_sentences(page: &str) -> BTreeSet<&str> {
+    let mut is_engines = false;
+    let lines = page.lines().filter(|line| {
+        if line.starts_with("## ") {
+            is_engines = *line == "## What lazymkv says about a disc";
+        }
+        !is_engines
+    });
+    let cells = lines.filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
+    cells.filter(|cell| *cell != "Text").collect()
+}
+
 /// The owner reads the page and says yes to every sentence, so none may be missing on it, and none may stand there
 /// that the app no longer says.
 #[test]
 fn every_sentence_is_on_the_owners_page() {
-    let page = include_str!("../../../../docs/phase5/app-status-words.md");
-    // One part of the page has the engine's sentences, which are not in the app's words.rs.
-    let (before, engines) = page.split_once("\n## What lazymkv says about a disc\n").expect("the engine's part");
-    let (_, after) = engines.split_once("\n## ").expect("the part after it");
-    let lines = before.lines().chain(after.lines());
-    let cells = lines.filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
-    let on_page: BTreeSet<&str> = cells.filter(|cell| *cell != "Text").collect();
+    // A checkout on Windows can have either line end.
+    let page = include_str!("../../../../docs/phase5/app-status-words.md").replace("\r\n", "\n");
+    let on_page = apps_sentences(&page);
+    assert_eq!(apps_sentences(&page.replace('\n', "\r\n")), on_page);
     let words = words_of_the_app();
     assert!(words.len() > 100);
     assert_eq!(words["LINE_COPIED_BEFORE"], words::LINE_COPIED_BEFORE);
