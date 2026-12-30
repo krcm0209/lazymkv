@@ -1,18 +1,21 @@
 //! The Windows `SecretStore` on Credential Manager (spec 4.3; design parts 4.2, 6.1; Ruling W13): one generic
-//! credential per secret, read with `CredReadW`, written with `CredWriteW` and removed with `CredDeleteW`. The
-//! target's rule sits in `shares`, compiled and tested on every system.
+//! credential per secret, read with `CredReadW`, written with `CredWriteW` and removed with `CredDeleteW`. For the
+//! removal of lazymkv its entries are listed with `CredEnumerateW`. The target's rule sits in `shares`, compiled and
+//! tested on every system.
 
 use std::io;
 use std::ptr::null_mut;
 use std::slice;
 
+use windows_sys::core::PCWSTR;
+use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use windows_sys::Win32::Security::Credentials::{
-    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 use super::wide;
-use crate::shares::{credential_target, removal_result, CREDENTIAL_PREFIX};
+use crate::shares::{credential_target, name_after, removal_result, CREDENTIAL_PREFIX};
 use crate::SecretStore;
 
 /// The user name every lazymkv entry carries (Ruling W13).
@@ -26,7 +29,7 @@ const TOO_LONG: &str = "the value is longer than 2560 bytes, the most a Credenti
 /// secret is a generic credential with the target `credential_target(prefix, name)`, the user name `lazymkv`, the
 /// value's UTF-8 bytes as its blob (2560 bytes at most) and the persistence `CRED_PERSIST_LOCAL_MACHINE`. `get` is None
 /// on every error, so in a logon session with no vault (a key-based Secure Shell (SSH) logon, design part 6.1) a
-/// stored secret reads as unset. `set`'s Err never holds the value. It lists nothing (S77 stays).
+/// stored secret reads as unset. `set`'s Err never holds the value. Only `clear` lists, for the removal.
 /// Def: T3-13. Use: T3-14, T3-23.
 pub struct CredentialStore {
     /// The text every target starts with: CREDENTIAL_PREFIX, or a test's own prefix.
@@ -44,6 +47,63 @@ impl CredentialStore {
     pub(crate) fn with_prefix(prefix: &str) -> CredentialStore {
         CredentialStore { prefix: prefix.to_string() }
     }
+
+    /// Deletes every entry whose target begins with the store's prefix: how many there were. One that is not deleted
+    /// does not keep the others, and the first such error is the Err. Err never holds a value.
+    /// Def: the installer's tasks, task 7. Use: `win::ThisPc`.
+    pub fn clear(&self) -> Result<usize, String> {
+        let names = self.names()?;
+        let removed: Vec<Result<(), String>> = names.iter().map(|name| self.remove(name)).collect();
+        removed.into_iter().collect::<Result<(), String>>().map(|()| names.len())
+    }
+
+    /// The names of the entries: their targets without the prefix. Windows is given the prefix with a `*`, and each
+    /// target is compared with it once more, since what is listed here is deleted.
+    fn names(&self) -> Result<Vec<String>, String> {
+        let filter = wide(format!("{}*", self.prefix));
+        let (mut count, mut entries): (u32, *mut *mut CREDENTIALW) = (0, null_mut());
+        // SAFETY: `filter` is NUL-terminated and outlives the call; on success the call writes to `entries` the address
+        // of an array of `count` credentials that it allocates, which CredFree releases below.
+        if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut entries) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                return Ok(Vec::new());
+            }
+            return Err(format!("Credential Manager did not list the entries: {error}"));
+        }
+        // The array in a binding whose address is never taken, so that the code scanner sees the null check cover its
+        // reads.
+        let entries = entries;
+        if entries.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: a non-null `entries` points at the `count` pointers that CredEnumerateW allocated, alive until
+        // CredFree.
+        let listed = unsafe { slice::from_raw_parts(entries, count as usize) };
+        let mut names = Vec::new();
+        for &entry in listed.iter().filter(|entry| !entry.is_null()) {
+            // SAFETY: each non-null pointer of the array is a credential in the same allocation.
+            let (kind, target) = unsafe { ((*entry).Type, (*entry).TargetName) };
+            if kind == CRED_TYPE_GENERIC && !target.is_null() {
+                // SAFETY: the target of a listed credential is a NUL-terminated string in the same allocation.
+                names.extend(name_after(&self.prefix, &unsafe { text_at(target) }));
+            }
+        }
+        // SAFETY: CredEnumerateW allocated `entries` as one block; it is freed once, here, after the last read of it.
+        unsafe { CredFree(entries.cast_const().cast()) };
+        Ok(names)
+    }
+}
+
+/// The NUL-terminated text at `text`.
+///
+/// # Safety
+/// `text` is not null, and the units up to its NUL can be read for the whole call.
+unsafe fn text_at(text: PCWSTR) -> String {
+    // SAFETY: the caller's promise; no unit after the NUL is read.
+    let length = (0..).take_while(|&at| unsafe { *text.add(at) } != 0).count();
+    // SAFETY: as above, `length` units come before the NUL.
+    String::from_utf16_lossy(unsafe { slice::from_raw_parts(text, length) })
 }
 
 impl SecretStore for CredentialStore {
@@ -204,5 +264,24 @@ mod tests {
             return;
         }
         assert_eq!(store.get(r"share:\\SERVER\Share").as_deref(), Some("user-sentinel-7c1e\npass-sentinel-4b9d"));
+    }
+
+    /// The other store's prefix begins like this one's, but for the colon.
+    #[test]
+    fn clear_deletes_the_entries_of_its_own_prefix_and_no_others() {
+        let own = store("creds-clear");
+        let other = CredentialStore::with_prefix(&format!("{}-2:", own.prefix.trim_end_matches(':')));
+        let share = r"share:\\server\share";
+        let _removals = [(&own, "tmdb_token"), (&own, share), (&other, "tmdb_token")]
+            .map(|(store, name)| Removal { store, name });
+        if stored(&own, "tmdb_token", "pass-sentinel-4b9d") {
+            return;
+        }
+        assert!(!stored(&own, share, "user-sentinel-7c1e\npass-sentinel-4b9d"));
+        assert!(!stored(&other, "tmdb_token", "pass-sentinel-4b9d"));
+        assert_eq!(own.clear(), Ok(2));
+        assert_eq!((own.get("tmdb_token"), own.get(share)), (None, None));
+        assert_eq!(other.get("tmdb_token").as_deref(), Some("pass-sentinel-4b9d"));
+        assert_eq!(own.clear(), Ok(0));
     }
 }
