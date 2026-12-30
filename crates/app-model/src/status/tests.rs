@@ -730,6 +730,25 @@ fn a_job_that_failed_after_its_copy_is_in_the_card_only() {
     }
 }
 
+/// SP-E106: the engine first says that a disc that was copied before comes out, and then that the drive keeps it.
+#[test]
+fn a_disc_copied_before_that_does_not_come_out_has_to_be_taken_out() {
+    let harbour = filed("harbour", HARBOUR, None, at(16, 12));
+    let story = Story::begins(all_well(), vec![harbour.clone()]).drive(at(20, 6), E, Reading, None);
+    let comes = story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&harbour), "It comes out again.");
+    let comes = comes.drive(at(20, 7), E, Disc, None);
+    let there = "You already have this one. The disc comes out.";
+    assert_eq!(sign(&comes.page()), ["Seen before", HARBOUR, there, "Done"]);
+    let stays = comes.notice(at(20, 8), E, NotifyEvent::EjectFailed, Some(&harbour), "Take it out by hand.");
+    let page = stays.page();
+    assert_eq!(sign(&page), ["All copied", "Take the disc out", "The drive did not let it go", "Out"]);
+    let said: Vec<_> = entries(&page).iter().map(|entry| (entry.title.as_str(), entry.said.as_str())).collect();
+    assert_eq!(said, [(HARBOUR, "Take it out by hand.")]);
+    assert_eq!(glance(&stays.picture, &SampleClock, NOW).and_then(|glance| glance.needs_you).as_deref(), Some(HARBOUR));
+    let out = stays.drive(at(20, 9), E, Empty, None);
+    assert_eq!(entries(&out.page()), []);
+}
+
 /// The engine tells of both in one second, the failure first. What the user has to do is worth more than the reason,
 /// which the card has.
 #[test]

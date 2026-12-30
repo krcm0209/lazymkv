@@ -348,8 +348,9 @@ pub(crate) enum Msg {
     WaitCheck { job: String, round: u64 },
     /// A lookup round of the job ended (design part 8.3): `book.pending()`, or why the round could not run.
     RoundDone { job: String, pending: Result<(bool, bool), String> },
-    /// The eject of an already-ripped disc returned.
-    Ejected { drive: String },
+    /// The eject of an already-ripped disc returned. `stuck` is the job that ripped the disc, when the drive did not
+    /// let it go.
+    Ejected { drive: String, stuck: Option<String> },
     /// A client the serve thread accepted (design part 9.2).
     Connect(IpcStream),
     /// A client's request, with the request's id (design part 9.3).
@@ -3047,7 +3048,7 @@ impl Owner {
             Msg::Refeed { job } => self.on_refeed(&job),
             Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
             Msg::RoundDone { job, pending } => self.on_round_done(&job, pending),
-            Msg::Ejected { drive } => self.on_ejected(&drive),
+            Msg::Ejected { drive, stuck } => self.on_ejected(&drive, stuck.as_deref()),
             Msg::Connect(stream) => self.on_connect(stream),
             Msg::Request { client, id, request } => self.on_request(client, id, request),
             Msg::Checked { client, id, outcome } => self.on_checked(client, id, outcome),
@@ -3108,7 +3109,7 @@ impl Owner {
                 self.on_progress(job, generation, step, title, fraction)
             }
             Msg::Pace { job, news, .. } => self.keep_speed(&job, &news),
-            Msg::Ejected { drive } => self.on_ejected(&drive),
+            Msg::Ejected { drive, stuck } => self.on_ejected(&drive, stuck.as_deref()),
             Msg::RoundDone { job, .. } => {
                 self.rounds_running.remove(&job);
                 self.retry_rounds.remove(&job);
@@ -3512,10 +3513,14 @@ impl Owner {
         }
     }
 
-    /// The eject of an already-ripped disc returned.
-    fn on_ejected(&mut self, drive: &str) {
+    /// The eject of an already-ripped disc returned. One that the drive did not let go is told of like one that was
+    /// just ripped: `already_ripped` has said that the disc comes out (SP-E106).
+    fn on_ejected(&mut self, drive: &str, stuck: Option<&str>) {
         self.ejects = self.ejects.saturating_sub(1);
         self.drive(drive).ejecting = false;
+        if let Some(id) = stuck {
+            self.notify_of_disc(id, &NotifyEvent::EjectFailed, drive);
+        }
     }
 
     /// After the restart sequence and after each message: finished threads dropped, KeepAwake held or released, and
@@ -3877,38 +3882,25 @@ impl Owner {
     }
 
     /// `already_ripped` with the job's fields, and the eject on its own thread, outside the reducer (design part 5.4
-    /// step 3). An eject error is only logged.
+    /// step 3). An eject error is logged, and `on_ejected` tells of it.
     fn already_ripped(&mut self, id: &str, drive: &str, fingerprint: String) {
-        if let Some(job) = self.jobs.get(id) {
-            let event = NotifyEvent::AlreadyRipped;
-            let (message, plain) = self.job_message(&event, job, drive);
-            self.send(Notification {
-                event,
-                job_id: Some(id.to_string()),
-                fingerprint: Some(job.record.fingerprint.clone()),
-                title: title_of(&job.record),
-                drive: Some(drive.to_string()),
-                message,
-                time: self.parts.host.now_unix(),
-                plain: Some(plain),
-            });
-        }
+        self.notify_of_disc(id, &NotifyEvent::AlreadyRipped, drive);
         self.drive(drive).ejecting = true;
         self.ejects += 1;
         let (ejector, store, sender) = (Arc::clone(&self.parts.ejector), Arc::clone(&self.store), self.sender.clone());
         let (drive_id, job) = (drive.to_string(), id.to_string());
         self.threads.push(thread::spawn(move || {
-            match panic::catch_unwind(AssertUnwindSafe(|| ejector.eject(&drive_id))) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    store.log(&format!("{drive_id}: the eject of an already ripped disc failed: {error}"));
+            let failed = match panic::catch_unwind(AssertUnwindSafe(|| ejector.eject(&drive_id))) {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("the eject of an already ripped disc failed: {error}")),
+                Err(payload) => {
+                    Some(format!("the eject of the disc of job {job} panicked: {}", panic_text(&*payload)))
                 }
-                Err(payload) => store.log(&format!(
-                    "{drive_id}: the eject of the disc of job {job} panicked: {}",
-                    panic_text(&*payload)
-                )),
+            };
+            if let Some(failed) = &failed {
+                store.log(&format!("{drive_id}: {failed}"));
             }
-            let _ = sender.send(Msg::Ejected { drive: drive_id });
+            let _ = sender.send(Msg::Ejected { drive: drive_id, stuck: failed.map(|_| job) });
         }));
         self.record_drive(drive, Some(fingerprint), true);
     }
@@ -4630,16 +4622,23 @@ impl Owner {
 
     /// A job's notification (design part 8.6, S42).
     fn notify_job(&self, id: &str, event: &NotifyEvent) {
+        if let Some(job) = self.jobs.get(id) {
+            self.notify_of_disc(id, event, &job.record.drive);
+        }
+    }
+
+    /// The same about the disc of `id` in `drive`, which can be another one than the record's.
+    fn notify_of_disc(&self, id: &str, event: &NotifyEvent, drive: &str) {
         let Some(job) = self.jobs.get(id) else {
             return;
         };
-        let (message, plain) = self.job_message(event, job, &job.record.drive);
+        let (message, plain) = self.job_message(event, job, drive);
         self.send(Notification {
             event: event.clone(),
             job_id: Some(id.to_string()),
             fingerprint: Some(job.record.fingerprint.clone()),
             title: title_of(&job.record),
-            drive: Some(job.record.drive.clone()),
+            drive: Some(drive.to_string()),
             message,
             time: self.parts.host.now_unix(),
             plain: Some(plain),

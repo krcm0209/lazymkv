@@ -108,6 +108,42 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
 }
 
+/// SP-E106: the message before it says that the disc comes out. It is in another drive now than the one it was copied
+/// in, and that is the drive to go to.
+#[test]
+fn an_already_ripped_disc_that_the_drive_keeps_is_to_be_taken_out_by_hand() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    let lines = h.transitions(&id).len();
+    h.ejector().fail_next("stuck");
+    h.insert("tok1", "disc-a");
+    h.wait("eject_failed", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::EjectFailed));
+    assert!(h.engine_log().contains("tok1: the eject of an already ripped disc failed: stuck"));
+    let sent = h.notifications();
+    let events: Vec<NotifyEvent> = sent.iter().map(|n| n.event.clone()).collect();
+    assert_eq!(events, [NotifyEvent::DiscDone, NotifyEvent::AlreadyRipped, NotifyEvent::EjectFailed]);
+    let stuck = &sent[2];
+    assert_eq!((stuck.job_id.as_deref(), stuck.drive.as_deref()), (Some(id.as_str()), Some("tok1")));
+    assert_eq!(stuck.fingerprint.as_deref(), Some(h.fingerprint("disc-a").as_str()));
+    let said = "I am done with the disc, but the drive did not let it go. Take it out by hand.";
+    let about = "The disc \"DISC-A\"";
+    assert_eq!(stuck.message, format!("{about}: {said}"));
+    assert_eq!(stuck.plain, Some(Plain { about: about.into(), said: said.into(), details: None }));
+    assert_eq!((h.ejector().calls(), h.transitions(&id).len()), (vec!["tok1".to_string()], lines));
+
+    // It is put in once more, and the drive lets it go.
+    h.remove("tok1");
+    h.insert("tok1", "disc-a");
+    h.wait("the second eject", |h| h.ejector().calls().len() == 2);
+    h.settle();
+    let again: Vec<NotifyEvent> = h.notifications()[3..].iter().map(|n| n.event.clone()).collect();
+    assert_eq!(again, [NotifyEvent::AlreadyRipped]);
+}
+
 /// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
 /// names the disc.
 #[test]
