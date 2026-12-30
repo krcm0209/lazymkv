@@ -17,7 +17,8 @@ use lazymkv_clients::{
     SavedFile, Seasons,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbRecord};
-use lazymkv_core::review_doc::IdentityCandidate;
+use lazymkv_core::refusal::{Refusal, RefusalCode};
+use lazymkv_core::review_doc::{IdentityCandidate, IDENTITY_ID};
 use lazymkv_platform::write_atomic;
 
 use crate::owner::panic_text;
@@ -35,22 +36,28 @@ pub(crate) fn spawn_search(
     http: Arc<dyn HttpTransport>,
     token: Option<String>,
     query: String,
-    reply: impl FnOnce(Result<Vec<IdentityCandidate>, String>) + Send + 'static,
+    reply: impl FnOnce(Result<Vec<IdentityCandidate>, Refusal>) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let found = panic::catch_unwind(AssertUnwindSafe(|| search(http.as_ref(), token.as_deref(), &query)));
-        reply(found.unwrap_or_else(|payload| Err(format!("{SEARCH_PANICKED}{}", panic_text(&*payload)))));
+        reply(found.unwrap_or_else(|payload| Err(format!("{SEARCH_PANICKED}{}", panic_text(&*payload)).into())));
     })
 }
 
 /// The search itself: `tmdb_search`'s outcome as the list of candidates, each made by `IdentityCandidate::of` (so its
 /// title holds no control character or hiding mark), or the refusal.
-fn search(http: &dyn HttpTransport, token: Option<&str>, query: &str) -> Result<Vec<IdentityCandidate>, String> {
+fn search(http: &dyn HttpTransport, token: Option<&str>, query: &str) -> Result<Vec<IdentityCandidate>, Refusal> {
     match tmdb_search(http, token, query) {
         Outcome::Answered { value, .. } => Ok(value.results.iter().filter_map(IdentityCandidate::of).collect()),
         Outcome::Miss { .. } => Ok(Vec::new()),
-        Outcome::Pending { reason, .. } => Err(format!("TMDb did not answer ({})", reason_text(&reason))),
+        Outcome::Pending { reason, .. } => Err(silent(format!("TMDb did not answer ({})", reason_text(&reason)))),
     }
+}
+
+/// `message` as the refusal of a request whose question TMDb did not answer. It is about the identity, since that is
+/// what TMDb was asked for, also where a season of it could not be read. Def: the review page's answers, task 1.
+fn silent(message: String) -> Refusal {
+    Refusal::new(RefusalCode::TmdbSilent, message).about(IDENTITY_ID)
 }
 
 /// The start of the answer of a record fetch whose worker panicked. Def: phase 3 pull request 4, Task 11.
@@ -79,11 +86,12 @@ impl Fetched {
 }
 
 /// Why a fetch gave no record: the reason TMDb did not answer, as `reason_text` words it (sentence 13's), and the
-/// refusal of an approval (sentence 18 for the record, sentence 27 for a season).
+/// refusal of an approval (sentence 18 for the record, sentence 27 for a season), whose code says whether TMDb has no
+/// such record or did not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Missed {
     pub why: String,
-    pub refusal: String,
+    pub refusal: Refusal,
 }
 
 /// Fetches TMDb's record of `identity` and its `seasons` on a thread of its own and hands `reply` the `Fetched`
@@ -96,12 +104,12 @@ pub(crate) fn spawn_fetch(
     identity: TmdbIdentity,
     seasons: Seasons,
     today: String,
-    reply: impl FnOnce(Result<Fetched, String>) + Send + 'static,
+    reply: impl FnOnce(Result<Fetched, Refusal>) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let fetch = || fetch(http.as_ref(), token.as_deref(), identity, seasons, &today);
         let fetched = panic::catch_unwind(AssertUnwindSafe(fetch));
-        reply(fetched.unwrap_or_else(|payload| Err(format!("{FETCH_PANICKED}{}", panic_text(&*payload)))));
+        reply(fetched.unwrap_or_else(|payload| Err(format!("{FETCH_PANICKED}{}", panic_text(&*payload)).into())));
     })
 }
 
@@ -117,7 +125,7 @@ pub(crate) fn fetch(
     identity: TmdbIdentity,
     seasons: Seasons,
     today: &str,
-) -> Result<Fetched, String> {
+) -> Result<Fetched, Refusal> {
     fetch_or_missed(http, token, identity, seasons, today).map_err(|missed| missed.refusal)
 }
 
@@ -134,19 +142,20 @@ pub(crate) fn fetch_or_missed(
         Ok(fetched) => fetched,
         Err(PendingReason::Status(404)) => {
             let why = reason_text(&PendingReason::Status(404));
-            return Err(Missed { why, refusal: format!("TMDb has no {named}; nothing was changed") });
+            let message = format!("TMDb has no {named}; nothing was changed");
+            return Err(Missed { why, refusal: Refusal::new(RefusalCode::TmdbUnknown, message).about(IDENTITY_ID) });
         }
         Err(reason) => {
             let why = reason_text(&reason);
-            let refusal = format!("TMDb did not answer ({why}), so {named} could not be checked; nothing was changed");
-            return Err(Missed { why, refusal });
+            let message = format!("TMDb did not answer ({why}), so {named} could not be checked; nothing was changed");
+            return Err(Missed { why, refusal: silent(message) });
         }
     };
     if let Some((n, reason)) = &fetched.seasons.pending {
         let why = reason_text(reason);
-        let refusal =
+        let message =
             format!("TMDb did not answer ({why}), so season {n} of {named} could not be read; nothing was changed");
-        return Err(Missed { why, refusal });
+        return Err(Missed { why, refusal: silent(message) });
     }
     let merged = fetched.seasons.merged.iter().map(|n| (*n, 200));
     let mut asked: Vec<(u32, u16)> = merged.chain(fetched.seasons.missing.iter().map(|n| (*n, 404))).collect();
@@ -211,7 +220,7 @@ mod tests {
     use lazymkv_core::testsupport::Scratch;
     use std::sync::mpsc::channel;
 
-    fn searched(http: RecordedTransport, token: Option<&str>) -> Result<Vec<IdentityCandidate>, String> {
+    fn searched(http: RecordedTransport, token: Option<&str>) -> Result<Vec<IdentityCandidate>, Refusal> {
         let (sender, receiver) = channel();
         let reply = move |answer| sender.send(answer).unwrap();
         spawn_search(Arc::new(http), token.map(str::to_string), "made up film".to_string(), reply).join().unwrap();
@@ -229,14 +238,20 @@ mod tests {
     fn a_refused_token_is_tmdb_not_answering_and_the_token_is_not_named() {
         let http = RecordedTransport::new();
         http.answer(&search_url("made up film"), 401, b"");
-        assert_eq!(searched(http, Some("t0k")), Err("TMDb did not answer (TMDb refused the token (HTTP 401))".into()));
+        let refusal = no_answer("TMDb did not answer (TMDb refused the token (HTTP 401))");
+        assert_eq!(searched(http, Some("t0k")), Err(refusal));
+    }
+
+    /// RF-R6: `message` as the refusal of a TMDb that did not answer, which is about the identity.
+    fn no_answer(message: &str) -> Refusal {
+        Refusal::new(RefusalCode::TmdbSilent, message).about("identity")
     }
 
     fn film(id: i64) -> TmdbIdentity {
         TmdbIdentity { kind: TmdbKind::Movie, id }
     }
 
-    fn fetched(http: Arc<dyn HttpTransport>, token: Option<&str>) -> Result<Vec<SavedFile>, String> {
+    fn fetched(http: Arc<dyn HttpTransport>, token: Option<&str>) -> Result<Vec<SavedFile>, Refusal> {
         let (sender, receiver) = channel();
         let reply = move |answer| sender.send(answer).unwrap();
         let today = "2026-12-05".to_string();
@@ -268,7 +283,7 @@ mod tests {
         let seasons = Seasons::Chain { season: Some(3), plan: vec![] };
         let refusal = "TMDb did not answer (no answer within 10 s), so season 3 of tv 900401 could not be read; \
                        nothing was changed";
-        assert_eq!(fetch(&http, Some("t0k"), show(900401), seasons, "2026-12-16"), Err(refusal.to_string()));
+        assert_eq!(fetch(&http, Some("t0k"), show(900401), seasons, "2026-12-16"), Err(no_answer(refusal)));
         let http = RecordedTransport::new();
         http.answer(&record_url(show(900401)), 200, SHOW_BODY);
         http.answer(&season_url(900401, 3), 200, season_body(3).as_bytes());
@@ -318,16 +333,17 @@ mod tests {
     fn sentence_18_has_a_form_for_an_unknown_id_and_one_for_tmdb_not_answering() {
         let http = RecordedTransport::new();
         http.answer(&record_url(film(900001)), 404, b"");
-        assert_eq!(fetched(Arc::new(http), Some("t0k")), Err("TMDb has no movie 900001; nothing was changed".into()));
+        let unknown = Refusal::new(RefusalCode::TmdbUnknown, "TMDb has no movie 900001; nothing was changed");
+        assert_eq!(fetched(Arc::new(http), Some("t0k")), Err(unknown.about("identity")));
         let http = RecordedTransport::new();
         http.fail(&record_url(film(900001)), lazymkv_clients::TransportError::Timeout);
         let refusal = "TMDb did not answer (no answer within 10 s), so movie 900001 could not be checked; nothing was \
                        changed";
-        assert_eq!(fetched(Arc::new(http), Some("t0k")), Err(refusal.into()));
+        assert_eq!(fetched(Arc::new(http), Some("t0k")), Err(no_answer(refusal)));
         let http = Arc::new(RecordedTransport::new());
         let refusal = "TMDb did not answer (no tmdb_token is set), so movie 900001 could not be checked; nothing was \
                        changed";
-        assert_eq!(fetched(Arc::clone(&http) as Arc<dyn HttpTransport>, None), Err(refusal.into()));
+        assert_eq!(fetched(Arc::clone(&http) as Arc<dyn HttpTransport>, None), Err(no_answer(refusal)));
         assert_eq!(http.requests(), Vec::new(), "nothing is asked without a token");
     }
 
@@ -349,7 +365,7 @@ mod tests {
     #[test]
     fn a_fetch_that_panics_is_answered_as_a_refusal() {
         let refusal = format!("{FETCH_PANICKED}made up failure");
-        assert_eq!(fetched(Arc::new(Panicking), Some("t0k")), Err(refusal));
+        assert_eq!(fetched(Arc::new(Panicking), Some("t0k")), Err(Refusal::from(refusal)));
     }
 
     /// A fetch of the film `identity` with `files` and no season.

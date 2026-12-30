@@ -48,6 +48,17 @@ pub fn streamhash_args(raw: &Path, out: &str) -> Vec<String> {
         .collect()
 }
 
+/// A checksum of each of `tracks`, the IDs of a rip's tracks, in that order, on standard output. By name and not
+/// `-map 0`, since FFmpeg lists an attachment as a stream too. `core::audio::pass::track_hashes` reads it.
+pub fn track_hash_args(raw: &Path, tracks: &[i64]) -> Vec<String> {
+    let mut args = vec!["-i".to_string(), raw.display().to_string()];
+    for track in tracks {
+        args.extend(["-map".to_string(), format!("0:{track}")]);
+    }
+    args.extend(["-c", "copy", "-f", "streamhash", "-hash", "md5", "-"].map(String::from));
+    args
+}
+
 /// The file in the run's work folder that a long pass writes its progress to.
 pub const PROGRESS_FILE: &str = "progress.txt";
 
@@ -133,6 +144,14 @@ mod tests {
         assert_eq!(
             streamhash_args(Path::new("raw.mkv"), "streamhash.txt"),
             ["-i", "raw.mkv", "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"]
+        );
+    }
+
+    #[test]
+    fn track_hash_args_name_each_track_and_write_to_standard_output() {
+        assert_eq!(
+            track_hash_args(Path::new("raw.mkv"), &[0, 2]),
+            ["-i", "raw.mkv", "-map", "0:0", "-map", "0:2", "-c", "copy", "-f", "streamhash", "-hash", "md5", "-"]
         );
     }
 

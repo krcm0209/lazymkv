@@ -763,7 +763,8 @@ question on which of two sound tracks plays first.
   A name that is taken gets a number: `(2)`. A record of TheDiscDB that arrives after the plan still names them, while
   nothing is filed yet. An entry without a TMDb ID counts for the names when its title is that of TMDb's record of the
   movie or show (KP6-E22).
-- **Every track**, with its language tag and no track name. The first sound track plays.
+- **Every track**, with its language tag and no track name. The first sound track plays. (Since 2026-12-30: every track
+  that is not a copy of another one in the same extra. "What only repeats among the extras".)
 - **After the movie.** The movie's titles are ripped or extracted first and the movie is filed first. Extras are not
   probed, get no passes and no decision, and are never a reason to hold the job.
 - **Its own space check.** Before an extra is ripped, extracted or filed, room is asked for this one, with what the
@@ -839,7 +840,7 @@ on them one by one. E18 and E21 narrow E17 and R12.
 | KP6-R8 | Extras stand in the folder the movie was filed in; with `edition_style` `plex`, in the first title's. When that folder is gone, no new one is made. | The folder of a second cut has no extras. |
 | KP6-R9 | A movie filed again under another name takes its extras. Each is made again, and the job's own old file is deleted unless the user changed it. | The job's own old file of an extra is gone where the user wanted to keep it. |
 | KP6-R10 | An extra has no decision, and the disc's remembered file holds none. | What the user called an extra is not remembered for the next rip. |
-| KP6-R11 | No pass reads an extra. When the user calls one an episode, Decide runs what is due for it first. | That review takes longer. |
+| KP6-R11 | No pass reads an extra. When the user calls one an episode, Decide runs what is due for it first. (Since 2026-12-30: once the movie is filed, FFmpeg reads the extras in which something may repeat. The owner approved the change.) | That review takes longer. |
 | KP6-R12 | The answers gain `extra`, offered while extras are kept; a title suggested as not wanted is then suggested as an extra, but not one that only repeats others. | A movie's sheet mostly shows only a count, so a wrong extra is often not seen there (see E18, E21). |
 | KP6-R13 | Extras keep language tags and get no track names; no subtitles show by themselves. No second 3D picture. | Subtitles of an extra are switched on by hand. |
 | KP6-R14 | `filing.json` says what this filing has put into the library, since a stop of the engine loses what a step has not written yet. | One more file in the job folder. |
@@ -901,9 +902,9 @@ showed that the expected times were too early: "The expected times with extras".
 
 - On a disc whose movie is one clip, a clip that a longer title plays beside the movie counts as a piece of that
   version, so a documentary that a "movie and documentary" title also plays is lost when TheDiscDB does not describe it.
-- Two titles with the same cut-off segment map count as one, and the second goes without a sentence. A second copy of a
-  DVD extra is a second extra, and so is the same reel in another order. When the user calls one of two equal titles an
-  extra, the rule may pick the other too.
+- Two titles with the same cut-off segment map count as one, and the second goes without a sentence. The same reel in
+  another order is a second extra. When the user calls one of two equal titles an extra, the rule may pick the other
+  too. (Since 2026-12-30 a second copy of a DVD extra is filed once.)
 - A movie's sheet built for another movie does not list an extra long enough to be that movie, and does not say so.
 - After a sheet was sent, the extras it listed (on a disc planned as a show, all of them) count as named by the user
   and keep a line each.
@@ -987,3 +988,84 @@ The owner has not ruled on them.
 
 An older lazymkv does not know the two kinds. It drops such a `pace.json` with its line in `engine.log` and learns the
 speeds again.
+
+## What only repeats among the extras
+
+Branch `claude/heuristic-chaplygin-2c51c6`, 2026-12-30. The design is
+`docs/superpowers/specs/2026-12-30-repeated-extras-design.md`, the plan
+`docs/superpowers/plans/2026-12-30-repeated-extras.md`. The owner approved both on that day, and with the design the
+change to KP6-R11: an extra may now be read once more, after the movie is filed.
+
+### What was wrong
+
+The first real disc with extras gave eight files, 3,011 MB as ripped:
+
+- **One sound many times.** Each extra held one sound 5 to 11 times, once for each language of the disc's menu.
+- **Whole extras twice.** Three of the eight had the picture and the sound of another one and differed only in their
+  subtitles. Their clips are different ones, so their segment maps do not show it.
+
+### What it does now
+
+- **It compares checksums.** Once the movie is filed, the headers of the extras say where something may repeat: the same
+  count of frames and bytes. Only those extras are read, by FFmpeg, which gives an MD5 of each track's packets. The
+  counts alone do not decide: the deleted scenes with and without a commentary have the same ones.
+- **A track that is a copy is left out**: of one sound the first in a language the user chose stays, else the first; of
+  one kind of subtitles in one language the first. This follows the answers `same_track_twice` and `further_subtitles`.
+  `job.log` says how many were left out.
+- **An extra that repeats another is left out** when picture, sounds and length are the same and the other one has each
+  of its subtitles in a language the user chose. When each lacks something, both stay. When only the one left out had a
+  name from TheDiscDB, the one that stays takes that name and its folder.
+- **The note says what is gone**: `t02-00902: left out: same picture and sound as Making the Movie; only its Japanese
+  subtitles are missing there`. A repeat is left out only once the other one is in the library. When that one cannot be
+  filed, the repeat is.
+- **Filing a job again** that an earlier version had filed makes the extras that held copies anew in their place, and
+  the job's own unchanged file of a repeat goes. A file that the user changed stays.
+- **New on disk**: `<t>/extra-streamhash.txt` in a job folder, the checksums. A later filing does not read again.
+
+| On that disc | Before | Now |
+|---|---|---|
+| Extras | 8 | 5 |
+| Size | 3,011 MB | 1,341 MB |
+| Extras left without a name, though TheDiscDB names their twin | 3 | 0 |
+
+The figures of "Now" are worked out: the rules ran on the headers and the FFmpeg checksums of the eight real rips, read
+from the share in 40 seconds. The three repeats lack only Japanese subtitles, and the deleted scenes stay with and
+without the commentary. No disc was ripped or filed with this change.
+
+On the Mac the tests of the core, the tools and the engine, `engine_extras`, `engine_pace` and `engine_refile` passed.
+Nothing ran on Windows or Linux before the pull request.
+
+### Rulings
+
+The owner approved KP6-E30 to E35 with the plan. KP6-E36 to E41 were made while it was built, E39 to E41 after the
+final review, and the owner accepted them all on 2026-12-30.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP6-E30 | The checksums have a file of their own, `extra-streamhash.txt`. `streamhash.txt` says that a title's sound was measured, and an extra can be named an episode later. A complete one is not made again. | A minute. |
+| KP6-E31 | A count that a header lacks rules nothing out, as for the movie's sound. | An extra is read for nothing. |
+| KP6-E32 | An extra that is in the library in this filing never becomes a repeat, so a filing that goes on after a stop does not take back what it has done. | Two files where one would do. |
+| KP6-E33 | When the extra that stays cannot be filed, the choice is made again without it. | A repeat is filed that the next filing removes. |
+| KP6-E34 | Two subtitle tracks are copies only when both or neither are marked as forced only. | One small track too many. |
+| KP6-E35 | An FFmpeg that is missing, too old or fails costs a line in `job.log`, and the extra is filed whole. A share that does not answer makes the job wait. | An extra with its copies. |
+| KP6-E36 | `job.log` says which copies are left out right before the file is made, not for every extra. | One line fewer on a second filing. |
+| KP6-E37 | The job's own earlier file is looked at only when copies are left out now. | An extra whose checksums are lost keeps its smaller file. |
+| KP6-E38 | When an extra that is made anew cannot be made, its old file stays, with a line in `job.log` and no note. | The sheet does not say that a file still holds copies. |
+| KP6-E39 | FFmpeg ends with 0 also when a read breaks off in the middle of a file, and its checksums are then those of a part. So its errors are searched, such a result is not used, now or later, and the extra is filed whole. Two tracks are the same only when the header's counts are the same too. | An extra with its copies, until the job is filed again. |
+| KP6-E40 | An extra whose name comes from its repeat takes another file of that name for the same extra only when that file has the subtitles in the chosen languages, and never while the job has a file of its own for it. Else it gets `(2)`. | Two files where one would do. |
+| KP6-E41 | When the first sound of an extra goes as a copy, the one that stays for it plays first, wherever it stands. Else a commentary between the two could play first. | Another sound plays first. |
+
+These calls were made in the design: chapters do not count; the rule holds for DVDs and for the extras of a show; the
+word `extra` on two titles does not stop it; and the number in `Extra 02 (12 min)` still counts the extras left out, so
+there can be gaps.
+
+### Known limits
+
+- The expected time in the library does not count the reading, about a minute on that disc.
+- An extra without a name that could not be compared is not recognized on a second disc when the library has it without
+  its copies. It is then filed a second time.
+- Two recordings of one scene that were compressed separately are two extras. So is a cut or longer version.
+- When an extra that stays cannot be filed, one that repeats it is filed even if a third one, filed already, has the
+  same picture, sound and chosen subtitles.
+- When only the case of a letter such as `É` in an extra's name changed, the job's old file with its copies is not made
+  anew, and the note says that every name for the extra was taken.

@@ -14,6 +14,7 @@ use lazymkv_core::job::{
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::settings::Settings;
 use lazymkv_core::ustar::ustar_entry;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
@@ -153,6 +154,33 @@ fn a_held_job_stays_held_after_a_restart() {
     assert_eq!(fs::read(dir.join("transitions.jsonl")).unwrap(), before);
     assert_eq!(state_json(&dir).state, State::NeedsReview { held: Held::DispositionGate });
     assert_eq!(fs::read(final_path(&h)).unwrap(), b"owner's");
+}
+
+/// RF-R2: a sheet that was asked for before a restart can be answered after it: the stamp is made of the job's files,
+/// so the engine makes the same one again, for the held job and, once its answer is saved, for the filed one.
+#[test]
+fn the_stamp_survives_a_restart() {
+    let h = harness(&["movie-direct", "movie-direct-two-subs"], settings());
+    let (id, target) = common::hold_two_subs(&h);
+    let stamp = |h: &Harness| {
+        let mut c = Client::open(h);
+        c.snapshot();
+        let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+        doc.stamp.expect("the sheet has a stamp")
+    };
+    let held = stamp(&h);
+    h.restart();
+    assert_eq!(stamp(&h), held);
+    fs::remove_file(&target).unwrap();
+    common::file_with_both_subtitles(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "stamp": held}));
+    common::wait_filed(&h, &id);
+    let filed = stamp(&h);
+    assert_ne!(filed, held);
+    h.restart();
+    assert_eq!(stamp(&h), filed);
 }
 
 /// T36-R26: a copy whose scan fails with no title to rip directly fails with its disc left in (Z28); at a restart that
@@ -1249,6 +1277,74 @@ fn engine_start_removes_a_leftover_work_folder() {
     assert!(!h.engine_log().contains("could not be removed"), "{}", h.engine_log());
 }
 
+/// Changes settings.json, puts a film into `<data>/work/films` and starts the engine again. Gives the film's path and
+/// the lines of engine.log about the work folder, each without its time.
+fn started_with_films_in_the_work_folder(h: &Harness, change: impl FnOnce(&Path)) -> (PathBuf, Vec<String>) {
+    let films = h.data().join("work").join("films");
+    fs::create_dir_all(&films).unwrap();
+    fs::write(films.join("film.mkv"), "a film").unwrap();
+    change(&h.data().join("settings.json"));
+    h.restart();
+    let log = h.engine_log();
+    let lines = log.lines().filter(|line| line.contains(" the work folder "));
+    (films.join("film.mkv"), lines.map(|line| line.split_once(' ').unwrap().1.to_string()).collect())
+}
+
+/// `lazymkvctl setup undo` leaves such a folder and says so, and the start after a new installation must not delete it.
+/// The settings refuse one today, so it comes from older ones or from a file that was changed by hand.
+#[test]
+fn a_folder_of_the_settings_in_the_work_folder_stays_at_the_start() {
+    let all = serde_json::to_value(Settings::default()).unwrap();
+    let keys = all.as_object().unwrap().keys().filter(|key| key.ends_with("_root"));
+    for (at, key) in keys.enumerate() {
+        let h = harness(&["movie-direct"], settings());
+        let work = h.data().join("work");
+        // The work folder itself, or one in it.
+        let root = (if at % 2 == 0 { work.clone() } else { work.join("films") }).display().to_string();
+        let (film, lines) = started_with_films_in_the_work_folder(&h, |file| {
+            let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            settings[key] = json!(root);
+            fs::write(file, settings.to_string()).unwrap();
+        });
+        assert!(film.is_file(), "{key}");
+        let said = format!("the work folder {} stays, because {key} {root} lies in it", work.display());
+        assert_eq!(lines, [said], "{key}");
+    }
+}
+
+/// Such a path does not say where the folder is, so it can be in the work folder. `setup undo` keeps everything then.
+#[test]
+fn the_work_folder_stays_while_a_folder_of_the_settings_is_no_whole_path() {
+    let roots: &[&str] = if cfg!(windows) { &["films", "/lazymkv/work/films", r"C:films"] } else { &["films"] };
+    for root in roots {
+        let h = harness(&["movie-direct"], settings());
+        let (film, lines) = started_with_films_in_the_work_folder(&h, |file| {
+            let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            settings["movies_root"] = json!(root);
+            fs::write(file, settings.to_string()).unwrap();
+        });
+        assert!(film.is_file(), "{root}");
+        let work = h.data().join("work");
+        let said = format!("the work folder {} stays, because movies_root {root} is no whole path", work.display());
+        assert_eq!(lines, [said], "{root}");
+    }
+}
+
+#[test]
+fn the_work_folder_stays_while_the_settings_cannot_be_read() {
+    let h = harness(&["movie-direct"], settings());
+    let work = h.data().join("work");
+    let (film, lines) = started_with_films_in_the_work_folder(&h, |file| fs::write(file, "{").unwrap());
+    assert!(film.is_file());
+    let said = format!("the work folder {} stays, because the settings could not be read", work.display());
+    assert_eq!(lines, [said]);
+    // Nothing is said where there is none.
+    fs::remove_dir_all(&work).unwrap();
+    let before = h.engine_log().len();
+    h.restart();
+    assert!(!h.engine_log()[before..].contains(" the work folder "), "{}", h.engine_log());
+}
+
 /// Review Focus 3, design part 10.7: a forced stop during a worker run kills the worker and leaves no work folder. The
 /// cap is 60 s here, so an engine that ends within 30 s killed it; the bound proves the kill and is not scaled.
 #[test]
@@ -1433,6 +1529,10 @@ fn a_restart_while_a_refiling_waits_for_the_slot_leaves_the_job_filed_and_saves_
     h.shutdown_handle().shutdown(true);
     // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
     assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
+    // RF-R5: the clients are told that the change waited, and that it does no more.
+    let updates = c.pushes.iter().filter(|push| push.kind == "job_update" && push.payload["id"] == json!(id));
+    let answered: Vec<bool> = updates.map(|push| push.payload.get("answered").is_some()).collect();
+    assert_eq!(answered, [true, false]);
     hold.release();
     assert!(h.wait_for_exit(common::WAIT * ci_factor()), "the forced shutdown never ended");
     unchanged(&h);

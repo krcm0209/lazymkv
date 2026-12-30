@@ -207,7 +207,7 @@ The engine writes its own log, `engine.log`, in the data folder; it is new in ph
 
 The data folder also holds `last-version.txt`, the version that used it last, and `backups\`. At the first start of another version, before it writes anything else, the engine keeps the settings and records in one tar file in `backups\`; the newest three stay (added 2026-12-29, the same notes).
 
-The data folder also holds `work\`, the local work folders of spec 6.4 steps 10 and 10a: `work\ocr-<job id>-<title key>\`, where the OCR worker reads a local copy of the title's `evidence.mks` and writes each stream's output under `s<n>\` before the engine moves it into the staged tuning folder, and `work\levels-<job id>-<title key>\`, where step 10a's pass runs. The engine deletes a title's work folders once their files are copied out, and deletes `work\` at every start, so the time cap counts no share write (amended by pull request 5's notes, B1 (the worker's folder)).
+The data folder also holds `work\`, the local work folders of spec 6.4 steps 10 and 10a: `work\ocr-<job id>-<title key>\`, where the OCR worker reads a local copy of the title's `evidence.mks` and writes each stream's output under `s<n>\` before the engine moves it into the staged tuning folder, and `work\levels-<job id>-<title key>\`, where step 10a's pass runs. The engine deletes a title's work folders once their files are copied out, and deletes `work\` at every start, so the time cap counts no share write (amended by pull request 5's notes, B1 (the worker's folder)). Amended 2026-12-30 (the installer's part 4, TS-E10, `docs/phase5/tasks-and-setup.md`): `work\` stays at a start when a folder of the settings is it or lies in it, by name, when such a folder has no whole path, or when the settings can't be read, and a line in `engine.log` says so.
 
 ### 3.6 Finding the tools
 
@@ -555,7 +555,7 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |
 | `%ProgramData%\lazymkv\backups\` | The settings and records from before the first start of a new version, the newest three (part 3.5) (added 2026-12-29, the same notes) |
-| `%ProgramData%\lazymkv\work\` | The local work folders of steps 10 and 10a, deleted once their files are copied out and at every start (part 3.5) (amended by pull request 5's notes, B1 (the worker's folder)) |
+| `%ProgramData%\lazymkv\work\` | The local work folders of steps 10 and 10a, deleted once their files are copied out and at every start (part 3.5) (amended by pull request 5's notes, B1 (the worker's folder)); it stays at a start when a chosen folder may lie in it (amended 2026-12-30, part 3.5) |
 | `C:\lazymkv\run` | The development run folder the task runs from (part 3.1) |
 | `C:\lazymkv\dev\data` | The development data folder of console runs, which replaces `%ProgramData%\lazymkv` [DEV-16] |
 
@@ -908,6 +908,8 @@ The command set follows ENG-14, narrowed by P2 and R-A1, with P25's `approve`.
 | `plan`, `decide`, `retune` | local, or the engine with `--job` or `--jobs` | the `dev` library, or `command` (part 9.5) |
 | `licenses` | local | Prints lazymkv's licence; the ocrs models' CC-BY-SA-4.0 licence and attribution; TMDb's attribution; the compiled-in crates' notices; and the bundled tools' licences when a `licenses\` folder sits beside the release's `bin\` (part 11.4) |
 | `export-models DIR` | local | Writes the two embedded model files out unmodified |
+
+`setup check`, `setup stop`, `setup start` and `setup undo` are for the installer: `lazymkvctl --help` has one line for them, and the README leaves them out (added 2026-12-30, `docs/phase5/tasks-and-setup.md`).
 
 `licenses` and `export-models` are D22's commands, hosted by `lazymkvctl` until the UI program exists [ARCH-17]. The engine commands exit 0 when the engine replied `ok`, 1 when it replied with an error, 2 on an argument error, and 4 when no engine was reached, with a message saying whether none is running, the connection was refused, or `lazymkvctl` is not elevated. `plan`, `decide` and `retune` keep `lazymkv-dev`'s codes 0 to 3, and use 4 when an engine form finds no engine. When the engine refuses their `command` with an error reply, for a second command or an unknown job, they exit 2, never 1 (part 9.5, RP24). A stale TMDb copy that cannot be fetched again exits 3 in all three, local and engine forms alike, with a message naming the copy; `plan` and `decide` gain 3 for this case, and their docs say so (part 8.4, K15). `retune`, local or relayed, takes its spec path from `--spec` or from `lazymkvctl`'s own working folder inside the repository, and without either exits 2 (part 9.5, K7).
 

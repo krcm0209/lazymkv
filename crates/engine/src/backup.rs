@@ -9,6 +9,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use lazymkv_core::new_version::LAST_VERSION_FILE;
 use lazymkv_core::review_doc::REVIEW_FILE;
 use lazymkv_core::ustar::{ustar_append, ustar_end};
 use lazymkv_platform::{write_atomic, TEMP_SUFFIX};
@@ -19,8 +20,6 @@ use crate::store::{
     TRANSITIONS_FILE,
 };
 
-/// The file in the data folder that names the version that used it last.
-pub(crate) const LAST_VERSION_FILE: &str = "last-version.txt";
 /// The folder in the data folder that holds the backups.
 pub(crate) const BACKUPS_DIR: &str = "backups";
 /// How long a start waits for files that another program holds, such as a virus scanner or an indexer: this long for

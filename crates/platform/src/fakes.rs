@@ -1,19 +1,22 @@
 //! In-memory fakes of the platform traits (design part 4.2), behind the `fakes` feature and in this crate's own tests:
 //! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, tasks that
-//! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe and a fake host. Every
-//! engine and client test builds its `Platform` from these (Tasks 22 to 29).
+//! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe, a fake host and a PC
+//! that Setup looks at. Every engine and client test builds its `Platform` from these (Tasks 22 to 29).
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use lazymkv_core::ipc::START_REFUSED_FILE;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
+use crate::setup::{AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
     IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
     TaskState, Tray, TrayMessage, TrayView};
@@ -1099,6 +1102,363 @@ impl Host for FakeHost {
 /// other `KillHandle` this crate's). Def: the engine step's task 7. Use: the engine's menu map step's tests.
 pub fn kill_handle(kill: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> KillHandle {
     KillHandle(Arc::new(kill))
+}
+
+/// A PC as a test describes it, for `lazymkvctl setup`. Each field is what the trait's function of a similar name
+/// answers. Its clock begins at zero, `UNIX` in Unix time, and only `pause` moves it, but for `real_time`. A list with
+/// moments says what is so from each of them on, in their order. Def: the installer's tasks, task 5. Use: lazymkv-ctl.
+pub struct FakePc {
+    pub raised: bool,
+    pub windows: WindowsKind,
+    pub own: Result<String, String>,
+    pub signed_in: Option<String>,
+    /// What Windows says of each SID. One that is missing here is `Unknown`.
+    pub accounts: BTreeMap<String, AccountName>,
+    pub tasks: Result<Vec<TaskThere>, String>,
+    pub program_folder: Option<PathBuf>,
+    pub data_folder: Option<PathBuf>,
+    pub app_folder: Option<PathBuf>,
+    pub user_folder: Option<PathBuf>,
+    /// What an ordinary program can change.
+    pub changeable: Vec<PathBuf>,
+    /// What the look at the data folder says, also the one with which it is held.
+    pub data_look: Result<(), String>,
+    /// What every look but the first one says, when that is something else.
+    pub later_look: Option<Result<(), String>>,
+    /// How often it was looked.
+    pub looks: Cell<u32>,
+    /// The same for the app's folder.
+    pub app_look: Result<(), String>,
+    /// What an ordinary program does right before a folder is held, with true, and right after it, with false.
+    pub around_hold: Option<Box<dyn Fn(bool)>>,
+    /// Which programs of lazymkv run.
+    pub at: Vec<(Duration, Running)>,
+    /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
+    pub start: Result<Vec<(Duration, Running)>, String>,
+    /// Why Windows does not say what runs.
+    pub no_list: Option<String>,
+    /// What `close_app` answers.
+    pub close: Vec<(Duration, Result<bool, String>)>,
+    /// Whether the app ends once `close_app` has told it to.
+    pub app_ends: bool,
+    /// What `as_user` answers, one after the other. After the last one each program ends with 0.
+    pub user_codes: Vec<Result<Option<i32>, String>>,
+    /// The arguments of each program that `as_user` was asked to run.
+    pub started: RefCell<Vec<Vec<String>>>,
+    /// What `forget_passwords` answers.
+    pub passwords: Result<(), String>,
+    /// Whether it was asked to.
+    pub forgotten: Cell<bool>,
+    /// The numbers of other programs that run, as Setup's own.
+    pub others: Vec<u32>,
+    /// The ones among them that `when_ended` waits for. None of them ends.
+    pub watched: RefCell<Vec<u32>>,
+    /// Why Windows does not let one of them be watched.
+    pub no_watch: Option<String>,
+    /// How far `pause` has moved the clock.
+    pub clock: Cell<Duration>,
+    /// When the engine's task was started.
+    pub engine_started: Cell<Option<Duration>>,
+    /// Whether `close_app` has told the app to end.
+    pub app_told: Cell<bool>,
+    /// `real_time`'s part.
+    pub real: Option<RealTime>,
+}
+
+/// The clock of `FakePc::real_time`, and what runs.
+pub struct RealTime {
+    pub since: Instant,
+    pub running: Box<dyn Fn() -> Running>,
+}
+
+/// What holds at `now`: the last entry whose moment has come.
+fn latest<T>(entries: &[(Duration, T)], now: Duration) -> Option<&T> {
+    entries.iter().rev().find(|(from, _)| *from <= now).map(|(_, entry)| entry)
+}
+
+impl FakePc {
+    /// The SID of the account "Ada".
+    pub const ADA: &str = "S-1-5-21-1000-2000-3000-1001";
+    /// The SID of the account "Jürgen".
+    pub const JUERGEN: &str = "S-1-5-21-1000-2000-3000-1002";
+    /// The Unix time at which its clock begins.
+    pub const UNIX: u64 = 1_800_000_000;
+
+    /// An x64 PC with Windows 11 that never had lazymkv, with the administrator Ada at its desktop. Its accounts are
+    /// Ada and Jürgen. lazymkv's folders would be below `folder`, and neither is made.
+    pub fn fresh(folder: &Path) -> FakePc {
+        let accounts = [(FakePc::ADA, "Ada"), (FakePc::JUERGEN, "Jürgen")];
+        FakePc {
+            raised: true,
+            windows: WindowsKind { build: Some(26_100), processor: Some("AMD64".into()) },
+            own: Ok(FakePc::ADA.into()),
+            signed_in: Some(FakePc::ADA.into()),
+            accounts: accounts.map(|(sid, name)| (sid.to_string(), AccountName::Named(name.into()))).into(),
+            tasks: Ok(Vec::new()),
+            program_folder: Some(folder.join("Program Files").join("lazymkv")),
+            data_folder: Some(folder.join("ProgramData").join("lazymkv")),
+            app_folder: Some(folder.join("ProgramData").join("lazymkv-app")),
+            user_folder: Some(folder.join("Local").join("lazymkv")),
+            changeable: Vec::new(),
+            data_look: Ok(()),
+            later_look: None,
+            looks: Cell::default(),
+            app_look: Ok(()),
+            around_hold: None,
+            at: Vec::new(),
+            start: Ok(Vec::new()),
+            no_list: None,
+            close: Vec::new(),
+            app_ends: false,
+            user_codes: Vec::new(),
+            started: RefCell::default(),
+            passwords: Ok(()),
+            forgotten: Cell::default(),
+            others: Vec::new(),
+            watched: RefCell::default(),
+            no_watch: None,
+            clock: Cell::default(),
+            engine_started: Cell::default(),
+            app_told: Cell::default(),
+            real: None,
+        }
+    }
+
+    /// A PC whose clock is the real one, on which `running` says what runs, for a test with a whole engine. `pause`
+    /// sleeps. Def: the installer's tasks, task 6. Use: the same.
+    pub fn real_time(running: impl Fn() -> Running + 'static) -> FakePc {
+        let real = RealTime { since: Instant::now(), running: Box::new(running) };
+        FakePc { real: Some(real), ..FakePc::fresh(Path::new("no-such-folder")) }
+    }
+
+    /// From `moment` on, `running` is what runs.
+    pub fn until(mut self, moment: Duration, running: Running) -> FakePc {
+        self.at.push((moment, running));
+        self
+    }
+
+    /// The app ends once it is told to.
+    pub fn ends_when_told(self) -> FakePc {
+        FakePc { app_ends: true, ..self }
+    }
+
+    /// No app listens for the event that ends it.
+    pub fn without_event(self) -> FakePc {
+        FakePc { close: vec![(Duration::ZERO, Ok(false))], ..self }
+    }
+
+    pub fn app_was_told(&self) -> bool {
+        self.app_told.get()
+    }
+
+    /// The engine's task starts `running`, which stays.
+    pub fn starts(self, running: Running) -> FakePc {
+        FakePc { start: Ok(vec![(Duration::ZERO, running)]), ..self }
+    }
+
+    /// The engine's task starts the engine, which runs for `time`.
+    pub fn starts_and_ends_after(self, time: Duration) -> FakePc {
+        let engine = Running { engine: true, app: false };
+        FakePc { start: Ok(vec![(Duration::ZERO, engine), (time, Running::default())]), ..self }
+    }
+
+    /// An engine left `message` in the data folder, at `time`, as the reason why it did not start. The message is one
+    /// that JSON holds as it is.
+    pub fn refused(self, time: u64, message: &str) -> FakePc {
+        let folder = self.data_folder.as_ref().expect("a data folder");
+        std::fs::create_dir_all(folder).unwrap();
+        let text = format!(r#"{{"time":{time},"version":"0.2.0","message":"{message}"}}"#);
+        std::fs::write(folder.join(START_REFUSED_FILE), text).unwrap();
+        self
+    }
+
+    /// The arguments of each program that `as_user` was asked to run.
+    pub fn started(&self) -> Vec<Vec<String>> {
+        self.started.borrow().clone()
+    }
+
+    pub fn passwords_forgotten(&self) -> bool {
+        self.forgotten.get()
+    }
+
+    /// The engine's log.
+    pub fn log(&self) -> PathBuf {
+        self.data_folder.as_ref().expect("a data folder").join("engine.log")
+    }
+
+    /// Holds the folder that is at `path` by then. What `look` says of it is asked only if there is one.
+    fn hold(&self, path: &Path, look: impl Fn() -> Result<(), String>) -> Result<Option<HeldFolder>, String> {
+        let others = |before| self.around_hold.iter().for_each(|act| act(before));
+        others(true);
+        let held = hold(path);
+        others(false);
+        let held = held?;
+        if held.is_some() {
+            look()?;
+        }
+        Ok(held)
+    }
+}
+
+/// Holds the folder `path` as the real PC does, whoever it belongs to.
+#[cfg(windows)]
+fn hold(path: &Path) -> Result<Option<HeldFolder>, String> {
+    crate::win::hold(path, "the stand-in")
+}
+
+/// Opens the folder `path`. Here that keeps nobody from anything, but a link is refused as on Windows.
+#[cfg(not(windows))]
+fn hold(path: &Path) -> Result<Option<HeldFolder>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(format!("{} is a link or a file, not a folder", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    let folder = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    Ok(Some(HeldFolder { _inside: None, _folder: folder }))
+}
+
+impl SetupPc for FakePc {
+    fn raised(&self) -> bool {
+        self.raised
+    }
+
+    fn windows(&self) -> WindowsKind {
+        self.windows.clone()
+    }
+
+    fn own_sid(&self) -> Result<String, String> {
+        self.own.clone()
+    }
+
+    fn signed_in_sid(&self) -> Option<String> {
+        self.signed_in.clone()
+    }
+
+    fn account(&self, sid: &str) -> AccountName {
+        self.accounts.get(sid).cloned().unwrap_or(AccountName::Unknown)
+    }
+
+    fn tasks(&self) -> Result<Vec<TaskThere>, String> {
+        self.tasks.clone()
+    }
+
+    fn program_folder(&self) -> Option<PathBuf> {
+        self.program_folder.clone()
+    }
+
+    fn data_folder(&self) -> Option<PathBuf> {
+        self.data_folder.clone()
+    }
+
+    fn app_folder(&self) -> Option<PathBuf> {
+        self.app_folder.clone()
+    }
+
+    fn user_folder(&self) -> Option<PathBuf> {
+        self.user_folder.clone()
+    }
+
+    fn own_program(&self) -> Result<PathBuf, String> {
+        Ok(PathBuf::from("lazymkvctl.exe"))
+    }
+
+    fn ordinary_may_change(&self, path: &Path) -> bool {
+        self.changeable.iter().any(|changeable| changeable == path)
+    }
+
+    fn look_at_folder(&self, _path: &Path) -> Result<(), String> {
+        self.looks.set(self.looks.get() + 1);
+        self.later_look.as_ref().filter(|_| self.looks.get() > 1).unwrap_or(&self.data_look).clone()
+    }
+
+    fn look_at_app_folder(&self, _path: &Path) -> Result<(), String> {
+        self.app_look.clone()
+    }
+
+    /// Its look counts as one, the first in `setup undo`.
+    fn hold_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        self.hold(path, || self.look_at_folder(path))
+    }
+
+    fn hold_app_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        self.hold(path, || self.look_at_app_folder(path))
+    }
+
+    fn running(&self) -> Result<Running, String> {
+        if let Some(detail) = &self.no_list {
+            return Err(detail.clone());
+        }
+        if let Some(real) = &self.real {
+            return Ok((real.running)());
+        }
+        let now = self.now();
+        let started = self.engine_started.get().zip(self.start.as_ref().ok());
+        let started = started.and_then(|(from, entries)| latest(entries, now.saturating_sub(from)));
+        let mut running = started.or_else(|| latest(&self.at, now)).copied().unwrap_or_default();
+        running.app &= !(self.app_ends && self.app_told.get());
+        Ok(running)
+    }
+
+    fn close_app(&self) -> Result<bool, String> {
+        let answer = latest(&self.close, self.now()).cloned().unwrap_or(Ok(true));
+        self.app_told.set(self.app_told.get() || answer == Ok(true));
+        answer
+    }
+
+    fn start_engine(&self) -> Result<(), String> {
+        self.start.as_ref().map_err(String::clone)?;
+        self.engine_started.set(Some(self.now()));
+        Ok(())
+    }
+
+    /// It takes no time, but for a program that is ended.
+    fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String> {
+        assert_eq!(program, Path::new("lazymkvctl.exe"), "no other program is started as the user");
+        let mut started = self.started.borrow_mut();
+        let answer = self.user_codes.get(started.len()).cloned().unwrap_or(Ok(Some(0)));
+        started.push(args.iter().map(|argument| argument.to_string()).collect());
+        if answer == Ok(None) {
+            self.pause(most);
+        }
+        answer
+    }
+
+    fn forget_passwords(&self) -> Result<(), String> {
+        self.forgotten.set(true);
+        self.passwords.clone()
+    }
+
+    fn when_ended(&self, pid: u32, _then: Box<dyn FnOnce() + Send>) -> Result<bool, String> {
+        if !self.others.contains(&pid) {
+            return Ok(false);
+        }
+        if let Some(detail) = &self.no_watch {
+            return Err(detail.clone());
+        }
+        self.watched.borrow_mut().push(pid);
+        Ok(true)
+    }
+
+    fn now(&self) -> Duration {
+        self.real.as_ref().map_or(self.clock.get(), |real| real.since.elapsed())
+    }
+
+    fn unix(&self) -> u64 {
+        FakePc::UNIX + self.now().as_secs()
+    }
+
+    fn pause(&self, time: Duration) {
+        match &self.real {
+            Some(_) => std::thread::sleep(time),
+            None => {
+                self.clock.set(self.clock.get() + time);
+                // Nothing that a test describes takes so long, and a loop without an end would not fail.
+                assert!(self.clock.get() < Duration::from_secs(86_400), "the clock of the stand-in ran for a day");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -38,17 +38,32 @@ pub fn show_event_sddl(owner_sid: &str) -> String {
     format!("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{SHOW_EVENT_RIGHTS:#x};;;{owner_sid})S:(ML;;NW;;;ME)")
 }
 
+/// The descriptor of the event by which Setup tells the desktop app to end (the installer's tasks, TS-R12): owner
+/// Administrators, full access for SYSTEM and Administrators, and nothing for any other.
+/// Def: the installer's tasks, task 3. Use: `win::AppInstance`.
+pub fn close_event_sddl() -> &'static str {
+    "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)"
+}
+
 /// The descriptor of the task `kind` in Task Scheduler (the desktop app's design, part 7.1): owner Administrators,
 /// since an owner can change the list (Ruling SH-E15), and full access for SYSTEM and Administrators. `user_sid`, whose
 /// programs without raised rights start the app through its task, may read and start that one, which includes ending
 /// it. The engine's task the user may only read, so that no such program can end the engine in the middle of a disc
-/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`, `TaskSet::register`.
+/// (Ruling SH-E16). Def: the desktop app's shell, task 5. Use: `tasks::task_xml`, `TaskSet::install`.
 pub fn task_sddl(kind: TaskKind, user_sid: &str) -> String {
     let rights = match kind {
         TaskKind::Engine => "GR",
         TaskKind::App => "GRGX",
     };
     format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;{rights};;;{user_sid})")
+}
+
+/// The descriptor of lazymkv's folder in Task Scheduler (the installer's design, part 6.5): owner Administrators, full
+/// access for SYSTEM and Administrators, and read and execute for `user_sid`, whose programs without raised rights
+/// start the app through its task there. They can make, change and remove nothing in it. What is made in it inherits
+/// the list, unless it gets one of its own. Def: the installer's tasks, task 1. Use: the same, task 2.
+pub fn tasks_folder_sddl(user_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;{user_sid})")
 }
 
 /// The data folder's access list: protected from the parent's, inherited by everything below, full control for
@@ -151,21 +166,28 @@ pub const PIPE_NAME: &str = r"\\.\pipe\lazymkv";
 /// it. Def: T3-2. Use: T3-23.
 pub const MUTEX_NAME: &str = r"Global\lazymkv-engine";
 
-/// The names one desktop app at a time goes by, in the namespace of the user's own logon session (its design, part
-/// 7.1). Tests and the trial program have names of their own. Def: the desktop app's shell, task 4. Use: the same,
-/// task 9.
+/// The names one desktop app at a time goes by (its design, part 7.1): the first two in the namespace of the user's own
+/// logon session. Tests and the trial program have names of their own. Def: the desktop app's shell, task 4. Use: the
+/// same, task 9.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppNames {
     /// The mutex the running app holds.
     pub mutex: String,
     /// The event that asks it to show its window.
     pub show_event: String,
+    /// The event by which Setup tells it to end. All sessions share it, since Setup may run in another one than the app
+    /// (TS-R11).
+    pub close_event: String,
 }
 
 impl AppNames {
     /// The names of the released app.
     pub fn release() -> AppNames {
-        AppNames { mutex: r"Local\lazymkv-app".into(), show_event: r"Local\lazymkv-app-show".into() }
+        AppNames {
+            mutex: r"Local\lazymkv-app".into(),
+            show_event: r"Local\lazymkv-app-show".into(),
+            close_event: r"Global\lazymkv-app-close".into(),
+        }
     }
 }
 
@@ -295,6 +317,16 @@ mod tests {
         assert_eq!(
             run_folder_sddl(OWN),
             "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
+        );
+    }
+
+    /// The user may read the folder in Task Scheduler and start what is in it, and make, change and remove nothing
+    /// there. The owner is named, since an owner can change the list.
+    #[test]
+    fn the_descriptor_of_the_tasks_folder_names_its_owner_and_lets_the_user_only_read() {
+        assert_eq!(
+            tasks_folder_sddl(OWN),
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
         );
     }
 
@@ -445,6 +477,12 @@ mod tests {
         );
     }
 
+    /// Setup, which has raised rights, ends the app; no program without them may (TS-R12).
+    #[test]
+    fn only_a_raised_program_may_end_the_app() {
+        assert_eq!(close_event_sddl(), "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    }
+
     #[test]
     fn only_windows_own_variables_stay() {
         let names = ["Path", "GPUI_DISABLE_DIRECT_COMPOSITION", "SystemRoot", "RUST_LOG"].map(OsString::from);
@@ -461,7 +499,11 @@ mod tests {
     fn the_production_names_are_the_designs() {
         assert_eq!(PIPE_NAME, r"\\.\pipe\lazymkv");
         assert_eq!(MUTEX_NAME, r"Global\lazymkv-engine");
-        let app = AppNames { mutex: r"Local\lazymkv-app".into(), show_event: r"Local\lazymkv-app-show".into() };
+        let app = AppNames {
+            mutex: r"Local\lazymkv-app".into(),
+            show_event: r"Local\lazymkv-app-show".into(),
+            close_event: r"Global\lazymkv-app-close".into(),
+        };
         assert_eq!(AppNames::release(), app);
         assert_eq!(MUTEX_SDDL, "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)");
         assert_eq!((SYSTEM_SID, ADMINISTRATORS_SID, HIGH_INTEGRITY_SID), ("S-1-5-18", "S-1-5-32-544", "S-1-16-12288"));

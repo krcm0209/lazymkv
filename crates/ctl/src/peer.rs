@@ -1,9 +1,10 @@
-//! A connection to the engine for a command that asks it more than one thing, or reads its snapshot: `keep`, and
-//! `review` and `discard`, which send each request over a connection of its own (`ask`).
+//! A connection to the engine for a command that asks it more than one thing, or reads its snapshot: `keep`, `setup`,
+//! and `review` and `discard`, which send each request over a connection of its own (`ask`).
 
 use std::io::{BufRead, Write};
 
-use lazymkv_core::ipc::{read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
+use lazymkv_core::ipc::{engine_version, read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::{IpcConnector, IpcStream};
 use serde_json::Value;
@@ -27,8 +28,8 @@ pub(crate) struct Peer {
 pub(crate) enum Failure {
     /// The connection closed, or a line could not be read: exit 4, with this text on standard error.
     Gone(String),
-    /// The engine answered `error`: exit 1.
-    Refused { message: String, problems: Vec<SettingsProblem> },
+    /// The engine answered `error`: exit 1. `code` says what was wrong, where the engine has a code for it.
+    Refused { message: String, problems: Vec<SettingsProblem>, code: Option<RefusalCode> },
 }
 
 impl Failure {
@@ -39,7 +40,7 @@ impl Failure {
                 let _ = writeln!(err, "{message}");
                 4
             }
-            Failure::Refused { message, problems } => {
+            Failure::Refused { message, problems, .. } => {
                 print_refusal(err, &message, &problems);
                 1
             }
@@ -79,8 +80,8 @@ impl Peer {
         loop {
             match self.read()? {
                 Reply::Ok { id: Some(answered), result } if answered == id => return Ok(result),
-                Reply::Error { id: Some(answered), message, problems } if answered == id => {
-                    return Err(Failure::Refused { message, problems });
+                Reply::Error { id: Some(answered), message, problems, code, .. } if answered == id => {
+                    return Err(Failure::Refused { message, problems, code });
                 }
                 _ => {}
             }
@@ -89,12 +90,20 @@ impl Peer {
 
     /// The snapshot every connection starts with (design part 9.3). A line before it is skipped.
     pub(crate) fn snapshot(&mut self) -> Result<Snapshot, Failure> {
+        let snapshot = serde_json::from_value(self.snapshot_payload()?);
+        snapshot.map_err(|_| Failure::Gone(UNREADABLE_SNAPSHOT.to_string()))
+    }
+
+    /// The version that the snapshot names; None when it names none. Nothing else of it is read, so the snapshot of
+    /// another version does no harm.
+    pub(crate) fn engine_version(&mut self) -> Result<Option<String>, Failure> {
+        Ok(engine_version(&self.snapshot_payload()?).map(str::to_string))
+    }
+
+    fn snapshot_payload(&mut self) -> Result<Value, Failure> {
         loop {
             match self.read()? {
-                Reply::Push(envelope) if envelope.kind == "snapshot" => {
-                    let snapshot = serde_json::from_value(envelope.payload);
-                    return snapshot.map_err(|_| Failure::Gone(UNREADABLE_SNAPSHOT.to_string()));
-                }
+                Reply::Push(envelope) if envelope.kind == "snapshot" => return Ok(envelope.payload),
                 _ => {}
             }
         }

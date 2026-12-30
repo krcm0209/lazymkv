@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use common::menu::runtime_v2;
 use lazymkv_ctl::menu_remove::{Removal, LAUNCHER, RUNS_DIR, USER_DIR, USER_LOCK, WORK_DIR};
-use lazymkv_ctl::{run_with, Env};
+use lazymkv_ctl::{run_with, Env, Parts};
 use lazymkv_dev::evidence::Ctx;
 
 #[test]
@@ -41,7 +41,8 @@ fn the_removal_runs_the_stand_in() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut input: &[u8] = b"";
     let env = Env { ctx: &ctx, connector: None, stdin: &mut input, out: &mut out, err: &mut err, interactive: false };
-    let code = run_with(&["menu-remove".to_string()], env, None, Some(removal));
+    let parts = Parts { removal: Some(removal), ..Parts::default() };
+    let code = run_with(&["menu-remove".to_string()], env, parts);
     assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()));
     assert!(String::from_utf8(out).unwrap().starts_with("removed: the container profile, the lock file and "));
     assert_eq!(calls.borrow().split_whitespace().last(), Some("teardown"));

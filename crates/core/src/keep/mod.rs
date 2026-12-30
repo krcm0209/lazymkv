@@ -6,6 +6,7 @@
 mod languages;
 mod passes;
 mod questions;
+pub mod repeats;
 mod say_back;
 mod stored;
 mod titles;

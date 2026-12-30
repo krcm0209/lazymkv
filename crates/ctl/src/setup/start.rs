@@ -1,0 +1,227 @@
+//! `lazymkvctl setup start` (the installer's design, part 5.3, step 5, and part 5.6): starts the engine after its files
+//! were replaced, and waits until it answers. Pure over `SetupPc` and `Engine`, but for the reason of a refused start
+//! in the data folder.
+
+use std::time::Duration;
+
+use lazymkv_platform::read_start_refused;
+use lazymkv_platform::setup::SetupPc;
+
+use super::{Engine, LOOK, SNAPSHOT};
+
+/// How long the engine has to answer. The start itself goes on after that.
+const START: Duration = Duration::from_secs(180);
+/// How long Windows has to start the program after it took the request.
+const APPEAR: Duration = Duration::from_secs(30);
+
+/// What came of `start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    /// It answers, with the right version.
+    Runs,
+    /// It runs and does not answer yet.
+    Starting,
+    /// It does not run, or it is another version. The text says why.
+    Failed(String),
+}
+
+/// Starts the engine's task and looks every half second whether the engine answers with the version `this`.
+pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Started {
+    let from = pc.unix();
+    if let Err(detail) = pc.start_engine() {
+        return Started::Failed(format!("Windows did not start its task: {detail}"));
+    }
+    let began = pc.now();
+    let mut seen = false;
+    loop {
+        let running = match pc.running() {
+            Ok(running) => running,
+            Err(detail) => return Started::Failed(format!("Windows did not say which programs run: {detail}")),
+        };
+        let waited = pc.now().saturating_sub(began);
+        if running.engine {
+            seen = true;
+            match engine.version(SNAPSHOT) {
+                Some(version) if version == this => return Started::Runs,
+                Some(version) => return Started::Failed(format!("Another version of lazymkv answers, {version}.")),
+                None if waited >= START => return Started::Starting,
+                None => {}
+            }
+        } else if let Some(reason) = refusal(pc, from) {
+            return Started::Failed(reason);
+        } else if seen || waited >= APPEAR {
+            return Started::Failed(no_reason(pc));
+        }
+        pc.pause(LOOK);
+    }
+}
+
+/// Why the engine refused to start at `from` or later. The file of an earlier refusal stays there, and its reason is
+/// not that of this start (TS-R23).
+fn refusal(pc: &dyn SetupPc, from: u64) -> Option<String> {
+    let refused = read_start_refused(&pc.data_folder()?)?;
+    (refused.time >= from).then_some(refused.message)
+}
+
+/// What to say of an engine that ended, or never ran, without a reason.
+fn no_reason(pc: &dyn SetupPc) -> String {
+    match pc.data_folder() {
+        Some(folder) => format!("Its log may say why: {}", folder.join("engine.log").display()),
+        None => "It gave no reason.".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use lazymkv_core::testsupport::Scratch;
+    use lazymkv_platform::fakes::FakePc;
+    use lazymkv_platform::setup::Running;
+    use serde_json::Value;
+
+    use super::super::tests::ENGINE;
+    use super::super::Answer;
+    use super::*;
+
+    thread_local! {
+        /// The folders of `idle`, which go when the test's thread ends.
+        static FOLDERS: RefCell<Vec<Scratch>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    /// A PC on which nothing of lazymkv runs, with a folder of its own.
+    fn idle() -> FakePc {
+        let scratch = Scratch::new("ctl-setup-start");
+        let pc = FakePc::fresh(&scratch.0);
+        FOLDERS.with_borrow_mut(|folders| folders.push(scratch));
+        pc
+    }
+
+    /// An engine that says its version after some questions, or never.
+    struct Version {
+        silent: Cell<usize>,
+        version: Option<&'static str>,
+    }
+
+    impl Version {
+        /// It answers after `silent` questions without an answer.
+        fn after(silent: usize, version: &'static str) -> Version {
+            Version { silent: Cell::new(silent), version: Some(version) }
+        }
+
+        fn never() -> Version {
+            Version { silent: Cell::new(0), version: None }
+        }
+    }
+
+    impl Engine for Version {
+        fn shutdown(&self, _payload: &Value, _most: Option<Duration>) -> Answer {
+            panic!("nobody who starts an engine stops it")
+        }
+
+        fn version(&self, most: Duration) -> Option<String> {
+            assert_eq!(most, secs(10));
+            match self.silent.get().checked_sub(1) {
+                Some(left) => {
+                    self.silent.set(left);
+                    None
+                }
+                None => self.version.map(str::to_string),
+            }
+        }
+    }
+
+    fn its_log(pc: &FakePc) -> Started {
+        Started::Failed(format!("Its log may say why: {}", pc.log().display()))
+    }
+
+    #[test]
+    fn it_is_done_when_this_version_answers() {
+        let pc = idle().starts(ENGINE);
+        assert_eq!(start(&pc, &Version::after(4, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.now(), secs(2), "four looks without an answer");
+        let pc = idle().starts(ENGINE);
+        assert_eq!(
+            start(&pc, &Version::after(4, "0.1.0"), "0.2.0"),
+            Started::Failed("Another version of lazymkv answers, 0.1.0.".into())
+        );
+    }
+
+    #[test]
+    fn an_engine_that_is_slow_is_still_starting() {
+        let pc = idle().starts(ENGINE);
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), Started::Starting);
+        assert!(pc.now() >= secs(180) && pc.now() < secs(182));
+    }
+
+    /// Review Focus 3. The clock of the stand-in begins at 1_800_000_000.
+    #[test]
+    fn only_a_reason_from_this_start_is_shown() {
+        for (time, shown) in [(1_800_000_000, true), (1_799_999_999, false)] {
+            let pc = idle().starts_and_ends_after(secs(1)).refused(time, "The disc folder is not there.");
+            let expected = if shown {
+                Started::Failed("The disc folder is not there.".into())
+            } else {
+                its_log(&pc)
+            };
+            assert_eq!(start(&pc, &Version::never(), "0.2.0"), expected, "{time}");
+            assert!(pc.now() < secs(2), "its end is seen at once");
+        }
+    }
+
+    #[test]
+    fn an_old_reason_says_nothing_of_an_engine_that_runs() {
+        let pc = idle().starts(ENGINE).refused(1_799_999_999, "The disc folder is not there.");
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), Started::Starting);
+        let pc = idle().starts(ENGINE).refused(1_799_999_999, "The disc folder is not there.");
+        assert_eq!(start(&pc, &Version::after(4, "0.2.0"), "0.2.0"), Started::Runs);
+    }
+
+    #[test]
+    fn an_engine_that_nobody_saw_is_known_by_its_reason() {
+        let pc = idle().starts_and_ends_after(Duration::ZERO).refused(1_800_000_000, "The disc folder is not there.");
+        let said = Started::Failed("The disc folder is not there.".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+        assert!(pc.now() < secs(1));
+    }
+
+    #[test]
+    fn an_engine_that_never_appears_is_a_failure_after_half_a_minute() {
+        let pc = idle();
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
+        assert!(pc.now() >= secs(30) && pc.now() < secs(32));
+        // One that takes its time is waited for.
+        let start_of = Ok(vec![(secs(25), ENGINE)]);
+        let pc = FakePc { start: start_of, ..idle() };
+        assert_eq!(start(&pc, &Version::after(4, "0.2.0"), "0.2.0"), Started::Runs);
+        let pc = FakePc { data_folder: None, ..idle() };
+        let said = Started::Failed("It gave no reason.".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said, "no place to name");
+    }
+
+    #[test]
+    fn a_task_that_does_not_start_is_a_failure_with_the_detail() {
+        let pc = FakePc { start: Err("the task is not there".into()), ..idle() };
+        let said = Started::Failed("Windows did not start its task: the task is not there".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+        assert_eq!(pc.now(), Duration::ZERO);
+    }
+
+    #[test]
+    fn programs_that_windows_does_not_name_are_a_failure() {
+        let pc = FakePc { no_list: Some("no list".into()), ..idle().starts(ENGINE) };
+        let said = Started::Failed("Windows did not say which programs run: no list".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+    }
+
+    /// The app that waits for its engine is no engine.
+    #[test]
+    fn an_app_alone_is_no_start() {
+        let pc = idle().starts(Running { engine: false, app: true });
+        assert_eq!(start(&pc, &Version::after(0, "0.2.0"), "0.2.0"), its_log(&pc));
+    }
+}

@@ -34,6 +34,7 @@ use lazymkv_clients::{
     dischash_url, discid_url, record_url, search_url, season_url, HttpTransport, OfflineTransport, RecordedTransport,
     DISCDB, TMDB,
 };
+use lazymkv_core::data_folder::{DATA_FILES, DATA_FOLDERS};
 use lazymkv_core::disc::bdmt_name;
 use lazymkv_core::fingerprint::content_hash;
 use lazymkv_core::ipc::Notification;
@@ -42,6 +43,7 @@ use lazymkv_core::keep::todays_answers;
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::new_version::LAST_VERSION_FILE;
 use lazymkv_core::pace::Work;
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
@@ -54,7 +56,7 @@ use lazymkv_platform::fakes::{
 };
 use lazymkv_platform::{
     native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
-    ProcessGuard, ShareConnector, Spawn, TaskState,
+    ProcessGuard, ShareConnector, Spawn, TaskState, TEMP_SUFFIX,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -73,7 +75,6 @@ use lazymkv_platform::win::{own_token, protect_data_folder, PipeConnector};
 #[cfg(windows)]
 use lazymkv_platform::{ConnectError, IpcConnector};
 
-use crate::backup::LAST_VERSION_FILE;
 use crate::file_phase::RenameFn;
 #[cfg(windows)]
 use crate::native::{run_with, NativeOptions};
@@ -616,6 +617,8 @@ pub struct Harness {
     autostart: FakeAutostart,
     /// The news of the steps of every engine the harness started (`TestHooks::news_seen`).
     news: Arc<Mutex<Vec<NewsSeen>>>,
+    /// What the test itself puts right below the data folder (`puts`).
+    put: Mutex<Vec<String>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -2061,6 +2064,26 @@ impl Harness {
         }
         report
     }
+
+    /// Says that this test itself puts `name` right below the data folder, so that `drop` does not take it for the
+    /// engine's (TS-R27). Def: the installer's tasks, task 7. Use: the same.
+    pub fn puts(&self, name: &str) {
+        lock(&self.put).push(name.to_string());
+    }
+}
+
+/// The names right below the engine's data folder `data` that the uninstaller does not know (TS-R27): neither in
+/// `DATA_FILES` or `DATA_FOLDERS`, nor a half-written copy of one of those files. Outside Windows agent mode has its
+/// two folders there too, which are in the user's own folder on Windows. Def: the installer's tasks, task 7. Use: the
+/// same.
+pub fn not_on_the_list(data: &Path) -> Vec<String> {
+    let known = |name: &str| {
+        DATA_FILES.contains(&name.strip_suffix(TEMP_SUFFIX).unwrap_or(name))
+            || DATA_FOLDERS.contains(&name)
+            || (!cfg!(windows) && ["menu-agent", "menu-work"].contains(&name))
+    };
+    let names = entries(data).into_iter().filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+    names.filter(|name| !known(name)).collect()
 }
 
 /// The paths in `folder`, sorted; none when it cannot be read.
@@ -2077,7 +2100,8 @@ impl Drop for Harness {
     /// still going is stopped first with a forced `shutdown` through its pipe, and an exit code other than 0 fails the
     /// test the same way (Ruling T3-23-c). A held console is released first (`release_console`), so no console mirror
     /// is left waiting (review round 1 of pull request 3, V5). A test that is already panicking prints `failure_report`
-    /// before its job folders go.
+    /// before its job folders go. Any other one fails when the engine left something in the data folder that the
+    /// uninstaller does not know (`not_on_the_list`).
     fn drop(&mut self) {
         self.unhold_console();
         #[cfg(windows)]
@@ -2087,6 +2111,8 @@ impl Drop for Harness {
         if thread::panicking() {
             eprintln!("the harness's jobs at the failure:\n{}", self.failure_report());
         }
+        let mut unknown = not_on_the_list(&self.data);
+        unknown.retain(|name| !lock(&self.put).contains(name));
         let _ = fs::remove_dir_all(&self.root);
         if let Some(Err(error)) = stopped {
             if !thread::panicking() {
@@ -2096,6 +2122,13 @@ impl Drop for Harness {
         #[cfg(windows)]
         if let Some(outcome) = native.filter(|_| !thread::panicking()) {
             assert_eq!(outcome, Ok(0), "the harness's native engine stops");
+        }
+        if !thread::panicking() {
+            assert!(
+                unknown.is_empty(),
+                "the engine wrote {unknown:?} in its data folder: name it in lazymkv_core::data_folder, or call `puts` \
+                 if the test wrote it"
+            );
         }
     }
 }
@@ -2225,6 +2258,7 @@ impl Folders {
             app: Mutex::default(),
             autostart,
             news: Arc::default(),
+            put: Mutex::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]
@@ -2594,10 +2628,29 @@ fn merge_settings(defaults: &mut Value, given: Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, looked_for, lookup_urls_by_kind, waited_for, LookupUrls, WaitedUrls, POLL};
-    use lazymkv_core::testsupport::Scratch;
+    use super::{answered, looked_for, lookup_urls_by_kind, not_on_the_list, waited_for, LookupUrls, WaitedUrls, POLL};
+    use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// TS-R27.
+    #[test]
+    fn a_name_that_the_uninstaller_does_not_know_is_told() {
+        let scratch = Scratch::new("testkit-names");
+        for name in ["settings.json", "settings.json.lazymkv-tmp", "start-refused.json", "work/new.json"] {
+            scratch.write(name, "");
+        }
+        assert_eq!(not_on_the_list(&scratch.0), [""; 0]);
+        for name in ["new.json", "new.json.lazymkv-tmp", "jobs.lazymkv-tmp/x", "menu-work/x"] {
+            scratch.write(name, "");
+        }
+        let mut unknown = not_on_the_list(&scratch.0);
+        // The user's own folder has it on Windows.
+        assert_eq!(unknown.iter().any(|name| name == "menu-work"), cfg!(windows));
+        unknown.retain(|name| name != "menu-work");
+        assert_eq!(unknown, ["jobs.lazymkv-tmp", "new.json", "new.json.lazymkv-tmp"]);
+        assert_eq!(not_on_the_list(&scratch.0.join("not-there")), [""; 0]);
+    }
 
     /// A slow job can need longer than `wait`'s short cap in all, as a TV job did on Windows CI on 2026-12-27. The wait
     /// goes on for as long as the job's files change.

@@ -1,6 +1,7 @@
 use crate::{run, Env};
 use lazymkv_core::ipc::{
-    parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
+    error_line, parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest,
+    Snapshot,
 };
 use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, Scope, INTRO};
 use lazymkv_core::settings::{ChangeRefused, Settings, SettingsProblem};
@@ -124,9 +125,10 @@ fn peer(ipc: MemoryIpc, mut snapshot: Value, then: Then) -> JoinHandle<Vec<Value
                         settings = changed;
                         reply_ok(id, serde_json::to_value(&settings).unwrap())
                     }
-                    Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
+                    Err(ChangeRefused::Unreadable(error)) => error_line(id, &error),
                     Err(ChangeRefused::Problems(problems)) => {
-                        reply_error(id, &format!("settings_set refused: {} problems", problems.len()), &problems)
+                        let message = format!("settings_set refused: {} problems", problems.len());
+                        reply_error(id, &message.into(), &problems)
                     }
                 };
                 let _ = writeln!(writer, "{PUSH}\n{reply}");

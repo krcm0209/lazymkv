@@ -17,6 +17,7 @@ use lazymkv_core::ipc::{push_line, OutputStream, Push};
 use lazymkv_core::lookup::stale::TMDB_COPIES;
 use lazymkv_core::menu::FILE_NAME as MENU_MAP_FILE;
 use lazymkv_core::plan::Plan;
+use lazymkv_core::refusal::Refusal;
 use lazymkv_dev::cmd::decide::{read_menu_pair, read_work_folder};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::forms::read_forms;
@@ -110,17 +111,17 @@ pub(crate) fn child_words(
     words: &[String],
     job: &dyn Fn(&str) -> Option<CommandJob>,
     tuning_root: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Refusal> {
     let Some((name, rest)) = words.split_first() else {
-        return Err(COMMAND_FORMS.to_string());
+        return Err(COMMAND_FORMS.to_string().into());
     };
     if !["plan", "decide", "retune"].contains(&name.as_str()) {
-        return Err(COMMAND_FORMS.to_string());
+        return Err(COMMAND_FORMS.to_string().into());
     }
     let forms = read_forms(name, rest)?;
     if forms.jobs {
         let Some(root) = set_root(tuning_root).map(Path::new) else {
-            return Err(RETUNE_NO_TUNING_ROOT.to_string());
+            return Err(RETUNE_NO_TUNING_ROOT.to_string().into());
         };
         let trees = format!("{}={}", word(&root.join(RECORDINGS)), word(&root.join(DATASET)));
         let mut child = vec!["retune".to_string(), "--evidence".to_string(), trees];
@@ -128,7 +129,7 @@ pub(crate) fn child_words(
         return Ok(child);
     }
     let Some(id) = forms.job else {
-        return Err(COMMAND_FORMS.to_string());
+        return Err(COMMAND_FORMS.to_string().into());
     };
     let Some(CommandJob { folder, keys, text_keys, dataset_done, tuning_root: job_root }) = job(&id) else {
         return Err(no_job(&id));
@@ -138,7 +139,7 @@ pub(crate) fn child_words(
     let text = forms.title.as_ref().is_some_and(|key| text_keys.contains(key));
     let decides = forms.title.is_some();
     let mut child = match forms.title {
-        Some(key) if !keys.contains(&key) => return Err(no_title(&id, &key)),
+        Some(key) if !keys.contains(&key) => return Err(no_title(&id, &key).into()),
         Some(key) => vec!["decide".to_string(), "--rec".to_string(), word(&folder.join(key))],
         None => vec!["plan".to_string(), word(&folder)],
     };
@@ -835,8 +836,11 @@ mod tests {
             (vec!["decide", "--job", "a-1", "--title", ".."], "job a-1 has no title ..".to_string()),
         ];
         for (given, refusal) in cases {
-            assert_eq!(child_words(&words(&given), &job, Some("tuning-root")), Err(refusal), "{given:?}");
+            let refused = child_words(&words(&given), &job, Some("tuning-root")).unwrap_err();
+            assert_eq!(refused.message, refusal, "{given:?}");
         }
+        // Of these, only a job that the engine does not hold has a code (RF-R6).
+        assert_eq!(child_words(&words(&["plan", "--job", "b-1"]), &job, None), Err(no_job("b-1")));
     }
 
     /// One job, `a-1` in `folder`, with the title t00-00800 (its step 10 ran), its dataset copy `done` or not, and
@@ -893,7 +897,7 @@ mod tests {
         let job = one_job(PathBuf::from("jobs").join("a-1"), false);
         for root in [None, Some(""), Some("   ")] {
             assert_eq!(child_words(&words(&["retune", "--jobs", "--spec", "spec.md"]), &job, root),
-                       Err(RETUNE_NO_TUNING_ROOT.to_string()), "{root:?}");
+                       Err(RETUNE_NO_TUNING_ROOT.to_string().into()), "{root:?}");
         }
     }
 
