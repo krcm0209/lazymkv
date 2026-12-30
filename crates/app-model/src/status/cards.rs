@@ -6,6 +6,7 @@ use lazymkv_core::job::State;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_platform::TaskState;
 
+use super::sign::Front;
 use super::{Body, Card, PageButton, Pending, Press, StepRow, StepState, Ticket, View, Work};
 use crate::checks::{verdict, Group, Verdict};
 use crate::link::{Link, LinkPress};
@@ -23,13 +24,13 @@ pub(super) fn text(id: &'static str, heading: &str, paragraphs: &[&str], button:
     Card { id, heading: heading.into(), calls: false, body: Body::Text { paragraphs, button } }
 }
 
-/// The first card: the disc in work, without one the set-up, and else the last check. `on_sign`: the sign names that
-/// disc, so the card need not.
-pub(super) fn first<'a>(view: &View<'a>, work: &[Work<'a>], on_sign: bool) -> Card {
+/// The first card: the disc in work, without one the set-up, and else the last check. What the sign of `front` tells of
+/// a disc, the card need not.
+pub(super) fn first<'a>(view: &View<'a>, work: &[Work<'a>], front: &Front) -> Card {
     match work.split_first() {
         Some((first, others)) => {
-            let heading = if on_sign { words::CARD_THIS_DISC } else { view.title_of_work(*first) };
-            let body = steps(view, *first, others);
+            let heading = if front.shows_work { words::CARD_THIS_DISC } else { view.title_of_work(*first) };
+            let body = steps(view, *first, others, front);
             Card { id: "disc", heading: heading.into(), calls: false, body }
         }
         None if view.set_up_open() => text("set-up", words::CARD_SET_UP, &[words::SET_UP_COMES], None),
@@ -37,7 +38,7 @@ pub(super) fn first<'a>(view: &View<'a>, work: &[Work<'a>], on_sign: bool) -> Ca
     }
 }
 
-fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
+fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>], front: &Front) -> Body {
     let job = match work {
         Work::Reading(_) => None,
         Work::Disc(job) | Work::Copy(job) => Some(job),
@@ -66,12 +67,14 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
         StepRow { label: step.label(show), state, right }
     };
     let also = |work: &Work<'a>| filled(words::ALSO_IN_WORK, &[("title", view.title_of_work(*work))]);
-    // SP-E75, SP-E80: of the next disc in its own drive the sign tells.
-    let own = match work {
-        Work::Reading(drive) => &drive.drive,
-        Work::Disc(job) | Work::Copy(job) => &job.summary.drive,
+    // SP-E75, SP-E80: the disc in work is in its own drive. Once it has gone, the next one can be there, and mostly the
+    // sign tells of that. While it tells of something else, that one is named here like any other.
+    let is_told = |drive: &DriveSummary| match work {
+        Work::Reading(own) => drive.drive == own.drive,
+        Work::Disc(job) => drive.drive == job.summary.drive,
+        Work::Copy(job) => drive.drive == job.summary.drive && front.in_line.as_ref() == Some(&drive.drive),
     };
-    let behind = view.picture.in_line().into_iter().filter(|drive| drive.drive != *own);
+    let behind = view.picture.in_line().into_iter().filter(|drive| !is_told(drive));
     let next = |drive: &DriveSummary| filled(words::NEXT_DISC, &[("title", view.title_in_drive(&drive.drive))]);
     let copies = |job: &&KnownJob| matches!(job.summary.state, State::Ripping | State::Copying);
     let stop = |job: &KnownJob| view.pending.button(words::BUTTON_STOP, Press::Stop(job.summary.id.clone()), false);

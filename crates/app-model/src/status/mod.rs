@@ -168,7 +168,8 @@ pub enum Body {
     Steps {
         /// The steps in their order.
         rows: [StepRow; 4],
-        /// A line for each other disc in work, then one for each disc that waits in another drive until that is done.
+        /// A line for each other disc in work, then one for each disc that waits in its drive until that is done. Not
+        /// for the one that came into the drive of a copied disc, while the sign tells of it.
         also: Vec<String>,
         /// The button that stops the copy.
         button: Option<PageButton>,
@@ -301,7 +302,7 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
             let view = View { picture, overview, pending, clock };
             let work = view.in_work();
             let front = sign::live(&view, &work);
-            let cards = vec![cards::first(&view, &work, front.shows_work), waiting::card(&view), cards::done(&view)];
+            let cards = vec![cards::first(&view, &work, &front), waiting::card(&view), cards::done(&view)];
             (front, cards)
         }
         // Between the connection and the first snapshot nothing is known yet.
@@ -312,7 +313,7 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     let problem = rows.iter().any(|check| title_of_problem(check).is_some());
     let verdict = if problem { Verdict::Problem } else { Verdict::Ok };
     let checked = Checked { times: picture.checks_ended(), verdict };
-    let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _ } = front;
+    let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _, in_line: _ } = front;
     Status { sign, digits, bulbs, note, cards, running, said: said.in_words(), about, checked }
 }
 

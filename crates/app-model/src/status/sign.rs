@@ -35,6 +35,8 @@ pub(super) struct Front {
     pub(super) about: Vec<String>,
     /// The sign names the first disc in work, so the first card need not.
     pub(super) shows_work: bool,
+    /// The drive in which the disc on the sign waits in line, while the sign tells of such a one.
+    pub(super) in_line: Option<String>,
 }
 
 impl Front {
@@ -49,6 +51,7 @@ impl Front {
             said: Told::of(title, line),
             about: Vec::new(),
             shows_work: false,
+            in_line: None,
         }
     }
 
@@ -211,7 +214,10 @@ fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
             let since = view.picture.drive_reading_since(&disc.drive);
             waits(view, label.unwrap_or(words::YOUR_DISC), &waiting_for(what), since)
         }
-        Scene::InLine(drive) => only_in_its_drive(view, drive, words::LINE_IN_LINE),
+        Scene::InLine(drive) => {
+            let front = only_in_its_drive(view, drive, words::LINE_IN_LINE);
+            Front { in_line: Some(drive.drive.clone()), ..front }
+        }
         Scene::Nothing(drive) => only_in_its_drive(view, drive, words::LINE_NOTHING),
         Scene::NoDisc => {
             let front = Front::of([words::SMALL_NEXT, words::TITLE_NO_DISC, words::LINE_NO_DISC], words::DIGITS_READY);

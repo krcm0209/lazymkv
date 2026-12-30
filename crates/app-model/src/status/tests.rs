@@ -1877,6 +1877,33 @@ fn a_disc_in_the_drive_of_the_one_in_work_is_not_next() {
     assert_eq!((sign(&page), steps(&page).1), (waits, &[][..]));
 }
 
+/// Else nothing on the page would tell of that disc.
+#[test]
+fn a_disc_in_that_drive_is_next_while_the_sign_tells_of_something_else() {
+    let first = |story: &Story| {
+        let page = story.page();
+        (page.sign.title.clone(), steps(&page).1.to_vec())
+    };
+    let shown = |title: &str, below: &[&str]| {
+        (title.to_string(), below.iter().map(|line| line.to_string()).collect::<Vec<_>>())
+    };
+    let copied = in_state(State::Extracting, false, |_| {}).drive(at(20, 12), E, Reading, None);
+    let waits = copied.in_line(at(20, 14), E, Some("QUIET_KETTLES"));
+    let refused = NotifyEvent::Failed { class: FailureClass::Unknown };
+    let photos = waits.clone().drive(at(20, 15), F, Reading, None).notice(at(20, 16), F, refused, None, "Said.");
+    let photos = photos.drive(at(20, 16), F, Disc, Some("HOLIDAY_PHOTOS"));
+    assert_eq!(first(&photos), shown("HOLIDAY_PHOTOS", &["Next: QUIET_KETTLES"]));
+    let space = State::AwaitingSpace { return_to: boxed(State::Remuxing) };
+    let space = waits.job(job("harbour", Some(HARBOUR), at(19, 50), space));
+    assert_eq!(first(&space), shown(HARBOUR, &["Next: QUIET_KETTLES"]));
+
+    // The other drive's disc was read first, and the sign tells of that one.
+    let both = in_state(State::Extracting, false, |_| {}).drive(at(20, 11), F, Reading, None);
+    let both = both.in_line(at(20, 12), F, Some("TIN_HARBOUR")).drive(at(20, 13), E, Reading, None);
+    let both = both.in_line(at(20, 14), E, Some("QUIET_KETTLES"));
+    assert_eq!(first(&both), shown("TIN_HARBOUR", &["Next: TIN_HARBOUR", "Next: QUIET_KETTLES"]));
+}
+
 /// SP-E88: the engine says that it waits, so "Nothing happens" would be untrue. That is left for a disc of which nobody
 /// knows anything.
 #[test]
