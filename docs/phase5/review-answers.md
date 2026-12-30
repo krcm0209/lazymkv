@@ -9,7 +9,7 @@ These are the notes of the first pull request for the desktop app's review page.
 - **1b, the conversation and the words**: the questions as one piece in `core` that the page and `lazymkvctl` both use,
   and the page's sentences.
 
-No page is built in either half. What a user of `lazymkvctl` sees changes in the five things listed below.
+No page is built in either half. What a user of `lazymkvctl` sees changes in the six things listed below.
 
 ## What changed for a user of lazymkvctl
 
@@ -23,6 +23,8 @@ No page is built in either half. What a user of `lazymkvctl` sees changes in the
   way is gone, and no longer holds the sheet for good.
 - After a whole-disc copy, a second answer that asked TMDb is refused when the first one has its place for the drive
   meanwhile. Before, it was reported as taken and then partly ignored.
+- When the file with the disc's earlier answers can't be read, the sheet is refused with the reason. Before, only the
+  approval was.
 
 ## The stamp
 
@@ -35,7 +37,7 @@ disc would get now. It is `answers-decision`, two short hashes:
 
 If the first half differs, the refusal is "answered already"; if only the second differs, "the disc changed". A disc
 that was decided again with the same result keeps its stamp, also over a restart of the engine. An approval that asks
-TMDb is compared a second time when TMDb has answered. A program that sends no stamp is treated as before.
+TMDb is compared a second time when TMDb has answered. Nothing is compared for a program that sends no stamp.
 
 `answered` in a job's line of the status is true from the moment an answer is taken until the disc goes on, or until the
 answer turns out not to be savable. It is also true of a disc that nobody answered, once the folder that a user named
@@ -49,7 +51,7 @@ A refusal of an answer keeps its text. Beside it stand `code`, what is wrong in 
 the video it is about. The page puts the sentence at that place. A word that a program does not know reads as `other`.
 These have a text alone: an error of a program, such as a key that does not exist; a file that cannot be read or
 written; an answer about a video of a whole-disc copy that was not taken out of the copy; and the refusals of `retry`
-and `cancel`.
+and `cancel`, but for a disc that lazymkv does not know.
 
 | Kind | Codes |
 |---|---|
@@ -80,9 +82,8 @@ as before. The sentences, items, reasons and their order changed only where the 
 - An empty `tracks` means that the video was not judged, not that it has no tracks.
 - `place` is there only when every track of the finished copy matched the scan, also when the copy failed its check for
   its length or its chapters. A disc that was copied whole never has it.
-- What the engine looks up about the files in the way of one sheet shares one time limit, 30 seconds. What was read
-  before stays, the rest is left out, and the sheet comes. Before this work a library that stopped answering at that
-  moment held the sheet for good.
+- Once the library has answered, all looks at the files in the way of one sheet share one time limit, 30 seconds. What
+  was read before stays, the rest is left out, and the sheet comes.
 - Names in facts and `disc_name` are raw, as TMDb, the library or the disc have them. Whoever shows one cleans it.
 
 The largest sheet of the tests, 50 titles with 40 tracks each, is 1,491,170 bytes. The limit of a line is 4,194,304.
@@ -115,6 +116,12 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E21 | `place` asks that the tracks matched, not that the whole check passed |
 | RF-E22 | A correction that asked TMDb is refused when the first answer has its place for the drive meanwhile |
 | RF-E23 | A silent TMDb is known by its code only, no longer by its text |
+
+## The tests
+
+GitHub's run for afbfd1d1 (2026-12-30) passed: 8,771 tests on Ubuntu and 9,012 on Windows. The commits after it add five
+tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)); on a Mac the tests of the changed crates ran while
+this was built. Nothing here was tried on the mini PC or with a real disc.
 
 ## What the second half has to know
 
