@@ -9,6 +9,7 @@ use lazymkv_core::plan::Mode;
 use serde_json::json;
 
 mod pace;
+mod places;
 
 fn ok(event: Event) -> StepScript {
     StepScript::Result(StepResult { event: Some(event), message: None })
@@ -935,6 +936,26 @@ impl Peer {
     fn overview(&mut self, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         let shown = |line: &serde_json::Value| line["type"] == json!("snapshot") || line["type"] == json!("overview");
         self.until(|line| shown(line) && done(&line["payload"]))["payload"].take()
+    }
+
+    /// The job `id` in the snapshot of this new client.
+    fn shown(&mut self, id: &str) -> serde_json::Value {
+        let snapshot = self.until(|line| line["type"] == json!("snapshot"));
+        let jobs = snapshot["payload"]["jobs"].as_array().unwrap();
+        jobs.iter().find(|job| job["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
+    }
+
+    /// The updates of the job `id` up to the first one that `last` takes.
+    fn updates(&mut self, id: &str, last: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+        let is_update =
+            |line: &serde_json::Value| line["type"] == json!("job_update") && line["payload"]["id"] == json!(id);
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.until(is_update)["payload"].take());
+            if seen.last().is_some_and(&last) {
+                return seen;
+            }
+        }
     }
 
     /// Waits until the engine shows the drives as `expected` (`drives_in`).

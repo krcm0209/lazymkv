@@ -388,7 +388,8 @@ mod tests {
     use super::*;
     use crate::link::LinkPress;
     use crate::samples::{
-        all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE,
+        all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
+        LIGHTHOUSE,
     };
     use crate::status::{news, Body, Entry};
     use crate::words;
@@ -416,7 +417,7 @@ mod tests {
 
         /// The same, while the disc of the lighthouse is copied.
         fn copying() -> App {
-            App::connected(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)])
+            App::connected(with_the_disc_in(), vec![with_disc(lighthouse(at(18, 50), State::Ripping))])
         }
 
         /// The app is connected to an engine of another version, which has no work.
@@ -593,7 +594,8 @@ mod tests {
         // Hello has an answer like every request, and nothing follows from it.
         assert_eq!(app.came(answer(1, Ok(Value::Null))), []);
 
-        let snapshot = Snapshot { jobs: vec![lighthouse(at(18, 50), State::Ripping)], overview: with_the_disc_in() };
+        let copied = with_disc(lighthouse(at(18, 50), State::Ripping));
+        let snapshot = Snapshot { jobs: vec![copied], overview: with_the_disc_in() };
         assert_eq!(app.came(Incoming::Snapshot(Box::new(snapshot))), [Command::Log("connected")]);
         assert!(app.page().sign.lit && app.shows(LIGHTHOUSE));
     }
@@ -613,7 +615,7 @@ mod tests {
         let messages = || {
             vec![
                 Incoming::Overview(Box::new(with_the_disc_in())),
-                changed(lighthouse(at(19, 0), State::Ripping)),
+                changed(with_disc(lighthouse(at(19, 0), State::Ripping))),
                 Incoming::Progress(progress.clone()),
                 Incoming::SelfTest(SelfTest { checks: Vec::new(), finished_unix: Some(at(19, 0)) }),
                 copied_before(),
@@ -837,7 +839,7 @@ mod tests {
     fn a_box_that_still_stands_answers_the_newer_question() {
         let again = |app: &mut App| {
             app.lost();
-            app.connects(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)]);
+            app.connects(with_the_disc_in(), vec![with_disc(lighthouse(at(18, 50), State::Ripping))]);
         };
         let mut app = App::copying();
         app.asks(stop());
@@ -947,11 +949,13 @@ mod tests {
         let mut overview = with_the_disc_in();
         overview.drives.push(drive("F:", DriveState::Disc, None));
         let copied = JobSummary { drive: "F:".into(), ..job("kettles", Some(KETTLES), at(18, 40), State::Ripping) };
-        let mut app = App::connected(overview.clone(), vec![copied, broken]);
+        let mut app = App::connected(overview.clone(), vec![with_disc(copied), with_disc(broken.clone())]);
         let asked = app.sends(Press::TryAgain("lighthouse".into()));
         app.came(answer(asked, Ok(Value::Null)));
         let said = |app: &App| app.entry("lighthouse").expect("its entry").said;
         assert_eq!(said(&app), "It failed. lazymkv tries this one again when the work before it is done.");
+        app.job(broken);
+        assert_eq!(said(&app), "It failed.");
         overview.drives[0] = drive(E, DriveState::Empty, None);
         app.came(Incoming::Overview(Box::new(overview)));
         assert_eq!(said(&app), "It failed.");
@@ -1222,7 +1226,7 @@ mod tests {
 
         // A disc comes in and is copied.
         app.came(Incoming::Overview(Box::new(with_the_disc_in())));
-        app.job(job("lighthouse", Some(LIGHTHOUSE), app.now, State::Ripping));
+        app.job(with_disc(job("lighthouse", Some(LIGHTHOUSE), app.now, State::Ripping)));
         app.came(Incoming::Progress(Progress {
             job: "lighthouse".into(),
             step: "RipTitle".into(),
@@ -1244,7 +1248,7 @@ mod tests {
         assert!(!app.page().sign.lit);
         app.now += 1;
         assert_eq!(app.on(Event::Tick), [Command::Link(LinkCommand::Connect), Command::TickIn(SOON)]);
-        let copied = lighthouse(at(18, 50), State::Ripping);
+        let copied = with_disc(lighthouse(at(18, 50), State::Ripping));
         assert_eq!(app.connects(with_the_disc_in(), vec![copied]), [Command::Log("connected")]);
         assert_eq!(app.page().sign.title, LIGHTHOUSE);
 
@@ -1254,7 +1258,7 @@ mod tests {
         let (id, _) = sent(&commands[0]);
         assert!(app.shows(words::BUTTON_STOPPING));
         assert_eq!(app.came(answer(id, Ok(Value::Null))), []);
-        app.job(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping)));
+        app.job(with_disc(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping))));
         assert!(!app.page().offers(&stop()));
 
         // The end: the window goes, and the icon is closed.

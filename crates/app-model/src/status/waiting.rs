@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use lazymkv_core::check_text::check_text;
-use lazymkv_core::ipc::{DiscWaiting, SelfTestCheck};
+use lazymkv_core::ipc::{DiscPlace, DiscWaiting, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
 use lazymkv_core::settings::SettingsProblem;
 
@@ -70,6 +70,10 @@ fn told_apart(told: Vec<(Entry, Option<&KnownJob>)>) -> Vec<Entry> {
 
 /// The entry of a job, None for one that needs nobody.
 fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
+    if job.summary.disc == Some(DiscPlace::InLine) {
+        // The user has put it in again, and the job goes on by itself when its turn comes (SP-E80).
+        return None;
+    }
     let id = &job.summary.id;
     let button = |label, press: Press, main| view.pending.button(label, press, main);
     let (told, details) = told_by_engine(job);

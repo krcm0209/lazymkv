@@ -382,10 +382,11 @@ impl<'a> View<'a> {
         let picture = self.picture;
         let since = |job: &KnownJob| (job.since, job.summary.created_unix);
         let with_disc = |job: &&KnownJob| job.summary.state.is_disc_phase() && picture.disc_in(job);
-        // Only a drive with a new disc reads, so a job that waits or failed has nothing to do with it.
+        // The last overview can still call a drive reading whose disc has its place by now.
         let told_of = |drive: &DriveSummary| {
             picture.jobs().filter(with_disc).any(|job| job.summary.drive == drive.drive)
                 || picture.aside().iter().any(|aside| aside.drive == drive.drive)
+                || picture.in_line().iter().any(|waits| waits.drive == drive.drive)
         };
         let reading = self.overview.drives.iter().filter(|drive| drive.state == DriveState::Reading);
         let mut reading: Vec<&DriveSummary> = reading.filter(|drive| !told_of(drive)).collect();
@@ -414,6 +415,12 @@ impl<'a> View<'a> {
     /// What the page calls the disc of `job`.
     fn title(&self, job: &'a KnownJob) -> &'a str {
         title_of(self.picture, job).unwrap_or(words::YOUR_DISC)
+    }
+
+    /// What the page calls the disc in `drive`. One that waits in line can have a job already, and then its title.
+    fn title_in_drive(&self, drive: &str) -> &'a str {
+        let of_job = self.picture.job_in_line(drive).and_then(own_title);
+        of_job.or_else(|| self.label(drive)).unwrap_or(words::YOUR_DISC)
     }
 
     /// What the page calls the disc that `aside` tells of.

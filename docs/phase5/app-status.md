@@ -6,7 +6,8 @@ These are the notes of the first half (3a) of the desktop app's third pull reque
 second half (3b) has the icon's states, the messages from the icon and the app in the release zip.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its review SP-E1 to SP-E77. Both are in tables below.
+while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with two that came first in 3b,
+SP-E80 and SP-E87.
 
 ## What this pull request delivers
 
@@ -147,7 +148,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
 | SP-E1 | The presses of the connection can be put in order, as the set of waiting presses needs. | Nothing. |
-| SP-E2 | The minutes while a disc is read count from when the app saw the drive begin, since the engine sends no time. Widened by SP-E19. | An app that starts in the middle counts from its own start. |
+| SP-E2 | The minutes while a disc is read count from when the app saw the drive begin, since the engine sends no time. | An app that starts in the middle counts from its own start. |
 | SP-E3 | The app remembers that "Copy it again" was chosen. | One variant. |
 | SP-E4 | The words of the steps and the check are with all others. | Nothing. |
 | SP-E5 | One function writes a size, for the free space and the question before deleting. | Nothing. |
@@ -159,13 +160,13 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E11 | Once Task Scheduler took a start, a later request that fails ends nothing. Its reason is kept. | Up to 30 s more of "starting". |
 | SP-E12 | One test on Windows shows that a start of a running task is no error. | Nothing. |
 | SP-E13 | "Since" is when the app first heard of the job's present state. | After a start of the app it can be later than the truth. |
-| SP-E14 | Only another job that still needs its disc takes a drive from a job. A disc's files are still worked on after it left. | One condition. |
-| SP-E15 | A failure without a job is passed over while a job has its disc in that drive. | Such a disc is told of only after that job. |
-| SP-E16 | Whose disc a drive holds is told by the job's last word, so one job claims it. | Wrong for some seconds, or for minutes after an engine start. |
+| SP-E14 | Replaced by SP-E80. Only another job that still needs its disc took a drive from a job. A disc's files are still worked on after it left. | One condition. |
+| SP-E15 | A failure without a job is passed over while a job has its disc in that drive. Since SP-E80 the engine says whether one has. | Such a disc is told of only after that job. |
+| SP-E16 | Replaced by SP-E80. Whose disc a drive holds was told by the job's last word, so one job claimed it. | Wrong for some seconds, or for minutes after an engine start. |
 | SP-E17 | A verified copy shows 100% while the drive opens. | Nothing. |
 | SP-E18 | The ten minutes of SP-R11 count from when the app saw that disc leave. | One field. |
-| SP-E19 | Once the app saw a drive begin to read, an older job cannot claim that disc. | A disc that comes back while another is in work reads "Put the disc in again" until its turn. |
-| SP-E20 | For 3b: the engine says whose disc is in a drive, and the guessing ends. 3a does not change `core`. | – |
+| SP-E19 | Replaced by SP-E80. Once the app saw a drive begin to read, an older job could not claim that disc. | A disc that comes back while another is in work reads "Put the disc in again" until its turn. |
+| SP-E20 | For 3b: the engine says whose disc is in a drive, and the guessing ends. 3a does not change `core`. Done on 2026-12-30, as SP-E80. | – |
 | SP-E21 | A size is rounded down, as the check does. | 999.5 GB reads "999 GB". |
 | SP-E22 | A step never goes back when a late action of the engine belongs to an earlier one. | An action that runs ahead shows the later step. |
 | SP-E23 | The set-up is open until the engine says it was finished. | Nothing. |
@@ -174,7 +175,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E26 | One rule says when a title is sure. | Nothing. |
 | SP-E27 | A title with braces in it is never read as a place in a sentence. | Nothing. |
 | SP-E28 | "Take the disc out" also ends when the drive reads again. | A disc pushed back in loses the sentence. |
-| SP-E29 | "Put the disc in again." goes once the same disc has a younger job. | A younger job that the engine no longer sends brings it back. |
+| SP-E29 | Ended by SP-E87. "Put the disc in again." went once the same disc had a younger job. | A younger job that the engine no longer sends brings it back. |
 | SP-E30 | "You already have this one" goes when its job is deleted, and a failed job shows as failed. SP-E73 changes this. | – |
 | SP-E31 | A job made more than 180 s after the drive began to read counts its minutes from its own start, since the disc waited. | A shorter wait counts in. |
 | SP-E32 | A disc with a job comes before a drive that only reads, so a second drive does not take the percentage away. | The new disc shows only as "Also in work" at first. |
@@ -220,9 +221,11 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E72 | A job that failed after its copy was done never takes the sign with "Could not be copied", and is in the card only. The copy is good, and the sign would send the user to clean the disc. | Nothing. |
 | SP-E73 | "You already have this one" and "Done" show only when the disc's job is filed. For any other disc that was copied before, the line is "This one was copied before. The disc comes out." and the digits say "Out". One whose copy failed stays as in SP-E30. | One more sentence. |
 | SP-E74 | A screen reader is also told once of a new entry in "Waiting for you" and of a check of the user's that ended. Not at the first page of a connection, and not of a disc that the sign's new line names already. | Nothing. |
-| SP-E75 | While a disc is in work, "Next: {title}" names each disc in another drive that the app saw being read and of which nothing has told since. The engine lets such a disc wait without a word, and it looked refused. | An app that starts in the middle does not know of it. |
+| SP-E75 | While a disc is in work, "Next: {title}" names each disc in another drive that waits for its turn. The engine lets such a disc wait without a message, and it looked refused. Since SP-E80 the engine says which these are, and a disc whose job is known has its title there. | Nothing. |
 | SP-E76 | "Starting…" is gone, since the page changes at once and the word could never show. | Nothing. |
 | SP-E77 | After an update the sign's line says what the card says: "lazymkv does the rest" once the restart was asked for, "Restart the PC to finish the update." when only that helps, else "Start it again to finish". | Nothing. |
+| SP-E80 | The engine says of each job whether its disc is in a drive or waits in line there, and of each drive whether its disc waits ([notes](app-engine.md#where-a-disc-is)). It replaces SP-E14, SP-E16, SP-E19 and the guess in SP-E75. A job whose disc waits in line asks for nothing. The app still notes by itself when a drive began to read and when a disc left, since the engine sends no times. | A mistake of the engine shows on the page at once. |
+| SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 
 ## What differs from the design
 
@@ -258,8 +261,8 @@ SP-R26 differs too and comes with 3b.
 
 **3b:**
 
-- the engine's messages in parts and "movie" in all of them; the refusal's texts are looked at there too (SP-E37);
-- the engine says whose disc is in a drive (SP-E20), which ends the app's guessing;
+- done: the engine's messages in parts and "movie" in all of them. The refusals keep their texts for now (SP-E37);
+- done: the engine says whose disc is in a drive (SP-E80), which ends the app's guessing;
 - `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The page
   passes it over, since it is about no disc; Windows' message has to say it;
 - `new_question` and `keep_news`: what an update changed about what is kept ([notes](what-to-keep.md)). The page has no
@@ -291,21 +294,10 @@ keep in the app, and a button for a wrong setting.
 
 ## What stays open
 
-- Until 3b an entry shows the engine's whole message. That has the title a second time, says "film" where the app says
-  "movie", and can end in a command such as "Answer with: lazymkvctl review" with the job's number. The made-up states
-  have the shorter sentences that are planned for 3b, so no picture shows this.
 - "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
   before a release.
-- An app that starts while a disc is copied, with an older failed job of the same drive: once the disc is out, the old
-  job takes the sign for ten minutes. After an engine start the wrong job can keep a drive for some minutes. Both end
-  with SP-E20.
-- "Put the disc in again." stays on an old entry until the disc's new job exists. That takes up to 130 s, and longer
-  while another copy runs or questions are open.
 - A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".
-- "Try again" can show for a moment after a read error, until the drive reports that it is empty.
-- A disc that sticks in its drive can lose "Take it out by hand" when the engine looks at it again.
 - An app that starts in the middle of a copy shows 0% for about a second.
-- A disc whose title is not sure can read "Your disc" although its drive's name is known.
 - One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
 - A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
 - Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
@@ -313,11 +305,10 @@ keep in the app, and a button for a wrong setting.
 - When two messages of the engine come at almost the same moment, a screen reader may get only the second. A new problem
   that a check finds is then in its entry, and only "Last check: Problem" is said. The fix is to compare with the page
   that was drawn last.
-- With two drives, a disc that waits for something else, such as free space, and is put in again while the other disc is
-  copied reads "Next: ..." as well.
-- With two drives, a disc whose questions were answered and that then waits behind another one has no "Next: ...".
 - A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
   engine can't write that disc's record when its turn comes.
 - A disc that is put in while lazymkv still reads from the whole copy of the one before reads "Nothing happens with this
-  disc right now" until its turn.
+  disc right now" until its turn. The app knows now that such a disc waits in line, but the page has no sentence for it.
+- A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
+  then. Only a disc that could not be read goes on with its old job, and that entry goes at once.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

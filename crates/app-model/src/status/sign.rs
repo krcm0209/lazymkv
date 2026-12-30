@@ -120,7 +120,7 @@ enum Scene<'a> {
     DiscAgain(&'a KnownJob),
     /// A disc without a job waits for the user.
     DiscWaits(&'a DiscWaiting),
-    /// Nothing tells of the disc in this drive.
+    /// Nothing tells of the disc in this drive, or only that it waits in line.
     Nothing(&'a DriveSummary),
     NoDisc,
 }
@@ -178,7 +178,7 @@ fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
             waits(view, label.unwrap_or(words::YOUR_DISC), &waiting_for(what), since)
         }
         Scene::Nothing(drive) => {
-            let title = view.label(&drive.drive).unwrap_or(words::YOUR_DISC);
+            let title = view.title_in_drive(&drive.drive);
             let front = Front::of([words::SMALL_WAITS, title, words::LINE_NOTHING], words::DIGITS_WAITS);
             with_drive_and_space(view, front)
         }
@@ -220,8 +220,9 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
         if let Some(reason) = wait_reason(&job.summary.state) {
             return Some((job.since, Scene::Waits(job, reason)));
         }
-        // No disc of a job in the disc phase is in its drive here, or it would be in work.
-        let without_disc = job.summary.state.is_disc_phase();
+        // No disc of a job in the disc phase is in its drive here, or it would be in work. One that waits in line needs
+        // nobody.
+        let without_disc = job.summary.state.is_disc_phase() && job.summary.disc.is_none();
         without_disc.then(|| (job.disc_left.unwrap_or(job.since), Scene::DiscAgain(job)))
     });
     let discs = view.overview.discs_waiting.iter().map(|disc| {
@@ -230,7 +231,7 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     if let Some(scene) = newest(waiting.chain(discs)) {
         return scene;
     }
-    // Whatever tells of a disc has won before, so nothing tells of one that is still found here.
+    // Whatever else tells of a disc has won before.
     let nothing = view.overview.drives.iter().find(|drive| drive.state != DriveState::Empty);
     nothing.map_or(Scene::NoDisc, Scene::Nothing)
 }

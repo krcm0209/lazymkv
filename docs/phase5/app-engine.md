@@ -15,8 +15,8 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 
 | What | What it holds now |
 |---|---|
-| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
-| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state. Since 2026-12-30 `plain` beside it: the same message in its parts, left out in every other state ([below](#a-message-in-its-parts)) |
+| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. Since 2026-12-30 a drive can have `in_line` too ([below](#where-a-disc-is)). `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
+| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state. Since 2026-12-30 `plain` beside it: the same message in its parts, left out in every other state ([below](#a-message-in-its-parts)). Since the same day `disc`, where the job's disc is ([below](#where-a-disc-is)) |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
 | `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Since 2026-12-30 with `plain`, the message in its parts ([below](#a-message-in-its-parts)). Only `engine_restarted`, and `new_version` while the app is not connected, go to the desktop app alone, after its `hello` |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
@@ -57,6 +57,27 @@ looks at once and then as follows:
 the reason to `start-refused.json` there. The next start that succeeds removes the file. When no engine answers,
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
+
+### Where a disc is
+
+Added 2026-12-30 (SP-E80 in [the notes on the status page](app-status.md)). Before, a client had to guess from the order
+of the messages whose disc a drive holds.
+
+| Field | What it says |
+|---|---|
+| `disc` of a job's summary | `in`: the job has its disc in a drive. `in_line`: its disc is in a drive and waits there for the disc in work, and the job goes on by itself. Left out while its disc is in no drive |
+| `in_line` of a drive | `true` while the disc in it waits for the disc in work, with a job or without one. Left out else |
+
+- The engine works on one disc at a time. A disc that has no job yet gets one when its turn comes, so until then only
+  its drive tells of it. So it is with the disc of a failed copy: it gets a new job. Only one that could not be read goes
+  on with its old job.
+- While `disc` is `in_line`, `drive` of the summary is the drive in which the disc waits. That can be another one than
+  before. The job's record has the new drive from its turn on.
+- A job has `in` until the engine's own opening of the drive has ended, also when the drive reports the disc gone a
+  moment before.
+- `job_update` is sent when the place changes, also when nothing else of the job does. It goes out at once, and the
+  `overview` with the drive up to a second later.
+- `plain` of a failed copy asks for the disc only while `disc` is left out.
 
 ### A message in its parts
 

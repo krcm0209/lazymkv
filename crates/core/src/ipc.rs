@@ -694,7 +694,7 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
 /// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18),
-/// `expected_disc_out_unix`, `expected_in_library_unix`, `expected` and `plain`.
+/// `expected_disc_out_unix`, `expected_in_library_unix`, `expected`, `plain` and `disc`.
 /// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
@@ -710,7 +710,8 @@ pub struct JobSummary {
     pub episodes: Option<String>,
     /// The disc's fingerprint.
     pub fingerprint: String,
-    /// The drive's ID the job runs on.
+    /// The drive's ID the job runs on. While its disc waits in line (`DiscPlace::InLine`) it is the drive which that
+    /// is in, and on which the job goes on.
     pub drive: String,
     /// When the job was created, in Unix seconds.
     pub created_unix: u64,
@@ -748,6 +749,21 @@ pub struct JobSummary {
     /// use: the desktop app's status page, task 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain: Option<Plain>,
+    /// Where the job's disc is. Absent while it is in no drive, and from an engine that does not say. The record does
+    /// not hold it, so `job_summary` gives None. It can change without anything else of the job: a `job_update` says so
+    /// then too. Def and use: the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<DiscPlace>,
+}
+
+/// Where the disc of a job is, while it is in a drive. Def and use: the desktop app's status page, task 10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscPlace {
+    /// The engine has it for the job, which can go on with it.
+    In,
+    /// It was put in again and waits for the disc in work. The job goes on by itself when its turn comes.
+    InLine,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
@@ -768,7 +784,8 @@ pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
 /// title's `rip_reviews` and each title's `decision.reviews`, but not an extra's, which never holds a job; `class` and
 /// `message` are Some only when the state is `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling
 /// T7-d). `struggling` is false: the record does not hold the mark (T35-R12). `sentence` is None: its words are the
-/// engine's, and so are those of `plain`. So are the three expected keys, which take the measured speeds and a clock.
+/// engine's, and so are those of `plain`. So are the three expected keys, which take the measured speeds and a clock,
+/// and `disc`, since only the engine knows what its drives hold.
 /// `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's
 /// plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
@@ -802,6 +819,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         expected_in_library_unix: None,
         expected: None,
         plain: None,
+        disc: None,
     }
 }
 
@@ -905,6 +923,10 @@ pub struct DriveSummary {
     pub state: DriveState,
     /// The disc's label, or None.
     pub label: Option<String>,
+    /// Its disc waits for the one in work, with a job or without one. Absent when it does not, and from an engine that
+    /// does not say. Def and use: the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_line: bool,
 }
 
 /// A disc that is in a drive and starts no job (the what-to-keep design, part 8).
@@ -1671,6 +1693,7 @@ mod tests {
             name: name.map(str::to_string),
             state,
             label: label.map(str::to_string),
+            in_line: false,
         };
         Overview {
             settings: Settings::default(),
@@ -1878,6 +1901,36 @@ mod tests {
         let text = serde_json::to_string(&older).unwrap();
         assert!(text.ends_with(r#""message":"made up","time":1}"#), "{text}");
         assert_eq!(serde_json::from_str::<Notification>(&text).unwrap(), older);
+    }
+
+    /// SP-E80. An older engine says nothing of a disc's place, and a job whose disc is in no drive has today's line.
+    /// The record does not hold the place, so a summary made here has none.
+    #[test]
+    fn an_older_summary_reads_without_its_disc() {
+        let older = job_summary(&record(State::Ripping, None));
+        assert_eq!(older.disc, None);
+        let text = serde_json::to_string(&older).unwrap();
+        assert!(text.ends_with(r#""filed_unix":null,"sentence":null}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), older);
+        for (place, said) in [(DiscPlace::In, "in"), (DiscPlace::InLine, "in_line")] {
+            let newer = JobSummary { disc: Some(place), ..older.clone() };
+            let text = serde_json::to_string(&newer).unwrap();
+            assert!(text.ends_with(&format!(r#""sentence":null,"disc":"{said}"}}"#)), "{text}");
+            assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), newer);
+        }
+    }
+
+    /// The same for a drive: the key is there only while its disc waits in line.
+    #[test]
+    fn a_drive_says_only_of_a_disc_in_line_that_it_waits() {
+        let drive = |in_line| DriveSummary { drive: "E:".to_string(), name: None, state: DriveState::Disc, label: None,
+            in_line };
+        let older = r#"{"drive":"E:","name":null,"state":"disc","label":null}"#;
+        let newer = r#"{"drive":"E:","name":null,"state":"disc","label":null,"in_line":true}"#;
+        for (in_line, text) in [(false, older), (true, newer)] {
+            assert_eq!(serde_json::to_string(&drive(in_line)).unwrap(), text);
+            assert_eq!(serde_json::from_str::<DriveSummary>(text).unwrap(), drive(in_line));
+        }
     }
 
     /// The what-to-keep design, part 8. An engine from before it sends neither key.

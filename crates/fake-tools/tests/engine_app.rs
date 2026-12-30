@@ -1046,6 +1046,29 @@ fn a_drives_name_comes_with_makemkvs_listing() {
     assert_eq!(drives(&named), drives(&disc), "nothing else has changed");
 }
 
+/// SP-E80, over the copy of a whole disc: every update of the job says that its disc is in, and the first one after the
+/// drive is empty says it no more.
+#[test]
+fn a_job_says_where_its_disc_is_until_it_is_out() {
+    let h = stand_in(&[DISC_A]);
+    let (mut c, _) = opened(&h);
+    let place = |envelope: &Envelope| envelope.payload.get("disc").cloned();
+    let is_update = |envelope: &Envelope| envelope.kind == "job_update";
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let told = c.until("Ejected", |e| is_update(e) && e.payload["state"]["state"] == json!("Ejected"));
+    let updates: Vec<&Envelope> = told.iter().filter(|envelope| is_update(envelope)).collect();
+    assert_eq!(updates[0].payload["state"]["state"], json!("Detected"));
+    for update in updates {
+        assert_eq!(place(update), Some(json!("in")), "{}", update.payload);
+    }
+    h.remove("tok0");
+    h.deliver();
+    let told = c.until("a job without its disc", |e| is_update(e) && place(e).is_none());
+    let drives_say = |e: &Envelope| e.kind == "overview" && drives(&e.payload) == ["tok0 empty"];
+    assert!(!told.iter().any(drives_say), "the job says so before its drive does");
+}
+
 // ---- The desktop app ----
 
 const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";

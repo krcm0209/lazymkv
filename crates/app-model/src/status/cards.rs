@@ -66,15 +66,13 @@ fn steps<'a>(view: &View<'a>, work: Work<'a>, others: &[Work<'a>]) -> Body {
         StepRow { label: step.label(show), state, right }
     };
     let also = |work: &Work<'a>| filled(words::ALSO_IN_WORK, &[("title", view.title_of_work(*work))]);
-    // SP-E75: of the next disc in its own drive the sign tells.
+    // SP-E75, SP-E80: of the next disc in its own drive the sign tells.
     let own = match work {
         Work::Reading(drive) => &drive.drive,
         Work::Disc(job) | Work::Copy(job) => &job.summary.drive,
     };
-    let behind = view.picture.untold().into_iter().filter(|drive| drive.drive != *own);
-    let next = |drive: &DriveSummary| {
-        filled(words::NEXT_DISC, &[("title", view.label(&drive.drive).unwrap_or(words::YOUR_DISC))])
-    };
+    let behind = view.picture.in_line().into_iter().filter(|drive| drive.drive != *own);
+    let next = |drive: &DriveSummary| filled(words::NEXT_DISC, &[("title", view.title_in_drive(&drive.drive))]);
     let copies = |job: &&KnownJob| matches!(job.summary.state, State::Ripping | State::Copying);
     let stop = |job: &KnownJob| view.pending.button(words::BUTTON_STOP, Press::Stop(job.summary.id.clone()), false);
     Body::Steps {

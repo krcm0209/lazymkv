@@ -167,6 +167,7 @@ mod tests {
             expected_in_library_unix: None,
             expected: None,
             plain: None,
+            disc: None,
         }
     }
 

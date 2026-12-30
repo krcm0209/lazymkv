@@ -159,25 +159,6 @@ fn times(summary: &Value) -> (Option<u64>, Option<u64>, &str) {
 }
 
 impl Peer {
-    /// The job `id` in the snapshot of this new client.
-    fn shown(&mut self, id: &str) -> Value {
-        let snapshot = self.until(|line| line["type"] == json!("snapshot"));
-        let jobs = snapshot["payload"]["jobs"].as_array().unwrap();
-        jobs.iter().find(|job| job["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
-    }
-
-    /// The updates of the job `id` up to the first one that `last` takes.
-    fn updates(&mut self, id: &str, last: impl Fn(&Value) -> bool) -> Vec<Value> {
-        let is_update = |line: &Value| line["type"] == json!("job_update") && line["payload"]["id"] == json!(id);
-        let mut seen = Vec::new();
-        loop {
-            seen.push(self.until(is_update)["payload"].take());
-            if seen.last().is_some_and(&last) {
-                return seen;
-            }
-        }
-    }
-
     fn progress(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
         self.until(|line| line["type"] == json!("progress") && wanted(&line["payload"]))["payload"].take()
     }

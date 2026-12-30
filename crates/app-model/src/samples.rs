@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::check_text::{CheckCode, CHECK_ROWS};
 use lazymkv_core::ipc::{
-    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Plain, Progress,
-    SelfTest, SelfTestCheck, Snapshot, CANCELLED,
+    DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Plain,
+    Progress, SelfTest, SelfTestCheck, Snapshot, CANCELLED,
 };
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::keep::Key;
@@ -18,7 +18,7 @@ use lazymkv_platform::TaskState;
 
 use crate::incoming::Incoming;
 use crate::link::Link;
-use crate::picture::Picture;
+use crate::picture::{KnownJob, Picture};
 use crate::status::{status, Status};
 use crate::times::Clock;
 use crate::words;
@@ -94,24 +94,51 @@ impl Story {
         self
     }
 
-    /// The drive `id` holds something else, or its disc says its name.
+    /// The drive `id` holds something else, or its disc says its name. Before the engine says that a drive is empty, it
+    /// says so of the job that had its disc there.
     pub(crate) fn drive(self, now: u64, id: &str, state: DriveState, label: Option<&str>) -> Story {
+        let had_it = |job: &&KnownJob| job.summary.drive == id && job.summary.disc.is_some();
+        let left = self.picture.jobs().filter(had_it).filter(|_| state == DriveState::Empty);
+        let left: Vec<String> = left.map(|job| job.summary.id.clone()).collect();
+        left.iter().fold(self, |story, job| story.place(now, job, None)).holds(now, drive(id, state, label))
+    }
+
+    /// The disc in the drive `id` is read, and waits for the one in work.
+    pub(crate) fn in_line(self, now: u64, id: &str, label: Option<&str>) -> Story {
+        self.holds(now, DriveSummary { in_line: true, ..drive(id, DriveState::Disc, label) })
+    }
+
+    /// The engine says what a drive holds.
+    pub(crate) fn holds(self, now: u64, drive: DriveSummary) -> Story {
         self.then(now, |overview| {
-            overview.drives.retain(|drive| drive.drive != id);
-            overview.drives.push(drive(id, state, label));
+            overview.drives.retain(|other| other.drive != drive.drive);
+            overview.drives.push(drive);
         })
     }
 
     /// A disc comes into drive E: and is read, and `job` begins a minute later.
     pub(crate) fn disc(self, now: u64, label: Option<&str>, job: JobSummary) -> Story {
         let job = JobSummary { created_unix: now + 60, updated_unix: now + 60, state: State::Detected, ..job };
-        self.drive(now, E, DriveState::Reading, None).job(job).drive(now + 60, E, DriveState::Disc, label)
+        self.drive(now, E, DriveState::Reading, None).job(with_disc(job)).drive(now + 60, E, DriveState::Disc, label)
     }
 
-    /// A job changes, at the time its record was written.
-    pub(crate) fn job(mut self, job: JobSummary) -> Story {
-        let now = job.updated_unix;
-        let update = JobUpdate { summary: job, plan: None, collisions: None };
+    /// A job changes, at the time its record was written. Its disc is where it was, unless `job` says where it is.
+    pub(crate) fn job(self, job: JobSummary) -> Story {
+        let known = self.picture.jobs().find(|known| known.summary.id == job.id);
+        let disc = job.disc.or(known.and_then(|known| known.summary.disc));
+        self.told(job.updated_unix, JobSummary { disc, ..job })
+    }
+
+    /// The disc of the job `id` comes, goes or waits, and nothing else of the job changes.
+    pub(crate) fn place(self, now: u64, id: &str, disc: Option<DiscPlace>) -> Story {
+        let known = self.picture.jobs().find(|job| job.summary.id == id).expect("a job that the app knows");
+        let summary = JobSummary { disc, ..known.summary.clone() };
+        self.told(now, summary)
+    }
+
+    /// The engine sends `summary`.
+    pub(crate) fn told(mut self, now: u64, summary: JobSummary) -> Story {
+        let update = JobUpdate { summary, plan: None, collisions: None };
         self.picture.take(Incoming::Job(Box::new(update)), now);
         self
     }
@@ -190,7 +217,7 @@ impl Story {
 }
 
 pub(crate) fn drive(id: &str, state: DriveState, label: Option<&str>) -> DriveSummary {
-    DriveSummary { drive: id.into(), name: None, state, label: label.map(str::to_string) }
+    DriveSummary { drive: id.into(), name: None, state, label: label.map(str::to_string), in_line: false }
 }
 
 /// A row of the last check.
@@ -250,7 +277,13 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         expected_in_library_unix: None,
         expected: None,
         plain: None,
+        disc: None,
     }
+}
+
+/// `job` while its disc is in its drive.
+pub(crate) fn with_disc(job: JobSummary) -> JobSummary {
+    JobSummary { disc: Some(DiscPlace::In), ..job }
 }
 
 /// The job of "The Paper Lighthouse", which most of the samples are about. It began at 8:07 PM.
