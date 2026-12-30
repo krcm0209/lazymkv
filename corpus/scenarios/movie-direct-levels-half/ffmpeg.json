@@ -1,0 +1,5 @@
+{"responses":[
+ {"args_contain":["-version"],"stdout":"ffmpeg-version.txt"},
+ {"args_contain":["-layouts"],"stdout":"ffmpeg-layouts.txt"},
+ {"args_contain":["-/filter_complex"],"creates_first":[{"in_cwd":"progress.txt","copy_from":"progress-half.txt"}],
+  "hang_after_line":0}]}

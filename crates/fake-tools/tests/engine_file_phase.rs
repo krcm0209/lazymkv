@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use common::Client;
+use common::{without_the_questions, Client};
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -180,16 +180,6 @@ fn decided(h: &Harness) -> String {
     h.insert("tok0", "movie-direct");
     h.run_until_event("DecisionDone", |event| matches!(event, Event::DecisionDone { .. }));
     job_id(h)
-}
-
-/// Makes the job `id` one from before the questions on what to keep, while the engine is stopped: its own settings
-/// without their answers. It is measured as it was then, so with the evidence off its one sound pass is the one that
-/// makes `streamhash.txt`, for each title and into the staged folder too.
-fn without_the_questions(h: &Harness, id: &str) {
-    let path = h.job_dir(id).join("settings.json");
-    let mut own = json_of(&path);
-    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
-    fs::write(&path, own.to_string()).unwrap();
 }
 
 /// Inserts the disc, whose job began before the questions on what to keep and goes on from Ejected.
@@ -527,7 +517,12 @@ fn with_the_setting_off_step_10a_writes_only_streamhash_txt_in_both_places() {
     let pass = spawns_holding(&h, &["0:a", "streamhash"]);
     assert_eq!(pass.len(), 1);
     assert_eq!(
-        pass[0].args,
+        pass[0].args[..4],
+        ["-progress", "progress.txt", "-stats_period", "5"],
+        "how far it is goes into a file of its working folder"
+    );
+    assert_eq!(
+        pass[0].args[4..],
         ["-i", raw.to_str().unwrap(), "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"]
     );
     assert!(pass[0].below_normal);
@@ -548,6 +543,9 @@ fn with_the_setting_off_the_streamhash_pass_is_recorded_beside_streamhash_txt() 
     assert!(log.contains(&format!("run {KEY}/streamhash-ffmpeg.txt: ")), "{log}");
     assert!(log.contains(&format!("ended {KEY}/streamhash-ffmpeg.txt: exit 0 after ")), "{log}");
     assert!(!staged(&h, &id).join("streamhash-ffmpeg.txt").exists(), "the capture is the job folder's only");
+    let news = common::news_of(&h, &id);
+    let pass = ["checksums t00-00800 4096: t00-00800/streamhash-ffmpeg.txt", "checksums t00-00800 4096: measured"];
+    assert_eq!(news[2..9], [&pass[..], &common::TITLE_MEASURED].concat());
 }
 
 #[test]
@@ -572,6 +570,21 @@ fn a_proxy_that_clips_at_minus_18_is_made_again_at_minus_30_and_nothing_else_cha
     assert_eq!(audio(&h, &id), audio(&plain, &plain_id));
     let line = format!("{KEY}: the audio proxy of stream 1 (mix) clips at -18 dB, so the title's proxy is made again at -30 dB");
     assert!(job_log(&h, &id).contains(&line));
+    // Both decodes say how far they are, into a file of their own working folder, and nothing else does.
+    let says = |spawn: &Spawn| spawn.args.iter().any(|arg| arg == "-progress");
+    assert_eq!(h.spawns().into_iter().filter(says).count(), passes.len());
+    assert!(passes.iter().all(|pass| pass.args[..4] == ["-progress", "progress.txt", "-stats_period", "5"]));
+    // The second decode says nothing of how long one takes.
+    let started = [
+        "rip t00-00800 4096: t00-00800/rip.txt",
+        "rip t00-00800 4096: measured",
+        "levels t00-00800 4096: t00-00800/pass.txt",
+        "levels t00-00800 4096: measured",
+        "levels t00-00800 4096: t00-00800/redo/pass.txt",
+        "levels t00-00800 4096: done",
+    ];
+    let remux = ["remux t00-00800 4096: t00-00800/remux-mkvmerge.txt", "remux t00-00800 4096: measured"];
+    assert_eq!(common::news_of(&h, &id), [&started[..], &common::TITLE_MEASURED, &remux].concat());
 }
 
 #[test]
@@ -3021,15 +3034,37 @@ fn an_approval_with_no_movies_folder_set_holds_the_film_again() {
 #[test]
 fn a_folder_that_holds_the_jobs_staging_folder_is_refused() {
     let h = harness(&[], json!({"movies_root": null, "tuning_root": null}));
+    // One folder down, so that the folder around it holds none of lazymkv's own.
+    let (around, work) = (h.staging().to_path_buf(), h.staging().join("work"));
+    fs::create_dir(&work).unwrap();
+    set_settings(&h, json!({"staging_root": work.to_str().unwrap()}));
     let id = run_to(&h, "NeedsReview");
     h.settle();
-    let around = h.staging().parent().unwrap().to_path_buf();
     // The engine's own staging folder is another one by now, so its settings take the folder.
     set_settings(&h, json!({"staging_root": "/elsewhere/staging", "movies_root": around.to_str().unwrap()}));
     let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
     let mut c = copy_client(&h);
     let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
-    let head = format!("staging_root {} is inside movies_root {}: ", h.staging().display(), around.display());
+    let head = format!("staging_root {} is inside movies_root {}: ", work.display(), around.display());
+    assert!(refusal.starts_with(&head), "{refusal}");
+    h.settle();
+    assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
+    assert_eq!(own_settings(&h, &id), before);
+    assert!(!h.job_dir(&id).join("review.json").exists());
+}
+
+/// SP-R7: a folder of lazymkv's own that somebody wrote into settings.json by hand is not taken either.
+#[test]
+fn an_approval_takes_no_folder_of_lazymkvs_own() {
+    let h = harness(&[], json!({"movies_root": null}));
+    let id = run_to(&h, "NeedsReview");
+    h.settle();
+    let (path, films) = (h.data().join("settings.json"), h.data().join("films"));
+    fs::write(&path, with_folder(json_of(&path), "movies_root", &films).to_string()).unwrap();
+    let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
+    let mut c = copy_client(&h);
+    let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
+    let head = format!("movies_root {} is inside lazymkv's own folder ", films.display());
     assert!(refusal.starts_with(&head), "{refusal}");
     h.settle();
     assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
@@ -3655,6 +3690,16 @@ fn an_extraction_whose_title_moved_scans_the_copy_again_and_extracts_it_under_it
     let failed = events(&h, &id).into_iter().filter(|e| matches!(e, Event::ExtractFailed { .. })).count();
     assert_eq!(failed, 0);
     assert!(final_path(&h).is_file());
+    // The title moved under its first run, so that one began and nothing was measured of it.
+    let bytes = json_of(&h.job_dir(&id).join("meta.json"))["total_bytes"].clone();
+    let expected = [
+        format!("copy - {bytes}: backup.txt"),
+        format!("copy - {bytes}: measured"),
+        "extract t00-00800 4096: t00-00800/extract.txt".to_string(),
+        "extract t00-00800 4096: t00-00800/extract.txt".to_string(),
+        "extract t00-00800 4096: measured".to_string(),
+    ];
+    assert_eq!(common::news_of(&h, &id)[..5], expected);
 }
 
 /// T36-R17 and sentence 18: the copy's second scan lists the film under index 0 again, and its second extraction

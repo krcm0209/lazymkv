@@ -1,6 +1,7 @@
 //! lazymkv-engine's binary (design parts 3.1 to 3.8, 4.1, 4.2; S28; M7; OR-10): `[--no-window] [--data DIR]`, each
-//! argument Unicode (`lazymkv_engine::unicode_args`), through `lazymkv_engine::main_with`, which runs the engine on
-//! Windows (`native::run_with`) and elsewhere exits 1 with S28's sentence.
+//! argument Unicode (`lazymkv_engine::unicode_args`), through `lazymkv_engine::main_with`, which on Windows runs the
+//! engine (`native::run_with`), or with `--no-window` its watcher (`native::run_watched`), and elsewhere exits 1 with
+//! S28's sentence.
 use std::io::Write;
 
 fn main() {

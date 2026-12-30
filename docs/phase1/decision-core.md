@@ -344,6 +344,13 @@ owner may still overturn any of them.
   codec was not compared, so a correct rip is neither ripped again nor held with `verify_failed`. Since 2026-11-24 an
   AC-3 stream also accepts mkvmerge's "AC-3 Dolby Surround EX", the name it gives a Dolby Digital EX track (seen on
   five tracks of four rips; the scan calls the stream plain Dolby Digital).
+  Since 2026-12-29 the two channel counts of a DTS stream may differ in one way: 6 in the scan and 7 in the file, on a
+  track mkvmerge names "DTS-ES". The owner accepted this rule on 2026-12-29. It was seen on one 4K disc, whose good rip
+  failed and was made a second time. MakeMKV counts the 5.1 core. mkvmerge adds the rear centre channel when the core
+  carries it as a block of its own, and takes the name from another mark in the header, so other "DTS-ES" tracks of the
+  same file are 6 on both sides. Every other difference still fails: another count, a missing count, 7 in the scan and
+  6 in the file, or another codec on either side. The check of the rip, of a title extracted from a whole-disc copy and
+  of the remuxed file all use this one rule. If the rule is wrong, a "DTS-ES" track with one channel too many passes.
 - F2. `decide` takes the wanted languages from the filed identity's TMDb record whenever the record is given, so a
   record fetched after planning (a pending TMDb lookup) gives its original language.
 - F3. An Episode item on a play-all-shaped title is kept unless every episode it names is mapped by another kept
@@ -359,6 +366,8 @@ owner may still overturn any of them.
   `plan::refresh_identity` identifies again with the answered lookups and the plan's runtime facts
   (`PlanEvidence.runtime`), keeps the ripped titles, their title confidence and the mode, and refreshes the identity,
   its confidence and review reasons, the wanted languages and the evidence. Phase 2 passes the refreshed plan to Decide.
+  (Since 2026-12-29 an extra without a name can also get its kind and name from a record that arrived late; which titles
+  are extras does not change, `docs/phase5/what-to-keep.md`, pull request 6.)
 - F7. A disc-name search with several plausible results, all of the other kind than the planned kind, holds the titles
   at 0.60 with `title_ambiguous`, as one such result does; a mixed-kind list does not, rule 4 remaining the guard.
 - F8. Rule 3.4's covering test counts streams per signature, so a title with one more stream of a signature (an SDH

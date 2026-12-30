@@ -7,10 +7,11 @@ use lazymkv_core::check_text::{check_text, CheckCode};
 use lazymkv_core::decision::only_unmeasured;
 use lazymkv_core::ipc::{job_summary, SelfTestCheck, CANCELLED};
 use lazymkv_core::job::{wait_reason, waiting_return, FailureClass, Held, NotifyEvent, State, WaitReason};
+use lazymkv_core::keep::News;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::plan::season::episodes_text;
 use lazymkv_core::plan::Kind;
-use lazymkv_core::record::JobRecord;
+use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review::{sorted_unique, ReviewReason};
 use lazymkv_platform::shares::share_of;
 use lazymkv_tools::makemkv::WRONG_REGION;
@@ -38,6 +39,8 @@ pub(crate) struct About<'a> {
     /// For `folders_closed`: the self-test's rows of the folders that lazymkv can't use, in the order of the message.
     /// Def: the desktop app's engine part, task 13. Use: the same.
     pub folders: &'a [SelfTestCheck],
+    /// For `new_question`: what is told. Def: what-to-keep plan 6, Task 8.
+    pub news: Option<News>,
 }
 
 /// The library folder a job's own settings do not have.
@@ -95,9 +98,14 @@ fn reasons_at_the_gate(record: &JobRecord) -> Vec<ReviewReason> {
 /// The message of `lazymkvctl test-message`, which is about no job and no drive.
 pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can read it, messages reach you here.";
 
+/// The message after a crash (WR-R10), which is about no job and no drive. Def: the installer's watcher, task 3. Use:
+/// the same.
+pub(crate) const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step \
+it was at. If this happens often, please report it.";
+
 /// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
-/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, and one
-/// about closed folders is `closed_text` alone, since neither is about a disc.
+/// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, the one
+/// after a crash `RESTARTED` alone, and one about closed folders `closed_text` alone, since none is about a disc.
 pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     let record = about.record;
     // Every event that names the job's number has a job.
@@ -126,6 +134,8 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         }
         NotifyEvent::FoldersClosed { .. } => return closed_text(about.folders),
         NotifyEvent::Test => return TEST.to_string(),
+        NotifyEvent::NewQuestion => return about.news.map_or_else(String::new, |news| news.text().to_string()),
+        NotifyEvent::EngineRestarted => return RESTARTED.to_string(),
     };
     format!("{}: {said}", first_words(Some(event), about))
 }
@@ -321,21 +331,33 @@ fn wait_words(reason: WaitReason) -> &'static str {
 
 /// A film names its file, or with more than one file their number and the first one's folder; a show its episodes, the
 /// number of files and the show's folder (T42-R18). A title not wanted (a play-all title) is never filed, so the file is
-/// that of the first title that has one.
+/// that of the first title that has one. The extras that are filed are counted apart (the what-to-keep design, part
+/// 9.5).
 fn filed(record: Option<&JobRecord>) -> String {
-    let files = || record.into_iter().flat_map(|record| record.titles.iter()).filter_map(|title| title.filed.as_ref());
+    let plan = record.and_then(|record| record.plan.as_ref());
+    let filed_titles = |extras: bool| {
+        let titles = record.into_iter().flat_map(|record| record.titles.iter());
+        let is_extra = move |title: &TitleRecord| plan.is_some_and(|plan| plan.is_extra(&title.key));
+        titles.filter(move |title| is_extra(title) == extras).filter_map(|title| title.filed.as_ref())
+    };
+    let files = || filed_titles(false);
     let Some(first) = files().next() else {
         return "it is in the library.".to_string();
     };
-    let episodes = record.and_then(|record| record.plan.as_ref()).and_then(episodes_text);
+    let extras = match filed_titles(true).count() {
+        0 => String::new(),
+        1 => ", with 1 extra".to_string(),
+        count => format!(", with {count} extras"),
+    };
+    let episodes = plan.and_then(episodes_text);
     let show = Path::new(&first.path).parent().and_then(Path::parent);
     let (Some(episodes), Some(show)) = (&episodes, show) else {
         let count = files().count();
         return match Path::new(&first.path).parent() {
             Some(folder) if count > 1 && episodes.is_none() => {
-                format!("it is in the library, {count} files under {}", folder.display())
+                format!("it is in the library, {count} files under {}{extras}", folder.display())
             }
-            _ => format!("it is in the library. The file is {}", first.path),
+            _ => format!("it is in the library{extras}. The file is {}", first.path),
         };
     };
     // `episodes 1 to 4`, or two seasons joined by `; `, are more than one.
@@ -344,7 +366,7 @@ fn filed(record: Option<&JobRecord>) -> String {
         1 => "1 file".to_string(),
         count => format!("{count} files"),
     };
-    format!("{episodes} {are} in the library, {count} under {}", show.display())
+    format!("{episodes} {are} in the library, {count} under {}{extras}", show.display())
 }
 
 /// The first two reasons in the order of the review reasons, how many more there are, and how to answer. While no
@@ -500,8 +522,9 @@ mod tests {
     use lazymkv_core::disc::disc;
     use lazymkv_core::ipc::{SelfTestCheck, CANCELLED};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
-    use lazymkv_core::keep::Pass;
+    use lazymkv_core::keep::{News, Pass};
     use lazymkv_core::lookup::LookupInputs;
+    use lazymkv_core::plan::extras::ExtraKind;
     use lazymkv_core::plan::movie::LibraryFacts;
     use lazymkv_core::plan::tv::Episode;
     use lazymkv_core::plan::{plan as make_plan, Kind, Mode, PlanInputs, PlannedRole};
@@ -547,7 +570,7 @@ mod tests {
             key: format!("t{at:02}-0080{at}"), scan_title: at as u32, rip_index: Some(0), attempts: 1, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews: vec![], decision: None,
             filed: filed.map(|path| FiledFile { path: path.to_string(), size: 1, mtime_unix: 1 }), in_library: None,
-            rip_started_ms: None, copy_index: None, read_failures: 0,
+            rip_started_ms: None, copy_index: None, read_failures: 0, left_out: None,
         }
     }
 
@@ -1238,6 +1261,46 @@ mod tests {
         );
     }
 
+    /// The what-to-keep design, part 9.5: the extras are counted apart, and one that was left out is not counted. The
+    /// file or the folder that the message names is the film's or the show's, also when an extra stands before it.
+    #[test]
+    fn filed_extras_are_counted_apart() {
+        let with_extras = |mut job: JobRecord, extras: usize| {
+            let plan = job.plan.as_mut().unwrap();
+            for number in 0..3 {
+                let filed = (number < extras).then_some("x/Trailers/a.mkv");
+                let record = title_record(job.titles.len(), filed);
+                let mut extra = plan.titles[0].clone();
+                extra.key = record.key.clone();
+                extra.role = PlannedRole::Extra { kind: ExtraKind::Trailer, name: None };
+                plan.titles.push(extra);
+                job.titles.push(record);
+            }
+            job.titles.rotate_right(3);
+            told(NotifyEvent::Filed, &job)
+        };
+        let folder = "M:/Movies/Casablanca (1942)";
+        let (first, second) = (format!("{folder}/Casablanca (1942).mkv"), format!("{folder}/Second.mkv"));
+        let mut film = film_job();
+        film.plan.as_mut().unwrap().titles.truncate(1);
+        film.titles = vec![title_record(0, Some(&first))];
+        film.plan.as_mut().unwrap().titles[0].key = film.titles[0].key.clone();
+        for (extras, words) in [(0, ""), (1, ", with 1 extra"), (3, ", with 3 extras")] {
+            let said = format!("Casablanca: it is in the library{words}. The file is {first}");
+            assert_eq!(with_extras(film.clone(), extras), said);
+        }
+        let mut main = film.plan.as_ref().unwrap().titles[0].clone();
+        main.key = title_record(1, None).key;
+        film.plan.as_mut().unwrap().titles.push(main);
+        film.titles.push(title_record(1, Some(&second)));
+        let said = format!("Casablanca: it is in the library, 2 files under {folder}, with 3 extras");
+        assert_eq!(with_extras(film, 3), said);
+        let episode = format!("{SHOW_FOLDER}/Season 02/The Office (2005) - S02E01 - First.mkv");
+        let show = show_job(2, &[&[1], &[2]], &[&episode, "x/Season 02/b.mkv"]);
+        let said = "season 2, episodes 1 to 2 are in the library, 2 files under";
+        assert_eq!(with_extras(show, 3), format!("The Office: {said} {SHOW_FOLDER}, with 3 extras"));
+    }
+
     /// R38: a job with a filed title was filed before, so a failure does not say that its disc is not filed.
     #[test]
     fn a_failure_with_a_filed_title_does_not_say_that_the_disc_is_not_filed() {
@@ -1293,6 +1356,36 @@ mod tests {
         assert_eq!(
             message(&NotifyEvent::Test, &About::default()),
             "This is a test message from lazymkv. If you can read it, messages reach you here."
+        );
+    }
+
+    /// What a user is told after an update that added a question is about no disc, so it has no first words.
+    #[test]
+    fn the_message_about_a_new_question_has_no_first_words() {
+        for (news, text) in [
+            (
+                News::Extras,
+                "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say \
+                 what you want, they are left out as before. Answer with lazymkvctl keep ask.",
+            ),
+            (
+                News::ExtrasByEverything,
+                "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now \
+                 on, each as a file of its own. Copying a disc takes longer.",
+            ),
+        ] {
+            let about = About { news: Some(news), ..About::default() };
+            assert_eq!(message(&NotifyEvent::NewQuestion, &about), text);
+        }
+    }
+
+    /// The message after a crash (the installer's watcher, task 3) is about no job and no drive, so it stands alone.
+    #[test]
+    fn the_message_after_a_crash_has_no_first_words() {
+        assert_eq!(
+            message(&NotifyEvent::EngineRestarted, &About::default()),
+            "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this \
+             happens often, please report it."
         );
     }
 

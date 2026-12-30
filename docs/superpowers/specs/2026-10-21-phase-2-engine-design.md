@@ -160,7 +160,7 @@ Phase 2 builds three of spec 4.1's four executables, `lazymkv-engine.exe`, `lazy
 
 ### 3.1 Starting the engine
 
-The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Amended after phase 3's acceptance (OR-4 and OR-10, `docs/phase3/engine-start.md`): the task has a sign-in trigger for the owner's own account, 30 seconds after the sign-in, and its action runs the engine with `--no-window`, which hides the engine's console window before anything else, so no window on the desktop can be closed to stop it. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
+The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Amended after phase 3's acceptance (OR-4 and OR-10, `docs/phase3/engine-start.md`): the task has a sign-in trigger for the owner's own account, 30 seconds after the sign-in, and its action runs the engine with `--no-window`, which hides the engine's console window before anything else, so no window on the desktop can be closed to stop it. Amended 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): with `--no-window` the program is first a watcher, which starts itself once more as the engine and starts it again when it ended by itself. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
 
 A PowerShell script, `scripts/engine-task.ps1`, modelled on phase 0's `run-interactive.ps1`, registers and starts the task under the name `lazymkv-engine`. P5 allows a script or a `lazymkvctl` command; a script does it because Task Scheduler's own interface is COM, which phase 2 leaves to phase 5 [ARCH-3]. The script refuses to act while the task is running. Otherwise, run over SSH through `scripts/box.sh` like every other command on the mini PC, it works in this order:
 
@@ -203,7 +203,9 @@ The elevated engine reads from `settings.json` which programs to run, and keeps 
 
 The owner's account keeps read access, so `lazymkv-dev` and a non-elevated terminal can read job records, which hold no secrets. The `--data` folder of a development run gets the same owner check and access list. The script gives `C:\lazymkv\run` the same access list (with read and execute for the owner's account instead of read since phase 3's acceptance, so that `lazymkvctl share-login` starts from a prompt that is not elevated: the owner's ruling on OR-3's whole-branch review, `docs/phase3/engine-start.md`), because the elevated task runs the program inside it, and a folder created under `C:\` otherwise lets every authenticated user write; this extends MISS-ARCH-18 from the data folder to the program the task runs (designer's call; no builder call).
 
-The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error.
+The engine writes its own log, `engine.log`, in the data folder; it is new in phase 2. It holds what belongs to no job: starts, stops, refused clients, arrivals that made no job (part 5.4) and undelivered notifications, which spec 12 says are logged. In a console run the same lines also go to standard error. At 10 MB it becomes `engine.previous.log`, in place of the older one, and a new one begins (added 2026-12-29, `docs/phase5/small-protections.md`).
+
+The data folder also holds `last-version.txt`, the version that used it last, and `backups\`. At the first start of another version, before it writes anything else, the engine keeps the settings and records in one tar file in `backups\`; the newest three stay (added 2026-12-29, the same notes).
 
 The data folder also holds `work\`, the local work folders of spec 6.4 steps 10 and 10a: `work\ocr-<job id>-<title key>\`, where the OCR worker reads a local copy of the title's `evidence.mks` and writes each stream's output under `s<n>\` before the engine moves it into the staged tuning folder, and `work\levels-<job id>-<title key>\`, where step 10a's pass runs. The engine deletes a title's work folders once their files are copied out, and deletes `work\` at every start, so the time cap counts no share write (amended by pull request 5's notes, B1 (the worker's folder)).
 
@@ -231,7 +233,9 @@ A new request, `shutdown`, stops the engine, and `lazymkvctl stop` sends it [ARC
 2. deletes each such job's partial final file in its library root's `.lazymkv-partial` folder;
 3. persists every job and exits.
 
-The rips and the rest of the staging data stay for Retry or phase 3's Discard (R-A1). In a console run, Ctrl+C is a forced shutdown. On exit the engine releases the mutex and closes the pipe, and the task ends. A logoff, or ending the task from Task Scheduler, stops the engine without the request; ProcessGuard's Job Objects then end its tools, and at the next start the engine performs what `core::job::resume` returns for each job [PIPE-1-interim].
+The rips and the rest of the staging data stay for Retry or phase 3's Discard (R-A1). In a console run, Ctrl+C is a forced shutdown. On exit the engine releases the mutex and closes the pipe, and the task ends. A logoff stops the engine without the request; ProcessGuard's Job Objects then end its tools, and at the next start the engine performs what `core::job::resume` returns for each job [PIPE-1-interim].
+
+Added 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): `shutdown` with `wait` set, which `lazymkvctl stop --wait` sends, is not refused while a step runs. The running steps end, no other starts but `VerifyFile`, `Eject` and, when it is the whole step, `DeletePartialFile`, and the engine then stops; when no client that asked is still connected, it goes on. Answers that were given and wait for their turn are written to `kept-answers.json` at a `shutdown` and when a failed part ends the engine, and given again after the next start; a logoff writes none. Ending the task from Task Scheduler ends only the watcher (part 3.1), so the engine goes on.
 
 ### 3.9 What of spec 4.1 waits for phase 5
 
@@ -545,7 +549,11 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `<tuning_root>\recordings\<job id>\`, `<tuning_root>\dataset\<job id>\<title key>\` | The tuning folder's two trees [EVID-2] (part 7.5), described in spec 7 as amended (part 13) |
 | `%ProgramData%\lazymkv\settings.json` | Named by spec 4.5 |
 | `%ProgramData%\lazymkv\drives.json` | Named by spec 10.2; its format is in part 7.4 |
+| `%ProgramData%\lazymkv\kept-answers.json` | Answers that waited for their turn at a stop, read and deleted at the next start (part 3.8) (added 2026-12-29, `docs/phase5/stopping-and-coming-back.md`) |
 | `%ProgramData%\lazymkv\engine.log` | New in phase 2 (part 3.5) |
+| `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
+| `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |
+| `%ProgramData%\lazymkv\backups\` | The settings and records from before the first start of a new version, the newest three (part 3.5) (added 2026-12-29, the same notes) |
 | `%ProgramData%\lazymkv\work\` | The local work folders of steps 10 and 10a, deleted once their files are copied out and at every start (part 3.5) (amended by pull request 5's notes, B1 (the worker's folder)) |
 | `C:\lazymkv\run` | The development run folder the task runs from (part 3.1) |
 | `C:\lazymkv\dev\data` | The development data folder of console runs, which replaces `%ProgramData%\lazymkv` [DEV-16] |
@@ -620,7 +628,7 @@ The job folder `%ProgramData%\lazymkv\jobs\<job id>\` is a recording in phase 0'
 | `drive-list.txt` | The `info disc:9999` drive listing of this insertion's first call (part 5.4) |
 | `rescan-<n>.txt` | A scan run again by the index guard, numbered from 2; `scan.txt` stays the plan's scan |
 | `state.json`, `transitions.jsonl` | The job's state and its history (part 7.3) |
-| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried |
+| `job.log` | The engine's own lines about the job: each run started and ended, the share access used (part 6.1), a debug log not saved, a copy to `tuning_root` retried. At 5 MB one line says that the limit is reached, and nothing more is written (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `job.mmcp.xml` | The job profile, written at job start with `core::profile::make_job_profile`: MakeMKV's own default profile from `appdata.tar` with a name unique to the job and every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo,=100:all`, which the scan and every rip of the job name until a `MSG:1009` (part 5.4) |
 | `fallback.mmcp.xml` | Written only after a `MSG:1009` on the scan: MakeMKV's own default profile from `appdata.tar` with every `defaultSelection` attribute replaced by `+sel:all,-sel:mvcvideo`, which the second scan and every rip of the job name (part 5.4, K6, L4) |
 | `<tool>-version.txt` | New in phase 3 (T35-E11): a tool's version run judged for the job, with its run files |
@@ -817,7 +825,7 @@ A job summary holds `id`, `state` (the `core::job::State` as it serialises), `ti
 | `rip_again` | spec 4.5 | yes |
 | `run_selftest` | spec 4.5 | yes |
 | `history` | new in phase 2 | yes [ENG-10] |
-| `shutdown` | new in phase 2 | yes [ARCH-15] (part 3.8) |
+| `shutdown` | new in phase 2 | yes [ARCH-15] (part 3.8); `wait` since 2026-12-29 |
 | `command` | new in phase 2 | yes (P23, part 9.5) |
 | `review_action` | spec 4.5 | `approve` with no changes only (P25); every other action refused with an error naming phase 3 (R-A8) |
 | `ui_quit` | spec 4.5 | refused with an error naming phase 5 (R-A8); phase 5a accepts it from the desktop app (spec 4.5) |
@@ -895,7 +903,7 @@ The command set follows ENG-14, narrowed by P2 and R-A1, with P25's `approve`.
 | `selftest` | engine | `run_selftest` |
 | `retry JOB`, `cancel JOB`, `rip-again JOB` | engine | `retry`, `cancel`, `rip_again` |
 | `approve JOB` | engine | `review_action` with `approve` and no overrides, accepting the shown reasons unchanged (P25) |
-| `stop [--force]` | engine | `shutdown` |
+| `stop [--force \| --wait]` | engine | `shutdown` |
 | `plan`, `decide`, `retune` | local, or the engine with `--job` or `--jobs` | the `dev` library, or `command` (part 9.5) |
 | `licenses` | local | Prints lazymkv's licence; the ocrs models' CC-BY-SA-4.0 licence and attribution; TMDb's attribution; the compiled-in crates' notices; and the bundled tools' licences when a `licenses\` folder sits beside the release's `bin\` (part 11.4) |
 | `export-models DIR` | local | Writes the two embedded model files out unmodified |
@@ -1143,7 +1151,7 @@ lazymkv-<version>-windows-x64.zip
 
 The tree has 31 files: 6, 3, 4 and 18 in the four folders. `packaging/release/tree.ps1` holds the one list of them, and the release job fails on a file more or less (the menu programs, `menu-runtime\` and this list: amended 2026-12-28 by the menu runtime's step 4, MR4-R8).
 
-The engine finds `resources\` beside its own `bin\` folder, so the tree works wherever it is extracted. It also finds a folder `menu-runtime\` there, which holds agent mode's menu runtime (amended 2026-12-27 by the menu runtime's step 3); the release job puts it into the tree since step 4 (2026-12-28), and no release has been published yet. The zip is meant for a folder that only administrators can write, such as one under Program Files; in a folder standard users can write, the engine skips `resources\` (part 3.6), and a missing tool shows in the self-test. `%ProgramData%\lazymkv`, with the settings, jobs and remembered decisions, is created by the engine and is never part of the zip.
+The engine finds `resources\` beside its own `bin\` folder, so the tree works wherever it is extracted. It also finds a folder `menu-runtime\` there, which holds agent mode's menu runtime (amended 2026-12-27 by the menu runtime's step 3); the release job puts it into the tree since step 4 (2026-12-28), the engine of such a tree made its first menu map the same day (`docs/menu-agent/runtime-step-5-acceptance.md`), and no release has been published yet. The zip is meant for a folder that only administrators can write, such as one under Program Files; in a folder standard users can write, the engine skips `resources\` (part 3.6), and a missing tool shows in the self-test. `%ProgramData%\lazymkv`, with the settings, jobs and remembered decisions, is created by the engine and is never part of the zip.
 
 **Users who build with cargo** build `lazymkv-engine`, `lazymkv-ocr` and `lazymkvctl` with `cargo install --git`, since the workspace does not publish to crates.io. Their binaries embed the models, which `build.rs` fetches at build time or takes from a local copy (P20). They get no `resources\`: they install MKVToolNix, FFmpeg and MakeMKV themselves and name the tools through the tool-path settings or a `PATH` folder that only administrators can write (D22, MISS-ARCH-18). The self-test reports a missing tool, or one below the minimum versions of part 11.1. The tuned thresholds were measured with the pinned builds, so another FFmpeg may move a measure; each job records the version of every tool it ran [EVID-10].
 
@@ -1151,7 +1159,7 @@ The engine finds `resources\` beside its own `bin\` folder, so the tree works wh
 
 1. Build the six programs. The launcher `lazymkv-menu-launch.exe` comes first and alone, with `packaging/menu-launch/build.sh`, since a build together with other packages can change its bytes. Then `lazymkv-engine.exe`, `lazymkv-ocr.exe`, `lazymkvctl.exe`, `lazymkv-menu-run.exe` and `lazymkv-menu.exe` with `--locked --release`, with `build.rs` checking the model SHA-256s (amended 2026-12-28 by the menu runtime's step 4, MR4-R4).
 2. Download the MKVToolNix portable archive, check its SHA-256, extract only `mkvmerge.exe`, and run `mkvmerge --version` from `resources\` outside any installation [ARCH-19].
-3. Take the `ffmpeg.exe` and `ffprobe.exe` the build workflow rebuilt, and fail unless their SHA-256s equal the manifest's (part 11.3, K4); while the manifest does not count the build as verified, the dry run passes with a warning that says so and the publish job refuses (amended by pull request 6's notes, call 4). The same goes for the menu runtime's three files. The gate judges three parts, each by the digest of its inputs: the FFmpeg build, the menu runtime and the launcher, which has no recorded hash (amended 2026-12-28 by the menu runtime's step 4, MR4-R1 and MR4-R2). Today only FFmpeg is verified.
+3. Take the `ffmpeg.exe` and `ffprobe.exe` the build workflow rebuilt, and fail unless their SHA-256s equal the manifest's (part 11.3, K4); while the manifest does not count the build as verified, the dry run passes with a warning that says so and the publish job refuses (amended by pull request 6's notes, call 4). The same goes for the menu runtime's three files. The gate judges three parts, each by the digest of its inputs: the FFmpeg build, the menu runtime and the launcher, which has no recorded hash (amended 2026-12-28 by the menu runtime's step 4, MR4-R1 and MR4-R2). Since the menu runtime's step 5 (2026-12-28) all three are verified.
 4. Assemble the tree and the licences, and write `menu-runtime\runtime.json` from the manifest's hashes (amended 2026-12-28 by the menu runtime's step 4, MR4-R7).
 5. Run the signing step, empty for now (part 11.6).
 6. Hold the tree to its list, zip it, write `SHA256SUMS`, and upload the zip and the assets of part 11.4 as CI artifacts (P28); for a pushed tag, the publish job then creates a draft release with the same files, which only the owner can publish, and refuses unless the tag is `v<version>` of the workspace version and that version is not 0.0.0 (amended by pull request 6's notes, D1 and call 6), and unless all three parts are verified and the sources of the libraries inside `mkvmerge.exe` are listed (amended 2026-12-28 by the menu runtime's step 4).

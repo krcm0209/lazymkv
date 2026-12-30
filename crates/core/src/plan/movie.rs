@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::disc::{Disc, StreamKind, Title};
-use crate::keep::{Answers, Cuts, KeepOrLeave, Languages};
+use crate::keep::{Answers, Cuts, KeepOrLeave, Key, Languages};
 use crate::lang::{is_english, language_name, Wanted, ISO639};
 use crate::lookup::discdb::DiscDbRecord;
 use crate::lookup::within;
@@ -1118,15 +1118,16 @@ fn drop_unlisted_cut_notes(disc: &Disc, notes: &mut Vec<Noted>, settled: &[u32])
 /// What rule 3 found. Def: T5. Use: T7.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StructureOutcome {
-    /// Rule 3.1 under OR1: the group at this index of the groups is a "play all" title of episode-length parts, so the disc
-    /// is TV (8.5).
+    /// Rule 3.1 under OR1: the group at this index of the groups is a "play all" title of episode-length parts (on a
+    /// DVD by its length, PU-16), so the disc is TV (8.5).
     PlayAll { group: usize },
     Plan(MoviePlan),
 }
 
-/// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`; the disc
-/// is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts, such as an extras playlist, is an
-/// ordinary group here. Reads the settings that `by_structure_as_movie` reads. Def: T5. Use: T5, T7.
+/// Rule 3 on the groups: 3.1 under OR1 (a "play all" title of episode-length parts, `kind::play_all_of_episodes`, on a
+/// DVD by length, PU-16; the disc is TV); then `by_structure_as_movie`'s 3.2 to 3.7. A play-all of shorter parts,
+/// such as an extras playlist, is an ordinary group here. Reads the settings that `by_structure_as_movie` reads.
+/// Def: T5. Use: T5, T7.
 pub fn by_structure(disc: &Disc, groups: &[Group], settings: &Settings, answers: &Answers) -> StructureOutcome {
     if let Some(group) = play_all_of_episodes(groups, disc.is_dvd) {
         return StructureOutcome::PlayAll { group };
@@ -1229,7 +1230,7 @@ pub fn by_structure_as_movie(disc: &Disc, groups: &[Group], settings: &Settings,
         evidence,
     };
     if !answers.before_choices {
-        judge_shorter(disc, groups, &rivals, &below, settings, answers.cuts, &mut found);
+        judge_shorter(disc, groups, &rivals, &below, settings, answers, &mut found);
     }
     found
 }
@@ -1274,7 +1275,7 @@ pub fn shorter(group: &Group, longest: &Group, dvd: bool) -> Shorter {
 }
 
 /// Whether `group` plays nothing but one stretch of `whole`, a longer title.
-fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
+pub(super) fn is_a_stretch_of(group: &Group, whole: &Group) -> bool {
     let length = group.segments.len();
     length > 0 && length < whole.segments.len() && whole.segments.windows(length).any(|part| part == group.segments)
 }
@@ -1289,18 +1290,21 @@ fn plays_episodes_in_a_row(whole: &Group, groups: &[Group], dvd: bool) -> bool {
 
 /// The kept groups `below` the rival band, each held against the longest feature (the what-to-keep design, part 9.6).
 /// The versions go to `add_versions`. A part of the film is left out with a note, and where every version is wanted so
-/// is a title that counts as an extra, but not on a DVD, where nothing can be told. Where rule 3.1 reads the longest
-/// title as episodes in a row and is not asked, since someone calls the disc a film, a title that plays one stretch of
-/// it is a piece of it and no version, so a disc of episodes does not become a film with many versions.
+/// is a title that counts as an extra, but not on a DVD, where nothing can be told. With the extras kept the evidence
+/// says only that such a title is no version: whether it is an extra is decided later (`extras::select`). Where rule
+/// 3.1 reads the longest title as episodes in a row and is not asked, since someone calls the disc a film, a title that
+/// plays one stretch of it is a piece of it and no version, so a disc of episodes does not become a film with many
+/// versions.
 fn judge_shorter(
     disc: &Disc,
     groups: &[Group],
     rivals: &[&Group],
     below: &[&Group],
     settings: &Settings,
-    cuts: Cuts,
+    answers: &Answers,
     found: &mut MoviePlan,
 ) {
+    let cuts = answers.cuts;
     let Some(at) = longest_feature(found) else { return };
     let (longest, film) = (rivals[at], found.features[at].title);
     let in_a_row = plays_episodes_in_a_row(longest, groups, disc.is_dvd);
@@ -1319,11 +1323,17 @@ fn judge_shorter(
             Shorter::PartOfTheFilm => {
                 format!("title {title} is one clip of title {film}, so it is no version of its own")
             }
-            Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => format!(
-                "title {title} is {} minutes long but shares too few clips with title {film} to be a version, so it \
-                 counts as an extra",
-                group.seconds / 60
-            ),
+            Shorter::Other if cuts == Cuts::Every && !disc.is_dvd => {
+                let few = format!(
+                    "title {title} is {} minutes long but shares too few clips with title {film}",
+                    group.seconds / 60
+                );
+                if answers.keeps(Key::Extras) == Some(true) {
+                    found.evidence.push(format!("{few}, so it is no version of the movie"));
+                    continue;
+                }
+                format!("{few} to be a version, so it counts as an extra")
+            }
             Shorter::Other => continue,
         };
         found.notes.push(title_left_out(detail));

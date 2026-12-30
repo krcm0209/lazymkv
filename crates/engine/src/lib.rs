@@ -4,6 +4,8 @@
 /// engine part, task 5.
 mod app_run;
 mod arrival;
+/// The backup of the settings and records before a new version's first start. Def: the installer's small protections.
+mod backup;
 /// A value that is tried before it is saved, and a folder that is made (`check_value`, `make_folder`). Def and use: the
 /// desktop app's engine part, task 12.
 mod check_value;
@@ -11,6 +13,7 @@ mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.
 mod discard;
+mod extras;
 mod file_phase;
 /// The look at the library for a folder that the job's film or show already has (the library folders plan, LF-R1 to
 /// LF-R4). Def: LF-T3.
@@ -19,6 +22,8 @@ mod folders;
 /// 3 pull request 4, Task 10.
 mod identity;
 mod ipc_server;
+/// Looks at how far a step's program is, while it runs. Def and use: the expected times.
+mod look;
 /// The job's side of keeping a Java menu's files while it is `Detected`, shared by the new job's recording and the
 /// Fingerprint step (plan: agent mode step 3, KF-9 to KF-14).
 mod menu_keep;
@@ -31,7 +36,10 @@ mod menu_runtime;
 #[cfg(windows)]
 pub mod native;
 mod notify;
+/// lazymkv's own folders, which no folder of the settings may lie in or hold (the installer's small protections).
+mod own_folders;
 mod owner;
+mod pace;
 mod passes;
 /// The check a `refinalise` runs: whether a filed job's rip is still there to be filed again (phase 3 design, part 7;
 /// ruling T33-R3). Def: T33-12.
@@ -60,6 +68,9 @@ mod store;
 pub mod testkit;
 mod timers;
 mod tuning;
+/// The watcher that starts a crashed engine again (the installer design, part 6.2). Def: the installer's watcher,
+/// task 1. Use: the installer's watcher, task 2.
+pub mod watcher;
 /// The words of the owner's messages (spec 12); `notify` delivers them.
 mod words;
 
@@ -70,6 +81,8 @@ use std::time::Duration;
 
 use lazymkv_dev::Args;
 use lazymkv_tools::Limits;
+
+use crate::watcher::{RESTARTED_AFTER, WATCHED};
 
 pub use app_run::AppTimes;
 pub use menu_map::{AgentSeam, RuntimeAccess, LAUNCHER_NAME, MENU_PROFILE, MENU_WORK_DIR};
@@ -84,6 +97,10 @@ pub use timers::{StdTimers, Timers};
 pub struct EngineConfig {
     /// The data folder (`--data DIR`, design part 3.5).
     pub data: PathBuf,
+    /// lazymkv's own folders, in which no folder of the settings may lie and which none may hold (SP-R1):
+    /// `own_folders::own_folders` in a native run, the data folder and a made-up program folder in the testkit harness.
+    /// Def and use: the installer's small protections.
+    pub own_folders: Vec<PathBuf>,
     /// The resources folder the tool lookup reads second (design part 3.6).
     pub resources: Option<PathBuf>,
     /// Limits that replace `Limits::from_settings`, for tests only.
@@ -125,6 +142,10 @@ pub struct EngineConfig {
     /// testkit harness until `Harness::check_folders_at_start`. Def: the desktop app's engine part, task 13. Use: the
     /// same.
     pub folders_at_start: bool,
+    /// The code with which the engine before this one ended by itself (`--restarted-after`), which this engine writes
+    /// to engine.log and tells of (WR-R10); None for every other start. Def: the installer's watcher, task 3. Use: the
+    /// same.
+    pub restarted_after: Option<String>,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).
@@ -152,15 +173,20 @@ pub const WAIT_CHECK_MOST_MINUTES: u32 = 60;
 /// has just started may need that long. Def: the desktop app's engine part, task 13. Use: the same.
 pub const SECOND_LOOK_MINUTES: u32 = 2;
 
-/// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows it is
+/// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows, `--no-window` without
+/// the watcher's own word is the watcher, `native::run_watched` (WR-R1), and everything else
 /// `native::run_with(args, err, NativeOptions::production())`. Elsewhere it reads the arguments with `start_args`: a
 /// usage error prints `USAGE` and `lazymkv-engine: error: <message>` to `err` and returns 2; otherwise it prints
-/// `lazymkv-engine runs only on Windows in this version` and returns 1, creating nothing. Def: T21, T3-23.
-/// Use: T21, T3-23.
+/// `lazymkv-engine runs only on Windows in this version` and returns 1, creating nothing. Def: T21, T3-23; the
+/// installer's watcher, task 2. Use: T21, T3-23.
 pub fn main_with(args: &[String], err: &mut dyn Write) -> i32 {
     #[cfg(windows)]
     {
-        native::run_with(args, err, native::NativeOptions::production())
+        match start_args(args) {
+            Ok(parsed) if parsed.no_window && !parsed.watched => native::run_watched(args, &parsed, err),
+            // An argument error too, which `run_with` says.
+            _ => native::run_with(args, err, native::NativeOptions::production()),
+        }
     }
     #[cfg(not(windows))]
     {
@@ -187,27 +213,34 @@ pub fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<Stri
         .collect()
 }
 
-/// The binary's arguments (design part 3.1; Ruling W1; OR-10): `--data`'s folder, None without it, and whether
-/// `--no-window` was given. Def: OR-10. Use: OR-10.
+/// The binary's arguments (design part 3.1; Ruling W1; OR-10): `--data`'s folder, None without it, whether
+/// `--no-window` was given, and the watcher's two words, which are for its own engine only (WR-R1). Def: OR-10; the
+/// installer's watcher, task 2. Use: OR-10.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StartArgs {
     /// `--data`'s value.
     pub data: Option<String>,
     /// Whether the console window is hidden first (OR-10).
     pub no_window: bool,
+    /// Whether a watcher started this engine (`watcher::WATCHED`).
+    pub watched: bool,
+    /// How the engine before this one ended (`watcher::RESTARTED_AFTER`); None unless this one follows a crash.
+    pub restarted_after: Option<String>,
 }
 
 /// The binary's arguments as `StartArgs`, or the usage error's message in argparse's words: a missing `--data` value,
 /// or `unrecognized arguments: <the words left, joined by " ">`. Def: OR-10. Use: OR-10.
 pub(crate) fn start_args(args: &[String]) -> Result<StartArgs, String> {
-    let mut parsed = Args::new(args, &["--data", "--no-window"]);
+    let mut parsed = Args::new(args, &["--data", "--no-window", WATCHED, RESTARTED_AFTER]);
     let no_window = parsed.switch("--no-window");
+    let watched = parsed.switch(WATCHED);
     let data = parsed.flag("--data")?;
+    let restarted_after = parsed.flag(RESTARTED_AFTER)?;
     let rest = parsed.positionals()?;
     if !rest.is_empty() {
         return Err(format!("unrecognized arguments: {}", rest.join(" ")));
     }
-    Ok(StartArgs { data, no_window })
+    Ok(StartArgs { data, no_window, watched, restarted_after })
 }
 
 #[cfg(test)]
@@ -234,13 +267,29 @@ mod tests {
     /// arguments, which would start an engine on Windows.
     #[test]
     fn data_and_no_window_are_optional_in_either_order() {
-        let start = |data: Option<&str>, no_window| Ok(StartArgs { data: data.map(String::from), no_window });
+        let start = |data: Option<&str>, no_window| {
+            Ok(StartArgs { data: data.map(String::from), no_window, watched: false, restarted_after: None })
+        };
         assert_eq!(start_args(&[]), start(None, false));
         assert_eq!(start_args(&words(&["--data", "x"])), start(Some("x"), false));
         assert_eq!(start_args(&words(&["--no-window"])), start(None, true));
         assert_eq!(start_args(&words(&["--no-window", "--data", "D"])), start(Some("D"), true));
         assert_eq!(start_args(&words(&["--data", "D", "--no-window"])), start(Some("D"), true));
         assert_eq!(start_args(&words(&["--no-window", "x"])), Err("unrecognized arguments: x".to_string()));
+    }
+
+    /// WR-R1: the watcher's two words are for its own engine, so the usage line does not name them.
+    #[test]
+    fn the_watchers_words_are_read_and_not_shown() {
+        let line = ["--no-window", "--data", "D", "--watched", "--restarted-after", "0xC0000005"];
+        let start = StartArgs {
+            data: Some("D".to_string()),
+            no_window: true,
+            watched: true,
+            restarted_after: Some("0xC0000005".to_string()),
+        };
+        assert_eq!(start_args(&words(&line)), Ok(start));
+        assert!(!USAGE.contains("watched") && !USAGE.contains("restarted"));
     }
 
     #[test]

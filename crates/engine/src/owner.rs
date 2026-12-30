@@ -34,8 +34,9 @@ use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
     WaitReason,
 };
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{Keep, Key, News as KeepNews, SET};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
+use lazymkv_core::pace::{estimate, moved, sentence, stage, Expected, JobLine, Pace, Stage, When};
 use lazymkv_core::plan::season::{episode_numbers_text, plan_seasons, sessions_in_force};
 use lazymkv_core::plan::tv::{self, SeasonSession};
 use lazymkv_core::plan::{Kind, Plan};
@@ -50,10 +51,12 @@ use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
-use lazymkv_core::settings::{configured_root, ChangeRefused, Messages, Settings, SettingsProblem};
+use lazymkv_core::settings::{
+    configured_root, own_folder_problems, ChangeRefused, Messages, Settings, SettingsProblem,
+};
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
-use lazymkv_core::unread::start_count_again;
+use lazymkv_core::unread::{next_title, start_count_again};
 use lazymkv_dev::cmd::sheet::{job_record, job_search, job_work_folder};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::{
@@ -67,9 +70,11 @@ use crate::app_run::{AppKeeper, AppStep, AppTimes};
 use crate::arrival::{
     chain_inputs, read_arrival, spawn_arrival, spawn_recording, Arrival, FailedArrival, MenuKeeping,
 };
+use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
 use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
+use crate::extras::{leave_out, left_out_line, open_extras, stopped_lines, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
@@ -82,14 +87,15 @@ use crate::ipc_server::{
     waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
     NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
 };
-use crate::menu_map::{set_access_at_start, AgentSeam};
+use crate::menu_map::{set_access_at_start, AgentSeam, RUNNER_SECONDS};
 use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
+use crate::pace::{is_lost, sample_of, say_lost, stage_of, with_just_out, Paces, Watch};
 use crate::relay::{
     child_words, command_answer, command_job, not_started, spawn_command_refetch, spawn_relay, spawn_retune_refetch,
     CommandJob, CommandRefetch, RetuneRefetch, RunningCommand, COMMAND_BUSY, COMMAND_FORMS, COMMAND_NO_CTL,
     COMMAND_WRITABLE, STALE_EXIT,
 };
-use crate::refile::{checked_rip, retention_ended, spawn_check, RipState};
+use crate::refile::{checked_rip, named_main, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
 use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
@@ -101,10 +107,10 @@ use crate::selftest::{
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
-use crate::steps::{spawn_round, staged_keys, RealSteps, RoundWait};
+use crate::steps::{spawn_round, staged_keys, News, NewsSeenFn, RealSteps, RoundWait};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::PersistFaults;
-use crate::store::{console_mirror, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
+use crate::store::{console_mirror, KeptAnswer, MirrorDrain, Persisted, Store, CONSOLE_DRAIN, CONSOLE_QUEUE};
 use crate::timers::Timers;
 use crate::tuning::{
     copy_dataset, pending_line, refresh_recordings, CopyEnd, CopyFn, TuningJob, COPIED, RECORDINGS,
@@ -301,9 +307,13 @@ pub(crate) struct TestHooks {
     /// Called by RunScan with the end of the lookup round it started, before it goes on; None starts the round beside
     /// the scan (`RealSteps::with_round_wait`, Ruling R29.c2c). Def: R29.c2c.
     pub(crate) round_wait: Option<RoundWait>,
+    /// How often a step looks at how far its program is (`RealSteps::with_look_every`); None is `look::LOOK_EVERY`.
+    pub(crate) look_every: Option<Duration>,
     /// Sent the job's id once at the end of each refresh of its tuning recordings, whatever its end (design part 7.5).
     /// Def: T5-20. Use: T5-20.
     pub(crate) refresh_done: Option<Sender<String>>,
+    /// Called with the news of the steps on their own thread, before the owner thread gets them.
+    pub(crate) news_seen: Option<NewsSeenFn>,
     /// The seam MakeMenuMap and the start use in place of `AgentSeam::native`. Def: the engine step's task 7.
     pub(crate) agent_seam: Option<AgentSeam>,
 }
@@ -319,11 +329,14 @@ pub(crate) enum Msg {
     Optical(Vec<String>),
     /// A worker's result, for the job's `generation` when it was handed.
     StepDone { job: String, generation: u64, result: StepResult },
-    /// A running step's progress: the running action's serde tag, the title key and the fraction (S7).
-    Progress { job: String, step: String, title: Option<String>, fraction: f64 },
+    /// A running step's progress: the running action's serde tag, the title key and the fraction (S7), for the job's
+    /// `generation` when it was handed.
+    Progress { job: String, generation: u64, step: String, title: Option<String>, fraction: f64 },
     /// The drive of the job's step handed at `generation` is struggling (design part 9.3; T35-R12, T35-E9).
     /// Def: T35-9. Use: T35-9.
     Struggling { job: String, generation: u64 },
+    /// News of a long step of the job, handed at `generation`, for the expected times (`Owner::on_pace`).
+    Pace { job: String, generation: u64, news: News },
     /// A StartTimer timer of the job ran out; a refeed timer sends `Refeed` instead (Ruling T3-20-a).
     Timer { job: String },
     /// A refeed timer of the job ran out: its kept event, if it still has one, is fed again (Rulings W23, T3-20-a).
@@ -345,6 +358,9 @@ pub(crate) enum Msg {
     CheckListed,
     /// `EngineHandle::stop`.
     Stop,
+    /// A thread that the engine is of no use without panicked (WR-R8): "the drives' thread" or "the clients' thread",
+    /// as `spawn_part` was told. Def: the installer's watcher, task 2. Use: the same.
+    PartFailed(&'static str),
     /// A line for engine.log from a thread that holds no store: the serve thread's refusals and failed accepts (design
     /// part 3.5; Ruling W10).
     Log(String),
@@ -454,17 +470,20 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
     start_until(config, services, TestHooks::default())
 }
 
-/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. It writes the engine.log
-/// line `engine started (lazymkv <version>)` and deletes `<data>\work\`, runs the MakeMKV check to its end (design
-/// part 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it
-/// returns, so a restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread
-/// starts last (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container
-/// (MR3-R10). With `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the
-/// space promises, the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22.
-/// Use: T22.
+/// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. At a new version's first
+/// start it keeps the settings and records before anything else writes to the data folder (`backup::before_start`),
+/// and gives back that call's Err. It writes the engine.log line `engine started (lazymkv <version>)` with the backup's
+/// lines after it and deletes `<data>\work\`, runs the MakeMKV check to its end (design part 3.7, S79, PF-28) and then
+/// the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a restart's EngineRestart
+/// lines are persisted by then (design part 3.5); the IPC server's serve thread starts last (Task 26). With agent mode
+/// on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With `services.steps` None it
+/// runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises, the last scan's Java use
+/// and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
+    // Before the console's mirror and the store, so that nothing has written to the data folder yet.
+    let backup_lines = backup::before_start(&config.data, lazymkv_core::VERSION, &clock.local_time(clock.now_ms()))?;
     // Review round 1 of pull request 3 (V5): the console is written by a mirror thread of its own, so no engine
     // thread waits on a console that takes no output.
     let (console, mirror) = match config.console.take() {
@@ -474,7 +493,8 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         }
         None => (None, None),
     };
-    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console);
+    let store = Store::new(config.data.clone(), Arc::new(move || clock.now_unix()), console)
+        .with_own(&config.own_folders);
     #[cfg(any(test, feature = "testkit"))]
     let store = match hooks.persist_faults {
         Some(faults) => store.with_faults(faults),
@@ -486,8 +506,15 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let (copy_done, copy_with) = (hooks.copy_done, hooks.copy_with);
     let refresh_done = hooks.refresh_done;
     let (file_rename, file_replace) = (hooks.file_rename, hooks.file_replace);
-    let round_wait = hooks.round_wait;
+    let (round_wait, look_every) = (hooks.round_wait, hooks.look_every);
+    let news_seen = hooks.news_seen;
     store.log(&format!("engine started (lazymkv {})", lazymkv_core::VERSION));
+    if let Some(code) = &config.restarted_after {
+        store.log(&format!("the engine before this one ended by itself with the code {code}"));
+    }
+    for line in backup_lines {
+        store.log(&line);
+    }
     remove_work_folder(&store, &config.data);
     let outbox = Outbox::default();
     let promises = Arc::new(Mutex::new(Promises::default()));
@@ -518,6 +545,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         makemkv: Arc::clone(&makemkv),
         cancel: CancelToken::default(),
         shares: Arc::clone(&platform.shares),
+        own: store.own().into(),
         folders: Arc::default(),
         judged: Arc::clone(&judged),
         room: Arc::clone(&room),
@@ -559,7 +587,15 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
             let _ = marks.send(Msg::Struggling { job: job.to_string(), generation });
         };
         let real = real.with_file_rename(file_rename).with_file_replace(file_replace).with_round_wait(round_wait);
-        Arc::new(real.with_struggling(Arc::new(struggling)))
+        // The news of the long steps reach it as `Msg::Pace`.
+        let told = sender.clone();
+        let pace = move |job: &str, generation: u64, news: News| {
+            if let Some(seen) = &news_seen {
+                seen(job, &news);
+            }
+            let _ = told.send(Msg::Pace { job: job.to_string(), generation, news });
+        };
+        Arc::new(real.with_look_every(look_every).with_struggling(Arc::new(struggling)).with_pace(Arc::new(pace)))
     });
     let Platform { drives, ejector, awake, host, secrets, shares, ipc, .. } = platform;
     let started_unix = host.now_unix();
@@ -569,6 +605,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
     let notifications = spawn_notifier(Box::new(Delivered { sink: notify, _done: delivered }), Arc::clone(&store));
     let shown = Arc::new(Mutex::new(BTreeMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicBool::new(false));
     let clients = Arc::new(Clients::new());
     let parts = Parts {
         host,
@@ -582,10 +619,12 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         secrets,
         shares,
         busy: Arc::clone(&busy),
+        asked: Arc::clone(&asked),
         env,
         clients: Arc::clone(&clients),
         ctl: config.ctl.clone(),
         folders_at_start: config.folders_at_start,
+        restarted: config.restarted_after.is_some(),
         app,
         started_unix,
     };
@@ -638,6 +677,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         notify_stop,
         #[cfg(any(test, feature = "testkit"))]
         busy,
+        asked,
         store,
         jobs: shown,
         serve,
@@ -674,6 +714,8 @@ pub struct EngineHandle {
     /// The owner's `busy`, set after each message it handles.
     #[cfg(any(test, feature = "testkit"))]
     busy: Arc<AtomicBool>,
+    /// The owner's `Parts::asked`.
+    asked: Arc<AtomicBool>,
     /// The data folder's store, for the `engine stopped` line.
     store: Arc<Store>,
     /// The owner's records, replaced after each persisted transition.
@@ -692,7 +734,8 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
-    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`.
+    /// Writes `line` to engine.log. Def: the desktop app's engine part, task 5. Use: `native::start_engine`,
+    /// `native::run`.
     #[cfg(windows)]
     pub(crate) fn log(&self, line: &str) {
         self.store.log(line);
@@ -736,6 +779,18 @@ impl EngineHandle {
         let _ = self.sender.send(Msg::RoomDone { volume: volume.to_string(), job: job.to_string(), end });
     }
 
+    /// Sends `Msg::PartFailed` as the thread of `part` does. Def: the installer's watcher, task 2. Use: the same.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn part_failed(&self, part: &'static str) {
+        let _ = self.sender.send(Msg::PartFailed(part));
+    }
+
+    /// Sends `Msg::Pace` as a step does.
+    #[cfg(test)]
+    pub(crate) fn pace_news(&self, job: &str, generation: u64, news: News) {
+        let _ = self.sender.send(Msg::Pace { job: job.to_string(), generation, news });
+    }
+
     /// Sends `Msg::TuningCopy` (design part 7.5). Def: T5-19. Use: T5-19.
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn copy_now(&self) {
@@ -763,10 +818,11 @@ impl EngineHandle {
         ShutdownHandle { sender: self.sender.clone() }
     }
 
-    /// True once the owner thread has left its loop, after a `shutdown` request or a stop; false when `timeout` passed
-    /// first; None waits without a limit (engine.md:581 (b)). It waits on `owner_done`, which the owner thread's end
-    /// closes, a panic included, so it wakes once, when the thread ends, and never polls (review round 1 of pull
-    /// request 3, R35). Def: T3-10, PR #14 review round 1 (R35). Use: T3-10, T3-23.
+    /// True once the owner thread has left its loop, after a `shutdown` request, a stop or a part that failed
+    /// (`Msg::PartFailed`); false when `timeout` passed first; None waits without a limit (engine.md:581 (b)). It waits
+    /// on `owner_done`, which the owner thread's end closes, a panic included, so it wakes once, when the thread ends,
+    /// and never polls (review round 1 of pull request 3, R35). Def: T3-10, PR #14 review round 1 (R35). Use: T3-10,
+    /// T3-23.
     pub fn wait_for_exit(&self, timeout: Option<Duration>) -> bool {
         match timeout {
             None => {
@@ -775,6 +831,13 @@ impl EngineHandle {
             }
             Some(timeout) => !matches!(self.owner_done.recv_timeout(timeout), Err(RecvTimeoutError::Timeout)),
         }
+    }
+
+    /// Whether the owner took a stop that somebody asked for (WR-R7): a `shutdown` request, or `ShutdownHandle`'s. Read
+    /// it once `wait_for_exit` has returned. False then means that the engine ended by itself. Def: the installer's
+    /// watcher, task 2. Use: `native::run_with`.
+    pub fn stop_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
     }
 
     /// Cancels every running step's CancelToken (CheckSpace and Eject included), drops their results, writes the
@@ -848,8 +911,8 @@ impl EngineHandle {
 
 /// Asks the owner for a shutdown as a `shutdown` request with no client does (design part 3.8: Ctrl+C in a console
 /// run is a forced shutdown). It sends `Msg::Request` with `client: NO_CLIENT`, `id: None` and
-/// `request: Request::Shutdown { force, .. }` with the reason `stop`, so the reply goes nowhere; a send to an owner
-/// that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
+/// `request: Request::Shutdown { force, .. }` with the reason `stop` and no wait, so the reply goes nowhere; a send to
+/// an owner that has stopped does nothing. Def: T3-10. Use: T3-10, T3-23.
 #[derive(Clone)]
 pub struct ShutdownHandle {
     /// The owner thread's channel.
@@ -859,7 +922,7 @@ pub struct ShutdownHandle {
 impl ShutdownHandle {
     /// See the struct. Def: T3-10. Use: T3-10, T3-23.
     pub fn shutdown(&self, force: bool) {
-        let request = Request::Shutdown { force, reason: StopReason::Stop };
+        let request = Request::Shutdown { force, wait: false, reason: StopReason::Stop };
         let _ = self.sender.send(Msg::Request { client: NO_CLIENT, id: None, request });
     }
 }
@@ -889,6 +952,24 @@ impl Outbox {
         lock(&self.0).entry(job.to_string()).or_default().edits.push(Box::new(edit));
     }
 
+    /// `edit` for a step with the token `cancel`: posts nothing and gives false once it is cancelled (R22.11). The
+    /// token is read under the outbox's lock, so after a cancel one `take` has every edit that the step ever posts
+    /// through here. `edit` and `feed_first` do not ask for the token, so what they post can come after that `take`.
+    /// Def: what-to-keep plan 6, T5. Use: steps.rs.
+    pub(crate) fn edit_unless(
+        &self,
+        cancel: &CancelToken,
+        job: &str,
+        edit: impl FnOnce(&mut JobRecord) + Send + 'static,
+    ) -> bool {
+        let mut posted = lock(&self.0);
+        if cancel.is_cancelled() {
+            return false;
+        }
+        posted.entry(job.to_string()).or_default().edits.push(Box::new(edit));
+        true
+    }
+
     /// Posts an event fed before the step's result (design part 5.2). Def: T22. Use: T23, T24.
     pub(crate) fn feed_first(&self, job: &str, event: Event) {
         lock(&self.0).entry(job.to_string()).or_default().first.push(event);
@@ -907,6 +988,8 @@ pub(crate) struct DiscToken {
     holder: Option<String>,
     /// What waits for the token, in the order it came.
     queue: VecDeque<Waiting>,
+    /// Whether no job gets the token (`pause`).
+    paused: bool,
 }
 
 /// What waits for the disc-phase token, in one queue (design part 5.4, way (d)). Def: T22. Use: T22, T25, T26.
@@ -927,11 +1010,20 @@ impl DiscToken {
         self.holder.as_deref()
     }
 
-    /// Takes the token for `job`: true when it was free, or is already held by `job` (design part 5.4). Def: T22.
-    /// Use: T22, T25, T26.
+    /// While `paused`, a job that has no token gets none, and the queue gives nothing: a new disc waits as it does
+    /// behind another disc. A job or a check that has the token keeps it and gives it back as ever, and a MakeMKV check
+    /// may still take it (`CHECK_HOLDER`), since `lazymkvctl selftest` is to answer as usual (WR-R14). Def: the
+    /// installer's watcher, task 4. Use: the same, and `shutdown` with `force`.
+    pub(crate) fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Takes the token for `job`: true when it was free, or is already held by `job` (design part 5.4); a free one is
+    /// not given while `pause` says so. Def: T22. Use: T22, T25, T26.
     pub(crate) fn take(&mut self, job: &str) -> bool {
         match &self.holder {
             Some(holder) => holder == job,
+            None if self.paused && job != CHECK_HOLDER => false,
             None => {
                 self.holder = Some(job.to_string());
                 true
@@ -970,6 +1062,28 @@ impl DiscToken {
         });
     }
 
+    /// Takes every Retry and return out of the queue, in its order, each as its job and the event the job is to be fed;
+    /// an arrival stays. Def and use: the installer's watcher, task 5.
+    pub(crate) fn take_events(&mut self) -> Vec<(String, Event)> {
+        let mut events = Vec::new();
+        for waiting in std::mem::take(&mut self.queue) {
+            match waiting {
+                Waiting::Retry(id) => events.push((id, Event::Retry)),
+                Waiting::Return(id, event) => events.push((id, event)),
+                arrival => self.queue.push_back(arrival),
+            }
+        }
+        events
+    }
+
+    /// The arrivals that wait in the queue. Use: `Owner::disc_in_line`.
+    fn arrivals(&self) -> impl Iterator<Item = &Arrival> {
+        self.queue.iter().filter_map(|waiting| match waiting {
+            Waiting::Arrival(arrival) => Some(arrival),
+            Waiting::Retry(_) | Waiting::Return(..) => None,
+        })
+    }
+
     /// Whether a Retry or return of `job` waits in the queue (design part 5.4). Def: T26. Use: T26.
     pub(crate) fn queued_job(&self, job: &str) -> bool {
         self.queue.iter().any(|waiting| match waiting {
@@ -992,9 +1106,9 @@ impl DiscToken {
         self.next_free()
     }
 
-    /// The next in the queue while the token is free, else None.
+    /// The next in the queue while the token is free and not paused, else None.
     fn next_free(&mut self) -> Option<Waiting> {
-        if self.holder.is_none() {
+        if self.holder.is_none() && !self.paused {
             self.queue.pop_front()
         } else {
             None
@@ -1463,6 +1577,11 @@ fn open_questions(settings: &Settings) -> Vec<Key> {
     settings.keep.clone().unwrap_or_default().open()
 }
 
+/// What an update changed about what is kept under these settings (`Keep::news`); None without a group.
+fn news_of(settings: &Settings) -> Option<KeepNews> {
+    settings.keep.as_ref().and_then(Keep::news)
+}
+
 /// The plan's identity title, the `title` of a job's notifications (S42).
 fn title_of(record: &JobRecord) -> Option<String> {
     record.plan.as_ref().and_then(|plan| plan.identity.title.clone())
@@ -1552,6 +1671,32 @@ fn spawn_cleanup_schedule(sender: Sender<Msg>, stop: Receiver<()>, period: Durat
     })
 }
 
+/// Runs `run` on a thread of its own, for a part that the engine is of no use without: when it panics, `owner` gets
+/// `Msg::PartFailed` with `part` (WR-R8). A thread that ends by itself sends nothing. Def: the installer's watcher,
+/// task 2. Use: `spawn_drive_thread`, `ipc_server::spawn_serve`.
+pub(crate) fn spawn_part(
+    part: &'static str,
+    owner: Sender<Msg>,
+    run: impl FnOnce() + Send + 'static,
+) -> JoinHandle<()> {
+    struct Told {
+        part: &'static str,
+        owner: Sender<Msg>,
+    }
+    impl Drop for Told {
+        fn drop(&mut self) {
+            if thread::panicking() {
+                let _ = self.owner.send(Msg::PartFailed(self.part));
+            }
+        }
+    }
+    let told = Told { part, owner };
+    thread::spawn(move || {
+        let _told = told;
+        run()
+    })
+}
+
 /// The drive thread (design part 4.4): it hands each drive event to the owner until `stop` is raised, and the list of
 /// optical drives at its start and whenever it has changed since, asked for every `OPTICAL_EVERY`. Def: T22. Changed:
 /// the desktop app's engine part, task 2 (the list).
@@ -1561,7 +1706,7 @@ fn spawn_drive_thread(
     sender: Sender<Msg>,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || {
+    spawn_part("the drives' thread", sender.clone(), move || {
         let mut told: Option<Vec<String>> = None;
         let mut asked: Option<Instant> = None;
         while !stop.load(Ordering::SeqCst) {
@@ -1620,6 +1765,10 @@ struct Parts {
     /// Whether a step, a lookup round or a check is outstanding, set after each message and cleared at shutdown
     /// (`EngineHandle::busy`, Ruling R24.c1).
     busy: Arc<AtomicBool>,
+    /// Whether a stop that somebody asked for was taken (WR-R7), set by `Owner::shutdown` and read through
+    /// `EngineHandle::stop_asked`. A stop that waits counts from its first asker on, until it is taken back
+    /// (`Owner::askers_gone`). Def: the installer's watcher, task 2. Use: the same, task 4.
+    asked: Arc<AtomicBool>,
     /// What the self-test and the re-checks run with, the last scan's Java use and the MakeMKV state among it (design
     /// part 9.4).
     env: CheckEnv,
@@ -1632,6 +1781,9 @@ struct Parts {
     /// Whether the engine looks at its folders after the start (`EngineConfig.folders_at_start`). Def: the desktop
     /// app's engine part, task 13. Use: the same.
     folders_at_start: bool,
+    /// Whether this engine follows one that ended by itself (`EngineConfig.restarted_after`). Def: the installer's
+    /// watcher, task 3. Use: the same.
+    restarted: bool,
     /// When the engine started, by the host's clock, which the overview shows (the desktop app's engine part, task 2).
     started_unix: u64,
 }
@@ -1975,11 +2127,44 @@ enum CheckWork {
     Folders { second: bool },
 }
 
-/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` request to answer, why, and
-/// the jobs whose step it cancelled, each with that step's main action tag.
-struct Quiet {
+/// A `shutdown` request that gets its `ok` when the engine stops, and why it asked. Def and use: the installer's
+/// watcher, task 4.
+struct Asker {
     client: u64,
     id: Option<u64>,
+    reason: StopReason,
+}
+
+/// A stop that waits for the running steps to end (WR-R12 to WR-R17). Meanwhile no step starts, but for those that
+/// belong to the step before them (`ends_a_step`), and all else goes on. Def and use: the installer's watcher, task 4.
+struct Leaving {
+    /// Who asked and is still there, in their order (`Owner::askers_gone`): the engine stops for the first one.
+    askers: Vec<Asker>,
+    /// The step each job would run now, by job, for when the stop is taken back. A stop needs none of it: the
+    /// transition that gave it is saved, and a restart finds the same step from the saved state (WR-R13).
+    held: BTreeMap<String, HeldStep>,
+}
+
+/// The actions `Owner::hand` did not start, and the job's generation then: a disc that leaves changes it, and they are
+/// not started any more. Def and use: the installer's watcher, task 4.
+struct HeldStep {
+    generation: u64,
+    actions: Vec<Action>,
+}
+
+/// Whether `actions` belong to the step before them, so that they run although a stop waits (WR-R12): a restart would
+/// make a title or a film again that was made and not checked, would copy a disc again that could not be read and is
+/// still in, and would leave the partial file of a film that was not filed. Def and use: the installer's watcher, task
+/// 4.
+fn ends_a_step(actions: &[Action]) -> bool {
+    actions.iter().all(|action| matches!(action, Action::VerifyFile | Action::Eject | Action::DeletePartialFile))
+}
+
+/// A forced shutdown waiting for its steps to end (design part 3.8, S83): the `shutdown` requests to answer, those of a
+/// waiting stop it took over among them (WR-R16), why, and the jobs whose step it cancelled, each with that step's main
+/// action tag.
+struct Quiet {
+    askers: Vec<Asker>,
     /// Why the engine stops, for `stopping`. Def: the desktop app's engine part, task 3.
     reason: StopReason,
     cancelled: Vec<(String, String)>,
@@ -2069,6 +2254,8 @@ struct Owner {
     token: DiscToken,
     /// The file-phase slot and its queue (design part 5.7).
     slots: SlotQueue,
+    /// What the expected times are made of.
+    paces: Paces,
     /// The jobs whose lookup round for their current Ejected entry has run and left nothing pending (R24.1).
     rounds_done: BTreeSet<String>,
     /// The jobs with a lookup round running (design part 8.3).
@@ -2112,6 +2299,9 @@ struct Owner {
     rescans: BTreeSet<(String, u64)>,
     /// A forced shutdown waiting for its steps (design part 3.8).
     quiet: Option<Quiet>,
+    /// A stop that waits for the running steps; never beside `quiet`, which takes it over. Def and use: the
+    /// installer's watcher, task 4.
+    leaving: Option<Leaving>,
     /// The jobs that keep their persisted state with no step because a transition and then its failure could not be
     /// persisted (review round 1, V1, RR1-1): each left its file-phase place, so the restart sequence seeds none of
     /// them as a holder. A later persisted transition of the job takes it out.
@@ -2173,8 +2363,9 @@ struct Owner {
     /// Named apart from `shown`, which holds the job records the snapshot shows. Def: phase 4 pull request 3, Task 7.
     sheet_records: BTreeMap<String, Fetched>,
     /// The accepted `refinalise` requests that wait for the file-phase slot with ReFinalise, by job (ruling T33-E19):
-    /// each is saved and taken at its grant (`grant_next`), or taken when the wait ends otherwise. Kept in memory
-    /// only: a restart or a forced shutdown loses the queue and the answers together, and nothing of them was saved.
+    /// each is saved and taken at its grant (`grant_next`) or when the engine stops (`keep_waiting_answers`), or taken
+    /// when the wait ends otherwise. Kept in memory only: a crash or a forced shutdown loses the ReFinalise and the
+    /// answers together, and nothing of them was saved.
     refile_saves: BTreeMap<String, PendingRefile>,
     /// The optical drives, disc or not, as the drive thread last listed them. Def: the desktop app's engine part, task
     /// 2.
@@ -2195,6 +2386,9 @@ struct Owner {
     /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
     /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
     closed_folders: Vec<String>,
+    /// The messages kept until the desktop app says `hello`, in their order (WR-R10, WR-R11), in memory only. Def: the
+    /// installer's watcher, task 3. Use: the same.
+    for_app: Vec<Notification>,
 }
 
 impl Owner {
@@ -2269,9 +2463,15 @@ impl Owner {
             Err(error) => {
                 store.log(&format!("drives.json is refused, so the drives are kept in memory only: {error}"));
                 let format = DRIVES_FORMAT.to_string();
-                (DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new() }, false)
+                let (drives, drive_incapable) = (BTreeMap::new(), Vec::new());
+                (DrivesFile { format, drives, drive_incapable, told_questions: None }, false)
             }
         };
+        let speeds = store.pace().unwrap_or_else(|error| {
+            store.log(&format!("pace.json is dropped, so the expected times begin anew: {error}"));
+            Pace::default()
+        });
+        let paces = Paces::new(speeds, Watch::new(parts.env.agent.clone(), Arc::clone(&parts.host)));
         let times = parts.app.as_ref().map(|(_, times)| *times).unwrap_or_default();
         let mut owner = Owner {
             store,
@@ -2289,6 +2489,7 @@ impl Owner {
             drives_writable,
             token: DiscToken::default(),
             slots,
+            paces,
             rounds_done: BTreeSet::new(),
             rounds_running: BTreeSet::new(),
             workers: Vec::new(),
@@ -2310,6 +2511,7 @@ impl Owner {
             retry_rounds: BTreeSet::new(),
             rescans: BTreeSet::new(),
             quiet: None,
+            leaving: None,
             kept: BTreeSet::new(),
             refeed: BTreeMap::new(),
             refeed_armed: BTreeSet::new(),
@@ -2338,7 +2540,9 @@ impl Owner {
             keeper: AppKeeper::new(times, Instant::now()),
             app_start: None,
             closed_folders: Vec::new(),
+            for_app: Vec::new(),
         };
+        owner.tell_news();
         owner.restart(present);
         owner
     }
@@ -2358,7 +2562,9 @@ impl Owner {
     ///    seeded only with the planned holders whose state still holds a place and that `unpersisted` did not leave
     ///    with their persisted state (RR1-1, RR1-5), and the noted drives are recorded handled;
     /// 5. the resume actions are performed, each job left Ejected after its copy is fed the hold after the copy
-    ///    (`hold_after_copy`, T36-R24), the slot is granted, then the arrivals are routed as fresh insertions.
+    ///    (`hold_after_copy`, T36-R24), each job whose disc is out goes on when only extras still need it
+    ///    (`extras_without_disc`), the slot is granted, then the arrivals are routed as fresh insertions;
+    /// 6. the answers that waited when the engine stopped are given again (`give_kept_answers`, WR-R18).
     fn restart(&mut self, present: Vec<(String, PathBuf)>) {
         let host = Arc::clone(&self.parts.host);
         let mut present = present;
@@ -2456,8 +2662,8 @@ impl Owner {
                 self.record_drive(drive, fingerprint, true);
             }
         }
-        for (id, actions) in resumed {
-            self.perform(&id, &actions, None);
+        for (id, actions) in &resumed {
+            self.perform(id, actions, None);
         }
         // T36-R24: a job left Ejected after its copy is fed the hold its EngineRestart does not give.
         for id in &plan.held_after_copy {
@@ -2466,6 +2672,15 @@ impl Owner {
             }
             if !self.kept.contains(id) {
                 self.hold_after_copy(id);
+            }
+        }
+        // The same for a job whose disc is out while only extras still need it.
+        for (id, actions) in &resumed {
+            if self.stopping {
+                return;
+            }
+            if !self.kept.contains(id) {
+                self.extras_without_disc(id, actions);
             }
         }
         // T35-R18: a restart loses every timer, so each loaded job that waits in one of the four states gets its timed
@@ -2496,6 +2711,91 @@ impl Owner {
                 return;
             }
             self.on_arrival(outcome);
+        }
+        self.give_kept_answers(&records);
+    }
+
+    /// Writes what waits for its turn, in the file phase's queue or for the disc phase's token, to `kept-answers.json`,
+    /// for the next engine to give it again (WR-R18), and empties the queues, so that this one never does. First come
+    /// the jobs that have their place in the file phase already, then the file phase's queue, then the token's. The
+    /// answers of a filing again are saved with its job before that, as at its grant. When the file cannot be written,
+    /// the job.log of each job says that its answer is lost. Known and left so: a sign-out or a restart of Windows ends
+    /// the engine without a stop (`lazymkv_platform`'s `win::console`), so the file is not written there at all, and
+    /// the answers are lost, as at a crash. Def: the installer's watcher, task 5. Use: `close_and_stop`, and `run` when
+    /// a part failed.
+    fn keep_waiting_answers(&mut self) {
+        for (id, pending) in std::mem::take(&mut self.refile_saves) {
+            if let Err(error) = self.save_refile(&id, pending) {
+                self.slot_events.remove(&id);
+                self.refile_not_saved(&id, &error);
+            }
+        }
+        let placed = std::mem::take(&mut self.placed);
+        let (mut waiting, for_token): (Vec<_>, Vec<_>) =
+            self.token.take_events().into_iter().partition(|(id, _)| placed.contains(id));
+        let mut for_slot = std::mem::take(&mut self.slot_events);
+        waiting.extend(self.slots.queued().filter_map(|id| for_slot.remove_entry(id)));
+        waiting.extend(for_token);
+        let answers: Vec<KeptAnswer> = waiting
+            .into_iter()
+            .map(|(job, event)| {
+                let updated_unix = self.jobs.get(&job).map_or(0, |held| held.record.updated_unix);
+                KeptAnswer { job, updated_unix, event }
+            })
+            .collect();
+        if let Err(error) = self.store.keep_answers(&answers) {
+            self.store.log(&format!("the answers that wait for their turn could not be kept: {error}"));
+            for KeptAnswer { job, event, .. } in &answers {
+                let tag = event_tag(event);
+                self.store.job_log(job, &format!("the {tag} that waited for its turn is lost at this stop: {error}"));
+            }
+        }
+    }
+
+    /// Gives the answers that the last stop kept (`keep_waiting_answers`) again, in their order, each as it was given
+    /// first. One that its job no longer takes is dropped with `deliver`'s line, and one of a job that is not there
+    /// with a line in engine.log. So is one whose job has another `updated_unix` in `loaded`, the records as the start
+    /// found them, with a line in job.log: a start that could not delete the file gave nothing, and the job's record
+    /// has changed since the file was written. No start changes that time of a held, failed or filed job. It does of
+    /// a waiting one (EngineRestart), hence `loaded`; its return is then lost after a start that could not delete the
+    /// file, and the job waits on. Def: the installer's watcher, task 5. Use: `restart`.
+    fn give_kept_answers(&mut self, loaded: &[JobRecord]) {
+        if self.stopping {
+            return;
+        }
+        let kept = match self.store.take_kept_answers() {
+            Ok(kept) => kept,
+            Err(error) => return self.store.log(&format!("the answers of the last stop are not given: {error}")),
+        };
+        for KeptAnswer { job: id, updated_unix, event } in kept {
+            let tag = event_tag(&event);
+            let Some(job) = self.jobs.get(&id) else {
+                self.store.log(&format!("an answer of the last stop, {tag}, is not given: {}", no_job(&id)));
+                continue;
+            };
+            let state = &job.record.state;
+            if reduce(state, &event).is_err() {
+                self.store.job_log(&id, &format!("rejected {tag} in {}", state.as_str()));
+                continue;
+            }
+            if !loaded.iter().any(|record| record.id == id && record.updated_unix == updated_unix) {
+                let line = format!("the {tag} kept at the last stop is not given: the job has changed since");
+                self.store.job_log(&id, &line);
+                continue;
+            }
+            let for_slot = match &event {
+                Event::ReviewApproved { .. } | Event::ReFinalise { .. } => true,
+                Event::Retry => !matches!(state, State::Failed { from, .. } if from.is_disc_phase()),
+                _ => false,
+            };
+            if for_slot {
+                self.wait_for_slot(&id, event);
+            } else {
+                self.deliver(&id, event);
+            }
+            if self.stopping {
+                return;
+            }
         }
     }
 
@@ -2531,8 +2831,24 @@ impl Owner {
     /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
     /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
-    /// begins before the first message (EP-R24).
+    /// begins before the first message (EP-R24). A part that failed also ends the loop, once the answers that wait for
+    /// their turn are kept (WR-R18), and the clients then hear that the engine starts again (WR-R8), or why a stop that
+    /// waits was asked for. Such a stop ends the loop after the message with which the last running step ended
+    /// (`steps_ended`), or is taken back after the one with which its last asker went (`askers_gone`). An engine that
+    /// follows one that ended by itself says so before the first message, so before any client is let in (WR-R10).
     fn run(mut self, inbox: Receiver<Msg>) {
+        let mut reason = StopReason::Stop;
+        if self.parts.restarted {
+            self.send_and_keep(Notification {
+                event: NotifyEvent::EngineRestarted,
+                job_id: None,
+                fingerprint: None,
+                title: None,
+                drive: None,
+                message: words::RESTARTED.to_string(),
+                time: self.parts.host.now_unix(),
+            });
+        }
         self.makemkv_changed();
         if self.parts.folders_at_start && !self.stopping {
             self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
@@ -2545,6 +2861,12 @@ impl Owner {
             };
             let message = match received {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Msg::PartFailed(part)) if self.quiet.is_none() => {
+                    self.store.log(&format!("{part} failed, so the engine ends"));
+                    self.keep_waiting_answers();
+                    reason = StopReason::Restart;
+                    break;
+                }
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => {
                     self.on_due(Instant::now());
@@ -2559,17 +2881,20 @@ impl Owner {
             if self.quiet.is_some() && self.workers.is_empty() {
                 self.finish_shutdown();
             }
+            self.askers_gone();
+            self.steps_ended();
             self.makemkv_changed();
             if self.parts.env.makemkv.take_named() {
                 self.mark_overview();
             }
+            self.tell_moved();
             self.after_message();
             let now = Instant::now();
             if self.next_due().is_some_and(|due| due <= now) {
                 self.on_due(now);
             }
         }
-        self.shut_down(&inbox);
+        self.shut_down(&inbox, reason);
     }
 
     /// When `on_due` has something to do next; None while nothing waits for a time, and while the engine stops, so the
@@ -2658,7 +2983,8 @@ impl Owner {
     /// One message, outside a forced shutdown.
     fn on_message(&mut self, message: Msg) {
         match message {
-            Msg::Stop => {}
+            // `run` takes both.
+            Msg::Stop | Msg::PartFailed(_) => {}
             Msg::Drive(DriveEvent::Arrived { drive, root }) => self.on_arrived(drive, root),
             Msg::Drive(DriveEvent::Removed { drive }) => self.on_removed(&drive),
             Msg::Arrival(outcome) => self.on_arrival(outcome),
@@ -2667,8 +2993,11 @@ impl Owner {
                 self.mark_overview();
             }
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
-            Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Progress { job, generation, step, title, fraction } => {
+                self.on_progress(job, generation, step, title, fraction)
+            }
             Msg::Struggling { job, generation } => self.on_struggling(&job, generation),
+            Msg::Pace { job, generation, news } => self.on_pace(&job, generation, news),
             Msg::Timer { job } => self.on_timer(&job),
             Msg::Refeed { job } => self.on_refeed(&job),
             Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
@@ -2716,7 +3045,9 @@ impl Owner {
     }
 
     /// One message while a forced shutdown waits for its steps (design part 3.8, PF-29): a step's end is fed, with
-    /// only its notifications performed, progress still goes out, and nothing new starts: drive events, arrivals,
+    /// only its notifications performed, the progress of a step that was not cancelled still goes out, and nothing new
+    /// starts: the shutdown bumped the generation of each step it cancelled, so the progress of those stops too, and of
+    /// their news only the speed of a piece that ended well is kept. Drive events, arrivals,
     /// timers and lookup rounds are dropped, a new client is told `stopping` with the shutdown's reason and closed
     /// (`turn_away`), and every request is refused. The shutdown stopped and answered a running command already
     /// (`stop_command`), so its end is dropped; a client that leaves still kills a command it runs (Ruling T3-22-c). A
@@ -2725,7 +3056,10 @@ impl Owner {
     fn quiet_message(&mut self, message: Msg) {
         match message {
             Msg::StepDone { job, generation, result } => self.on_step_done(&job, generation, result),
-            Msg::Progress { job, step, title, fraction } => self.on_progress(job, step, title, fraction),
+            Msg::Progress { job, generation, step, title, fraction } => {
+                self.on_progress(job, generation, step, title, fraction)
+            }
+            Msg::Pace { job, news, .. } => self.keep_speed(&job, &news),
             Msg::Ejected { drive } => self.on_ejected(&drive),
             Msg::RoundDone { job, .. } => {
                 self.rounds_running.remove(&job);
@@ -2747,6 +3081,7 @@ impl Owner {
                 self.turn_away(stream, reason);
             }
             Msg::Log(line) => self.store.log(&line),
+            Msg::PartFailed(part) => self.failed_while_stopping(part),
             Msg::Gone { client } => self.kill_command_of(client),
             Msg::CommandDone { .. } | Msg::CommandRefetched { .. } => {}
             Msg::CleanupDone => self.cleanup_ended(),
@@ -3154,13 +3489,18 @@ impl Owner {
     /// and for a start of the desktop app, writing the engine.log lines that come while a step or an eject still runs,
     /// then releases KeepAwake and closes every client. An overview that is still owed goes out first, and `stopping`
     /// last, unless `close_and_stop` sent both. A client that connects while all this lasts is told `stopping` too
-    /// (`turn_away`); one that comes after the last look at `inbox` is not.
-    fn shut_down(&mut self, inbox: &Receiver<Msg>) {
-        // The reason the clients were told stays, and a stop while a forced shutdown waits keeps that shutdown's.
-        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason);
-        let reason = self.said_stopping.or(waiting).unwrap_or_default();
+    /// (`turn_away`), and a part that fails gets its line (`failed_while_stopping`), but not after the last look at
+    /// `inbox`. `reason` is what the clients are told when no `shutdown` gave one. A stop that still waits for the
+    /// running steps is carried out by it: its askers get their `ok`, and the first one's reason is told.
+    fn shut_down(&mut self, inbox: &Receiver<Msg>, reason: StopReason) {
+        let askers = self.leaving.take().map(|leaving| leaving.askers).unwrap_or_default();
+        // The reason the clients were told stays, and a stop while another shutdown waits keeps that shutdown's.
+        let waiting = self.quiet.as_ref().map(|quiet| quiet.reason).or(askers.first().map(|asker| asker.reason));
+        let reason = self.said_stopping.or(waiting).unwrap_or(reason);
         self.push_overview();
-        self.stop_command(NO_CLIENT, reason);
+        // Before the next line, which closes the client of a running command, and that can be one of them.
+        self.answer(&askers);
+        self.stop_command(&[], reason);
         self.drive_stop.store(true, Ordering::SeqCst);
         for worker in &self.workers {
             worker.cancel.cancel();
@@ -3177,6 +3517,7 @@ impl Owner {
                 }
                 Ok(Msg::Ejected { .. }) => self.ejects = self.ejects.saturating_sub(1),
                 Ok(Msg::Log(line)) => self.store.log(&line),
+                Ok(Msg::PartFailed(part)) => self.failed_while_stopping(part),
                 // A stop grants no room: the asking step was cancelled.
                 Ok(Msg::RoomAsk { reply, .. }) => {
                     let _ = reply.send(None);
@@ -3199,12 +3540,19 @@ impl Owner {
         self.say_stopping_and_close(reason);
         // The threads joined above can take long, and nobody read the inbox meanwhile.
         for message in inbox.try_iter() {
-            if let Msg::Connect(stream) = message {
-                self.turn_away(stream, reason);
+            match message {
+                Msg::Connect(stream) => self.turn_away(stream, reason),
+                Msg::PartFailed(part) => self.failed_while_stopping(part),
+                _ => {}
             }
         }
         // No step runs any more, and a lookup round's late end goes nowhere: a stopped engine is not busy (R24.c1).
         self.parts.busy.store(false, Ordering::SeqCst);
+    }
+
+    /// Notes that `part` failed. The engine ends anyway.
+    fn failed_while_stopping(&self, part: &str) {
+        self.store.log(&format!("{part} failed while the engine stops"));
     }
 
     /// The owner's record of `drive`.
@@ -3215,11 +3563,36 @@ impl Owner {
     /// Rewrites `drive`'s record in drives.json (design part 7.4, L1a), unless drives.json was refused.
     fn record_drive(&mut self, drive: &str, fingerprint: Option<String>, handled: bool) {
         self.drive_records.drives.insert(drive.to_string(), DriveRecord { fingerprint, handled });
+        self.write_drives();
+    }
+
+    /// Rewrites drives.json from the records, unless it was refused.
+    fn write_drives(&self) {
         if self.drives_writable {
             if let Err(error) = self.store.write_drives(&self.drive_records) {
                 self.store.log(&format!("drives.json could not be written: {error}"));
             }
         }
+    }
+
+    /// Tells of what an update changed about what is kept, once (the what-to-keep design, part 9.7): a notification of
+    /// no job while `Keep::news` has something to say and drives.json does not yet hold this set of questions as told,
+    /// which it is then made to. Where drives.json was refused that cannot be written, so the snapshot alone says it
+    /// (`Overview::keep_news`). Def: what-to-keep plan 6, Task 8.
+    fn tell_news(&mut self) {
+        let told = self.drive_records.told_questions.is_some_and(|set| set >= SET);
+        if told || !self.drives_writable {
+            return;
+        }
+        let Some(news) = news_of(&self.store.settings().0) else {
+            return;
+        };
+        let event = NotifyEvent::NewQuestion;
+        let message = words::message(&event, &words::About { news: Some(news), ..words::About::default() });
+        let time = self.parts.host.now_unix();
+        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
+        self.drive_records.told_questions = Some(SET);
+        self.write_drives();
     }
 
     /// Design part 5.4's arrival: a new arrival number, a stale queued arrival of the drive dropped, and the
@@ -3233,11 +3606,19 @@ impl Owner {
         (slot.state, slot.label) = (DriveState::Reading, None);
         let number = slot.number;
         self.mark_overview();
-        self.token.remove_drive(&drive);
+        self.drop_queued(&drive);
         let (settings, _) = self.store.settings();
         let settle = Duration::from_secs(u64::from(settings.drive_settle_s));
         let ready = Duration::from_secs(u64::from(settings.drive_ready_timeout_s));
         spawn_arrival(drive, root, number, settle, ready, Arc::clone(&self.parts.host), self.sender.clone());
+    }
+
+    /// Takes the arrival of a disc that is not in `drive` any more out of the token's queue. Its job then waits for its
+    /// disc again, which no transition says.
+    fn drop_queued(&mut self, drive: &str) {
+        if self.token.remove_drive(drive) {
+            self.paces.due = true;
+        }
     }
 
     /// Notes in its drive that the walk `outcome` has ended, with the label it read. The walk of a disc that is gone,
@@ -3325,6 +3706,8 @@ impl Owner {
         }
         // The disc can also come from the token's queue, long after its walk.
         self.mark_overview();
+        // It can wait in that queue from now on, or not any more, and no transition says so.
+        self.paces.due = true;
     }
 
     /// The settings gate, then `job_lookup` over the jobs of the fingerprint; a disc that would start a new job asks
@@ -3346,13 +3729,7 @@ impl Owner {
             return Some(self.no_job_starts(&drive, problem));
         }
         let fingerprint = arrival.meta.fingerprint.clone().unwrap_or_default();
-        let earlier: Vec<(String, State, bool)> = self
-            .jobs
-            .values()
-            .filter(|job| job.record.fingerprint == fingerprint)
-            .map(|job| (job.record.id.clone(), job.record.state.clone(), job.record.rip_again))
-            .collect();
-        match job_lookup(&earlier) {
+        match self.job_of_disc(&fingerprint) {
             JobLookup::AlreadyRipped(id) => self.already_ripped(&id, &drive, fingerprint),
             JobLookup::Resume(id) if self.jobs.get(&id).is_some_and(|job| job.record.state.is_waiting()) => {
                 // A waiting job is fed nothing: the reducer takes MediaArrived in no waiting state. Its disc is noted,
@@ -3397,6 +3774,17 @@ impl Owner {
             }
         }
         None
+    }
+
+    /// `job_lookup` over the jobs of the disc with `fingerprint`.
+    fn job_of_disc(&self, fingerprint: &str) -> JobLookup {
+        let earlier: Vec<(String, State, bool)> = self
+            .jobs
+            .values()
+            .filter(|job| job.record.fingerprint == fingerprint)
+            .map(|job| (job.record.id.clone(), job.record.state.clone(), job.record.rip_again))
+            .collect();
+        job_lookup(&earlier)
     }
 
     /// The engine.log line `<drive>: no job starts: the settings have a problem: <key>: <problem>` (design part 9.4),
@@ -3559,6 +3947,7 @@ impl Owner {
         if transition.new == copied && transition.old.as_ref() != Some(&copied) {
             self.hold_after_copy(id);
         }
+        self.extras_without_disc(id, &transition.actions);
         if transition.new == State::Filed && transition.old.as_ref() != Some(&State::Filed) {
             self.free_the_waiting_for_a_folder(id);
         }
@@ -3629,6 +4018,46 @@ impl Owner {
         self.feed(id, Event::HoldForReview { reasons }, None);
     }
 
+    /// The job goes on without its disc when only extras still need it (the what-to-keep design, part 9.5): no job
+    /// waits for a disc because of an extra. It acts when `actions`, those of the transition just persisted, tell the
+    /// job to wait for its disc, and the disc is out:
+    /// - In Ripping, with extras as the only titles still open, those are left out, each with its line in job.log, and
+    ///   TitleVerified { last: true } is fed, whose Eject finds no disc (`Step::eject`). What the step stopped by the
+    ///   removal had posted is dropped first: its own report comes while the Eject runs, which would take it over
+    ///   (`step_done`). So an extra is left out, and its file deleted, even when its check passed at that moment.
+    /// - In RipVerified after a direct rip, with an extra left out, there is nothing more to read, so Ejected is fed.
+    ///
+    /// Def: what-to-keep plan 6, T5. Use: `commit`, `restart`.
+    fn extras_without_disc(&mut self, id: &str, actions: &[Action]) {
+        let waits = |job: &&mut Job| job.disc.is_none() && actions.contains(&Action::WaitForDisc);
+        let Some(job) = self.jobs.get_mut(id).filter(waits) else {
+            return;
+        };
+        let record = &job.record;
+        match (&record.state, &record.plan) {
+            (State::Ripping, Some(plan)) => {
+                // `next_title` gives an extra only when every main title is done.
+                if !next_title(record).is_some_and(|at| plan.is_extra(&record.titles[at].key)) {
+                    return;
+                }
+                let open = open_extras(plan, &record.titles);
+                let lines: Vec<String> = open.iter().map(|key| left_out_line(key, DISC_OUT)).collect();
+                drop(self.parts.outbox.take(id));
+                job.edits.push(Box::new(leave_out(open, DISC_OUT)));
+                for line in lines {
+                    self.store.job_log(id, &line);
+                }
+                self.feed(id, Event::TitleVerified { last: true }, None);
+            }
+            (State::RipVerified { after_copy: false }, _)
+                if record.titles.iter().any(|title| title.left_out.is_some()) =>
+            {
+                self.feed(id, Event::Ejected, None);
+            }
+            _ => {}
+        }
+    }
+
     /// A transition persisted before any of its actions runs (design part 7.3, R22.3, R24.2): the edits the job's step
     /// posted with it applied in order (`Job::edits`), then, for MediaArrived and for a Retry of a job that failed on a
     /// read error, the count of tries started again while the record still holds its old state (`start_count_again`,
@@ -3645,7 +4074,8 @@ impl Owner {
     /// engine.log line and gives the token back; a new job is then removed (S29), and an existing one goes to
     /// `unpersisted`. A persisted transition takes the job's kept event out of `refeed`, unless it leaves the state as
     /// it was and runs only ArmRipAgain or a RecordNote (review round 1 of pull request 3, V7): a `rip_again` on an
-    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer.
+    /// Ejected job whose FilePhaseSlot or LookupPending is kept leaves that event to its timer. In the same way it
+    /// takes out the step that a waiting stop holds back for the job (`Leaving::held`), since the job has moved on.
     fn persist_transition(
         &mut self,
         id: &str,
@@ -3750,6 +4180,9 @@ impl Owner {
                 .all(|action| matches!(action, Action::ArmRipAgain | Action::RecordNote { .. }));
         if !record_only {
             self.refeed.remove(id);
+            if let Some(leaving) = &mut self.leaving {
+                leaving.held.remove(id);
+            }
         }
         lock(&self.shown).insert(id.to_string(), record.clone());
         if let Some(job) = self.jobs.get_mut(id) {
@@ -3764,6 +4197,7 @@ impl Owner {
         if leaves_the_gate(&transition) {
             self.sessions_at_the_gate(id);
         }
+        self.pace_after(id, &transition.new);
         self.release_promises(id, &transition);
         self.promise_on_return(id, &transition);
         if self.stop_after.as_ref().is_some_and(|stop| stop(&transition)) {
@@ -3777,7 +4211,7 @@ impl Owner {
     /// A transition of the existing job `id` that could not be persisted, so none of its actions ran and the job holds
     /// its persisted state with no step (design parts 5.2, 7.3; review round 1, V1). Nothing is done during a forced
     /// shutdown or a stop (PF-29), nor while a step of the job's current generation runs, which a posted event handed
-    /// out and which reports for itself (Task 22's escalated minor).
+    /// out and which reports for itself (Task 22's escalated minor), or is held back by a waiting stop (`holds_step`).
     /// - A transition not into Failed: when the job's state has a failure row (`failure_event` with no tag), it is fed
     ///   with the message `the <event> transition into <state> could not be persisted: <error>` and persisted as usual,
     ///   so the job fails as Unknown, releases its promises, the token and its file-phase place, is notified, and can
@@ -3804,7 +4238,8 @@ impl Owner {
             return;
         };
         let generation = job.generation;
-        if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) {
+        if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) || self.holds_step(id)
+        {
             return;
         }
         let state = job.record.state.clone();
@@ -3848,7 +4283,7 @@ impl Owner {
         let (Some(job), Some(plan)) = (self.jobs.get(id), record.plan.as_ref()) else {
             return;
         };
-        match refreshed_plan(plan, &self.store.job_dir(id), &job.lookups, &job.settings) {
+        match refreshed_plan(plan, record, &self.store.job_dir(id), &job.lookups, &job.settings) {
             Ok(refreshed) => record.plan = Some(refreshed),
             Err(error) => self.store.job_log(id, &format!("the identity was not refreshed: {error}")),
         }
@@ -3881,13 +4316,14 @@ impl Owner {
     /// that is no longer an Ejected job, or whose waiting event its state no
     /// longer takes, leaves the queue. A head that waits with ReFinalise has its answers saved first (`save_refile`,
     /// ruling T33-E19); when they cannot be saved, nothing is fed, it leaves the queue, stays Filed and job.log says
-    /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29). A
+    /// `refinalise: <error>; the job stays as it is filed`. Nothing is granted during a forced shutdown (PF-29), nor
+    /// while a stop waits for the running steps (WR-R12); `askers_gone` grants again when that stop is taken back. A
     /// grant whose transition could not be persisted is undone (review round 1, V1): a Retry or approval leaves the
     /// queue, with the job.log line `<event> was not delivered: its transition could not be persisted`, so a later
     /// `retry` or approval queues it again; a FilePhaseSlot goes to the back of the queue and is tried again at the
     /// next grant. A head already tried in this pass ends it, so a refused grant is never tried in a loop.
     fn grant_next(&mut self) {
-        if self.quiet.is_some() {
+        if self.quiet.is_some() || self.leaving.is_some() {
             return;
         }
         let mut tried = BTreeSet::new();
@@ -3900,8 +4336,7 @@ impl Owner {
                 let state = self.jobs.get(&head).map(|job| job.record.state.clone());
                 if state.as_ref().is_some_and(|state| reduce(state, &event).is_ok()) {
                     if let Some(Err(error)) = refile.map(|pending| self.save_refile(&head, pending)) {
-                        self.slots.leave(&head);
-                        self.store.job_log(&head, &format!("refinalise: {error}; the job stays as it is filed"));
+                        self.refile_not_saved(&head, &error);
                         continue;
                     }
                     self.slots.grant(&head);
@@ -4173,6 +4608,7 @@ impl Owner {
             disc_out: job.disc.is_none(),
             no_folder,
             folders: &[],
+            news: None,
         };
         words::message(event, &about)
     }
@@ -4183,6 +4619,26 @@ impl Owner {
     fn send(&self, notification: Notification) {
         self.parts.clients.broadcast(&push_line(&Push::Notice(notification.clone()), None));
         let _ = self.notifications.send(notification);
+    }
+
+    /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), and sends it
+    /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it: whoever uses this
+    /// for `new_version` (the installer's pull request 3), which can come while one is, must send it there too. Def and
+    /// use: the installer's watcher, task 3.
+    fn send_and_keep(&mut self, notification: Notification) {
+        let _ = self.notifications.send(notification.clone());
+        self.for_app.push(notification);
+    }
+
+    /// Sends `client`, when it is the desktop app, the kept messages, each once. Def: the installer's watcher, task 3.
+    /// Use: `on_request`, after the `ok` of a `hello`.
+    fn send_kept(&mut self, client: u64) {
+        if !self.keeper.is_app(client) {
+            return;
+        }
+        for notification in std::mem::take(&mut self.for_app) {
+            self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
+        }
     }
 
     /// StartTimer (design part 5.2): the timer sends `Msg::Timer` for the job. A refeed timer is `start_refeed`'s.
@@ -4210,7 +4666,8 @@ impl Owner {
 
     /// A new job's recording (design part 5.4 step 3), counted as the job's running step. The recording thread gets the
     /// job's settings, the worker's cancel token, the store and the outbox, so it keeps the menu files as the
-    /// Fingerprint step does (plan: agent mode step 3, KF-10, KF-14).
+    /// Fingerprint step does (plan: agent mode step 3, KF-10, KF-14). It is never held back as `hand` holds a step
+    /// back: while a stop waits, no new job is made, since none gets the disc phase's token (`DiscToken::pause`).
     fn start_recording(&mut self, id: &str, arrival: Arrival, job_dir: PathBuf) {
         let generation = self.jobs.get(id).map_or(0, |job| job.generation);
         let cancel = CancelToken::default();
@@ -4234,8 +4691,16 @@ impl Owner {
     /// list, else the last result (design part 5.2; PF-6: an ExtractSubtitleEvidence that feeds an event, step 10's
     /// failure or ToolMissing, ends its unit before Decide runs, T5-14). Each action's progress goes to the owner with
     /// its tag (S7). Handing Eject marks the job's drive as ejecting. First every pending dataset copy is retried
-    /// (`start_copies`, design part 7.5: "before another step").
+    /// (`start_copies`, design part 7.5: "before another step"). While a stop waits for the running steps, nothing of
+    /// this is done: the actions are kept for the job (`Leaving::held`), unless they belong to the step before them
+    /// (`ends_a_step`, WR-R12).
     fn hand(&mut self, id: &str, actions: Vec<Action>) {
+        if let (Some(leaving), Some(job)) = (&mut self.leaving, self.jobs.get(id)) {
+            if !ends_a_step(&actions) {
+                leaving.held.insert(id.to_string(), HeldStep { generation: job.generation, actions });
+                return;
+            }
+        }
         // Design part 7.5: a pending dataset copy is retried before another step, any job's step.
         self.start_copies();
         let (Some(job), Some(context)) = (self.jobs.get(id), self.context(id)) else {
@@ -4266,7 +4731,7 @@ impl Owner {
                     let (progress_to, progress_job, step) = (sender.clone(), job.clone(), action_tag(action));
                     let progress = move |title: Option<&str>, fraction: f64| {
                         let (job, step, title) = (progress_job.clone(), step.clone(), title.map(str::to_string));
-                        let _ = progress_to.send(Msg::Progress { job, step, title, fraction });
+                        let _ = progress_to.send(Msg::Progress { job, generation, step, title, fraction });
                     };
                     let result = steps.run(&context, action, cancel.clone(), &progress);
                     let ended = result.event.is_some();
@@ -4395,14 +4860,17 @@ impl Owner {
     /// job began without (spec 4.5): its own `settings.json` first, so that a decision after a restart has it, then the
     /// settings in hand, and a line in its job.log. A job that has its folder, or for whose kind none is set, is left
     /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
-    /// folder inside a library folder; `Settings::validate`), or the write's.
+    /// folder inside a library folder; `Settings::validate`) or for one of lazymkv's own (SP-R7;
+    /// `own_folder_problems`), or the write's.
     fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
         let taken = self.with_missing_folder(job_id, identity);
         let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
             return Ok(());
         };
-        let before = job.settings.validate();
-        if let Some(made) = settings.validate().into_iter().find(|problem| !before.contains(problem)) {
+        let own = self.store.own();
+        let problems = |settings: &Settings| [settings.validate(), own_folder_problems(settings, own)].concat();
+        let before = problems(&job.settings);
+        if let Some(made) = problems(&settings).into_iter().find(|problem| !before.contains(problem)) {
             return Err(made.problem);
         }
         self.store.write_job_settings(job_id, &settings)?;
@@ -4607,28 +5075,35 @@ impl Owner {
     /// One worker's result. The result of a step the owner cancelled is dropped with what it posted, and the cancel's
     /// failure is fed with the message `cancelled by the owner`, then each waiting `cancel` gets its `ok` (design part
     /// 9.4, R-A7, S78), or, when that failure could not be persisted, the error `cancel_not_persisted` (review round 1,
-    /// V1, RR1-4). A stale one is dropped with what its step posted (R-A7), unless a newer step of the job runs,
-    /// whose posts it must not take. Otherwise each posted event is fed, then the result's event; a posted event whose
-    /// transition was accepted but could not be persisted ends the report there, and neither a later posted event nor
-    /// the result's event is fed (RR1-16; Ruling W23). The posted edits travel with them in `Job::edits` and land in
-    /// the write of the first transition the report feeds, the one they came with: `persist_transition` applies them to
-    /// its copy of the record, so they reach the job's record only with a persisted transition, and a transition that
-    /// could not be persisted drops them before `unpersisted` feeds the failure row (R22.3; the final review of review
-    /// round 1, S1, RR1-16). Edits no transition took, because every event was rejected or the step reported none, are
-    /// dropped, so a panic's failure carries none; an edit found after an event that was not rejected is not the
-    /// step's, but `start_or_wait`'s for a job that now waits (PU5-R5), and stays. A result with no event, from an
-    /// action other than those that report none, writes `<tag> returned no event` to job.log, followed by `: <message>`
-    /// when it has one; then, unless another step of the job's current generation runs (one a posted event handed out;
-    /// a stale step does not count), a step that panicked fails its job (`panic_failure`, design part 5.2) and any
-    /// other gives the token back, since no step of the job runs any more (L2).
+    /// V1, RR1-4). A filing that had the film in the library and only left out extras is not dropped (KP6-R7,
+    /// `ends_filed`): its edits and its FileDone are fed in place of the failure, and once they are persisted job.log
+    /// gets a line for each extra that was stopped. A stale one is dropped with what its step posted (R-A7), unless a
+    /// newer step of the job runs, whose posts it must not take. Otherwise each posted event is fed, then the result's
+    /// event; a posted event whose transition was accepted but could not be persisted ends the report there, and
+    /// neither a later posted event nor the result's event is fed (RR1-16; Ruling W23). The posted edits travel with
+    /// them in `Job::edits` and land in the write of the first transition the report feeds, the one they came with:
+    /// `persist_transition` applies them to its copy of the record, so they reach the job's record only with a
+    /// persisted transition, and a transition that could not be persisted drops them before `unpersisted` feeds the
+    /// failure row (R22.3; the final review of review round 1, S1, RR1-16). Edits no transition took, because every
+    /// event was rejected or the step reported none, are dropped, so a panic's failure carries none; an edit found
+    /// after an event that was not rejected is not the step's, but `start_or_wait`'s for a job that now waits (PU5-R5),
+    /// and stays. A result with no event, from an action other than those that report none, writes `<tag> returned no
+    /// event` to job.log, followed by `: <message>` when it has one; then, unless another step of the job's current
+    /// generation runs or is held back (`holds_step`), one a posted event handed out (a stale step does not count), a
+    /// step that panicked fails its job (`panic_failure`, design part 5.2) and any other gives the token back, since no
+    /// step of the job runs any more (L2).
     fn step_done(&mut self, id: &str, generation: u64, result: StepResult) {
         self.log_panic(id, &result);
         let mut worker = self.finish_worker(id, generation);
         if let Some(cancelled) = worker.as_mut().and_then(|worker| worker.cancelled.take()) {
-            if !self.workers.iter().any(|worker| worker.job == id) {
-                drop(self.parts.outbox.take(id));
-            }
-            let persisted = self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted;
+            let alone = !self.workers.iter().any(|worker| worker.job == id);
+            let posted = if alone { self.parts.outbox.take(id) } else { Posted::default() };
+            // Without what the step posted the record would not say where the film is.
+            let persisted = if alone && self.ends_filed(id, &result) {
+                self.feed_filed(id, posted)
+            } else {
+                self.feed(id, cancelled.event, Some(CANCELLED.to_string())) == Fed::Persisted
+            };
             for (client, request) in cancelled.replies {
                 let line = if persisted {
                     reply_ok(request, Value::Null)
@@ -4678,7 +5153,9 @@ impl Owner {
                 };
                 self.store.job_log(id, &line);
                 // This result's generation is the job's current one (the stale branch returned above).
-                if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation) {
+                if self.workers.iter().any(|worker| worker.job == id && worker.generation == generation)
+                    || self.holds_step(id)
+                {
                     // A posted event handed the job a new step, which holds what the job holds and reports for itself.
                     return;
                 }
@@ -4692,6 +5169,32 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Whether the cancelled step of `id` ended with `result` once the film was in the library, so that the cancel only
+    /// left out extras (KP6-R7). A forced stop of the engine is no word about the extras: its step counts as cancelled.
+    fn ends_filed(&self, id: &str, result: &StepResult) -> bool {
+        let plan = self.jobs.get(id).and_then(|job| job.record.plan.as_ref());
+        let has_extras = plan.is_some_and(|plan| plan.extras().next().is_some());
+        self.quiet.is_none() && has_extras && result.event == Some(Event::FileDone)
+    }
+
+    /// Feeds FileDone of a cancelled filing with what it `posted`. True once it is persisted: then each extra that was
+    /// stopped gets its line in job.log.
+    fn feed_filed(&mut self, id: &str, posted: Posted) -> bool {
+        if let Some(job) = self.jobs.get_mut(id) {
+            job.edits = posted.edits;
+        }
+        let fed = self.feed(id, Event::FileDone, None);
+        if fed == Fed::Rejected {
+            self.drop_edits(id);
+        }
+        if fed == Fed::Persisted {
+            for line in self.jobs.get(id).map(|job| stopped_lines(&job.record)).unwrap_or_default() {
+                self.store.job_log(id, &line);
+            }
+        }
+        fed == Fed::Persisted
     }
 
     /// Drops the posted edits of `id` that no transition took (RR1-16): a step's edit lands only in the write of the
@@ -4743,7 +5246,7 @@ impl Owner {
         slot.told = false;
         let ejecting = slot.ejecting;
         self.mark_overview();
-        self.token.remove_drive(drive);
+        self.drop_queued(drive);
         self.record_drive(drive, None, false);
         let holder = self.token.holder().map(str::to_string);
         let held: Vec<String> = self
@@ -4912,13 +5415,181 @@ impl Owner {
     }
 }
 
+/// The expected times: what the steps say of their work goes into `Paces`, and the clients are told of the times that
+/// come out of it. A time that nothing happens to is told to nobody.
+impl Owner {
+    /// `Msg::Pace`: a measured piece gives its speed (`keep_speed`). All else counts only from the step that runs, as
+    /// a struggling mark does (`on_struggling`).
+    fn on_pace(&mut self, id: &str, generation: u64, news: News) {
+        self.keep_speed(id, &news);
+        if !self.runs_at(id, generation) {
+            return;
+        }
+        match news {
+            News::Began(work) => self.paces.watch.began(id, work, self.parts.host.now_ms()),
+            News::Done { work, .. } => self.paces.watch.ended(id, &work),
+        }
+        self.paces.due = true;
+    }
+
+    /// Keeps the speed of a piece that ended well and was measured, from whatever step it comes, and writes pace.json
+    /// at once. When that fails, engine.log says so and the engine goes on with what it holds.
+    fn keep_speed(&mut self, id: &str, news: &News) {
+        let News::Done { work, ms: Some(ms) } = news else {
+            return;
+        };
+        let (job, job_dir, watch) = (self.jobs.get(id), self.store.job_dir(id), &mut self.paces.watch);
+        let sample = sample_of(work, *ms, || watch.origin(&job_dir, &job?.record));
+        if self.paces.pace.add(sample) {
+            if let Err(error) = self.store.write_pace(&self.paces.pace) {
+                self.store.log(&format!("pace.json could not be written: {error}"));
+            }
+        }
+    }
+
+    /// Whether a step of the job that was handed at `generation` runs and is its current one.
+    fn runs_at(&self, id: &str, generation: u64) -> bool {
+        self.jobs.get(id).is_some_and(|job| job.generation == generation)
+            && self.workers.iter().any(|worker| worker.job == id && worker.generation == generation)
+    }
+
+    /// After a persisted transition of the job into `new`: a job that is over or waits has no work to come.
+    fn pace_after(&mut self, id: &str, new: &State) {
+        let stands = stage(new);
+        if !matches!(stands, Some(Stage::Disc | Stage::File)) {
+            self.paces.watch.forget(id);
+        }
+        if stands.is_none() {
+            self.paces.sent.remove(id);
+        }
+        self.paces.due = true;
+    }
+
+    /// What is expected of each job that is not over. This is the one place that works it out. A job that waits for
+    /// its place in the file phase with an answer counts as in the state it goes on in. A disc that the job's own
+    /// Eject step gives out counts as in the drive until the step is done, whatever the drive says before.
+    fn expected(&mut self) -> BTreeMap<String, Expected> {
+        let now_ms = self.parts.host.now_ms();
+        let (mut lines, mut lost, mut just_out) = (Vec::new(), Vec::new(), Vec::new());
+        let mut jobs: Vec<&Job> = self.jobs.values().collect();
+        jobs.sort_by_key(|job| (job.record.created_unix, &job.record.id));
+        for job in jobs {
+            let (record, id) = (&job.record, &job.record.id);
+            let answered = self.slot_events.get(id).and_then(|event| reduce(&record.state, event).ok());
+            let state = answered.map_or_else(|| record.state.clone(), |(state, _)| state);
+            let ejects = |worker: &Worker| worker.job == *id && worker.eject_drive.is_some();
+            let disc_in = job.disc.is_some() || self.workers.iter().any(ejects);
+            let in_line = self.placed.contains(id) || self.disc_in_line(record);
+            let waits = match stage_of(&state, disc_in, in_line) {
+                None => continue,
+                Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
+            };
+            if let Some(stage) = waits {
+                lines.push(JobLine { id: id.clone(), origin: None, stage, running: None, to_come: None });
+                continue;
+            }
+            lines.extend(self.paces.watch.line(&self.store.job_dir(id), record, &job.settings, &state, now_ms));
+            if is_lost(record, &state) {
+                lost.push(id.clone());
+            }
+            if state == (State::Ejected { after_copy: false }) && !self.kept.contains(id) {
+                just_out.push(id.clone());
+            }
+        }
+        // `commit` sends the update of a job whose disc is out before `file_slot` puts it into the line.
+        let places = with_just_out(self.slots.places(), just_out.into_iter());
+        let mut expected = estimate(now_ms, &self.paces.pace, &lines, &places);
+        for id in &lost {
+            say_lost(&mut expected, id);
+        }
+        expected
+    }
+
+    /// Whether the disc of a job in its disc phase was put in again and waits in the token's queue, with an arrival
+    /// that will resume the job when its turn comes: the disc is still in its drive (`route_queue`), and no newer job
+    /// of the disc takes it (`start_or_wait`).
+    fn disc_in_line(&self, record: &JobRecord) -> bool {
+        let is_its = |arrival: &Arrival| {
+            arrival.meta.fingerprint.as_deref().unwrap_or_default() == record.fingerprint
+        };
+        record.state.is_disc_phase()
+            && self.token.arrivals().any(|arrival| is_its(arrival) && self.is_current(arrival))
+            && self.job_of_disc(&record.fingerprint) == JobLookup::Resume(record.id.clone())
+    }
+
+    /// `expected` for the snapshot of a client that is new. What it shows is kept as sent only of a job of which
+    /// nothing was sent to the clients there are; with no client there, all that was sent is forgotten.
+    fn expected_shown(&mut self) -> BTreeMap<String, Expected> {
+        if self.parts.clients.count() == 0 {
+            self.paces.sent.clear();
+        }
+        let expected = self.expected();
+        for (id, expected) in &expected {
+            self.paces.sent.entry(id.clone()).or_insert(*expected);
+        }
+        expected
+    }
+
+    /// `summary` with what `expected` holds for its job: the two times, and the sentence over them.
+    fn with_expected(&self, summary: JobSummary, expected: &BTreeMap<String, Expected>) -> JobSummary {
+        let Some(expected) = expected.get(&summary.id) else {
+            return summary;
+        };
+        let host = &self.parts.host;
+        let local = |unix: u64| host.local_time(unix.saturating_mul(1000)).chars().take(16).collect::<String>();
+        let (disc, library) = match *expected {
+            Expected::Times { disc, library } => (disc, library),
+            Expected::Waits(_) => (None, None),
+        };
+        let unix = |when: Option<When>| match when {
+            Some(When::At(unix)) => Some(unix),
+            _ => None,
+        };
+        JobSummary {
+            expected_disc_out_unix: unix(disc),
+            expected_in_library_unix: unix(library),
+            expected: Some(sentence(expected, host.now_unix(), &local)),
+            ..summary
+        }
+    }
+
+    /// Broadcasts `job_update` of `id` with the times as they are now (`publish_with`), if a client is there.
+    fn publish(&mut self, id: &str) {
+        if self.parts.clients.count() > 0 && self.jobs.contains_key(id) {
+            let expected = self.expected();
+            self.publish_with(id, &expected);
+        }
+    }
+
+    /// Sends a `job_update` of each job of which the clients were told something else than what is expected now, when
+    /// something happened that can move a time. It runs once at the end of a message, since the places of the file
+    /// phase are settled only then: `commit` sends the update of a job that is filed or held before `file_slot` frees
+    /// its place, and the times of the jobs behind it are wrong until that is done.
+    fn tell_moved(&mut self) {
+        let is_due = std::mem::take(&mut self.paces.due);
+        if !is_due || self.stopping || self.parts.clients.count() == 0 {
+            return;
+        }
+        let expected = self.expected();
+        let tells = |id: &&String| match (self.paces.sent.get(*id), expected.get(*id)) {
+            (Some(sent), Some(now)) => moved(sent, now),
+            (sent, now) => sent.is_some() != now.is_some(),
+        };
+        let told: Vec<String> = self.jobs.keys().filter(tells).cloned().collect();
+        for id in told {
+            self.publish_with(&id, &expected);
+        }
+    }
+}
+
 /// The IPC clients' side of the owner (design parts 3.7, 3.8, 9.1 to 9.4; Rulings S76 to S84; Task 26): the
 /// pushes, the snapshot, each request's answer, the deliveries a Retry, a return or an approval waits for, the checks
 /// and the shutdown.
 impl Owner {
     /// Broadcasts `job_update` of `id`'s record after its persisted transition (design part 9.2, S84): the summary, the
-    /// plan, and `collisions` only in NeedsReview with a list that is not empty.
-    fn publish(&self, id: &str) {
+    /// plan, and `collisions` only in NeedsReview with a list that is not empty. The summary has the times that
+    /// `expected` holds for the job, and `Paces::sent` keeps them.
+    fn publish_with(&mut self, id: &str, expected: &BTreeMap<String, Expected>) {
         let clients = &self.parts.clients;
         let Some(job) = self.jobs.get(id).filter(|_| clients.count() > 0) else {
             return;
@@ -4927,8 +5598,13 @@ impl Owner {
         let held = matches!(record.state, State::NeedsReview { .. }) && !record.collisions.is_empty();
         let collisions = held.then(|| record.collisions.clone());
         let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
-        let update = JobUpdate { summary: self.with_sentence(summary), plan: record.plan.clone(), collisions };
+        let summary = self.with_expected(self.with_sentence(summary), expected);
+        let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+        match expected.get(id) {
+            Some(expected) => self.paces.sent.insert(id.to_string(), *expected),
+            None => self.paces.sent.remove(id),
+        };
     }
 
     /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
@@ -4957,8 +5633,10 @@ impl Owner {
         }
     }
 
-    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12). Def: T35-9. Use: T35-9.
+    /// Clears the job's struggling mark, with a `job_update` when it had one (T35-R12): its step ended or is being
+    /// stopped, so no piece of it runs any more. Def: T35-9. Use: T35-9.
     fn unmark(&mut self, id: &str) {
+        self.paces.watch.stopped(id);
         if self.struggling.clear(id) {
             self.publish(id);
         }
@@ -4975,15 +5653,27 @@ impl Owner {
     }
 
     /// A running step's progress, pushed as `progress` when the job pushed none in the last second (design part 9.2,
-    /// S7).
-    fn on_progress(&mut self, job: String, step: String, title: Option<String>, fraction: f64) {
-        if !fraction.is_finite() || self.parts.clients.count() == 0 || !self.gate.admit(&job, Instant::now()) {
+    /// S7). That of a step that was cancelled, or whose disc was taken out, is dropped. The expected times get every
+    /// fraction, with a client or without one. The menu step has none: it says 0 once, so that goes out at any time,
+    /// with the step's limit, and says nothing of how far the step is.
+    fn on_progress(&mut self, job: String, generation: u64, step: String, title: Option<String>, fraction: f64) {
+        if !fraction.is_finite() || !self.runs_at(&job, generation) {
             return;
         }
         let fraction = fraction.clamp(0.0, 1.0);
+        let is_menu = step == "MakeMenuMap";
+        if !is_menu {
+            self.paces.watch.fraction(&job, fraction, self.parts.host.now_ms());
+        }
+        if self.parts.clients.count() == 0 || !(is_menu || self.gate.admit(&job, Instant::now())) {
+            return;
+        }
+        self.paces.due = true;
+        let part = self.paces.watch.running(&job).filter(|_| step == "ExtractSubtitleEvidence");
+        let limit_s = is_menu.then_some(RUNNER_SECONDS);
         let record = self.jobs.get(&job).map(|held| &held.record);
         let overall = record.and_then(|record| progress::overall(record, &step, title.as_deref(), fraction));
-        let progress = Progress { job, step, title, fraction, overall };
+        let progress = Progress { job, step, title, fraction, overall, part, limit_s };
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
@@ -4996,7 +5686,8 @@ impl Owner {
         let overview = self.overview();
         self.tell_overview(&overview);
         let jobs = snapshot_jobs(&self.records(), self.struggling.jobs());
-        let jobs = jobs.into_iter().map(|summary| self.with_sentence(summary)).collect();
+        let expected = self.expected_shown();
+        let jobs = jobs.into_iter().map(|summary| self.with_expected(self.with_sentence(summary), &expected)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
         spawn_reader(client, reader, clients, self.sender.clone());
@@ -5007,10 +5698,10 @@ impl Owner {
         self.jobs.values().map(|job| job.record.clone()).collect()
     }
 
-    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, `Settings::validate`'s
-    /// problems and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions on what to
-    /// keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the snapshot's; the
-    /// desktop app's engine part, task 2.
+    /// What a snapshot holds beside its jobs (design part 9.2, S77): the settings in force, their problems
+    /// (`Store::settings`) and the unset `staging_root`'s, the secrets' states, the last self-test, the open questions
+    /// on what to keep and the discs that wait, the engine's version and start, and the drives. Def: T26, as the
+    /// snapshot's; the desktop app's engine part, task 2.
     fn overview(&self) -> Overview {
         let (settings, mut problems) = self.store.settings();
         if settings.staging_root.is_none() {
@@ -5019,7 +5710,8 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        Overview { settings, problems, secrets, selftest, keep_open, discs_waiting, engine, drives }
+        let keep_news = news_of(&settings).map(|news| news.text().to_string());
+        Overview { settings, problems, secrets, selftest, keep_open, keep_news, discs_waiting, engine, drives }
     }
 
     /// The engine's version and start, for the overview and the answer to `hello`.
@@ -5101,7 +5793,9 @@ impl Owner {
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
                 .map(|page| page.into_iter().map(|summary| self.with_sentence(summary)).collect::<Vec<_>>())
                 .map(|page| serde_json::to_value(page).unwrap_or(Value::Null)),
-            Request::Shutdown { force, reason } => return self.shutdown(client, id, force, reason),
+            Request::Shutdown { force, wait, reason } => {
+                return self.shutdown(Asker { client, id, reason }, force, wait);
+            }
             Request::Command { words } => return self.command(client, id, words),
             // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
             Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
@@ -5123,7 +5817,11 @@ impl Owner {
             Request::Folders => self.folders(),
             Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
             Request::UiQuit => self.ui_quit(client),
-            Request::Hello { client: kind, version } => Ok(self.hello(client, kind, &version)),
+            Request::Hello { client: kind, version } => {
+                let answer = Ok(self.hello(client, kind, &version));
+                self.reply(client, id, answer);
+                return self.send_kept(client);
+            }
             Request::TestMessage => return self.test_message(client, id),
         };
         self.reply(client, id, answer);
@@ -5313,7 +6011,8 @@ impl Owner {
 
     /// `settings_set` (design part 9.4, ENG-19): the settings in force with `changes` (`Settings::changed`). An
     /// unreadable result is refused with its error, one with problems or a key that has left section 14 with
-    /// `settings_set refused: <n> problems` and the problems; then nothing changes. Otherwise settings.json is written,
+    /// `settings_set refused: <n> problems` and the problems; then nothing changes. With none of these, a folder in one
+    /// of lazymkv's own or around one is refused in the same way (SP-R6). Otherwise settings.json is written,
     /// the slot takes the new `file_phase_concurrency`, the reply carries the new settings, and every disc already in a
     /// drive is an arrival, but one whose drive record says it was handled (L1, L1a). A disc that waited for something
     /// that is settled now is listed no more, so the clients hear of that and of the changed settings in one `overview`
@@ -5330,13 +6029,19 @@ impl Owner {
                 return self.parts.clients.send(client, line);
             }
         };
-        let line = match current.changed(changes) {
+        let changed = current.changed(changes).and_then(|settings| {
+            let problems = own_folder_problems(&settings, self.store.own());
+            if problems.is_empty() { Ok(settings) } else { Err(ChangeRefused::Problems(problems)) }
+        });
+        let line = match changed {
             Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
             Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
             Ok(settings) => match self.store.write_settings(&settings) {
                 Err(error) => reply_error(id, &format!("settings.json could not be written: {error}"), &[]),
                 Ok(()) => {
                     self.slots.set_capacity(settings.file_phase_concurrency as usize);
+                    // Nobody may go on by it, but it moves the times of the jobs in line.
+                    self.paces.due = true;
                     let result = serde_json::to_value(&settings).unwrap_or(Value::Null);
                     self.parts.clients.send(client, reply_ok(id, result));
                     for slot in self.drives.values_mut() {
@@ -5344,6 +6049,7 @@ impl Owner {
                     }
                     self.grant_next();
                     self.present_discs_arrive(&settings);
+                    self.tell_news();
                     self.mark_overview();
                     return;
                 }
@@ -5572,6 +6278,7 @@ impl Owner {
         }
         self.slot_events.insert(id.to_string(), event);
         self.slots.join(id);
+        self.paces.due = true;
         self.grant_next();
     }
 
@@ -6102,11 +6809,12 @@ impl Owner {
     /// and a labels file that does not read. Then the re-filing is kept in `refiles` and its rip is checked on a thread
     /// of its own, kept in `reviews`, which a stop does not wait for: by `spawn_check`, or, when the answers hold an
     /// identity, by the worker of `spawn_fetch`, which fetches the film's record first and checks the rip
-    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). The request is answered when the worker ends
-    /// (`refile_checked`). Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling
-    /// T33-E19): the fetched record waits in the pending re-filing. The reasons are the filed job's summary's, which
-    /// its filed decision approved; `refile_kept` takes the reasons about lengths out of what is approved when another
-    /// film or show is named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
+    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). Either asks also for the rip of an extra that
+    /// the answers make a main title (`named_main`). The request is answered when the worker ends (`refile_checked`).
+    /// Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling T33-E19): the fetched
+    /// record waits in the pending re-filing. The reasons are the filed job's summary's, which its filed decision
+    /// approved; `refile_kept` takes the reasons about lengths out of what is approved when another film or show is
+    /// named (`approved_with`, PU-1, PU-2). Def: T33-12. Changed: phase 3 pull request 4, Task 11.
     fn refinalise(
         &mut self,
         client: u64,
@@ -6124,6 +6832,7 @@ impl Owner {
             return self.reply(client, id, Err(busy));
         }
         let source = self.record_source(job_id, &pending.answers);
+        let main = named_main(&pending.answers);
         self.refiles.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
@@ -6138,11 +6847,11 @@ impl Owner {
                 let reply = move |rip: RipState| {
                     let _ = sender.send(Msg::RefileChecked { client, id, job, checked: Ok((rip, held)) });
                 };
-                return self.reviews.push(spawn_check(context, shares, now, reply));
+                return self.reviews.push(spawn_check(context, main, shares, now, reply));
             }
         };
         let reply = move |fetched: Result<Fetched, String>| {
-            let checked = fetched.map(|fetched| (checked_rip(&context, shares.as_ref(), now), Some(fetched)));
+            let checked = fetched.map(|fetched| (checked_rip(&context, &main, shares.as_ref(), now), Some(fetched)));
             let _ = sender.send(Msg::RefileChecked { client, id, job, checked });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));
@@ -6271,6 +6980,12 @@ impl Owner {
         let reviewed = Reviewed { time_unix, action: "refinalise".to_string(), reasons, asked: Vec::new(), named };
         review_store::record(&job_dir, &answers, reviewed)?;
         Ok(())
+    }
+
+    /// The re-filing of `id`, whose answers `save_refile` could not save, leaves the slot's queue, and job.log says so.
+    fn refile_not_saved(&mut self, id: &str, error: &str) {
+        self.slots.leave(id);
+        self.store.job_log(id, &format!("refinalise: {error}; the job stays as it is filed"));
     }
 
     /// A forced shutdown drops every re-filing that waits for the slot, with its unsaved answers (ruling T33-E19): it
@@ -6403,13 +7118,6 @@ impl Owner {
         self.start_check();
     }
 
-    /// lazymkv's own folders, in which no folder of the settings may lie: the data folder and the one with the engine's
-    /// program. Def: the desktop app's engine part, task 12. Use: the same.
-    fn own_folders(&self) -> Vec<PathBuf> {
-        let program = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
-        std::iter::once(self.parts.env.data.clone()).chain(program).collect()
-    }
-
     /// Whether a `makemkvcon` runs for a job: a RunScan or RipTitle worker, whose listing is part of it (design part
     /// 3.7, S80).
     fn makemkv_busy(&self) -> bool {
@@ -6490,14 +7198,11 @@ impl Owner {
             }
             // `caught`, not the catch below: a panic's text can hold the value.
             CheckWork::Value { name, value } => {
-                let (settings, own) = (self.store.settings().0, self.own_folders());
-                Box::new(move || {
-                    CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &own, &name, &value)))
-                })
+                let settings = self.store.settings().0;
+                Box::new(move || CheckOutcome::Tried(caught(&name, || env.check_value(&settings, &name, &value))))
             }
             CheckWork::Folder(path) => {
-                let own = self.own_folders();
-                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&own, &path))))
+                Box::new(move || CheckOutcome::Tried(caught(MADE_FOLDER, || env.make_folder(&path))))
             }
             CheckWork::Folders { second } => {
                 let (settings, last) = (self.store.settings().0, self.selftest.clone());
@@ -6723,13 +7428,16 @@ impl Owner {
 
     /// `shutdown` (design part 3.8, S83). With no step running it replies `ok`, stops a running command
     /// (`stop_command`, Ruling T3-22-d, after the `ok` as Ruling PF3-S21-22-4 says), closes every client and stops.
-    /// With a step running and no `force`, it is refused naming the jobs, and a running command goes on. With `force`,
-    /// a running command is stopped first, each running step is cancelled as `cancel` does, but a CheckSpace or Eject
-    /// is let finish, and a running check is cancelled; the owner then waits for every step (`quiet_message`) and ends
-    /// in `finish_shutdown`. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1,
-    /// V4, RR1-10): it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still
-    /// waits for it and drops its result (`step_done`, `shut_down`).
-    fn shutdown(&mut self, client: u64, id: Option<u64>, force: bool, reason: StopReason) {
+    /// With a step running and no `force`, it is refused naming the jobs, and a running command goes on; with `wait` it
+    /// is not refused, but waits for the running steps (`wait_to_stop`, WR-R16). With `force`, a running command is
+    /// stopped first, each running step is cancelled as `cancel` does, but a CheckSpace or Eject is let finish, and a
+    /// running check is cancelled; the owner then waits for every step (`quiet_message`) and ends in `finish_shutdown`.
+    /// The token is paused, so that what waits for it stays in its queue when the check gives it back (WR-R18). It
+    /// takes over a stop that waits: that one's askers get their `ok` with its own, and what was held back is not
+    /// started. A pulled disc's killed step is not a running step (M3, `is_running_step`; review round 1, V4, RR1-10):
+    /// it is neither counted nor cancelled, so its job keeps waiting for its disc, and the owner still waits for it and
+    /// drops its result (`step_done`, `shut_down`). A stop that is taken is noted as asked for (WR-R7).
+    fn shutdown(&mut self, asker: Asker, force: bool, wait: bool) {
         // Read before the loop below bumps the generations, which would make a second worker of a job look stale.
         let running_step: Vec<bool> = self.workers.iter().map(|worker| self.is_running_step(worker)).collect();
         let mut running: Vec<String> = self
@@ -6741,15 +7449,21 @@ impl Owner {
             .collect();
         running.sort();
         running.dedup();
-        if running.is_empty() {
-            self.reply(client, id, Ok(Value::Null));
-            return self.close_and_stop(client, reason);
+        if !running.is_empty() && !force {
+            if wait {
+                return self.wait_to_stop(asker, &running);
+            }
+            return self.reply(asker.client, asker.id, Err(steps_running(&running)));
         }
-        if !force {
-            return self.reply(client, id, Err(steps_running(&running)));
+        self.parts.asked.store(true, Ordering::SeqCst);
+        let reason = asker.reason;
+        let mut askers = self.leaving.take().map(|leaving| leaving.askers).unwrap_or_default();
+        askers.push(asker);
+        if running.is_empty() {
+            return self.close_and_stop(&askers, reason);
         }
         self.push_overview();
-        self.stop_command(client, reason);
+        self.stop_command(&askers, reason);
         if let Some(cancel) = &self.check_cancel {
             cancel.cancel();
         }
@@ -6773,7 +7487,80 @@ impl Owner {
             self.unmark(job);
         }
         self.drop_queued_refiles();
-        self.quiet = Some(Quiet { client, id, reason, cancelled });
+        self.token.pause(true);
+        self.quiet = Some(Quiet { askers, reason, cancelled });
+    }
+
+    /// `asker` waits until the steps of the jobs `running` have ended (WR-R12 to WR-R16). The first one begins the
+    /// wait: from here on `hand` starts a step only when it belongs to the one before it, no job gets the disc phase's
+    /// token and none the file phase's slot, and the stop counts as asked for (WR-R7). `steps_ended` ends the wait,
+    /// `askers_gone` takes it back. Def and use: the installer's watcher, task 4.
+    fn wait_to_stop(&mut self, asker: Asker, running: &[String]) {
+        if let Some(leaving) = &mut self.leaving {
+            return leaving.askers.push(asker);
+        }
+        self.leaving = Some(Leaving { askers: vec![asker], held: BTreeMap::new() });
+        self.token.pause(true);
+        self.parts.asked.store(true, Ordering::SeqCst);
+        self.store.log(&format!("a stop waits for the running steps of {}", running.join(", ")));
+    }
+
+    /// Carries a waiting stop out once no step runs any more, for the first of its askers. A step that a pulled disc
+    /// left behind is no running step, as for any other `shutdown`; `shut_down` waits for it. Def: the installer's
+    /// watcher, task 4. Use: `run`, after each message.
+    fn steps_ended(&mut self) {
+        if self.stopping || self.workers.iter().any(|worker| self.is_running_step(worker)) {
+            return;
+        }
+        let Some(Leaving { askers, .. }) = self.leaving.take() else {
+            return;
+        };
+        let reason = askers.first().map(|asker| asker.reason).unwrap_or_default();
+        self.close_and_stop(&askers, reason);
+    }
+
+    /// Takes a waiting stop back once none of its askers is connected any more (WR-R16): those that went, and those the
+    /// engine closed because they did not read their lines (WR-R17), of which no `Msg::Gone` tells (`Clients::has`).
+    /// Each step held back is started, unless its job has moved on (`persist_transition` took it out) or its disc has
+    /// left (its generation is another); then what waits for the token is routed and the file phase's slot is granted.
+    /// Def: the installer's watcher, task 4. Use: `run`, after each message, before `steps_ended`, so that the engine
+    /// stops for nobody who is gone.
+    fn askers_gone(&mut self) {
+        let Some(leaving) = self.leaving.as_mut().filter(|_| !self.stopping) else {
+            return;
+        };
+        leaving.askers.retain(|asker| self.parts.clients.has(asker.client));
+        if !leaving.askers.is_empty() {
+            return;
+        }
+        let held = self.leaving.take().map(|leaving| leaving.held).unwrap_or_default();
+        self.store.log("the stop was taken back: nobody waits for it any more");
+        self.parts.asked.store(false, Ordering::SeqCst);
+        self.token.pause(false);
+        for (id, HeldStep { generation, actions }) in held {
+            if self.jobs.get(&id).is_some_and(|job| job.generation == generation) {
+                self.hand(&id, actions);
+            }
+        }
+        let next = self.token.next_free();
+        self.route_queue(next);
+        if !self.stopping {
+            self.grant_next();
+        }
+    }
+
+    /// Whether a waiting stop holds a step of `id` back that is still to run. The job then has all that a job with a
+    /// running step has, its token or its place in the slot among it. Def and use: the installer's watcher, task 4.
+    fn holds_step(&self, id: &str) -> bool {
+        let held = self.leaving.as_ref().and_then(|leaving| leaving.held.get(id));
+        held.is_some_and(|held| self.jobs.get(id).is_some_and(|job| job.generation == held.generation))
+    }
+
+    /// Each of `askers` gets its `ok`: the engine stops. Def and use: the installer's watcher, task 4.
+    fn answer(&self, askers: &[Asker]) {
+        for asker in askers {
+            self.reply(asker.client, asker.id, Ok(Value::Null));
+        }
     }
 
     /// Whether `worker` is its job's running step as `cancel` counts it (M3; review round 1, V4): the worker of the
@@ -6785,7 +7572,7 @@ impl Owner {
 
     /// The end of a forced shutdown, once no step runs (S83, narrowed at the final review): the partial files of each
     /// cancelled job are deleted, but not those of a job whose cancelled step was File, whose partial files are the
-    /// verified remuxes its Retry renames (design part 3.8: what stays is for Retry); then the `shutdown` gets its
+    /// verified remuxes its Retry renames (design part 3.8: what stays is for Retry); then each `shutdown` gets its
     /// `ok`, every client is closed and the owner stops.
     fn finish_shutdown(&mut self) {
         let Some(quiet) = self.quiet.take() else {
@@ -6796,17 +7583,19 @@ impl Owner {
                 self.delete_partials(job);
             }
         }
-        self.reply(quiet.client, quiet.id, Ok(Value::Null));
-        self.close_and_stop(NO_CLIENT, quiet.reason);
+        self.close_and_stop(&quiet.askers, quiet.reason);
     }
 
-    /// Stops a running command that `shutdown` has not stopped (`stop_command`, which gets `asker`), refuses every
-    /// queued check, closes every client after what is queued for it, an overview that is still owed and then
-    /// `stopping` among it, and stops the owner (design part 3.8). The overview goes first: `stop_command` closes the
-    /// command's client.
-    fn close_and_stop(&mut self, asker: u64, reason: StopReason) {
+    /// The end of every stop that a `shutdown` asked for: keeps the answers that wait for their turn
+    /// (`keep_waiting_answers`), gives each of `askers` its `ok`, stops a running command that `shutdown` has not
+    /// stopped (`stop_command`, which gets `askers`), refuses every queued check, closes every client after what is
+    /// queued for it, an overview that is still owed and then `stopping` among it, and stops the owner (design part
+    /// 3.8). The overview goes first: `stop_command` closes the command's client.
+    fn close_and_stop(&mut self, askers: &[Asker], reason: StopReason) {
+        self.keep_waiting_answers();
+        self.answer(askers);
         self.push_overview();
-        self.stop_command(asker, reason);
+        self.stop_command(askers, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
             self.reply(client, id, Err(STOPPING.to_string()));
         }
@@ -6838,17 +7627,17 @@ impl Owner {
 
     /// A stop of the running command (Ruling T3-22-d): its child is killed, its `command` gets ipc_server's
     /// `STOPPING`, and its client is told `stopping` with `reason`, since `say_stopping_and_close` comes too late for
-    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. The client of the
-    /// `shutdown` being answered, `asker`, is not closed here, since that would lose the `shutdown`'s `ok`;
-    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). `NO_CLIENT` closes the command's client
-    /// whoever it is. Nothing when no command runs.
-    fn stop_command(&mut self, asker: u64, reason: StopReason) {
+    /// it, and closed, so a relay thread waiting on a client that never reads cannot hold the stop. A client of the
+    /// `shutdown`s being answered, `askers`, is not closed here, since that would lose the `shutdown`'s `ok`;
+    /// `close_and_stop` closes it after that `ok` (Ruling PF3-S21-22-4). With no `askers` the command's client is
+    /// closed whoever it is. Nothing when no command runs.
+    fn stop_command(&mut self, askers: &[Asker], reason: StopReason) {
         let Some(command) = self.command.take() else {
             return;
         };
         self.kill_command(&command);
         self.reply(command.client, command.id, Err(STOPPING.to_string()));
-        if command.client != asker {
+        if askers.iter().all(|asker| asker.client != command.client) {
             self.parts.clients.close_after(command.client, stopping_line(reason));
         }
     }

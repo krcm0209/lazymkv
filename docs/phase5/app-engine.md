@@ -18,10 +18,10 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md) |
 | a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
-| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say |
+| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Only `engine_restarted` goes to the desktop app alone, after its `hello` |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
-| `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it |
+| `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it. Since 2026-12-29 also an optional `wait`, which `lazymkvctl stop --wait` sets: the engine stops once no step runs ([notes](stopping-and-coming-back.md)) |
 | `hello` | new: `client` and `version`. The reply holds the engine's `version` and `started_unix`. A client that says `app` is taken for the desktop app |
 | `ui_quit` | accepted from a client that said `hello` as the app: the engine does not start the app again. From any other client: `ui_quit is for the desktop app, after its hello` |
 
@@ -73,6 +73,8 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
+| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news | nothing |
+| `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until the app's first `hello` ([notes](stopping-and-coming-back.md)) | – |
 
 ### The rows and their words
 
@@ -86,7 +88,7 @@ address that is switched off keeps `switched_off`.
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
 | `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
-| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `failed` |
+| `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `inside_lazymkv`, `holds_lazymkv`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
 | `tmdb_token` | TMDb accepts the key | `not_set`, `key_refused`, `no_answer`, `failed` |
 | `ha_webhook_url`, `webhook_url` | something answers at the address | `not_set`, `switched_off`, `not_an_address`, `no_answer` |
@@ -97,11 +99,11 @@ Rows that only an answer has:
 
 | Row | Its other words |
 |---|---|
-| a folder in `check_value` | those of its row, and `inside_lazymkv`, `overlaps` |
+| a folder in `check_value` | those of its row, and `overlaps` |
 | `tmdb_token` in `check_value` | those of its row, and `short_key` |
 | an address in `check_value` | those of its row without `switched_off`: it is tried also while its channel is off |
 | `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines, or Windows could not use the login for a reason that only its own text says), `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` |
-| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
+| `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `holds_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
 
 **What passes.** `ok`, `session_login`, `little_room`, `switched_off` and `mode_off` pass. `not_set` passes for
 `tv_root`, for the two addresses, and for `tuning_root` while no tuning evidence is kept. Every other word fails its
@@ -159,6 +161,7 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `little_room` | Only {room} are free. A 4K disc can need about 100 GB. |
 | | `little_room`, below 2 GB | Less than 2 GB are free. A 4K disc can need about 100 GB. |
 | | `inside_lazymkv` | Please choose a folder outside lazymkv's own folder. |
+| | `holds_lazymkv` | lazymkv itself is inside this folder. Please choose another one. |
 | | `overlaps` | One of lazymkv's folders is inside another. The work in progress needs a folder of its own, outside the movies and the TV shows. |
 | `folder` | `ok` | The folder is there now. |
 | | `missing` | The folder above it does not exist either. Choose another one. |
@@ -239,9 +242,11 @@ A job that waits for the share sends its own message as before.
   sent. A name and a password go to the computer that holds the share.
 - **Where it never goes.** Into no setting, no secret, no log and no text of an error. The answer goes only to the
   client that asked. It names a folder, and of an address only the computer and its port.
-- **In which order a folder is judged.** By its name first (`not_a_path`, `inside_lazymkv`), then against the saved
-  settings (`overlaps`), then as in the self-test. lazymkv's own folders are the data folder and the one with the
-  engine's program.
+- **In which order a folder is judged.** By its name first (`not_a_path`, `inside_lazymkv`, `holds_lazymkv`), then
+  against the saved settings (`overlaps`), then by its real place (`inside_lazymkv` and `holds_lazymkv` again), then as
+  in the self-test. `make_folder` judges by the name only. lazymkv's own folders are the program's folder, which is the
+  one above `bin`, the data folder and the desktop app's `C:\ProgramData\lazymkv-app`
+  ([the small protections](small-protections.md)).
 - **How long.** `check_value` and `make_folder` have 30 seconds in all, counted from their turn. Then the word is
   `no_answer`.
 - **Nothing changes after the answer.** A call that comes back late writes nothing more, and a folder that it made is
@@ -418,9 +423,11 @@ From the plan:
 
 And what the set-up has to know:
 
-- A folder's name with `..` in it is not seen through, neither by the settings nor by `check_value`. Such a folder can
-  lie inside another one without `overlaps` or `inside_lazymkv`. A dot or a space at the end of a name, a short name
-  such as `MOVIES~1` and a junction are not seen through either.
+- For lazymkv's own folders, `..` and a dot or a space at the end of a name are seen through everywhere. A junction, a
+  short name such as `MOVIES~1` and a drive letter made with `subst` are seen through by `check_value` only. A mapped
+  drive or a share that leads back to this PC is not.
+- For two of the user's folders none of this is seen through, neither by the settings nor by `check_value`. So one can
+  lie inside the other without `overlaps`.
 - A name and a password for a share that does not exist read "This folder does not exist. Choose another one, or make it
   first."
 - Two folders that are closed for one reason read "This folder" once, such as "lazymkv can't use the folders for movies

@@ -32,9 +32,15 @@ only the engine itself needs Windows, a drive and MakeMKV.
   - **No job?** lazymkv makes none for a disc that it could not read at all. Then tell us what the message said, without
     the names of your folders.
   - Never attach anything ripped from a disc, a MakeMKV key or a TMDb token.
+- **Tell us what is hard to use,** for example with a screen reader, by keyboard or with large text.
+  [ACCESSIBILITY.md](ACCESSIBILITY.md) says what is known, what nobody has tried, and what a change has to keep to.
+- **Report a security problem in private.** [SECURITY.md](SECURITY.md) says how.
 - **Fix a bug or build something.** For anything that changes what lazymkv decides (which title, which tracks, what
   name), open an issue first. Those rules were settled one by one with their reasons written down, and a change needs
   to be weighed against them. See [Where the design is written down](#where-the-design-is-written-down).
+
+One person looks after lazymkv in their free time, so an answer can take a while, and not every idea fits. The
+[code of conduct](CODE_OF_CONDUCT.md) holds for everybody who takes part.
 
 ## Building and running from source
 
@@ -125,7 +131,7 @@ It creates a draft release only for a pushed `v<version>` tag. `packaging/releas
 - while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
   A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
 
-Today all three hold, so no release can be published yet.
+Today the first and the third hold, so no release can be published yet.
 
 ### Scripts you can ignore
 
@@ -277,9 +283,9 @@ to work on a rule, keep those recordings out of the repository too.
 Changing a pin is more than an edit. For each of the last three the manifest also records a check on a real Windows
 machine (`verified`), and that record lapses when any input changes: a pin, a build script, the driver's source, the
 launcher's source. `bash packaging/release/gate.sh status` says where things stand, one line for each, and a release
-cannot be published until all three have been checked. FFmpeg has been. **The menu runtime and the launcher have not:**
-their records are empty until the maintainer has run the launcher's tables and a disc's menu with a package's own
-programs.
+cannot be published until all three have been checked. All three have been: the menu runtime and the launcher on
+2026-12-28, when the maintainer ran the launcher's tables and a disc's menu with a package's own programs
+([the notes](docs/menu-agent/runtime-step-5-acceptance.md)).
 
 So a change to the launcher's code, or to anything the menu driver is built from, asks for that check again, on a
 Windows machine with a disc's menu files. The two `inputs-digest.sh` scripts in `packaging/menu-launch/` and

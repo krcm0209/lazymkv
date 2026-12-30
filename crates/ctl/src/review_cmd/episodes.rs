@@ -15,26 +15,36 @@ use lazymkv_core::review_tv;
 use serde_json::json;
 
 use crate::argument_error;
+use crate::peer::ask;
 
 use super::folder::file_name;
 use super::guided::{Asked, Verdict};
 use super::identity::kind_word;
 use super::one_line::answer_text;
-use super::{readable, Built, Session, NO_CHANGE_FILED, NO_EPISODE_ANSWERED, UNREADABLE_DOCUMENT};
+use super::{
+    is_no_main_title, readable, Built, Session, EXTRA, NOT_WANTED, NO_CHANGE_FILED, NO_EPISODE_ANSWERED,
+    UNREADABLE_DOCUMENT,
+};
 
 /// Sentence 12, said once before the first title's line is asked: what each line takes.
 const EACH_TITLE: &str =
     "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
+/// `EACH_TITLE` while extras are kept (the what-to-keep design, plan 6, T7).
+const EACH_TITLE_WITH_EXTRAS: &str = "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another \
+     season   x an extra   n not wanted";
 /// Sentence 12 at a show's copy hold: the same words the sheet says there (T44-R19).
 const EACH_TITLE_AFTER_COPY: &str = "Each title:  Enter = as shown, or not wanted where nothing is shown   a number, \
      or 12-13 for two   s2e5 for another season   n not wanted";
+/// `EACH_TITLE_AFTER_COPY` while extras are kept: lazymkv decides on a line left open.
+const EACH_TITLE_AFTER_COPY_WITH_EXTRAS: &str = "Each title:  Enter = as shown, or lazymkv decides where nothing is \
+     shown   a number, or 12-13 for two   s2e5 for another season   x an extra   n not wanted";
 /// Sentence 11's last form: Enter on a line with no suggestion.
 const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, or n.";
+/// `NO_SUGGESTION` while extras are kept (KP6-E17).
+const NO_SUGGESTION_WITH_EXTRAS: &str = "This title has no suggestion. Type a number, x for an extra, or n.";
 /// The question for the first episode of a later disc with no earlier one known (PU-15).
 const FIRST_EPISODE: &str =
     "First episode on this disc?  Type its number, or Enter to type each title's number yourself.";
-/// The word an episode answer of `n` is sent as.
-const NOT_WANTED: &str = "not_wanted";
 
 /// Why the steps before the episodes stopped.
 pub(super) enum Stop {
@@ -194,7 +204,7 @@ impl Session<'_> {
         if let Some(first) = first {
             payload["first"] = json!(first);
         }
-        let document = self.peer.ask("review", payload).map_err(|failure| failure.report(self.err))?;
+        let document = ask(self.connector, "review", payload).map_err(|failure| failure.report(self.err))?;
         let Some(doc) = readable(document) else {
             let _ = writeln!(self.err, "{UNREADABLE_DOCUMENT}");
             return Err(4);
@@ -220,7 +230,7 @@ impl Session<'_> {
         }
         let not_wanted: Vec<String> = episodes
             .iter()
-            .filter(|(_, word)| word == NOT_WANTED)
+            .filter(|(_, word)| is_no_main_title(word))
             .filter_map(|(id, _)| id.strip_suffix(" episode").map(str::to_string))
             .collect();
         let Some(tracks) = self.ask_tracks(&not_wanted) else { return self.nothing_changed() };
@@ -258,18 +268,20 @@ impl Session<'_> {
     }
 
     /// The questions of a show held after its copy (T44-R21), after its lines: no track and no last question.
-    /// `episodes` holds a word for every line asked (T44-R19). With every line not wanted, sentence 20's show form is
-    /// said and nothing is sent (`NO_EPISODE_ANSWERED`); otherwise the answers are sent once, as `approve`, and
-    /// sentence 19 is the last line (`Session::send`).
+    /// `episodes` holds a word for every line asked (T44-R19), but for one that lazymkv decides on while extras are
+    /// kept (`as_shown`). With no line an episode, sentence 20's show form is said and nothing is sent
+    /// (`NO_EPISODE_ANSWERED`); otherwise the answers are sent once, as `approve`, and sentence 19 is the last line
+    /// (`Session::send`).
     fn guided_copied_show(mut self, episodes: &[(String, String)]) -> i32 {
-        if episodes.iter().all(|(_, word)| word == NOT_WANTED) {
+        if episodes.iter().all(|(_, word)| is_no_main_title(word)) {
             let _ = writeln!(self.out, "{NO_EPISODE_ANSWERED}");
             return 0;
         }
         let mut words = self.sheet_words();
-        // A line Enter took as `Shown::Unwritten` has no word here, so it is left out of the answers and counts as not
-        // wanted (T44-R19). It cannot occur at a copy hold: nothing stands there, and a suggestion is one episode or
-        // two that follow each other, which a word always writes.
+        // A line Enter took as `Shown::Unwritten` has no word here, so it is left out of the answers. That occurs only
+        // while extras are kept, for a line that shows nothing, which the plan made again then settles (KP6-E3):
+        // nothing stands at a copy hold, and a suggestion is one episode or two that follow each other, which a word
+        // always writes.
         words.extend(episodes.iter().cloned());
         let answers = match self.answers_for(&words) {
             Ok(answers) => answers,
@@ -315,7 +327,7 @@ impl Session<'_> {
             let Some((title, item)) = found else { return false };
             match (item.kind, show) {
                 (ItemKind::Episode, Some(show)) => {
-                    matches!(as_shown(title, item, show, false), Shown::Word(shown) if shown == word)
+                    matches!(as_shown(title, item, show, Shown::Nothing), Shown::Word(shown) if shown == word)
                 }
                 _ => self.stands(item, word),
             }
@@ -329,12 +341,18 @@ impl Session<'_> {
 
     /// Each title's line asked in the sheet's order, after sentence 12, when the episodes point takes answers: one
     /// (`<key> episode`, word) per title, explicit for Enter too, but for a line whose numbers no answer word can
-    /// write, which is left to stand as shown. Empty when the point is not asked. None when the input ended.
+    /// write, which is left to stand as shown, and one that lazymkv decides on (`as_shown`). Empty when the point is
+    /// not asked. None when the input ended.
     fn ask_episodes(&mut self) -> Option<Vec<(String, String)>> {
         let point = self.doc.points.iter().find(|point| point.kind == PointKind::Titles && point.answerable);
         let Some(ids) = point.map(|point| point.items.clone()) else { return Some(Vec::new()) };
         let Some(show) = self.doc.show.clone() else { return Some(Vec::new()) };
-        let each = if self.after_copy() { EACH_TITLE_AFTER_COPY } else { EACH_TITLE };
+        let each = match (self.after_copy(), self.doc.extras_kept) {
+            (true, true) => EACH_TITLE_AFTER_COPY_WITH_EXTRAS,
+            (true, false) => EACH_TITLE_AFTER_COPY,
+            (false, true) => EACH_TITLE_WITH_EXTRAS,
+            (false, false) => EACH_TITLE,
+        };
         let _ = writeln!(self.out, "{each}");
         let mut words = Vec::new();
         for id in ids {
@@ -350,31 +368,33 @@ impl Session<'_> {
     }
 
     /// One title's line (sentence 11) until the owner types an answer `review_tv::episode_answer` reads, or Enter on a
-    /// line that shows numbers or stands or is suggested as not wanted; Enter on a line with nothing, or one that wants
-    /// a number (PU-15), says `NO_SUGGESTION`, and a wrong answer its sentence, and the line is asked again. At a hold
-    /// after the copy the row is two lines (the second names the file to play) and Enter on a line with nothing shown
-    /// is not wanted (T44-R19), unless the line wants a number. Some(None) for Enter on a line no word can write. None
-    /// when the input ended.
+    /// line that shows numbers, or stands or is suggested as not wanted or as an extra; Enter on a line with nothing,
+    /// or one that wants a number (PU-15), says `NO_SUGGESTION`, and a wrong answer its sentence, and the line is asked
+    /// again. At a hold after the copy the row is two lines (the second names the file to play) and Enter on a line
+    /// with nothing shown is not wanted (T44-R19), or left to lazymkv while extras are kept, unless the line wants a
+    /// number. Some(None) for Enter on a line no word can write or that is left to lazymkv. None when the input ended.
     fn ask_episode(&mut self, title: &DocTitle, item: &Item, show: &DocShow) -> Option<Option<String>> {
         loop {
             let _ = writeln!(self.out, "{}", review_tv::episode_row(title, show));
             let _ = self.out.flush();
             let typed = self.read_line()?;
             if typed.is_empty() {
-                match as_shown(title, item, show, self.after_copy()) {
+                match as_shown(title, item, show, self.when_open()) {
                     Shown::Word(word) => {
                         self.by_enter.insert(item.id.clone());
                         return Some(Some(word));
                     }
                     Shown::Unwritten => return Some(None),
                     Shown::Nothing => {
-                        let _ = writeln!(self.out, "{NO_SUGGESTION}");
+                        let said = if self.doc.extras_kept { NO_SUGGESTION_WITH_EXTRAS } else { NO_SUGGESTION };
+                        let _ = writeln!(self.out, "{said}");
                     }
                 }
                 continue;
             }
-            match review_tv::episode_answer(&item.id, &typed, show.season) {
+            match review_tv::episode_answer(&item.id, &typed, show.season, self.doc.extras_kept) {
                 Ok(TitleRole::Ignored) => return Some(Some(NOT_WANTED.to_string())),
+                Ok(TitleRole::Extra) => return Some(Some(EXTRA.to_string())),
                 Ok(_) => return Some(Some(typed.to_ascii_lowercase())),
                 Err(refusal) => {
                     let _ = writeln!(self.out, "{refusal}");
@@ -383,10 +403,20 @@ impl Session<'_> {
         }
     }
 
+    /// What Enter on a line that shows nothing is (`as_shown`): no answer at the gate; at a hold after the copy not
+    /// wanted, or while extras are kept nothing is sent for it.
+    fn when_open(&self) -> Shown {
+        match (self.after_copy(), self.doc.extras_kept) {
+            (false, _) => Shown::Nothing,
+            (true, false) => Shown::Word(NOT_WANTED.to_string()),
+            (true, true) => Shown::Unwritten,
+        }
+    }
+
     /// The track and collision points that take answers, in the sheet's order, but those of titles answered not wanted
-    /// (a group's only when every title of it is) and, once a folder is answered that the sheet's paths are not in
-    /// (`leaves_its_paths`), the collision points: each changed answer as (item ID, word). A grouped point is asked
-    /// once (`ask_group`). None when the input ended.
+    /// or an extra (a group's only when every title of it is) and, once a folder is answered that the sheet's paths are
+    /// not in (`leaves_its_paths`), the collision points: each changed answer as (item ID, word). A grouped point is
+    /// asked once (`ask_group`). None when the input ended.
     fn ask_tracks(&mut self, not_wanted: &[String]) -> Option<Vec<(String, String)>> {
         let left = self.leaves_its_paths();
         let tracks = |point: &&Point| {
@@ -597,9 +627,10 @@ impl Session<'_> {
 /// What Enter on a title's line gives.
 enum Shown {
     /// The answer word of the line as shown: its numbers (`14`, `12-13`, `s2e5` for another season than the sheet's),
-    /// or `not_wanted` for a line that stands or is suggested as not wanted.
+    /// or `not_wanted` or `extra` for a line that stands or is suggested as one.
     Word(String),
-    /// Numbers that no answer word writes (not one run): nothing is sent for the line, which then stands as shown.
+    /// Numbers that no answer word writes (not one run): nothing is sent for the line, which then stands as shown. So
+    /// too a line that shows nothing at a hold after the copy while extras are kept: lazymkv decides on it.
     Unwritten,
     /// No numbers to take: Enter is no answer.
     Nothing,
@@ -607,17 +638,21 @@ enum Shown {
 
 /// Enter on `title`'s line (T43-R11): the line as shown. A line that wants a number (suggested, with no episodes and
 /// not left out; PU-15) gives nothing at either hold. A line suggested as not wanted (`left_out`) gives what a
-/// typed `n` gives (LO-R8), and at a hold after the copy (`after_copy`) so does a line that shows nothing: a title the
-/// answers do not name is not wanted there (T44-R19).
-fn as_shown(title: &DocTitle, item: &Item, show: &DocShow, after_copy: bool) -> Shown {
+/// typed `n` gives (LO-R8), and a line that stands or is suggested as an extra what a typed `x` gives. A line that
+/// shows nothing gives `when_open`: at a hold after the copy a title the answers do not name is not wanted (T44-R19),
+/// or while extras are kept what the plan made again makes of it (KP6-E3).
+fn as_shown(title: &DocTitle, item: &Item, show: &DocShow, when_open: Shown) -> Shown {
     let numbers = title.episode.as_ref().map(|line| line.episodes.as_slice()).unwrap_or_default();
     if title.episode.as_ref().is_some_and(review_tv::wants_a_number) {
         return Shown::Nothing;
     }
     if numbers.is_empty() {
+        if title.episode.as_ref().is_some_and(|line| line.extra) {
+            return Shown::Word(EXTRA.to_string());
+        }
         let left_out = title.episode.as_ref().is_some_and(|line| line.left_out.is_some());
-        let not_wanted = item.stands == NOT_WANTED || left_out || after_copy;
-        return if not_wanted { Shown::Word(NOT_WANTED.to_string()) } else { Shown::Nothing };
+        let not_wanted = item.stands == NOT_WANTED || left_out;
+        return if not_wanted { Shown::Word(NOT_WANTED.to_string()) } else { when_open };
     }
     let run = numbers.windows(2).all(|pair| pair[1] == pair[0] + 1);
     let written = match numbers {

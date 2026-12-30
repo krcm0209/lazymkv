@@ -20,12 +20,16 @@ use lazymkv_tools::{
 };
 use serde_json::{json, Value};
 
+use crate::look::while_looking;
 use crate::staged::{copy_checked, copy_tree_checked, move_checked, UnitError};
 use crate::steps::{code_text, ended_line, exit_file, not_run_line, run_line, shown};
 
 /// A title that needs step 10 when the engine has no worker beside it (design part 10.7; T5-R8). Def: T5-15.
 /// Use: T5-15.
 pub(crate) const OCR_MISSING: &str = "lazymkv-ocr is not beside the engine, so step 10 cannot read subtitles";
+
+/// The extraction's capture in the job folder's `<title key>\`.
+pub(crate) const EVIDENCE_OUTPUT: &str = "evidence-mkvmerge.txt";
 
 /// How one stream's reading ended (design parts 10.2, 10.8): read with its whole records, or unread with the note's
 /// reason, which holds no subtitle text. Def: T5-15. Use: T5-15, T5-18.
@@ -35,6 +39,23 @@ pub(crate) enum StreamRead {
     Read { records: usize },
     /// Unread, with the note's reason.
     Unread { reason: String },
+}
+
+/// What `read_streams` gives for a title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TitleRead {
+    /// How each stream's reading ended, by its number.
+    pub streams: BTreeMap<i64, StreamRead>,
+    /// The time in milliseconds of the worker's runs together. None when a stream was not read, or when there was no
+    /// event to read: such a time says nothing of the speed.
+    pub measured: Option<u64>,
+}
+
+/// A stream the worker reads, with its packets and the number of its events.
+struct ToRead<'a> {
+    entry: &'a SubsIndexEntry,
+    packets: PacketsFile,
+    events: usize,
 }
 
 /// What step 10's extraction made (design part 10.2 steps 1 and 2): the evidence file and `subs\index.json`'s entries,
@@ -150,8 +171,8 @@ fn extract_into(
         _ => {}
     }
 
-    let out = label_dir.join("evidence-mkvmerge.txt");
-    let name = format!("{key}/evidence-mkvmerge.txt");
+    let out = label_dir.join(EVIDENCE_OUTPUT);
+    let name = format!("{key}/{EVIDENCE_OUTPUT}");
     let args = mkvmerge::extract_args(evidence, &ids, raw);
     let started = ctx.host.now_ms();
     let ran = recorded(&name, mkvmerge, &args, &out, log, || mkvmerge::extract(ctx, mkvmerge, &args, &out));
@@ -223,12 +244,17 @@ fn extract_into(
     Ok(Extracted { evidence: evidence.to_path_buf(), index })
 }
 
+/// Whether the worker reads a subtitle track of this language: English, or one that is not named.
+pub(crate) fn read_language(language: Option<&str>) -> bool {
+    matches!(language, None | Some("eng" | "en" | "und" | ""))
+}
+
 /// The index entries the worker reads (design part 10.2 step 3; T5-R11; R2-decoders-47): language `eng`, `en`, `und`,
 /// empty or absent, and a codec that `is_text_codec` does not name, in index order. Def: T5-15. Use: T5-15.
 pub(crate) fn ocr_streams(index: &[SubsIndexEntry]) -> Vec<&SubsIndexEntry> {
     index
         .iter()
-        .filter(|entry| matches!(entry.language.as_deref(), None | Some("eng" | "en" | "und" | "")))
+        .filter(|entry| read_language(entry.language.as_deref()))
         .filter(|entry| !is_text_codec(entry.codec.as_deref()))
         .collect()
 }
@@ -243,9 +269,11 @@ pub(crate) fn stream_cap(over: Option<Duration>, events: usize) -> Duration {
 /// T5-R8, T5-R9, T5-R12, T5-R55, T5-R57, T5-R59): each `ocr_streams` entry of `extracted.index` read by `worker` in
 /// `title_work`, one at a time, its cap `cap(events)`; a read stream's output moved into `<tuning>\subs-ocr\` and its
 /// `sub-<n>.frames.json` written into `<label_dir>\subs-ocr\`; `summary.json` written there and then copied into the
-/// staged folder; `title_work` deleted. `log` gets each run's job.log lines. Err: `Failed` for a local or argument
-/// failure (and `CANCELLED` once the cancel is raised), `Staging` for a staging write that failed. Def: T5-15.
-/// Use: T5-15, T5-18.
+/// staged folder; `title_work` deleted. `log` gets each run's job.log lines. `told` gets how far the title is and all
+/// its events that are to be read: (0, all) before the first run, and then, while a worker runs, each time `look` has
+/// passed, the events of all earlier streams, read or not, and as many more as this one's output has lines. Without
+/// any event it is not called. Err: `Failed` for a local or argument failure (and `CANCELLED` once the cancel is
+/// raised), `Staging` for a staging write that failed. Def: T5-15. Use: T5-15, T5-18.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_streams(
     ctx: &ToolCtx,
@@ -257,8 +285,10 @@ pub(crate) fn read_streams(
     clear_max: i64,
     cap: &dyn Fn(usize) -> Duration,
     log: &dyn Fn(&str),
-) -> Result<BTreeMap<i64, StreamRead>, UnitError> {
-    let read = read_into(ctx, worker, extracted, label_dir, tuning, title_work, clear_max, cap, log);
+    look: Duration,
+    told: &(dyn Fn(u64, u64) + Sync),
+) -> Result<TitleRead, UnitError> {
+    let read = read_into(ctx, worker, extracted, label_dir, tuning, title_work, clear_max, cap, log, look, told);
     // Every end deletes the work folder: the text and crops of an unread or interrupted run go with it (P19).
     match fs::remove_dir_all(title_work) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -298,6 +328,28 @@ fn read_output(out: &Path, n: i64, packets: &[Packet], clear_max: i64) -> Result
     Ok((records, totals, frames))
 }
 
+/// The streams the worker reads (`ocr_streams`), each with its packets from `<label_dir>\subs\` and the number of its
+/// events.
+fn to_read<'a>(index: &'a [SubsIndexEntry], label_dir: &Path, clear_max: i64) -> Result<Vec<ToRead<'a>>, UnitError> {
+    let mut streams = Vec::new();
+    for entry in ocr_streams(index) {
+        let path = label_dir.join("subs").join(format!("sub-{}.packets.json", entry.n));
+        let failed = |error: &dyn std::fmt::Display| UnitError::Failed(shown(&path, error));
+        let bytes = fs::read(&path).map_err(|error| failed(&error))?;
+        let packets: PacketsFile = serde_json::from_slice(&bytes).map_err(|error| failed(&error))?;
+        let events = packet_events(packets.packets(), clear_max).map_err(UnitError::Failed)?.len();
+        streams.push(ToRead { entry, packets, events });
+    }
+    Ok(streams)
+}
+
+/// How many of a stream's `events` the worker has read, by the line feeds in its output so far. None when that cannot
+/// be read, as before the file is there: the worker makes it before its first line.
+fn events_read(records: &Path, events: u64) -> Option<u64> {
+    let bytes = fs::read(records).ok()?;
+    Some((bytes.iter().filter(|byte| **byte == b'\n').count() as u64).min(events))
+}
+
 /// `read_streams` before its work folder is deleted.
 #[allow(clippy::too_many_arguments)]
 fn read_into(
@@ -310,7 +362,9 @@ fn read_into(
     clear_max: i64,
     cap: &dyn Fn(usize) -> Duration,
     log: &dyn Fn(&str),
-) -> Result<BTreeMap<i64, StreamRead>, UnitError> {
+    look: Duration,
+    told: &(dyn Fn(u64, u64) + Sync),
+) -> Result<TitleRead, UnitError> {
     let failed = |path: &Path, error: &dyn std::fmt::Display| UnitError::Failed(shown(path, error));
     let staging = |path: &Path, error: &dyn std::fmt::Display| UnitError::Staging(shown(path, error));
     // A re-run reads every stream again (until Task 18's C3 skip), so what an earlier run left goes first.
@@ -323,12 +377,14 @@ fn read_into(
     let evidence = title_work.join("evidence.mks");
     let mut summaries = Vec::new();
     let mut reads = BTreeMap::new();
-    for (at, entry) in ocr_streams(&extracted.index).into_iter().enumerate() {
+    let streams = to_read(&extracted.index, label_dir, clear_max)?;
+    let all: u64 = streams.iter().map(|stream| stream.events as u64).sum();
+    if all > 0 {
+        told(0, all);
+    }
+    let mut before = 0;
+    for (at, ToRead { entry, packets, events }) in streams.into_iter().enumerate() {
         let n = entry.n;
-        let path = label_dir.join("subs").join(format!("sub-{n}.packets.json"));
-        let bytes = fs::read(&path).map_err(|error| failed(&path, &error))?;
-        let packets: PacketsFile = serde_json::from_slice(&bytes).map_err(|error| failed(&path, &error))?;
-        let events = packet_events(packets.packets(), clear_max).map_err(UnitError::Failed)?.len();
         if at == 0 {
             copy_checked(&extracted.evidence, &evidence).map_err(|error| staging(&extracted.evidence, &error))?;
         }
@@ -339,8 +395,15 @@ fn read_into(
         let args = ocr_args(&evidence, n, clear_max, &out);
         log(&format!("run lazymkv-ocr s{n}: {} {}", worker.display(), args.join(" ")));
         let limit = cap(events);
-        let end = run_worker_limited(ctx, worker, &args, &capture, limit)
+        let (records, in_stream) = (out.join(format!("sub-{n}.ocr.jsonl")), events as u64);
+        let progress = || {
+            if let Some(read) = events_read(&records, in_stream).filter(|_| all > 0) {
+                told(before + read, all);
+            }
+        };
+        let end = while_looking(look, &progress, || run_worker_limited(ctx, worker, &args, &capture, limit))
             .map_err(|error| UnitError::Failed(format!("lazymkv-ocr could not run: {error}")))?;
+        before += in_stream;
         let (exit, wall_ms) = exit_file(&capture).unwrap_or((None, 0));
         log(&format!("ended lazymkv-ocr s{n}: exit {} after {wall_ms} ms", code_text(exit)));
         if matches!(end, WorkerEnd::Exited(_) | WorkerEnd::TimedOut) {
@@ -413,7 +476,9 @@ fn read_into(
     write_atomic(&summary, summary_json(&summaries).as_bytes()).map_err(|error| failed(&summary, &error))?;
     let staged = subs_ocr.join("summary.json");
     copy_checked(&summary, &staged).map_err(|error| staging(&staged, &error))?;
-    Ok(reads)
+    let every_one = reads.values().all(|read| matches!(read, StreamRead::Read { .. }));
+    let measured = (every_one && all > 0).then(|| summaries.iter().map(|stream| stream.wall_ms).sum());
+    Ok(TitleRead { streams: reads, measured })
 }
 
 /// One run recorded into `out`: its old `<out>.exit.json` removed, the `run` line, the run, then the `ended` line from

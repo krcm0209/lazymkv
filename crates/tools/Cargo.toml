@@ -26,3 +26,5 @@ sha2.workspace = true
 [dev-dependencies]
 # The made-up menu session logs of the menu map builder's tests (PF-1).
 lazymkv-core = { path = "../core", features = ["testsupport"] }
+# The folders that resist their removal, and a user without raised rights, for the runner's tests on Windows.
+lazymkv-platform = { path = "../platform", features = ["fakes"] }

@@ -19,8 +19,9 @@ use lazymkv_core::testsupport::Scratch;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
-use lazymkv_platform::{ConnectError, IpcStream, IpcTransport};
+use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::thread::{self, JoinHandle};
@@ -105,6 +106,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             staged_path: Some("S:/made-up/title.mkv".to_string()),
             missing_from_copy: false,
             not_extracted: false,
+            left_out: None,
             sound_not_listed: false,
             final_path: Some(FINAL.to_string()),
             role: "feature".to_string(),
@@ -118,6 +120,8 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         with_choices: false,
         no_library_folder: false,
         folder: None,
+        extras_kept: false,
+        extras: Vec::new(),
     }
 }
 
@@ -177,27 +181,21 @@ enum Say {
     Hangup,
 }
 
-/// Accepts one connection, writes a snapshot, then answers each request it reads with the next `Say` (a push of
-/// another job first, which the client must skip), and a request past the script with an error, so a client that
-/// sends too much fails instead of waiting. Returns every request it read; None when nothing connected.
+/// Accepts every connection, writes a snapshot, answers one request on it with the next `Say` (a push of another job
+/// first, which the client must skip), and then closes it: the engine drops a client that does not read its pushes for
+/// some minutes, as each question may take. A request past the script gets an error, so a client that sends too much
+/// fails instead of waiting. Returns every request it read; None when nothing connected.
 fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
     thread::spawn(move || {
-        let Ok(mut stream) = ipc.accept() else {
-            return None;
-        };
-        let send = |lines: &[String], stream: &mut IpcStream| {
-            for line in lines {
-                writeln!(stream.writer, "{line}").unwrap();
-            }
-            stream.writer.flush().unwrap();
-        };
-        send(&[SNAPSHOT.to_string()], &mut stream);
         let mut says = says.into_iter();
-        let mut requests = Vec::new();
-        loop {
+        let mut requests: Option<Vec<Value>> = None;
+        while let Ok(IpcStream { mut reader, mut writer }) = ipc.accept() {
+            let requests = requests.get_or_insert_default();
+            // A client that has read all it wants may be gone, so a write that fails is no fault here.
+            let _ = writeln!(writer, "{SNAPSHOT}").and_then(|()| writer.flush());
             let mut line = String::new();
-            if stream.reader.read_line(&mut line).unwrap() == 0 {
-                break;
+            if reader.read_line(&mut line).unwrap() == 0 {
+                continue;
             }
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
             let id = request["id"].as_u64();
@@ -205,12 +203,12 @@ fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
             let reply = match says.next() {
                 Some(Say::Ok(result)) => reply_ok(id, result),
                 Some(Say::Error(message)) => reply_error(id, message, &[]),
-                Some(Say::Hangup) => break,
+                Some(Say::Hangup) => continue,
                 None => reply_error(id, "unexpected request", &[]),
             };
-            send(&[PUSH.to_string(), reply], &mut stream);
+            let _ = writeln!(writer, "{PUSH}\n{reply}").and_then(|()| writer.flush());
         }
-        Some(requests)
+        requests
     })
 }
 
@@ -222,7 +220,7 @@ fn finish(server: JoinHandle<Option<Vec<Value>>>, connector: MemoryConnector) ->
 }
 
 /// `argv` run with `stdin` at a terminal or not: (exit code, standard output, standard error).
-fn call(argv: &[&str], connector: &MemoryConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
+fn call(argv: &[&str], connector: &dyn IpcConnector, stdin: &str, interactive: bool) -> (i32, String, String) {
     let scratch = Scratch::new("ctl-review");
     let ctx = Ctx::for_test(&scratch.0);
     let mut input = stdin.as_bytes();
@@ -315,7 +313,7 @@ fn guided_answers_send_one_review_action() {
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["review", "review_action"]);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
     for item in &doc.titles[0].items {
         assert_eq!(out.matches(&review_doc::question(item)).count(), 1, "{out}");
@@ -355,7 +353,7 @@ fn enter_keeps_every_item_and_yes_approves_unchanged() {
     let (code, out, err, requests) =
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                     "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.ends_with(&format!("lazymkvctl review {JOB} --yes\n{ACCEPTED}\n")), "{out}");
 }
@@ -687,6 +685,50 @@ fn a_connection_closed_after_the_sheet_exits_4() {
     assert_eq!((code, out.as_str(), err.as_str()), (4, "", "lazymkvctl: no engine is running\n"));
 }
 
+/// The questions may take longer than the engine keeps a client that reads nothing. What is asked of it after them
+/// still reaches it: the answers, and a discard.
+#[test]
+fn a_connection_dropped_during_the_questions_loses_nothing() {
+    let doc = subtitles_doc();
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(answers_in(&requests[1]), sdh_and_commentary());
+    assert!(out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+
+    let preview = json!({"bytes": 41_300_000_000u64, "files": 3});
+    let then = vec![Say::Ok(preview), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "s\nc\nx\ndiscard\n", true);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(kinds(&requests), ["review", "discard_preview", "discard"]);
+    assert!(out.ends_with(&format!("{DISCARDED_LINE}\n")), "{out}");
+}
+
+/// Connects once, and finds no engine after that.
+struct Once(MemoryConnector, Cell<bool>);
+
+impl IpcConnector for Once {
+    fn connect(&self) -> Result<IpcStream, ConnectError> {
+        if self.1.replace(true) {
+            return Err(ConnectError::NotRunning);
+        }
+        self.0.connect()
+    }
+}
+
+/// The engine may have stopped by the time the questions are answered. The answers still stand in one line.
+#[test]
+fn an_engine_gone_after_the_questions_leaves_the_answers_in_one_line() {
+    let (ipc, connector) = MemoryIpc::new();
+    let server = peer(ipc, vec![Say::Ok(value_of(&subtitles_doc()))]);
+    let once = Once(connector, Cell::new(false));
+    let (code, out, err) = call(&["review", JOB], &once, "s\nc\ny\n", true);
+    drop(once);
+    assert_eq!((code, err.as_str()), (4, "lazymkvctl: no engine is running\n"));
+    let line = format!("lazymkvctl review {JOB} --answer \"{KEY} sub 9=sdh\" --answer \"{KEY} sub 10=commentary\" --yes");
+    assert!(out.ends_with(&format!("To give these answers again without the questions:\n{line}\n")), "{out}");
+    assert_eq!(kinds(&server.join().unwrap().unwrap()), ["review"]);
+}
+
 fn confirmed(preview: Value, typed: &str) -> (bool, String) {
     let mut out = Vec::new();
     let mut input = typed.as_bytes();
@@ -763,7 +805,7 @@ fn discard_asks_with_the_size_and_sends_on_the_word() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["discard_preview", "discard"]);
     assert_eq!(requests[0]["id"], 1);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(requests[1]["payload"], json!({"job": JOB}));
     assert_eq!(out, format!("{ASKED_KNOWN}{DISCARDED_LINE}\n"));
 }
@@ -1000,7 +1042,7 @@ fn guided_answers_on_a_filed_job_send_refinalise() {
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["review", "review_action"]);
-    assert_eq!(requests[1]["id"], 2);
+    assert_eq!(requests[1]["id"], 1);
     assert_eq!(answers_in_action(&requests[1], "refinalise"), sdh_and_commentary());
     for item in &doc.titles[0].items {
         assert_eq!(out.matches(&review_doc::question(item)).count(), 1, "{out}");
@@ -1332,7 +1374,7 @@ fn enter_at_every_title_question_changes_nothing() {
     let doc = titles_doc(["feature", "not_wanted"]);
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                    "payload": {"job": JOB, "action": "approve"}}));
     assert!(out.contains("Your answers change nothing: the job would file as it stands.\n"), "{out}");
     // An answer equal to how the title stands is no change either, but it is one the user named (KP3-R9).
@@ -1861,6 +1903,11 @@ fn titles_left_as_they_stand_at_one_path_are_said_before_and_after_filing() {
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     assert!(out.contains(&before), "{out}");
     assert!(out.ends_with(held) && !out.contains(ACCEPTED), "{out}");
+    // An extra is not the film, so only one title is.
+    let mut with_an_extra = rivals_doc();
+    with_an_extra.titles[1].role = "extra".to_string();
+    let (_, out, _, _) = review(&["review", JOB], &with_an_extra, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
+    assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
     // The film and a named cut: nothing is left unanswered.
     let (_, out, _, _) =
         review(&["review", JOB], &rivals_doc(), vec![Say::Ok(Value::Null)], "f\nc\nExtended Cut\ny\n", true);
@@ -2338,7 +2385,7 @@ fn an_unknown_proposed_word_is_no_proposal() {
     let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(!out.contains(CUT_NAME_LINE), "{out}");
-    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 2,
+    assert_eq!(requests[1], json!({"v": 1, "type": "review_action", "id": 1,
                                     "payload": {"job": JOB, "action": "approve"}}));
     assert_eq!(out.matches("[Enter = leave unanswered]\n").count(), 2, "{out}");
     let again = format!("To give these answers again without the questions:\nlazymkvctl review {JOB} --yes\n");
@@ -2498,6 +2545,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         fits: Some(true),
         file,
         left_out: None,
+        extra: false,
     };
     DocTitle {
         key: key.to_string(),
@@ -2509,6 +2557,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         staged_path: Some(format!("S:/staging/made-up-1/rip/{key}/title.mkv")),
         missing_from_copy: false,
         not_extracted: false,
+        left_out: None,
         sound_not_listed: false,
         final_path: None,
         role: "episode".to_string(),
@@ -3662,6 +3711,184 @@ fn a_number_typed_on_a_line_suggested_as_not_wanted_is_sent() {
     let roles = vec![(1, episodes_of(3, &[15])), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[1]))];
     assert_eq!(episodes_in(&requests[1]).2, roles);
     assert!(printed_line(&out).contains("--answer \"t00-00801 episode=1\""), "{out}");
+}
+
+/// Sentence 12 while extras are kept, at the gate and at a copy hold (KP6-R12).
+const EACH_TITLE_WITH_EXTRAS: &str = "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another \
+                                      season   x an extra   n not wanted";
+const EACH_TITLE_AFTER_COPY_WITH_EXTRAS: &str =
+    "Each title:  Enter = as shown, or lazymkv decides where nothing is shown   a number, or 12-13 for two   s2e5 for \
+     another season   x an extra   n not wanted";
+
+/// `doc`, a show's sheet, for a job that keeps extras: each line takes `extra` too.
+fn keeping_extras(mut doc: ReviewDoc) -> ReviewDoc {
+    doc.extras_kept = true;
+    for title in &mut doc.titles {
+        title.items[0].answers = ["episode", "extra", "not_wanted"].map(str::to_string).to_vec();
+    }
+    doc
+}
+
+/// `grouped_doc` for a job that keeps extras, with one extra that the plan found (title 1), and one that the sheet
+/// suggests (title 2, a special feature by its length). Title 3 is suggested as an episode.
+fn extras_doc() -> ReviewDoc {
+    let mut doc = keeping_extras(grouped_doc());
+    for title in &mut doc.titles[1..] {
+        let line = title.episode.as_mut().unwrap();
+        (line.episodes, line.fits, line.file, line.extra) = (Vec::new(), None, None, true);
+    }
+    doc.titles[1].episode.as_mut().unwrap().left_out = Some(lazymkv_core::plan::tv::LeftOut::Lengths);
+    let planned = &mut doc.titles[2];
+    planned.episode.as_mut().unwrap().suggested = false;
+    planned.role = "extra".to_string();
+    planned.items[0].stands = "extra".to_string();
+    doc
+}
+
+/// Enter on a line that stands or is suggested as an extra sends `extra`, and so does a typed `x`; none of its tracks
+/// is asked. The printed line gives the same answers again.
+#[test]
+fn enter_and_x_give_extra() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = extras_doc();
+    let (code, out, err, entered) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    // The sheet says what each line takes, and the questions say the same words.
+    assert_eq!(out.matches(EACH_TITLE_WITH_EXTRAS).count(), 2, "{out}");
+    let roles = vec![(1, TitleRole::Extra), (2, TitleRole::Extra), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&entered[1]), (Some(SHOW), Some(3), roles.clone()));
+    // Only the episode's track gets the group's answer.
+    assert_eq!(subtitles_in(&entered[1]), vec![(3, 4, SubtitleOverride::Keep { role: SubtitleRole::Sdh })]);
+    let line = printed_line(&out);
+    for given in ["t01-00802 episode=extra", "t02-00803 episode=extra"] {
+        assert!(line.contains(&format!("--answer \"{given}\"")), "{line}");
+    }
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (_, _, _, again) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!(but_for_named(&again[1]), but_for_named(&entered[1]), "{line}");
+
+    let (code, out, err, typed) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nx\nX\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(but_for_named(&typed[1]), but_for_named(&entered[1]));
+    // On a line that shows an episode too.
+    let (code, out, err, typed) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\nx\n14\n\ns\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(1, TitleRole::Extra), (2, episodes_of(3, &[14])), (3, TitleRole::Extra)];
+    assert_eq!(episodes_in(&typed[1]).2, roles);
+
+    // For a job that keeps no extras `x` is no answer, as before.
+    let (_, out, _, _) = review(&["review", JOB], &show_doc(), vec![], "\n\nx\n", true);
+    let refused = "\"x\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, or n.\n";
+    assert!(out.contains(refused), "{out}");
+    let (_, out, _, _) = review(&["review", JOB], &doc, vec![], "\n\ny\n", true);
+    let refused = "\"y\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, x for an \
+                   extra, or n.\n";
+    assert!(out.contains(refused), "{out}");
+}
+
+/// While extras are kept a line without a suggestion names `x` too (KP6-E17), and so does one that wants a number
+/// (PU-15), at the gate and at a copy hold.
+#[test]
+fn a_line_with_no_suggestion_names_x_while_extras_are_kept() {
+    use lazymkv_core::remembered::TitleRole;
+    const NO_SUGGESTION: &str = "This title has no suggestion. Type a number, x for an extra, or n.";
+    let mut unknown = show_doc();
+    let line = unknown.titles[2].episode.as_mut().unwrap();
+    (line.episodes, line.suggested, line.fits, line.file) = (Vec::new(), false, None, None);
+    let of_season_3 = vec![(1, TitleRole::Extra), (2, episodes_of(3, &[14])), (3, episodes_of(3, &[12, 13]))];
+    let of_season_1 = vec![(1, episodes_of(1, &[6])), (2, episodes_of(1, &[5])), (3, TitleRole::Extra)];
+    let cases = [
+        (unknown, 2, "\n\n\n\n\nx\ny\n", of_season_3),
+        (later_disc_doc(), 0, "\n\n\n\nx\n5\n6\ny\n", of_season_1.clone()),
+        (copied(later_disc_doc()), 0, "\n\n\n\nx\n5\n6\n", of_season_1),
+    ];
+    for (doc, at, stdin, roles) in cases {
+        let doc = keeping_extras(doc);
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let row = review_tv::episode_row(&doc.titles[at], doc.show.as_ref().unwrap());
+        assert!(out.contains(&format!("{row}\n{NO_SUGGESTION}\n{row}\n")), "{out}");
+        assert_eq!(out.matches("This title has no suggestion.").count(), 1, "{out}");
+        assert_eq!(episodes_in(&requests[1]).2, roles);
+    }
+}
+
+/// An answer for an extra that the sheet only counts is refused in the words of the JSON form, on a job with one title
+/// on its sheet and with several. A title key is not what it lacks.
+#[test]
+fn an_answer_for_a_counted_extra_says_that_it_takes_none() {
+    let mut one = subtitles_doc();
+    let mut several = titles_doc(["feature", "cut Extended Cut"]);
+    for doc in [&mut one, &mut several] {
+        doc.extras_kept = true;
+        doc.extras = vec![review_doc::CountedExtra { key: "t02-00804".to_string(), scan_title: 4 }];
+        for answer in ["t02-00804 title=feature", "t02-00804 title=not_wanted", "t02-00804 audio 1=drop"] {
+            let (code, out, err, requests) =
+                review(&["review", JOB, "--answer", answer, "--yes"], doc, vec![], "", false);
+            assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]), "{answer}: {err}");
+            assert!(err.contains("title 4 is an extra and takes no answer here\n"), "{answer}: {err}");
+        }
+    }
+}
+
+/// `n` on an extra's line, planned or suggested, is not wanted as on any line.
+#[test]
+fn n_still_gives_not_wanted() {
+    use lazymkv_core::remembered::TitleRole;
+    let doc = extras_doc();
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\nn\nn\n\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(1, TitleRole::Ignored), (2, TitleRole::Ignored), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&requests[1]).2, roles);
+    assert!(printed_line(&out).contains("--answer \"t02-00803 episode=not_wanted\""), "{out}");
+}
+
+/// At a copy hold Enter on a line that shows nothing sends nothing for it while extras are kept: lazymkv decides
+/// (KP6-E3). A line that shows an extra sends it. With no episode among the answers nothing is sent at all.
+#[test]
+fn a_copied_shows_empty_line_is_left_to_lazymkv_while_extras_are_kept() {
+    use lazymkv_core::remembered::TitleRole;
+    let mut doc = keeping_extras(copied(show_doc()));
+    let shown = doc.titles[1].episode.as_mut().unwrap();
+    (shown.episodes, shown.suggested, shown.fits, shown.file, shown.extra) = (Vec::new(), false, None, None, true);
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let roles = vec![(2, TitleRole::Extra), (3, episodes_of(3, &[12, 13]))];
+    assert_eq!(episodes_in(&requests[1]), (Some(SHOW), Some(3), roles));
+    assert_eq!(out.matches(EACH_TITLE_AFTER_COPY_WITH_EXTRAS).count(), 2, "{out}");
+    assert!(!out.contains(EACH_TITLE_AFTER_COPY) && !printed_line(&out).contains("t02-00803"), "{out}");
+    assert_eq!(out.lines().last(), Some(EXTRACTED), "{out}");
+    for stdin in ["\n\nn\n\n\n", "\n\nx\nx\nn\n"] {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![], stdin, true);
+        assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]), "{stdin:?}: {out}");
+        assert!(out.ends_with(&format!("{NO_EPISODE_ANSWERED}\n")), "{stdin:?}: {out}");
+    }
+}
+
+/// On a film's sheet a title's question offers an extra while extras are kept, and its tracks are then not asked.
+#[test]
+fn a_title_called_an_extra_is_not_asked_its_tracks() {
+    use lazymkv_core::remembered::TitleRole;
+    let mut doc = two_titles_with_tracks();
+    doc.extras_kept = true;
+    for title in &mut doc.titles {
+        title.items[0].answers = ["feature", "cut", "extra", "not_wanted"].map(str::to_string).to_vec();
+    }
+    let track = review_doc::question(&doc.titles[0].items[1]);
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "x\n\nd\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches(&track).count(), 1, "{out}");
+    let roles: Vec<(u32, TitleRole)> =
+        answers_in(&requests[1]).0.titles.iter().map(|each| (each.title, each.role.clone())).collect();
+    assert_eq!(roles, vec![(2, TitleRole::Extra), (3, TitleRole::Feature)]);
+    assert!(out.contains("title t00-00801: an extra"), "{out}");
+    assert!(printed_line(&out).contains(&format!("--answer \"{KEY} title=extra\"")), "{out}");
 }
 
 /// A line with neither numbers nor `left_out` still has no Enter (sentence 11's last form), beside a line suggested

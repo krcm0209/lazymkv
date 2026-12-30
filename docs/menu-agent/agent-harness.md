@@ -51,9 +51,10 @@ Read these ten points first. Each is true of the code as built.
    - **A menu runtime**: the programs that play a disc's menu, and a runtime file that lists them (described in
      `docs/menu-agent/menu-command.md`, "The runtime file"). lazymkv looks for `menu-runtime\runtime.json` beside the
      engine's `bin` folder. An installed tree that carries one there needs no setting. The release package that CI
-     builds carries one since 2026-12-28, but no release has been published and no package has made a map yet, so until
-     then you name your own runtime file in `tool_paths.menu_runtime`; a file named there is always used in
-     place of the one beside the engine. Without either no map is made.
+     builds carries one since 2026-12-28, and the engine of such a package has made a map of a real disc's menu with it
+     (`docs/menu-agent/runtime-step-5-acceptance.md`). No release has been published yet; the README says how to get a
+     package until then. For a source build you name your own runtime file in `tool_paths.menu_runtime`. A file named
+     there is always used in place of the one beside the engine. Without either no map is made.
    - **For a runtime file of the second form**, also lazymkv's launcher `lazymkv-menu-launch` beside the engine, and a
      Java 8 (point 9). When you name such a file yourself, its folder also needs one access entry, which you set by
      hand: without it the first session of every job fails, unless the folder is one that Windows opens to every
@@ -309,8 +310,8 @@ login from the variable `MY_AGENT_KEY`. The settings file, loaded with `lazymkvc
   folder; the program is started in that folder in any case.
 - `MY_AGENT_KEY` is a name only. Set the variable where the engine runs, so that it is in the engine's own environment
   when a disc arrives; on Windows an agent program gets nothing else of the user's variables.
-- The menu runtime needs no line here when the installed tree carries one. Until a release does, name your own as
-  `menu_runtime` in `tool_paths` (point 4).
+- The menu runtime needs no line here when the installed tree carries one, as the release package's does. For a source
+  build, name your own as `menu_runtime` in `tool_paths` (point 4).
 - A different command for the checker (and for the reader, if wanted) is a command for that role. The same file then
   holds an object in place of the list, and a role without a command takes the explorer's:
 
@@ -482,8 +483,8 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 An argument after `menu-remove` is an error of the command line, exit 2.
 
 **When every job says `(a session's folder could not be removed)`.** A disc's program made something in its session's
-folder that cannot be deleted, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user, so
-that no later disc meets what was left; every job goes on without a map. Run `lazymkvctl menu-remove`.
+folder that lazymkv cannot delete, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user,
+so that no later disc meets what was left; every job goes on without a map. Run `lazymkvctl menu-remove`.
 
 **When `menu-remove` says that a folder must be deleted as an administrator:**
 
@@ -499,7 +500,12 @@ that no later disc meets what was left; every job goes on without a map. Run `la
   It must be a Command Prompt. In PowerShell `rmdir` is another command, with other arguments.
 - **Links.** A disc's program may have left links in the folder. This command was tried on a folder that holds
   junctions to a folder outside it: it removed the links and left every file outside as it was.
-- **When it is refused.** A folder whose access list was made to resist deletion was not tried, and it may be refused,
-  with administrator rights too. Then leave the folder where it is, turn the mode off (point 5) and open an issue on the
-  project's page. lazymkv uses the folder for agent mode only.
+- **A folder that resists deletion.** A disc's program can give a folder an access list that keeps you out. lazymkv
+  deletes such a folder by itself before the next session, since the folder is yours and an owner may change its list.
+  One kind is left over: a folder that takes the owner's rights away too and holds anything. lazymkv cannot see what is
+  in it, so it plays no session until the folder is gone. `menu-remove` does not open folders up, so it can stop at
+  either kind. Both kinds were tried on 2026-12-28, and the `rmdir` command above took each of them away at the first
+  try.
+- **When it is refused** all the same, leave the folder where it is, turn the mode off (point 5) and open an issue on
+  the project's page. lazymkv uses the folder for agent mode only.
 - **Once the folder is gone**, run `lazymkvctl menu-remove` again, in an ordinary prompt. It takes away what is left.

@@ -17,7 +17,7 @@ pub use passes::{
 };
 pub use questions::{questions, Offer, Page, Question, INTRO, NOT_YET, SET};
 pub use say_back::say_back;
-pub use stored::{Keep, Scope};
+pub use stored::{Keep, News, Scope};
 pub use titles::TitleRow;
 
 use crate::settings::Settings;
@@ -158,7 +158,7 @@ pub enum SoundTracks {
 pub enum FirstTrack {
     /// The one with more channels.
     Speakers,
-    /// The one stored more exactly, a lossless one before a lossy one.
+    /// The less compressed one, a lossless one before a lossy one.
     Quality,
 }
 
@@ -322,9 +322,9 @@ pub fn todays_answers() -> Keep {
         special_subtitles: Some(KeepOrLeave::LeaveOut),
         further_subtitles: Some(KeepOrLeave::LeaveOut),
         cuts: Some(Cuts::Every),
-        extras: None,
+        extras: Some(KeepOrLeave::LeaveOut),
         picture_3d: None,
-        asked: Some(1),
+        asked: Some(SET),
     }
 }
 

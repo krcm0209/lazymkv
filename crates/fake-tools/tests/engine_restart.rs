@@ -14,6 +14,7 @@ use lazymkv_core::job::{
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::ustar::ustar_entry;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
@@ -211,14 +212,6 @@ fn a_restart_after_a_late_answer_decides_with_the_refreshed_identity() {
     assert_eq!(Path::new(&record.titles[0].filed.as_ref().unwrap().path), final_path(&h).as_path());
 }
 
-/// The harness's limits with a `no_line` of 600 s, set and then started by a restart before any disc goes in, so a
-/// remux stand-in that hangs without a progress line on purpose is never ended by T35-R10's rule while a test holds a
-/// job in Remuxing. The limits are the harness's own and hold across every later restart.
-fn hang_without_the_stall_rule(h: &Harness) {
-    h.set_limits(Limits { no_line: Duration::from_secs(600), ..patient_limits() });
-    h.restart();
-}
-
 #[test]
 fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // One volume for staging and the library. A's rip check needs 4301 + 4301 (S54) and passes; A's Remux step,
@@ -228,7 +221,7 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
     // and pass.
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
     // A's remux hangs without a progress line and must outlast the restart and B's check.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let (staging, movies) = (h.staging().to_str().unwrap().to_string(), h.library().to_str().unwrap().to_string());
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8618);
@@ -251,7 +244,7 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
 fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_check() {
     let h = harness(&["movie-direct", "movie-direct-remux-hang"], settings());
     // A's remux hangs without a progress line and must outlast the restart and B's check.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let (staging, movies) = (root(h.staging()), root(h.library()));
     h.shares().same_volume(&staging, &movies);
     h.shares().set_free(&staging, 8619);
@@ -1118,6 +1111,20 @@ fn a_restart_with_a_complete_staged_folder_skips_steps_10_and_10a() {
         let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
         assert!(log.contains("t00-00800: steps 10 and 10a skipped: the staged tuning folder is complete"), "{log}");
         assert_eq!(got, expected, "{scenarios:?}");
+        // A reading that lost a stream says nothing of how long one takes. The second engine runs none of it again.
+        let reading = if scenarios.len() == 2 { "reading t00-00800 4: measured" } else { "reading t00-00800 4: done" };
+        let first = [
+            "rip t00-00800 4096: t00-00800/rip.txt",
+            "rip t00-00800 4096: measured",
+            "subtitles t00-00800 4096: t00-00800/evidence-mkvmerge.txt",
+            "subtitles t00-00800 4096: measured",
+            "reading t00-00800 4: lazymkv-ocr s0",
+            reading,
+            "levels t00-00800 4096: t00-00800/pass.txt",
+            "levels t00-00800 4096: measured",
+        ];
+        let ends = &common::TITLE_MEASURED;
+        assert_eq!(common::news_of(&h, &id), [&first[..], ends, ends].concat(), "{scenarios:?}");
     }
 }
 
@@ -1507,7 +1514,7 @@ fn a_restart_while_tmdb_is_asked_loses_the_request_and_the_job_stays_held() {
 fn a_restart_in_the_second_titles_remux_files_both_editions() {
     let h = harness(&["movie-direct", "movie-direct-rivals"], settings());
     // The second remux hangs without a progress line and must last until the restart.
-    hang_without_the_stall_rule(&h);
+    common::hold_without_watchdogs(&h);
     let id = common::held(&h, DISC);
     common::rivals_mkvmerge(&h, Some("t01-00801"));
     let mut c = Client::open(&h);
@@ -1902,4 +1909,29 @@ fn a_job_from_before_the_update_goes_on_as_it_began() {
     assert!(h.staging().join(&id).join("tuning").join(KEY).join("streamhash.txt").is_file());
     let doc: serde_json::Value = serde_json::from_slice(&fs::read(label.join("decide.json")).unwrap()).unwrap();
     assert_eq!(doc.get("passes"), None);
+}
+
+#[test]
+fn a_new_versions_first_start_keeps_the_records_as_they_were() {
+    let h = harness(&["movie-direct"], settings());
+    let kept = || fs::read_dir(h.data().join("backups")).map_or(0, |dir| dir.count());
+    h.insert("tok0", DISC);
+    h.run_until("Ripping");
+    assert_eq!(kept(), 0, "the harness's version is the last one");
+    let dir = h.job_dir(&only_job(&h));
+    let before = fs::read(dir.join("transitions.jsonl")).unwrap();
+    fs::write(h.data().join("last-version.txt"), "0.0.9\n").unwrap();
+    h.restart();
+    h.run_until("Filed");
+    assert_ne!(fs::read(dir.join("transitions.jsonl")).unwrap(), before);
+    let file = fs::read_dir(h.data().join("backups")).unwrap().next().unwrap().unwrap();
+    assert!(file.file_name().to_str().unwrap().starts_with("0.0.9-"));
+    let archive = fs::read(file.path()).unwrap();
+    assert_eq!(ustar_entry(&archive, "transitions.jsonl"), Ok(Some(&before[..])));
+    let log = h.engine_log();
+    let this_start = log.rsplit_once("engine started (lazymkv ").unwrap().1;
+    let next = this_start.lines().nth(1).unwrap();
+    assert!(next.contains("the settings and records of version 0.0.9 are kept in backups/"), "{next}");
+    h.restart();
+    assert_eq!(kept(), 1);
 }

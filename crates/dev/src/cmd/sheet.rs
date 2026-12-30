@@ -583,6 +583,7 @@ SINFO:0,3,6,0,"PGS"
             reviews: vec![],
             notes: vec![],
             versions_left_out: vec![],
+            disc_number: None,
             wanted: wanted_languages(Some("en")),
             session: None,
             evidence: PlanEvidence {
@@ -627,6 +628,7 @@ SINFO:0,3,6,0,"PGS"
                 rip_started_ms: None,
                 copy_index: None,
                 read_failures: 0,
+                left_out: None,
             }],
             filed_unix: None,
             collisions: vec![],

@@ -1,9 +1,10 @@
 //! `lazymkvctl review` (phase 3 design, parts 6.3, 7 and 11; rulings T32-R1, T32-R3, T32-R6, T32-E15, T33-R13): the
-//! owner's command for settling a held job, and for changing a filed one. It opens one connection, asks the engine for
-//! the job's review document, prints the sheet (`review_doc::render`), asks one short question per open item (one
-//! letter, or Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a
-//! filed one. Standard error never holds a subtitle line: the owner's dialogue text goes to standard output
-//! only, as part of the sheet.
+//! owner's command for settling a held job, and for changing a filed one. It asks the engine for the job's
+//! review document, prints the sheet (`review_doc::render`), asks one short question per open item (one letter, or
+//! Enter), and sends one `review_action` with the answers: `approve` for a held job, `refinalise` for a filed one.
+//! Each request goes over a connection of its own (`peer::ask`), so an answer may take as long as the user needs.
+//! Standard error never holds a subtitle line: the owner's dialogue text goes to standard output only, as part of the
+//! sheet.
 
 mod discard;
 mod episodes;
@@ -23,14 +24,21 @@ use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{self, Answers, DocTitle, HeldAs, Item, ItemKind, PointKind, ReviewDoc, IDENTITY_ID};
 use lazymkv_core::review_tv;
 use lazymkv_dev::Args;
+use lazymkv_platform::IpcConnector;
 use serde_json::json;
 
 use crate::engine_cmds::{ENGINE_COMMANDS, print_json};
-use crate::peer::Peer;
+use crate::peer::ask;
 use crate::{argument_error, Env};
 
 pub(crate) use discard::discard;
 use one_line::approval;
+
+/// Whether `word`, a title's role or the answer for it, makes it neither the film nor an episode: not wanted, or an
+/// extra, whose tracks are not asked about.
+fn is_no_main_title(word: &str) -> bool {
+    [NOT_WANTED, EXTRA].contains(&word)
+}
 
 /// The line that ends a review nothing came of: the owner said "not yet", or the input ended.
 pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
@@ -56,6 +64,10 @@ const REFILED: &str = "Accepted. The job is queued to file again; watch it with:
 const FILE_IT_AGAIN: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
 /// What is said of a filed job when no answer changes an item: nothing is asked and nothing is sent (ruling T33-R13).
 const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
+/// The word for a title that is not wanted, as an answer and as the role that stands.
+const NOT_WANTED: &str = "not_wanted";
+/// The word for an extra (the what-to-keep design, plan 6, T7), used in the same way.
+const EXTRA: &str = "extra";
 /// The question after the last item's; Enter is "not yet" (ruling T32-E29).
 const FILE_IT_NOW: &str = "File it now?  y yes   n not yet   x discard the job     [Enter = n]";
 /// What is said before `FILE_IT_NOW` when no answer changes an item (ruling T32-E27).
@@ -130,14 +142,14 @@ fn options(words: &[String]) -> Result<Options, String> {
     Ok(Options { job, all, json, answers, yes })
 }
 
-/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): one connection,
-/// where request 1 is `review`, then a second `review` for a show or a season the owner gave (phase 4 design, part 8.2)
-/// or for another film picked at the questions or given beside a folder, then `review_action` (or `discard_preview` and
-/// `discard`, or `discard` with an identity to remember). Exits 0 when the engine accepted, a filed job's `refinalise`
-/// included (`REFILED`), when the owner said "not yet" or the input ended, when only the sheet was printed, and when
-/// the answers to a filed job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the engine refused; 2 for
-/// an argument error; 4 when no engine answered or it closed the connection, or its review document is not one this
-/// version reads.
+/// `lazymkvctl review JOB [--all] [--json] [--answer ID=WORD ...] [--yes]` (`argv[0]` is `review`): request 1 is
+/// `review`, then comes a second `review` for a show or a season the owner gave (phase 4 design, part 8.2) or for
+/// another film picked at the questions or given beside a folder, then `review_action` (or `discard_preview` and
+/// `discard`, or `discard` with an identity to remember). Exits 0 when the engine accepted, a filed job's
+/// `refinalise` included (`REFILED`), when the owner said "not yet" or the input ended, when only the sheet was
+/// printed, and when the answers to a filed job change nothing, so nothing is sent (`NO_CHANGE_FILED`); 1 when the
+/// engine refused; 2 for an argument error; 4 when no engine answered or it closed the connection, or its review
+/// document is not one this version reads.
 pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let Env { connector, stdin, out, err, interactive, .. } = env;
     let options = match options(&argv[1..]) {
@@ -148,14 +160,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
             return argument_error(err, "review", &message);
         }
     };
-    let mut peer = match Peer::connect(connector) {
-        Ok(peer) => peer,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
-            return 4;
-        }
-    };
-    let document = match peer.ask("review", json!({"job": options.job, "all": options.all})) {
+    let document = match ask(connector, "review", json!({"job": options.job, "all": options.all})) {
         Ok(document) => document,
         Err(failure) => return failure.report(err),
     };
@@ -175,7 +180,7 @@ pub(crate) fn run(argv: &[String], env: Env) -> i32 {
     let (by_enter, confirmed) = (BTreeSet::new(), Vec::new());
     let all = options.all;
     let session =
-        Session { peer, doc, job, all, built, picked, season_given, folder, by_enter, confirmed, input, out, err };
+        Session { connector, doc, job, all, built, picked, season_given, folder, by_enter, confirmed, input, out, err };
     if options.yes || !options.answers.is_empty() {
         session.on_the_command_line(&options)
     } else if interactive {
@@ -198,9 +203,9 @@ struct Built {
     season: Option<u32>,
 }
 
-/// One review: the connection, the document, what it was built for, and the owner's streams.
+/// One review: the way to the engine, the document, what it was built for, and the owner's streams.
 struct Session<'a> {
-    peer: Peer,
+    connector: Option<&'a dyn IpcConnector>,
     doc: ReviewDoc,
     job: String,
     /// `--all`, which a `review` asked again keeps.
@@ -311,7 +316,9 @@ impl Session<'_> {
         if self.doc.show.is_some() {
             return folder.into_iter().collect();
         }
-        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
+        // An extra is no title of the film.
+        let is_wanted = |title: &&DocTitle| !is_no_main_title(&title.role);
+        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(is_wanted).collect();
         let mut unanswered = Vec::new();
         let identity_open = self.doc.points.iter().any(|point| {
             point.kind == PointKind::Identity
@@ -343,7 +350,7 @@ impl Session<'_> {
             return Vec::new();
         }
         let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
-        let dropped = self.not_wanted_keys(words);
+        let dropped = self.left_keys(words);
         self.questions()
             .into_iter()
             .filter(|(key, item)| item.kind == ItemKind::Collision && !answered(item) && !dropped.contains(key))
@@ -423,10 +430,10 @@ impl Session<'_> {
         (!repeated).then_some(kept)
     }
 
-    /// The keys of the titles that `words` answer `not_wanted`.
-    fn not_wanted_keys(&self, words: &[(String, String)]) -> Vec<String> {
+    /// The keys of the titles that `words` answer `not_wanted` or `extra`.
+    fn left_keys(&self, words: &[(String, String)]) -> Vec<String> {
         let given_up = |item: &Item| {
-            item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && word == "not_wanted")
+            item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && is_no_main_title(word))
         };
         self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
     }
@@ -442,11 +449,11 @@ impl Session<'_> {
         if self.doc.show.is_some() {
             review_tv::every_title_named(&self.doc, &answers.overrides)?;
             let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
-            // A title answered not wanted gets no track answer, also one a group's answer repeated onto it.
+            // A title answered not wanted or an extra gets no track answer, also one a group's answer repeated onto it.
             let ignored: Vec<u32> = overrides
                 .titles
                 .iter()
-                .filter(|entry| entry.role == TitleRole::Ignored)
+                .filter(|entry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra))
                 .map(|entry| entry.title)
                 .collect();
             overrides.audio.retain(|entry| !ignored.contains(&entry.title));
@@ -497,7 +504,7 @@ impl Session<'_> {
             .map(|folder| format!("Accepted. The job will be held again until a {folder} folder is set."));
         let held_again: Vec<String> =
             unanswered.iter().map(|what| self.accepted_without(what)).chain(no_folder).collect();
-        match self.peer.ask("review_action", approval(&self.job, answers, action)) {
+        match ask(self.connector, "review_action", approval(&self.job, answers, action)) {
             Ok(_) if held_again.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0

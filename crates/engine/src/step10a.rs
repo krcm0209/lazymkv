@@ -18,11 +18,13 @@ use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::FfprobeStreams;
 use lazymkv_core::recording::PathKey;
 use lazymkv_dev::evidence::DiskTree;
+use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
     ceiling_passed, layouts_args, proxy_check_args, run_ffmpeg, streamhash_args, with_suffix, RunResult, ToolCtx,
 };
 use serde_json::Value;
 
+use crate::look::while_looking;
 use crate::passes::AudioRun;
 use crate::staged::{copy_checked, copy_into_job, UnitError};
 use crate::steps::{code_text, ended_line, exit_file, not_run_line, run_line, shown};
@@ -57,7 +59,10 @@ const JOB_LINE: &str = "scripts/phase0/job.sh audio-levels.ps1 ";
 
 /// What one title's pass reads and where it writes (design part 5.7 step 10a; T5-R39): the staged file, the job ID
 /// and title key, the job folder's `<title key>\`, the staged tuning folder, the work folder, what is run
-/// (`passes::runs`), and the ceiling of each of its runs (`pass_ceiling`, T35-R11). Def: T5-17. Use: T5-17.
+/// (`passes::runs`), and the ceiling of each of its runs (`pass_ceiling`, T35-R11). Then the title's length in seconds,
+/// 0 when it is not known, how often a pass over the sound is asked how far it is, and what is told before each such
+/// pass and after it, with its time in milliseconds, or None for one that is not to be measured.
+/// Def: T5-17. Use: T5-17.
 pub(crate) struct PassInputs<'a> {
     pub(crate) raw: &'a Path,
     pub(crate) job_id: &'a str,
@@ -67,6 +72,10 @@ pub(crate) struct PassInputs<'a> {
     pub(crate) title_work: &'a Path,
     pub(crate) run: &'a AudioRun,
     pub(crate) ceiling: Duration,
+    pub(crate) seconds: u64,
+    pub(crate) look: Duration,
+    pub(crate) began: &'a dyn Fn(),
+    pub(crate) ended: &'a dyn Fn(Option<u64>),
 }
 
 /// How a pass ended (design part 5.7 step 10a): the level folder's name and whether a proxy was kept (C1, call 22), the
@@ -124,7 +133,9 @@ fn with_asked((asked_main, asked): &(i64, Vec<i64>), main: i64, cands: &[i64]) -
 /// Which tool a run is, for the sentence of a run that did not end with exit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ran {
-    /// One of the ffmpeg runs.
+    /// A pass over the whole sound, which says how far it is while it runs.
+    Pass,
+    /// Another of the ffmpeg runs, a short one.
     Ffmpeg,
     /// ffprobe's proxy check.
     ProxyCheck,
@@ -137,29 +148,60 @@ fn last_stderr_line(out: &Path) -> String {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).last().unwrap_or("").to_string()
 }
 
-/// What every run of the pass shares: the tool context, the title key, the work folder, job.log and the ceiling of
-/// each run (T35-R11).
+/// What every run of the pass shares: the tool context, the title key, the work folder, job.log, the ceiling of
+/// each run (T35-R11), the title's length in seconds and how often a pass is asked how far it is.
 struct Runner<'a, 'c> {
     ctx: &'a ToolCtx<'c>,
     key: &'a str,
     title_work: &'a Path,
     log: &'a dyn Fn(&str),
     ceiling: Duration,
+    seconds: u64,
+    look: Duration,
 }
 
 impl Runner<'_, '_> {
+    /// `run_ffmpeg` with `cwd` as its working folder. While a pass over the sound runs, its progress file there is
+    /// looked at every `look`, and how far it is goes to the context's `on_progress`. A file that cannot be read, or
+    /// that says nothing yet, is no news.
+    fn watched(
+        &self,
+        ran: Ran,
+        program: &Path,
+        args: &[String],
+        out: &Path,
+        cwd: &Path,
+    ) -> io::Result<Result<RunResult, String>> {
+        let run = || run_ffmpeg(self.ctx, program, args, out, Some(cwd), self.ceiling);
+        if ran != Ran::Pass {
+            return run();
+        }
+        let (progress, seconds, on_progress) = (cwd.join(PROGRESS_FILE), self.seconds, self.ctx.on_progress);
+        let look = || {
+            let text = fs::read_to_string(&progress).unwrap_or_default();
+            if let Some(fraction) = progress_fraction(&text, seconds) {
+                on_progress(fraction);
+            }
+        };
+        while_looking(self.look, &look, run)
+    }
+
     /// One run recorded into `out` with `cwd` as its working folder: the `run <key>/<name>` line, the run through
     /// `run_ffmpeg` (below normal, under the ceiling), then the `ended` line from `<out>.exit.json`, `<name>` being
     /// `out`'s path below the work folder with `/`. A run that could not start, a cancel (`CANCELLED`), a run killed at
     /// the ceiling (`<key>: ` and sentence 12) and any end but exit 0 are `Failed` with the pass's sentences.
+    /// A pass over the sound gets `progress_args` before its own arguments.
     fn run(&self, ran: Ran, program: &Path, args: &[String], out: &Path, cwd: &Path) -> Result<RunResult, UnitError> {
+        let mut all = if ran == Ran::Pass { progress_args() } else { Vec::new() };
+        all.extend_from_slice(args);
+        let args = all.as_slice();
         let below = out.strip_prefix(self.title_work).unwrap_or(out);
         let below: Vec<String> =
             below.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
         let name = format!("{}/{}", self.key, below.join("/"));
         let _ = fs::remove_file(with_suffix(out, ".exit.json"));
         (self.log)(&run_line(&name, program, args));
-        let result = run_ffmpeg(self.ctx, program, args, out, Some(cwd), self.ceiling);
+        let result = self.watched(ran, program, args, out, cwd);
         match &result {
             Ok(_) => (self.log)(&ended_line(&name, out)),
             Err(error) => (self.log)(&not_run_line(&name, error)),
@@ -176,7 +218,7 @@ impl Runner<'_, '_> {
                 let code = code_text(exit_file(out).and_then(|(code, _)| code));
                 Err(UnitError::Failed(match ran {
                     Ran::ProxyCheck => format!("{key}: proxy check failed: ffprobe exited {code}"),
-                    Ran::Ffmpeg => match last_stderr_line(out) {
+                    Ran::Pass | Ran::Ffmpeg => match last_stderr_line(out) {
                         line if line.is_empty() => format!("{key}: step 10a's ffmpeg pass failed (exit {code})"),
                         line => format!("{key}: step 10a's ffmpeg pass failed (exit {code}): {line}"),
                     },
@@ -208,7 +250,8 @@ pub(crate) fn run_pass(
         }
         .map_err(|error| UnitError::Failed(shown(work, error)))
     };
-    let runner = Runner { ctx, key: inputs.key, title_work: work, log, ceiling: inputs.ceiling };
+    let &PassInputs { key, ceiling, seconds, look, .. } = inputs;
+    let runner = Runner { ctx, key, title_work: work, log, ceiling, seconds, look };
     let staged = || {
         emptied()?;
         fs::create_dir_all(inputs.tuning).map_err(|error| UnitError::Staging(shown(inputs.tuning, error)))
@@ -270,7 +313,9 @@ fn streamhash_pass(runner: &Runner, ffmpeg: &Path, inputs: &PassInputs, staged: 
     let (probe, _) = read_probe(inputs.label_dir)?;
     let audio = pass_streams(&probe.streams);
     let out = work.join(STREAMHASH_RUN);
-    runner.run(Ran::Ffmpeg, ffmpeg, &streamhash_args(inputs.raw, STREAMHASH), &out, work)?;
+    (inputs.began)();
+    let pass = runner.run(Ran::Pass, ffmpeg, &streamhash_args(inputs.raw, STREAMHASH), &out, work)?;
+    (inputs.ended)(Some(pass.elapsed_ms));
     read_md5(key, work, &audio)?;
     for suffix in ["", ".stderr", ".timing.jsonl", ".exit.json"] {
         let name = format!("{STREAMHASH_RUN}{suffix}");
@@ -337,7 +382,7 @@ fn redo_run(
     args: &[String],
 ) -> Result<ProxyRun, UnitError> {
     write_work(&dir.join("graph.txt"), graph.text.as_bytes())?;
-    runner.run(Ran::Ffmpeg, ffmpeg, args, &dir.join("pass.txt"), dir)?;
+    runner.run(Ran::Pass, ffmpeg, args, &dir.join("pass.txt"), dir)?;
     check_proxy(runner, ffprobe, dir, graph)
 }
 
@@ -416,7 +461,9 @@ fn run_levels(
     let words: Vec<String> = args.iter().map(|arg| quoted(arg)).collect();
     write_work(&work.join("command.txt"), format!("\"{}\" {}\r\n", ffmpeg.display(), words.join(" ")))?;
     write_work(&work.join("graph.txt"), graph.text.as_bytes())?;
-    let pass = runner.run(Ran::Ffmpeg, ffmpeg, args, &work.join("pass.txt"), work)?;
+    (inputs.began)();
+    let pass = runner.run(Ran::Pass, ffmpeg, args, &work.join("pass.txt"), work)?;
+    (inputs.ended)(Some(pass.elapsed_ms));
     write_work(&work.join("ffmpeg.txt"), fs::read(work.join("pass.txt.stderr")).unwrap_or_default())?;
     let md5 = if hashes { read_md5(key, work, audio)? } else { Vec::new() };
 
@@ -558,7 +605,10 @@ fn levels_pass(
         fs::create_dir_all(&redo_dir).map_err(|error| UnitError::Failed(shown(&redo_dir, error)))?;
         let redo = graph(&audio, main, &cands, &layouts, false, GAIN_REDO_DB);
         let redo_args = ffmpeg_args(&raw_text, &redo, false, Some(PROXY_PARTIAL));
+        (inputs.began)();
         let again = redo_run(runner, ffmpeg, ffprobe, &redo_dir, &redo, &redo_args)?;
+        // The second pass makes the compact copy alone, so its time says nothing of a whole pass.
+        (inputs.ended)(None);
         gains_tried.push(GAIN_REDO_DB);
         if let Some(k) = again.clipped {
             let track = &redo.proxy[k];
@@ -733,6 +783,10 @@ mod tests {
             title_work: &work.0,
             run: &AudioRun::Nothing,
             ceiling: second,
+            seconds: 0,
+            look: second,
+            began: &|| panic!("no pass began"),
+            ended: &|_| panic!("no pass ended"),
         };
         assert_eq!(run_pass(&ctx, none, none, &inputs, &|_| {}), Ok(PassEnd::Nothing));
         assert!(work.0.join("kept.txt").is_file());

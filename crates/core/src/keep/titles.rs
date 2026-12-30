@@ -39,7 +39,7 @@ pub enum TitleRow {
     SamePicture,
     /// Another cut that is found. Today every one is kept.
     AnotherCut,
-    /// A TV title suggested as not wanted (`tv::LeftOut`).
+    /// A TV title suggested as not wanted (`tv::LeftOut`; its play-all is `PlaysOthers`).
     UnlikeTheEpisodes,
     /// `by_discdb`: a title whose item is no episode, or a title without an item.
     NotAnEpisode,
@@ -121,15 +121,16 @@ mod tests {
 
     use super::*;
     use crate::disc::{Disc, StreamKind};
-    use crate::keep::Answers;
+    use crate::keep::{Answers, KeepOrLeave};
     use crate::lang::wanted_languages;
     use crate::lookup::discdb::{match_titles, DiscDbRecord};
+    use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
     use crate::lookup::LookupInputs;
     use crate::plan::fixtures::{disc_of, ENG_AC3, SPA_AC3, VIDEO};
     use crate::plan::kind::{candidate_filter, episode_length_groups, groups, is_menu_loop, Group};
     use crate::plan::movie::{by_database, by_labels, by_structure_as_movie, parse_label};
     use crate::plan::movie::{LibraryFacts, MoviePlan, Suffix};
-    use crate::plan::{fallen_back, plan, tv, PlanInputs};
+    use crate::plan::{fallen_back, plan, plan_with, tv, PlanInputs, PlannedRole};
     use crate::remembered::{Overrides, TitleOverrideEntry, TitleRole};
     use crate::settings::Settings;
     use crate::testsupport::{scan_text, scan_text_with_messages};
@@ -446,6 +447,66 @@ mod tests {
                     assert_eq!(video, [0], "{row:?}");
                 }
             }
+        }
+    }
+
+    /// Where the choice is that about extras, a title of the row's disc is one once they are kept.
+    #[test]
+    fn every_title_row_of_extras_is_kept_when_extras_are() {
+        let answers = Answers { extras: KeepOrLeave::Keep, before_choices: false, ..today() };
+        let (settings, library) = (Settings::default(), LibraryFacts::default());
+        let (film, show) = (TmdbKind::Movie, TmdbKind::Tv);
+        for row in TitleRow::ALL {
+            if row.choice() != Governs::Choice(&[Key::Extras]) {
+                continue;
+            }
+            // Title 2 is the one that is left out today.
+            let (kind, types, disc): (TmdbKind, &[&str], Disc) = match row {
+                TitleRow::NotTheMainMovie => (
+                    film,
+                    &["MainMovie", "Extra"],
+                    made(false, &[("1:40:00", "1", "", ENG), ("1:20:00", "2", "", ENG)]),
+                ),
+                TitleRow::WithoutLabel => {
+                    (film, &[], made(true, &[("1:40:00", "1", "FPL_MainFeature", ENG), ("1:20:00", "2", "", ENG)]))
+                }
+                TitleRow::TooShortForAFilm => {
+                    (film, &[], made(false, &[("1:40:00", "1", "", ENG), ("0:30:00", "2", "", ENG)]))
+                }
+                TitleRow::ShorterTitle => {
+                    (film, &[], made(false, &[("1:40:00", "1,2,3,4", "", ENG), ("1:20:00", "9", "", ENG)]))
+                }
+                // The title is suggested as an extra, and the sheet asks (KP6-R12).
+                TitleRow::UnlikeTheEpisodes => continue,
+                TitleRow::NotAnEpisode => {
+                    (show, &["Episode", "Extra"], made(false, &[("0:43:00", "1", "", ENG), ("0:30:00", "2", "", ENG)]))
+                }
+                TitleRow::NotOfEpisodeLength => {
+                    (show, &[], made(false, &[("0:40:00", "1", "", ENG), ("0:10:00", "2", "", ENG)]))
+                }
+                other => panic!("{other:?} has no disc here"),
+            };
+            let known = (!types.is_empty()).then(|| record(&disc, types).0);
+            let overrides = Overrides { identity: Some(TmdbIdentity { kind, id: 1 }), ..Overrides::default() };
+            let inputs = PlanInputs {
+                disc: &disc,
+                fingerprint: None,
+                disc_id: None,
+                lookups: LookupInputs { discdb_by_fingerprint: known.as_ref(), ..LookupInputs::default() },
+                remembered: None,
+                overrides: Some(&overrides),
+                earlier: None,
+                sessions: &[],
+                library: &library,
+                settings: &settings,
+            };
+            let roles = |answers: &Answers| -> Vec<(u32, bool)> {
+                let plan = plan_with(&inputs, answers).expect("the disc has titles");
+                let is_extra = |role: &PlannedRole| matches!(role, PlannedRole::Extra { .. });
+                plan.titles.iter().map(|title| (title.title, is_extra(&title.role))).collect()
+            };
+            assert_eq!(roles(&answers), [(1, false), (2, true)], "{row:?}");
+            assert_eq!(roles(&today()), [(1, false)], "{row:?}");
         }
     }
 

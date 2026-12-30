@@ -306,14 +306,26 @@ fn codec_difference(codecs: &[String], track: &MkvTrack, found: &mut Compared) {
     }
 }
 
+/// mkvmerge's name for a DTS stream whose header says its sound was made as 6.1.
+const DTS_ES: &str = "DTS-ES";
+
+/// Whether these counts are the two programs' counts of one DTS-ES track: 6 in the scan (MakeMKV counts the 5.1 core)
+/// and 7 in the file (mkvmerge adds the rear centre channel when the core carries it as a block of its own, XCh; a
+/// DTS-ES track without that block is 6 on both sides). Only for a scan codec that may have the name (`codecs`, which
+/// for a known codec means `Family::Dts`). Seen on one 4K disc. Spec 6.2 step 7.
+fn dts_es_rear_channel(codecs: &[String], channels: u32, got: Option<i64>, track: &MkvTrack) -> bool {
+    channels == 6 && got == Some(7) && track.codec == DTS_ES && codecs.iter().any(|name| name == DTS_ES)
+}
+
 /// A file track's property `audio_channels` against an audio stream's attribute 14 (nothing compared when `channels`
-/// is None: video, subtitles). Spec 6.2 step 7, 6.4 step 14.
-fn channel_difference(channels: Option<u32>, track: &MkvTrack, found: &mut Compared) {
+/// is None: video, subtitles). The counts must be equal but for `dts_es_rear_channel`; `codecs` are the names the scan's
+/// codec may have. Spec 6.2 step 7, 6.4 step 14.
+fn channel_difference(codecs: &[String], channels: Option<u32>, track: &MkvTrack, found: &mut Compared) {
     let Some(channels) = channels else {
         return;
     };
     let got = track.properties.get("audio_channels").and_then(Value::as_i64);
-    if got != Some(i64::from(channels)) {
+    if got != Some(i64::from(channels)) && !dts_es_rear_channel(codecs, channels, got, track) {
         let shown = got.map_or_else(|| "none".to_string(), |count| count.to_string());
         found.mismatches.push(format!("track {}: channels expected {channels}, file {shown}", track.id));
     }
@@ -338,17 +350,17 @@ fn rip_differences(want: &ExpectedTrack, track: &MkvTrack) -> Compared {
     let mut found = Compared::default();
     codec_difference(&want.codecs, track, &mut found);
     language_difference(want.kind, want.language.as_deref(), track, &mut found);
-    channel_difference(want.channels, track, &mut found);
+    channel_difference(&want.codecs, want.channels, track, &mut found);
     found
 }
 
 /// The track's `language` property through `norm_lang` ("und" when absent or not text).
-fn file_language(track: &MkvTrack) -> String {
+pub fn file_language(track: &MkvTrack) -> String {
     norm_lang(track.properties.get("language").and_then(Value::as_str))
 }
 
 /// `ident.container.properties.duration` (nanoseconds) in seconds.
-fn file_duration(ident: &MkvmergeIdent) -> f64 {
+pub fn file_duration(ident: &MkvmergeIdent) -> f64 {
     ident.container.properties.duration as f64 / 1e9
 }
 
@@ -455,9 +467,10 @@ fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Com
     let mut found = Compared::default();
     match title.streams.iter().find(|stream| stream.number == want.stream) {
         Some(stream) => {
-            codec_difference(&expected_codecs(stream), track, &mut found);
+            let codecs = expected_codecs(stream);
+            codec_difference(&codecs, track, &mut found);
             let channels = if stream.kind == StreamKind::Audio { stream.channels } else { None };
-            channel_difference(channels, track, &mut found);
+            channel_difference(&codecs, channels, track, &mut found);
         }
         None => found.mismatches.push(format!("track {}: stream {} is not a stream of the title", track.id, want.stream)),
     }
@@ -1606,6 +1619,72 @@ mod tests {
             assert!(report.ok, "{written}");
             assert_eq!(failure_reviews(&report, true), Vec::<ReviewReason>::new(), "{written}");
         }
+    }
+
+    /// The two checks of one audio track: `audio_scan(codec, channels)`'s rip and its remux under `plain_layout`, whose
+    /// file names the track `written` with `count` channels (None: no count). Each check's mismatches.
+    fn rip_and_final(codec: (&str, &str, &str), channels: &str, written: &str, count: Option<i64>) -> [Vec<String>; 2] {
+        let title = title_of(&audio_scan(codec, channels), 0);
+        let mut properties = json!({"language": "eng"});
+        if let Some(count) = count {
+            properties["audio_channels"] = json!(count);
+        }
+        let tracks = vec![track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng"})), track(1, "audio", written, properties)];
+        let rip = verify_rip(&title, &file(tracks.clone(), &[1], 600_000_000_000), &[0, 1], None, false);
+        let remux = verify_final(&plain_layout(), &title, &staged(600.0, 0), &file(tracks, &[], 600_000_000_000));
+        assert_eq!((rip.ok, remux.ok), (rip.mismatches.is_empty(), remux.mismatches.is_empty()));
+        [rip.mismatches, remux.mismatches]
+    }
+
+    /// Attributes 5, 6 and 7 of a DTS stream and of a DTS core, which MakeMKV names alike.
+    const DTS: (&str, &str, &str) = ("A_DTS", "DTS", "DTS");
+
+    #[test]
+    fn a_dts_es_track_of_seven_channels_is_the_scans_dts_stream_of_six() {
+        // Seen on one 4K disc: the scan gives a DTS core as 6 channels, "5.1(side)", and `mkvmerge -J` names its track
+        // "DTS-ES" with 7. Three other "DTS-ES" tracks of the same file have 6 on both sides.
+        for count in [6, 7] {
+            assert_eq!(rip_and_final(DTS, "6", "DTS-ES", Some(count)), [Vec::<String>::new(), Vec::new()], "{count}");
+        }
+    }
+
+    #[test]
+    fn every_other_channel_difference_of_a_dts_track_still_fails() {
+        for (channels, written, count, shown) in [
+            ("6", "DTS-ES", Some(2), "2"),
+            ("6", "DTS-ES", Some(5), "5"),
+            ("6", "DTS-ES", Some(8), "8"),
+            ("6", "DTS-ES", None, "none"),
+            ("7", "DTS-ES", Some(6), "6"),
+            ("7", "DTS-ES", Some(8), "8"),
+            ("2", "DTS-ES", Some(7), "7"),
+            ("6", "DTS", Some(7), "7"),
+            ("6", "DTS 96/24", Some(7), "7"),
+        ] {
+            let sentence = vec![format!("track 1: channels expected {channels}, file {shown}")];
+            assert_eq!(rip_and_final(DTS, channels, written, count), [sentence.clone(), sentence], "{written} {count:?}");
+        }
+    }
+
+    #[test]
+    fn a_seventh_channel_fails_a_stream_that_is_not_plain_dts() {
+        let sentence = "track 1: channels expected 6, file 7".to_string();
+        // The file's name is right for the scan's codec, and it is not "DTS-ES".
+        for (codec, written) in [
+            (("A_DTS", "DTS-HD MA", "DTS-HD Master Audio"), "DTS-HD Master Audio"),
+            (("A_AC3", "DD", "Dolby Digital"), "AC-3 Dolby Surround EX"),
+        ] {
+            let expected = vec![sentence.clone()];
+            assert_eq!(rip_and_final(codec, "6", written, Some(7)), [expected.clone(), expected], "{written}");
+        }
+        // The file's name is "DTS-ES" and the scan's codec is not DTS: the count is still named beside the codec, and
+        // for a codec the table does not know, whose name is not compared, it is the only difference.
+        let codec = "track 1: codec expected DTS-HD Master Audio, file DTS-ES".to_string();
+        let master = vec![codec, sentence.clone()];
+        let hd = ("A_DTS", "DTS-HD MA", "DTS-HD Master Audio");
+        assert_eq!(rip_and_final(hd, "6", "DTS-ES", Some(7)), [master.clone(), master]);
+        let unknown = vec![sentence];
+        assert_eq!(rip_and_final(("A_OPUS", "Opus", "Opus"), "6", "DTS-ES", Some(7)), [unknown.clone(), unknown]);
     }
 
     #[test]

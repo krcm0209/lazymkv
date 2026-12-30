@@ -1,0 +1,51 @@
+name: A disc went wrong
+description: lazymkv took the wrong title or tracks, gave a wrong name, or could not copy the disc.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A disc that lazymkv gets wrong is what makes it better.
+
+        **This page is public.** Please leave out TMDb tokens, MakeMKV keys, webhook addresses, passwords, and the names of your servers, folders and accounts. Do not paste logs, or what `status`, `plan` or `review --json` print: they hold such names. Never attach anything ripped from a disc.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: It kept the director's commentary as the first sound track. I expected the English one.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The problem report
+      description: |
+        Find the job with `lazymkvctl status` or `lazymkvctl history`, then run `lazymkvctl report JOB`. It writes a text file made for sharing and sends nothing. **Read the file first,** then drag it into this field.
+
+        The file shows which disc it is, with every name on the disc. For a disc made at home, or if you would rather not say, use `lazymkvctl report JOB --small`. [What each form holds](https://github.com/krcm0209/lazymkv/blob/main/docs/privacy.md#a-problem-report).
+
+        No job? Then write what the message said, without the names of your folders.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of disc is it?
+      options:
+        - 4K Ultra HD Blu-ray
+        - Blu-ray
+        - DVD
+        - I do not know
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which lazymkv is it?
+      description: You can leave this out if you attach a report, which says it.
+      placeholder: The name of the zip, or the commit you built
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: For example what the case says about versions, languages or episodes.

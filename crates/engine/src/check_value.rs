@@ -6,7 +6,7 @@
 use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
@@ -16,13 +16,14 @@ use std::time::Instant;
 use lazymkv_clients::webhook_target;
 use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::{share_credential, SelfTestCheck, Tried, SHARE_VALUE_SHAPE, WEBHOOK_SECRETS};
-use lazymkv_core::settings::{configured_root, is_absolute_root, path_inside, Settings};
+use lazymkv_core::settings::{configured_root, is_absolute_root, own_folder, OwnFolder, Settings};
 use lazymkv_platform::shares::host_of;
 use lazymkv_platform::{did_not_answer, hushed, hushed_alike, NoReach};
+use lazymkv_tools::menu_run::places::real_path;
 
 use crate::selftest::{
-    check, folder_check, folder_row, in_folder, no_reach_word, no_write, root_check, still_wanted, token_check,
-    tuning_root_check, tv_root_check, webhook_check, CheckEnv, Down, Place, CANCEL_LOOK,
+    check, folder_check, folder_row, in_folder, no_reach_word, no_write, own_folder_row, root_check, still_wanted,
+    token_check, tuning_root_check, tv_root_check, webhook_check, CheckEnv, Down, Place, CANCEL_LOOK,
 };
 
 /// The name of the row about a folder that is made.
@@ -54,15 +55,33 @@ pub(crate) fn caught(name: &str, work: impl FnOnce() -> SelfTestCheck) -> Result
         .map_err(|_| format!("the check of {name} failed inside lazymkv"))
 }
 
-/// The row of a folder that will not do by its name alone: the full name of no folder, or one of lazymkv's `own` or in
-/// it.
-fn refused_by_name(env: &CheckEnv, own: &[PathBuf], name: &str, root: &str) -> Option<SelfTestCheck> {
-    let row = |code: CheckCode, detail: String| Some(folder_row(env.shares.as_ref(), name, root, code, detail));
+/// The row of a folder that will not do by its name alone: the full name of no folder, or one in one of lazymkv's own
+/// or around one.
+fn refused_by_name(env: &CheckEnv, name: &str, root: &str) -> Option<SelfTestCheck> {
+    let shares = env.shares.as_ref();
     if !is_absolute_root(root) {
-        return row(CheckCode::NotAPath, format!("{root} is not the full name of a folder"));
+        let detail = format!("{root} is not the full name of a folder");
+        return Some(folder_row(shares, name, root, CheckCode::NotAPath, detail));
     }
-    let mine = own.iter().map(|folder| folder.display().to_string()).find(|folder| path_inside(root, folder))?;
-    row(CheckCode::InsideLazymkv, format!("{root} is inside lazymkv's own folder {mine}"))
+    own_folder_row(shares, &env.own, name, root)
+}
+
+/// The word and the detail of a folder whose real place is in one of lazymkv's `own` or around one: a link, a short
+/// name or a drive letter made with `subst` can hide it. Each of `own` is asked for its real place too, since it can be
+/// the one with the short name. None for a folder on a share and for one whose real place cannot be had, where the name
+/// alone decides (SP-R5). It asks the disk, so it runs under a limit.
+fn refused_by_place(own: &[String], root: &str) -> Option<(CheckCode, String)> {
+    if host_of(root).is_some() {
+        return None;
+    }
+    let real = |folder: &str| real_path(Path::new(folder)).ok().map(|place| place.display().to_string());
+    let place = real(root)?;
+    let own: Vec<String> = own.iter().map(|folder| real(folder).unwrap_or_else(|| folder.clone())).collect();
+    let (code, where_it_is) = match own_folder(&place, &own)? {
+        OwnFolder::Inside(mine) => (CheckCode::InsideLazymkv, format!("inside lazymkv's own folder {mine}")),
+        OwnFolder::Holds(mine) => (CheckCode::HoldsLazymkv, format!("around lazymkv's own folder {mine}")),
+    };
+    Some((code, format!("{root} is really {place}, {where_it_is}")))
 }
 
 /// The problem that `settings` have with `root` as `name` and not without a folder there: folders that lie in each
@@ -124,28 +143,22 @@ fn make_one(
 
 impl CheckEnv {
     /// The row `name` of the value `value`, which `is_checked_value` knows, tried and stored nowhere. `settings` are
-    /// the engine's own, and `own` lazymkv's own folders, in which no folder of the settings may lie. No value is
-    /// `NotSet`, and passes where the self-test lets it pass. A folder is judged by its name, then by the settings
-    /// (`Overlaps`), then as the self-test judges it, in the folder itself; it is never made. A share's login is tried
-    /// as typed, also when the share is open already. The whole of it has the shares' limit; past it the word is
-    /// `NoAnswer`, with the computer that the value names. Def: the desktop app's engine part, task 12. Use: the same.
-    pub(crate) fn check_value(
-        &self,
-        settings: &Settings,
-        own: &[PathBuf],
-        name: &str,
-        value: &Tried,
-    ) -> SelfTestCheck {
+    /// the engine's own. No value is `NotSet`, and passes where the self-test lets it pass. A folder is judged by its
+    /// name, then by the settings (`Overlaps`), then by its real place, then as the self-test judges it, in the folder
+    /// itself; it is never made. A share's login is tried as typed, also when the share is open already. The whole of
+    /// it has the shares' limit; past it the word is `NoAnswer`, with the computer that the value names. Def: the
+    /// desktop app's engine part, task 12. Use: the same.
+    pub(crate) fn check_value(&self, settings: &Settings, name: &str, value: &Tried) -> SelfTestCheck {
         let text = value.as_str();
         match name {
-            "staging_root" | "tuning_root" | "movies_root" | "tv_root" => self.tried_folder(settings, own, name, text),
+            "staging_root" | "tuning_root" | "movies_root" | "tv_root" => self.tried_folder(settings, name, text),
             "tmdb_token" => self.tried_key(text),
             _ if WEBHOOK_SECRETS.contains(&name) => self.tried_address(name, text),
             _ => self.tried_login(name, value),
         }
     }
 
-    fn tried_folder(&self, settings: &Settings, own: &[PathBuf], name: &str, root: &str) -> SelfTestCheck {
+    fn tried_folder(&self, settings: &Settings, name: &str, root: &str) -> SelfTestCheck {
         let (shares, secrets, folders) = (&self.shares, Arc::clone(&self.secrets), Arc::clone(&self.folders));
         let Some(root) = configured_root(Some(root)) else {
             let (evidence, secrets, down) = (settings.keep_tuning_evidence, secrets.as_ref(), &mut Down::new());
@@ -155,15 +168,20 @@ impl CheckEnv {
                 _ => root_check(name, None, false, shares, secrets, &folders, down, &self.cancel),
             };
         };
-        if let Some(refused) = refused_by_name(self, own, name, root) {
+        if let Some(refused) = refused_by_name(self, name, root) {
             return refused;
         }
         if let Some(problem) = overlap(settings, name, root) {
             return folder_row(shares.as_ref(), name, root, CheckCode::Overlaps, problem);
         }
         let silent = folder_row(shares.as_ref(), name, root, CheckCode::NoAnswer, self.no_answer_of(root));
-        let (shares, name, root) = (Arc::clone(shares), name.to_string(), root.to_string());
+        let (shares, own, name, root) =
+            (Arc::clone(shares), Arc::clone(&self.own), name.to_string(), root.to_string());
         self.limited(silent, move |settled| {
+            // Before `folder_check`, which writes a file into the folder.
+            if let Some((code, detail)) = refused_by_place(&own, &root) {
+                return folder_row(shares.as_ref(), &name, &root, code, detail);
+            }
             let over = settled.clone();
             let over = move || over.is_settled();
             folder_check(&name, &root, Place::Tried, &shares, secrets.as_ref(), &folders, &mut Down::new(), over)
@@ -233,13 +251,14 @@ impl CheckEnv {
     }
 
     /// Makes the folder `path` when the one above it is there, and never deeper: the row `folder`. A folder that is
-    /// there already is fine; nothing is made in one of lazymkv's `own`. It has the limit of `check_value`, and a call
-    /// that comes back after it leaves no folder behind. Def: the desktop app's engine part, task 12. Use: the same.
-    pub(crate) fn make_folder(&self, own: &[PathBuf], path: &str) -> SelfTestCheck {
+    /// there already is fine; nothing is made in one of lazymkv's own, by its name alone (SP-R5). It has the limit of
+    /// `check_value`, and a call that comes back after it leaves no folder behind. Def: the desktop app's engine part,
+    /// task 12. Use: the same.
+    pub(crate) fn make_folder(&self, path: &str) -> SelfTestCheck {
         let Some(path) = configured_root(Some(path)) else {
             return check(MADE_FOLDER, CheckCode::NotSet, "no folder is named".to_string());
         };
-        if let Some(refused) = refused_by_name(self, own, MADE_FOLDER, path) {
+        if let Some(refused) = refused_by_name(self, MADE_FOLDER, path) {
             return refused;
         }
         let silent = folder_row(self.shares.as_ref(), MADE_FOLDER, path, CheckCode::NoAnswer, self.no_answer_of(path));
@@ -410,8 +429,8 @@ mod tests {
                     assert_eq!((row.code, row.ok), (word, false), "{n} {stopped}: {}", row.detail);
                 };
                 let tried = Tried::new(films.to_str().unwrap());
-                wait(&gates[0], &|env| env.check_value(&Settings::default(), &[], "movies_root", &tried));
-                wait(&gates[1], &|env| env.make_folder(&[], new.to_str().unwrap()));
+                wait(&gates[0], &|env| env.check_value(&Settings::default(), "movies_root", &tried));
+                wait(&gates[1], &|env| env.make_folder(new.to_str().unwrap()));
                 gates.iter().for_each(|gate| gate.release());
                 wait_for_the_late_threads(&env);
                 assert!(!new.exists(), "{n} {stopped}: the folder appeared after the answer");
@@ -529,7 +548,7 @@ mod tests {
         let new = s.0.join("new");
         let (let_go, first) = hanging_make(&env, &new);
         let (again, path) = (env.clone(), format!("{}/", new.display()));
-        let second = aside(move || again.make_folder(&[], &path));
+        let second = aside(move || again.make_folder(&path));
         // The second waits for the first, or else it has its answer already.
         let early = until("the second did nothing", || match second.try_recv() {
             Ok(row) => Some(Some(row)),
@@ -604,9 +623,9 @@ mod tests {
         let (new, other) = (s.0.join("new"), s.0.join("other"));
         let (let_go, first) = hanging_make(&env, &new);
         let (elsewhere, path) = (env.clone(), other.display().to_string());
-        let row = aside(move || elsewhere.make_folder(&[], &path)).recv_timeout(long());
+        let row = aside(move || elsewhere.make_folder(&path)).recv_timeout(long());
         assert_eq!(row.map(|row| row.code), Ok(CheckCode::Ok), "another folder waited");
-        assert_eq!(hurried.make_folder(&[], new.to_str().unwrap()).code, CheckCode::NoAnswer);
+        assert_eq!(hurried.make_folder(new.to_str().unwrap()).code, CheckCode::NoAnswer);
         let_go.send(()).unwrap();
         first.recv_timeout(long()).unwrap().unwrap_err();
         wait_for_the_late_threads(&hurried);

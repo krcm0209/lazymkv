@@ -257,6 +257,40 @@ fn settings_set_with_a_problem_changes_nothing_and_lists_problems() {
     assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
 }
 
+/// No folder of the settings may lie in lazymkv's own folders, or hold one.
+#[test]
+fn settings_set_refuses_a_folder_in_lazymkvs_own_and_one_around_it() {
+    let h = Harness::new_scripted(vec![], json!({"movies_root": null, "tuning_root": null}));
+    let root = h.data().parent().unwrap().to_path_buf();
+    let before = fs::read(h.data().join("settings.json")).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    for (key, value) in [
+        ("tv_root", h.data().join("films")),
+        ("tuning_root", h.data().to_path_buf()),
+        ("staging_root", root.join("program")),
+        ("staging_root", root),
+    ] {
+        match c.request("settings_set", json!({key: value.display().to_string()})) {
+            Reply::Error { message, problems, .. } => {
+                assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+                assert_eq!(problems[0].key, key);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // SP-R6: the rule is asked only when the other rules find nothing.
+    let both = json!({"file_phase_concurrency": 0, "tv_root": h.data().join("films").display().to_string()});
+    match c.request("settings_set", both) {
+        Reply::Error { message, problems, .. } => {
+            assert_eq!((message.as_str(), problems.len()), ("settings_set refused: 1 problems", 1));
+            assert_eq!(problems[0].key, "file_phase_concurrency");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(h.data().join("settings.json")).unwrap(), before);
+}
+
 /// Design part 9.4 ("names only the keys it changes"; ruling at the final review): a settings_set naming one tool path
 /// keeps the other four, as `ToolPaths` lets a file name only the programs it overrides.
 #[test]
@@ -2501,18 +2535,36 @@ fn a_plain_approval_with_an_unreadable_review_json_is_refused() {
     assert_eq!(common::decided_reasons(&h, &id).len(), 1, "nothing was delivered");
 }
 
-/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The waiting approval is
-/// lost and its saved answers are not, so a plain approval to the engine that starts again does not approve that film's
-/// length.
-#[test]
-fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+/// Forces the engine to stop while the approval that named another film (`another_film_waits_for_the_slot`) waits for
+/// the slot: the harness, with no engine, and the job.
+fn stopped_while_another_film_waits() -> (Harness, String) {
     let (h, mut c, id, hold) = another_film_waits_for_the_slot();
     h.shutdown_handle().shutdown(true);
     // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
     assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
     hold.release();
     assert!(h.wait_for_exit(WAIT * ci_factor()), "the forced shutdown never ended");
-    drop(c);
+    (h, id)
+}
+
+/// PU-1: the engine is stopped while the approval that named another film waits for the slot. The next engine gives the
+/// approval again (WR-R18), and it still does not approve that film's length.
+#[test]
+fn a_waiting_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, id) = stopped_while_another_film_waits();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    held_for_the_other_film_then_filed(&h, &mut c, &id, 2);
+}
+
+/// PU-1: the same with an engine that crashed. The waiting approval is lost and its saved answers are not, so a plain
+/// approval to the engine that starts again does not approve that film's length.
+#[test]
+fn a_plain_approval_after_a_restart_does_not_approve_the_other_films_length() {
+    let (h, id) = stopped_while_another_film_waits();
+    // A crash keeps no answer.
+    fs::remove_file(h.data().join("kept-answers.json")).unwrap();
     h.restart();
     another_film_is_saved_and_not_planned(&h, &id);
     assert_eq!(common::decided_reasons(&h, &id).len(), 1, "the waiting approval was not delivered");
@@ -3642,7 +3694,8 @@ fn shutdown_is_refused_while_a_step_runs_and_force_cancels_and_deletes_partials(
     fs::create_dir_all(&staged).unwrap();
     fs::write(staged.join("title_t00.mkv"), b"raw").unwrap();
     assert_eq!(c.err("shutdown", json!({"force": false})),
-               format!("a step is running for {id}; stop --force cancels it (design part 3.8)"));
+               format!("a step is running for {id}; stop --wait stops after it, \
+                        stop --force cancels it (design part 3.8)"));
     assert_eq!(c.ok("shutdown", json!({"force": true})), Value::Null);
     assert_eq!(c.line(), None);
     assert!(!partial.join(format!("{id}-t00-00800.mkv.partial")).exists());
@@ -3721,7 +3774,8 @@ fn a_forced_shutdown_lets_an_in_flight_eject_finish_then_persists_it() {
     wait_for_call(&h, "Eject", 1);
     let id = h.job_ids().pop().unwrap();
     assert_eq!(c.err("shutdown", json!({"force": false})),
-               format!("a step is running for {id}; stop --force cancels it (design part 3.8)"));
+               format!("a step is running for {id}; stop --wait stops after it, \
+                        stop --force cancels it (design part 3.8)"));
     assert_eq!(c.ok("shutdown", json!({"force": true})), Value::Null);
     assert_eq!(c.line(), None);
     let last = h.transitions(&id).pop().unwrap();

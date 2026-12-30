@@ -26,7 +26,8 @@ In more detail:
   For an episode the engine reads the library once, at the episode's final path, and lists no folder.
 - **The path of a mapped disc (7.2).** Every title TheDiscDB marks as an episode is planned, ripped, decided and filed
   as `<show> (<year>) {tmdb-<id>}/Season <NN>/<show> (<year>) - S<NN>E<NN> - <name>.mkv`; a title of two episodes
-  reads `S<NN>E<NN>-E<NN>`. Play-all titles and extras are not ripped. One `filed` notification is sent for the job.
+  reads `S<NN>E<NN>-E<NN>`. Play-all titles are not ripped, and extras only when the user keeps them (since 2026-12-29;
+  `docs/phase5/what-to-keep.md`, pull request 6). One `filed` notification is sent for the job.
 - **An episode TMDb does not list (7.2, Z4-6).** A new review reason, `episode_unlisted`, holds a mapped title whose
   season answer does not list one of its numbers. It is checked at Decide, and before Decide the engine makes sure the
   season answer of every season the plan names is in hand (the owner's answer to question 1).

@@ -3,9 +3,9 @@
 mod common;
 
 use common::{
-    file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
-    hold_two_subs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held, FINAL,
-    SKETCHES,
+    ctl_as, file_with_one_subtitle, filed_as_the_three_episodes, filed_with_both_subtitles, first_kept_subtitle,
+    hold_two_subs, hold_without_watchdogs, refiling_end, remux_subtitle_tracks, subtitle_item_id, tv_harness, tv_held,
+    with_pace, ProbeHold, FINAL, SKETCHES, START,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review::ReviewReason;
@@ -43,18 +43,6 @@ fn engine(filed_job: bool) -> (Harness, Option<String>) {
 
 fn ctl(harness: &Harness, argv: &[&str], stdin: &[u8]) -> (i32, String, String) {
     ctl_as(harness, argv, stdin, false)
-}
-
-/// `ctl` at a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
-fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
-    let scratch = Scratch::new("ctl-engine");
-    let ctx = Ctx::for_test(&scratch.0);
-    let connector = harness.client();
-    let mut input = stdin;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-    let code = run(&argv, Env { ctx: &ctx, connector: Some(&connector), stdin: &mut input, out: &mut out, err: &mut err, interactive });
-    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
 fn json_of(text: &str) -> Value {
@@ -259,6 +247,25 @@ fn retry_cancel_rip_again_approve_and_stop_map_ok_to_0_and_error_to_1() {
             }
         }
     }
+}
+
+/// WR-R20: `stop --wait` ends with 0 only after the running step has ended, and says on standard error that it waits.
+#[test]
+fn stop_wait_ends_after_the_running_step_and_says_that_it_waits() {
+    let harness = engine_over(&["movie-direct"]);
+    let hold = ProbeHold::new(&harness);
+    harness.insert("tok0", "movie-direct");
+    harness.deliver();
+    assert!(hold.wait_reached(), "the job never reached its Probe");
+    std::thread::scope(|scope| {
+        let stopping = scope.spawn(|| ctl(&harness, &["stop", "--wait"], b""));
+        harness.wait("the wait began", |h| h.engine_log().contains("a stop waits for the running steps of "));
+        assert!(!stopping.is_finished(), "stop --wait ended while the step ran");
+        hold.release();
+        let said = "lazymkvctl: lazymkv stops as soon as no step runs, which can take an hour or more. To take this \
+                    back, end this command.\n";
+        assert_eq!(stopping.join().unwrap(), (0, String::new(), said.to_string()));
+    });
 }
 
 /// Z4-17: `sessions` prints the rows, `sessions close ID` and `sessions forget ID` print nothing, and an ID the engine
@@ -807,6 +814,26 @@ fn status_and_watch_show_struggling_over_the_test_pipe() {
         let shown = struggling_lines(&out.text(), &id);
         assert!(shown.iter().all(|job| job["state"] == json!({"state": "Ripping"})), "{shown:?}");
     });
+}
+
+/// `lazymkvctl status` prints when the disc of a job is out and when its movie is in the library, and the words for it.
+/// No pass is due on the movie's one sound track, so its times are the rip's hour and the remux's half hour.
+#[test]
+fn status_carries_the_expected_times() {
+    let harness = engine_over(&["movie-direct", "movie-direct-hang"]);
+    hold_without_watchdogs(&harness);
+    with_pace(&harness);
+    harness.insert("tok0", "movie-direct");
+    let id = format!("{}-1", harness.fingerprint("movie-direct").to_ascii_lowercase());
+    harness.wait("Ripping", |h| h.state_of(&id) == "Ripping");
+    let (code, out, err) = ctl(&harness, &["status"], b"");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let job = &json_of(&out)["jobs"][0];
+    assert_eq!(job["id"], json!(id));
+    assert_eq!(job["expected_disc_out_unix"], json!(START + 3600));
+    assert_eq!(job["expected_in_library_unix"], json!(START + 3600 + 1800));
+    let words = "Disc out at about 01:00. In the library at about 01:30, if nothing has to be asked.";
+    assert_eq!(job["expected"], json!(words));
 }
 
 /// The show `tv-unknown-season`'s disc is held for, and its folder under the Shows folder.

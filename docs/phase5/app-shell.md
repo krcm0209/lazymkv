@@ -48,8 +48,9 @@ window, and that is tested without a window.
 Minimize, Maximize and Close, because the app tells it which part of the bar is which.
 
 **What it writes.** The folder `lazymkv-app` beside the engine's data folder, which only administrators can change. It
-holds `app.log`, the last run's log as `app.previous.log`, and the empty file `app-closed-once`. No title and no path is
-in the log. Of GPUI's reason for a window that did not open only Windows' error code is there (SH-E45).
+holds `app.log`, `app.previous.log`, and the empty file `app-closed-once`. `app.previous.log` is the last run's log, or
+the earlier part of a long run's, since `app.log` is turned over at 2 MB. No title and no path is in the log. Of GPUI's
+reason for a window that did not open only Windows' error code is there (SH-E45).
 
 ## What CI runs, and what it measured
 

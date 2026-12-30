@@ -254,7 +254,12 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     // 8. Nothing written outside the scratch roots and the data folder.
     assert_eq!(files_under(&scenario_dir()), scenario_before);
     assert!(files_under(&tuning).is_empty());
-    assert_eq!(names_in(harness.data().as_ref()), set(&["drives.json", "engine.log", "jobs", "selftest", "settings.json", "work"]));
+    assert_eq!(
+        names_in(harness.data().as_ref()),
+        set(&[
+            "drives.json", "engine.log", "jobs", "last-version.txt", "pace.json", "selftest", "settings.json", "work",
+        ])
+    );
     assert!(names_in(&harness.data().join("work")).is_empty(), "the pass deletes its work folder");
     // The MakeMKV check at engine start (S79) and its recorded state (RP-9).
     assert_eq!(
