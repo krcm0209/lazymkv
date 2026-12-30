@@ -145,7 +145,7 @@ fn subtitles_left_out(why: &SubtitleDrop, role: Option<SubtitleRole>) -> &'stati
         // Its timing says so, or the disc list, and then nobody compared its lines.
         SubtitleDrop::OutsideDialogueGroup => "It seems to be a commentary, not what the people in the video say.",
         SubtitleDrop::Partial => "It has far fewer lines than another track.",
-        SubtitleDrop::ExtraDialogueTrack => "The disc has another track that says the same.",
+        SubtitleDrop::ExtraDialogueTrack => "The disc has other subtitle tracks like it.",
         SubtitleDrop::ExtraForced => "The disc has another track for the parts in another language.",
         SubtitleDrop::ClosedCaptionsUnused => "The disc has another track for the deaf and hard of hearing.",
         SubtitleDrop::Remembered => AS_THE_LAST_TIME,

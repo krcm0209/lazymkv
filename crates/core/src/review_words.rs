@@ -26,7 +26,7 @@ use crate::review_flow::{Flow, Question, QuestionId, WHOLE_ID};
 
 pub use choices::{choice, ChoiceText};
 pub use problems::{missing, not_changeable, refusal};
-pub use reasons::{notes, says};
+pub use reasons::{notes, says, Said};
 pub use tracks::{track, TrackText};
 
 /// What `question` asks, the large line of the sign. Two are no question but say what was found, and have no full stop.

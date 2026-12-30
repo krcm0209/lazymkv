@@ -292,6 +292,17 @@ fn copied_as_a_movie_with(reasons: &[ReviewReason], season: Option<u32>) -> Revi
     build(&DocInputs { with, tmdb: Some(&tmdb), ..folders::inputs_of(&held, &both) }).unwrap()
 }
 
+/// A show's sheet of a disc that was planned as a movie, and all of which was copied: the video waits for its number,
+/// and there is nothing else to say about it.
+fn copied_as_a_movie_in_full() -> ReviewDoc {
+    let disc = movie::film_disc();
+    let mut held = movie::record(&disc);
+    held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityAmbiguous];
+    let with = ReviewWith { identity: Some(show::show_identity()), season: None, first: None };
+    let tmdb = show::show_record(1);
+    build(&DocInputs { with, tmdb: Some(&tmdb), ..folders::inputs_of(&held, &disc) }).unwrap()
+}
+
 /// The movie's disc, once another movie is picked for it that runs longer than anything on it.
 fn a_longer_movie() -> ReviewDoc {
     let disc = movie::film_disc();
@@ -366,6 +377,7 @@ pub(crate) fn documents() -> Vec<(&'static str, ReviewDoc)> {
             let of_the_movie = [ReviewReason::TitleAmbiguous, ReviewReason::MultipleFeatures];
             copied_as_a_movie_with(&of_the_movie, None)
         }),
+        ("a show of a movie's plan, all of it copied", copied_as_a_movie_in_full()),
         ("a movie of a show's plan", show::a_movie_picked_for_a_show(false)),
         ("a movie of a show's plan, which was not copied", show::a_movie_picked_for_a_show(true)),
         ("a movie too long for the disc", a_longer_movie()),

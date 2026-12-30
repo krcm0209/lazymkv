@@ -4,7 +4,8 @@ When lazymkv is not sure about a disc, it waits and asks you. This page has ever
 can read them all once.
 
 Each question starts with a disc as the app shows it: the question in bold, why lazymkv asks, and the answers. The
-tables after that have what else the question can say, and when.
+tables after that have what else the question can say, and when. A question can say more than one of these sentences.
+One about a single video stands at that video.
 
 The movie "Seven Quiet Kettles" and the show "Marmalade Station" are made up. Names, lengths, numbers and days are those
 of your own disc. For a show, a sentence says "the show" where it says "the movie" here. TMDb (themoviedb.org) is where
@@ -111,7 +112,7 @@ Your library already has 2 folders that look like this one.
 | What it says | When |
 | - | - |
 | Your library already has 3 folders that look like this one. | there are several such folders |
-| lazymkv looks for the folder in your library again. | the library does not answer; this stands on the last page, and nothing is asked |
+| lazymkv looks for the folder in your library again. | lazymkv can't read its own list of the folders it found; this stands on the last page, and nothing is asked |
 | There is no folder for movies yet. | you have not set a folder for movies yet; this stands on the last page too |
 | There is no folder for shows yet. | the same, for shows |
 
@@ -129,9 +130,9 @@ Your library already has 2 folders that look like this one.
 
 lazymkv is not sure which episodes these videos are.
 
-2 videos look like extras, and 1 plays several episodes in a row. lazymkv would leave them out.
+1 video plays several episodes in a row. lazymkv would leave it out.
 
-*Video 2, 47 min*
+*Video 2, 47 min.*
 
 | Answer | Under it |
 | - | - |
@@ -139,13 +140,21 @@ lazymkv is not sure which episodes these videos are.
 | An extra | Such as a deleted scene or an interview. It goes beside the episodes. |
 | Leave it out | |
 
+### Two videos have the wrong length
+
+**Which episodes are these?**
+
+*Video 1, 12 min.* This video runs 12 min. Episode 1 should run 47 min.
+
+*Video 3, 15 min.* This video runs 15 min. Episode 3 should run 47 min.
+
+The answers are the same as above.
+
 ### The disc has one video, and lazymkv has no number
 
 **Which episode is this?**
 
-lazymkv does not know which episode this video is.
-
-*Video 1, 47 min*
+*Video 1, 47 min.* lazymkv does not know which episode this video is.
 
 | Answer | Under it |
 | - | - |
@@ -167,23 +176,24 @@ lazymkv does not know which episode this video is.
 | TMDb has no episode 9 among the specials. | the number is not among TMDb's specials |
 | TMDb has no specials of this show. | TMDb lists no specials |
 | TMDb has no season 7 of this show. | TMDb does not know the season |
-| The disc list calls this episode 1, but its name, "The Long Way Home", belongs to episode 11. The disc list is thediscdb.com, a public list of what is on each disc. | the name belongs to another number; at the video |
-| The disc list calls this episode 1, but its name, "The Long Way Home", belongs to episode 11. You already have episode 11, from another disc of this season. The disc list is thediscdb.com, a public list of what is on each disc. | the same, and you have that episode |
+| The disc list calls this episode 1, but its name, "The Long Way Home", belongs to episode 11. | the name belongs to another number; at the video |
+| The disc list calls this episode 1, but its name, "The Long Way Home", belongs to episode 11. You already have episode 11, from another disc of this season. | the same, and you have that episode |
+| The disc list is thediscdb.com, a public list of what is on each disc. | the first time that a sentence or a track of the disc names the disc list; one time only |
 | This video runs 12 min. Episode 1 should run 47 min. | the video is much shorter or longer than its episode; at the video |
 | This video runs less than 1 min. Episode 1 should run 47 min. | the video runs only a few seconds |
 | This video runs 47 min. Episodes 1 and 2 should run 1 h 34 min together. | the length is wrong for two episodes in one video |
 | TMDb does not have an episode with one of these numbers. | lazymkv cannot say which video has such a number |
-| The disc list gives an episode a number that does not fit its name. The disc list is thediscdb.com, a public list of what is on each disc. | lazymkv cannot say which video has such a name |
+| The disc list gives an episode a number that does not fit its name. | lazymkv cannot say which video has such a name |
 | A video is much longer or shorter than its episode should be. | lazymkv cannot say which video has such a length |
-| 1 video looks like an extra. lazymkv would leave it out. | a video looks like an extra; above the videos |
+| 1 video looks like an extra. lazymkv would leave it out. | a video looks like an extra, and you keep none; above the videos |
 | 2 videos look like extras. lazymkv would leave them out. | the same, for several |
 | 1 video plays several episodes in a row. lazymkv would leave it out. | a video repeats the others; above the videos |
 | 2 videos play several episodes in a row. lazymkv would leave them out. | the same, for several |
 | 1 video looks like an extra, and 1 plays several episodes in a row. lazymkv would leave them out. | one of each |
 | 2 videos look like extras, and 2 play several episodes in a row. lazymkv would leave them out. | several of each |
-| lazymkv does not know which episodes these videos are. 2 extras go beside the episodes. They need no answer. | you keep extras, and lazymkv is sure of some |
-| lazymkv does not know which episodes these videos are. 1 more extra goes beside the episodes. It needs no answer. | the same, and it asks about another one |
-| lazymkv does not know which episodes these videos are. 2 more extras go beside the episodes. They need no answer. | the same, for several |
+| 2 extras go beside the episodes. They need no answer. | you keep extras, and lazymkv is sure of some |
+| 1 more extra goes beside the episodes. It needs no answer. | the same, and it asks about another one |
+| 2 more extras go beside the episodes. They need no answer. | the same, for several |
 | lazymkv copied the whole disc. Now it has to know which videos you want. | the whole disc was copied |
 
 ### Other answers it has
@@ -207,7 +217,7 @@ movie.
 
 3 extras go beside the movie. They need no answer.
 
-*Video 1, 1 h 59 min*
+*Video 1, 1 h 59 min.*
 
 | Answer | Under it |
 | - | - |
@@ -241,11 +251,11 @@ This disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two
 | Video 1 runs 1 h 46 min, and the movie runs 2 h 59 min. Videos 3 and 4 are long enough. | the same, and several are not |
 | Video 1 runs 1 h 46 min, and the movie runs 2 h 59 min. Another video on this disc is long enough to be the movie, but lazymkv did not copy it. | the same, and the longer one was not copied |
 | The chosen video runs 1 h 46 min, and the movie runs 2 h 59 min. Another video on this disc is long enough to be the movie, but lazymkv did not copy it. | the same, and lazymkv does not say which one it chose |
-| Video 1 runs 1 h 46 min, and the movie runs 2 h 59 min. Another video on this disc is long enough to be the movie, but lazymkv did not copy it. lazymkv took this disc for a show. | the same, on a disc that was copied as a show |
+| lazymkv took this disc for a show. | the same, on a disc that was copied as a show |
 | The video that lazymkv chose is much shorter than the movie. | the question about the movie said the lengths already |
-| lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or shorter than the movie. 1 extra goes beside the movie. It needs no answer. | lazymkv is sure of one extra |
-| lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or shorter than the movie. 1 more extra goes beside the movie. It needs no answer. | the same, and it asks about another one |
-| lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or shorter than the movie. 2 more extras go beside the movie. They need no answer. | the same, for several |
+| 1 extra goes beside the movie. It needs no answer. | lazymkv is sure of one extra |
+| 1 more extra goes beside the movie. It needs no answer. | the same, and it asks about another one |
+| 2 more extras go beside the movie. They need no answer. | the same, for several |
 | lazymkv copied the whole disc. Now it has to know which videos you want. | the whole disc was copied |
 | A video without an answer is kept as an extra, unless it only repeats another video. | the same, and you keep extras |
 
@@ -305,7 +315,6 @@ One sound track sounds like people talking about the movie.
 | Two sound tracks seem to be the same, but the disc's menu gives each its own name. lazymkv did not compare them, so it can't tell which name is right. | the same, and the menu names both |
 | lazymkv did not look at the disc's menu, so it does not know what the menu calls the tracks. | lazymkv could not read the disc's menu |
 | You answered this disc before, but its tracks are different now. So lazymkv asks again. | you answered an earlier copy of the disc |
-| lazymkv is not sure which sound track is the movie's own. The disc list is thediscdb.com, a public list of what is on each disc. | one of the tracks is left out for what the disc list says |
 
 ### Other answers it has
 
@@ -352,7 +361,8 @@ The answers are the same as above.
 
 | What it says | When |
 | - | - |
-| lazymkv can't tell what each of these subtitle tracks is for. | lazymkv has another doubt about one or more tracks |
+| lazymkv can't tell what each of these subtitle tracks is for. | lazymkv has another doubt about several tracks |
+| lazymkv can't tell what this subtitle track is for. | lazymkv has a doubt about one track |
 | lazymkv did not read these subtitles, so it only knows how many lines they have. | lazymkv could not read the tracks |
 | lazymkv did not read these subtitles, so it can't tell what they are for. | the same, and it could not count the lines |
 | You answered this disc before, but its tracks are different now. So lazymkv asks again. | you answered an earlier copy of the disc |
@@ -381,7 +391,7 @@ The answers are the same as above.
 | - | - |
 | The file that was in the way is gone. lazymkv tries again to put the movie there. | the file that was in the way is gone; this stands on the last page, and nothing is asked |
 | The file that was in the way is gone. lazymkv tries again to put the video there. | the same, for an episode |
-| The file that was in the way is gone. | the same, while the folder for the movie is not known |
+| The file that was in the way is gone. | the same, and the folder is not known yet, or you gave an answer that can change the name or the folder |
 
 ### Other answers it has
 
@@ -412,7 +422,7 @@ The drive could not read parts of the disc.
 | The drive could not read parts of video 2. | the disc has several videos |
 | The copy of this video failed its check twice, so it may not be complete. | the copy is not complete |
 | The copy of video 2 failed its check twice, so it may not be complete. | the same, on a disc with several videos |
-| Parts of the copy are not right, so some picture or sound may be damaged. | the copy of the whole disc has errors |
+| Parts of the copy are not right, so some picture or sound may be damaged. | the copy of the disc has errors; when the whole disc was copied, this stands at the question about the videos |
 
 ## What becomes of each track
 
@@ -469,16 +479,19 @@ The page shows every sound track and every subtitle track with a name and what b
 - It is left out. The disc marks it as a commentary.
 - It is left out. It seems to be a commentary, not what the people in the video say.
 - It is left out. It has far fewer lines than another track.
-- It is left out. The disc has another track that says the same.
+- It is left out. The disc has other subtitle tracks like it.
 - It is left out. The disc has another track for the parts in another language.
 - It is left out. The disc has another track for the deaf and hard of hearing.
 - It is left out. It was left out the last time too.
 - It is left out. You chose that.
 - It is left out. It is for the deaf and hard of hearing, and you keep the usual subtitles.
 - It is left out. It has the usual subtitles, and you keep the ones for the deaf and hard of hearing.
-- It is left out. You keep one kind of subtitles for each language, and this is the other kind.
 - It is left out. It is for the parts in another language only, and you leave those out.
 - It is left out. You said that it is a commentary.
+
+| What it says | When |
+| - | - |
+| It is left out. You keep one kind of subtitles for each language, and this is the other kind. | only on a disc that an older lazymkv looked at, which did not write down the kind of the track |
 
 ### When lazymkv does not know
 
@@ -504,6 +517,7 @@ The page says this when you go on without an answer that lazymkv needs.
 | Keep at least one video as an episode. | every video of a show's disc is left out |
 | Two videos have the same name. Give each version its own. | two versions have one name |
 | Only one video can be the movie. Give each other version its own name. | you chose two videos as the movie |
+| A version called "Theatrical Cut" gets the same file name as the movie. Give it another name. | one video is the movie, and you call a version "Theatrical" |
 | Two videos have the same episode. | two videos have one number |
 | There is already a file with this name. Choose which one you want. | nothing is chosen for a file in the way |
 | There is already a file with the name of video 2. Choose which one you want. | the same, on a disc with several videos |

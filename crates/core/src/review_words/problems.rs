@@ -8,7 +8,7 @@ use crate::review_facts::NotChangeable;
 use crate::review_flow::{Flow, Missing};
 
 use super::reasons::no_library_folder;
-use super::{day, kind_word, number, title_of, videos};
+use super::{day, kind_word, number, quoted, title_of, videos};
 
 /// The sentences that a refusal and something missing share.
 const PICK_A_FOLDER: &str = "Pick a folder from the list, or make a new one.";
@@ -40,9 +40,7 @@ pub fn missing(flow: &Flow, missing: &Missing) -> String {
         Missing::Video if keeps_a_video(flow) => SAY_WHAT_EACH_IS.to_string(),
         Missing::Video => CHOOSE_THE_MOVIE.to_string(),
         Missing::SameName(_) if doc.tv => SAME_EPISODE.to_string(),
-        // Nobody typed a name for the movie itself.
-        Missing::SameName(titles) if has_the_movie(flow, titles) => ONE_MOVIE.to_string(),
-        Missing::SameName(_) => SAME_NAME.to_string(),
+        Missing::SameName(titles) => same_name(flow, titles),
         Missing::FileInTheWay(title) => match which(doc, title) {
             Some(video) => format!("There is already a file with the name of {video}. Choose which one you want."),
             None => "There is already a file with this name. Choose which one you want.".to_string(),
@@ -62,10 +60,23 @@ fn keeps_a_video(flow: &Flow) -> bool {
     flow.roles_so_far().iter().any(|(_, _, role)| is_kept(role))
 }
 
-/// Whether one of `titles` is the movie itself, so that it has no name of its own.
-fn has_the_movie(flow: &Flow, titles: &[String]) -> bool {
-    let is_it = |role: &Option<TitleRole>| matches!(role, Some(TitleRole::Feature));
-    flow.roles_so_far().iter().any(|(title, _, role)| is_it(role) && titles.contains(&title.key))
+/// Several of `titles` would get one file name. Nobody typed a name for the movie itself, and a version with a name of
+/// the first release gets the movie's own.
+fn same_name(flow: &Flow, titles: &[String]) -> String {
+    let all = flow.roles_so_far().into_iter().filter(|(title, _, _)| titles.contains(&title.key));
+    let roles: Vec<TitleRole> = all.filter_map(|(_, _, role)| role).collect();
+    let movies = roles.iter().filter(|role| matches!(role, TitleRole::Feature)).count();
+    let typed = roles.iter().find_map(|role| match role {
+        TitleRole::Cut { edition } => Some(quoted(edition)),
+        _ => None,
+    });
+    match (movies, typed) {
+        (0, _) => SAME_NAME.to_string(),
+        (1, Some(name)) => {
+            format!("A version called {name} gets the same file name as the movie. Give it another name.")
+        }
+        _ => ONE_MOVIE.to_string(),
+    }
 }
 
 /// `title` as "video 2", where the sheet has other videos.

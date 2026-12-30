@@ -8,40 +8,52 @@ use crate::menu::AudioRole;
 use crate::plan::guards::{OffLength, ShortFilm};
 use crate::review::ReviewReason;
 use crate::review_cuts::hours_and_minutes;
-use crate::review_doc::{capitalised, extras_without_a_row, is_open, DocTitle, HeldAs, PointKind, ReviewDoc};
+use crate::review_doc::{
+    capitalised, extras_without_a_row, is_open, DocTitle, HeldAs, PointKind, ReviewDoc, FOLDER_ID, IDENTITY_ID,
+    SEASON_ID,
+};
 use crate::review_facts::{Became, Fact, NoOwnSound};
-use crate::review_flow::{Flow, Question, QuestionId};
-use crate::review_tv::{EXTRA, NOT_WANTED};
+use crate::review_flow::{By, Flow, Question, QuestionId, COPIED_ID, WHOLE_ID};
+use crate::review_tv::{EXTRA, FIRST_ID, NOT_WANTED};
 use crate::tracks::SubtitleRole;
 
 use super::{episodes, kind_word, length, number, quoted, title_of, track, video, videos};
 
-/// What stands under the sign of `question`, each sentence once: why it is asked, what else is to know about it, and
-/// what the disc list is where that is named first. What an earlier question of the sheet has said, which videos were
-/// not copied and how short the movie is, is not said again: a person reads them one after the other. A sentence that
-/// says "this video" is about the one title of its fact and stands at that title. Empty for a file in the way, whose
-/// sign says it all. Def: the review page's answers, task 9. Use: the desktop app.
-pub fn says(flow: &Flow, question: &Question) -> Vec<String> {
+/// A sentence, and the key of the one video that it stands at. None for what stands under the sign. A video that has no
+/// row at the question has no place of its own there, so its sentence stands under the sign too. Def: the review page's
+/// answers, task 9. Use: the desktop app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub text: String,
+    pub title: Option<String>,
+}
+
+/// What `question` says beside its sign, each sentence once: why it is asked, what else is to know about it, and what
+/// the disc list is where that is named first. What an open question before it has said, which videos were not copied
+/// and how short the movie is, is not said again: a person reads them one after the other, and need not read one that
+/// is not open. A sentence about one of several videos stands at that one, and so does each that says "this video".
+/// Empty for a file in the way, whose sign says it all. Def: the review page's answers, task 9. Use: the desktop app.
+pub fn says(flow: &Flow, question: &Question) -> Vec<Said> {
     let doc = flow.doc();
-    let questions = flow.questions();
-    let at = questions.iter().position(|each| each.id == question.id).unwrap_or_default();
-    let before = &questions[..at];
-    let mut said = own(doc, before, question);
+    let earlier = flow.questions().into_iter().take_while(|each| each.id != question.id);
+    let before: Vec<Question> = earlier.filter(|each| each.open).collect();
+    let mut said = own(flow, &before, question);
     let names_the_list = |before: &[Question], question: &Question| {
-        let names = |text: &String| text.contains("disc list");
-        own(doc, before, question).iter().any(names) || of_its_tracks(doc, question).iter().any(names)
+        let names = |text: &str| text.contains("disc list");
+        own(flow, before, question).iter().any(|said| names(&said.text))
+            || of_its_tracks(doc, question).iter().any(|became| names(became))
     };
     let is_explained = before.iter().enumerate().any(|(at, earlier)| names_the_list(&before[..at], earlier));
-    if !is_explained && names_the_list(before, question) {
-        said.push(DISC_LIST.to_string());
+    if !is_explained && names_the_list(&before, question) {
+        said.push(under_the_sign(DISC_LIST.to_string()));
     }
     said
 }
 
-/// What the last page says that no question has said: the facts of what takes no answer now, as that the library does
-/// not answer, and the general sentence where nothing at all is asked (design, part 6). Def: the review page's answers,
-/// task 9. Use: the desktop app.
-pub fn notes(flow: &Flow) -> Vec<String> {
+/// What the last page says that no question has said: the facts of what takes no answer now, as that the file in the
+/// way is gone, and the general sentence where nothing at all is asked (design, part 6). Def: the review page's
+/// answers, task 9. Use: the desktop app.
+pub fn notes(flow: &Flow) -> Vec<Said> {
     let doc = flow.doc();
     let questions = flow.questions();
     let titles: Vec<String> = doc.titles.iter().map(|title| title.key.clone()).collect();
@@ -49,50 +61,91 @@ pub fn notes(flow: &Flow) -> Vec<String> {
     // A copy that may be damaged is a question, though its point takes no answer.
     for point in doc.points.iter().filter(|point| !point.answerable && point.kind != PointKind::Rip) {
         let is_new = |fact: &&Fact| !questions.iter().any(|question| question.facts.contains(fact));
-        let new = point.facts.iter().filter(is_new);
-        said.extend(new.filter_map(|fact| sentence(doc, &titles, &point.facts, fact)));
+        let place = Place { titles: &titles, facts: &point.facts, rows: point.items.len(), is_group: false };
+        said.extend(point.facts.iter().filter(is_new).filter_map(|fact| place.says(flow, fact)));
     }
     let is_asked = questions.iter().any(|question| question.open);
     if said.is_empty() && !is_asked && doc.held != HeldAs::Filed {
-        said.push(NOT_SURE_ENOUGH.to_string());
+        said.push(under_the_sign(NOT_SURE_ENOUGH.to_string()));
     }
     once(said)
 }
 
-/// The sentences of `question` itself. `before`: the questions that are read before it.
-fn own(doc: &ReviewDoc, before: &[Question], question: &Question) -> Vec<String> {
+/// Where facts stand together: at a question, or at a point that takes no answer.
+struct Place<'a> {
+    titles: &'a [String],
+    facts: &'a [Fact],
+    /// How many videos or tracks are asked about.
+    rows: usize,
+    /// Whether several episodes with the same tracks are asked about as one.
+    is_group: bool,
+}
+
+impl<'a> Place<'a> {
+    fn of(question: &'a Question) -> Place<'a> {
+        let is_about_tracks = matches!(question.id, QuestionId::Sound(_) | QuestionId::Subtitles(_));
+        let is_group = is_about_tracks && question.titles.len() > 1;
+        Place { titles: &question.titles, facts: &question.facts, rows: question.fields.len(), is_group }
+    }
+
+    /// The sentence of `fact`, at its video.
+    fn says(&self, flow: &Flow, fact: &Fact) -> Option<Said> {
+        Some(self.at_its_video(sentence(flow, self, fact)?, fact.title()))
+    }
+
+    /// `text` at the video that it is about: `title`, or else the only one. What is said of one episode of a group is
+    /// true of all of them, and the errors of a copy of the whole disc are of no single video.
+    fn at_its_video(&self, text: String, title: Option<&str>) -> Said {
+        let is_of_all = self.is_group || text == COPY_NOT_RIGHT;
+        let is_of_one = self.titles.len() > 1 || text.to_lowercase().contains("this video");
+        let only = || self.titles.first().filter(|_| self.titles.len() == 1).cloned();
+        let title = title.map(str::to_string).or_else(only).filter(|_| is_of_one && !is_of_all);
+        Said { text, title }
+    }
+}
+
+fn under_the_sign(text: String) -> Said {
+    Said { text, title: None }
+}
+
+/// The sentences of `question` itself. `before`: the open questions that are read before it.
+fn own(flow: &Flow, before: &[Question], question: &Question) -> Vec<Said> {
     let is_said = |fact: &Fact| match fact {
         Fact::NotCopied { .. } | Fact::ShortMovie { .. } => before.iter().any(|each| each.facts.contains(fact)),
         // The sign of the question about a file.
         Fact::Reason { reason: ReviewReason::PathCollision, .. } => matches!(question.id, QuestionId::Collision(_)),
         _ => false,
     };
+    let place = Place::of(question);
     let new = question.facts.iter().filter(|fact| !is_said(fact));
-    let mut said: Vec<String> =
-        new.filter_map(|fact| sentence(doc, &question.titles, &question.facts, fact)).collect();
+    let mut said: Vec<Said> = new.filter_map(|fact| place.says(flow, fact)).collect();
     if said.is_empty() {
-        said = left_to_say(doc, question);
+        said = left_to_say(flow.doc(), question);
     }
-    said.extend(beside(doc, question));
+    said.extend(beside(flow.doc(), question).map(under_the_sign));
     once(said)
 }
 
-/// What a question says whose facts were all said before it: the reasons in their own words, else what lazymkv does
-/// not know of the videos.
-fn left_to_say(doc: &ReviewDoc, question: &Question) -> Vec<String> {
-    let of_a_reason = |fact: &Fact| match fact {
-        Fact::Reason { reason, title } => Some(reason_words(doc, &question.titles, *reason, title.as_deref())),
-        _ => None,
-    };
-    let left_behind = || question.facts.iter().any(|fact| matches!(fact, Fact::NotCopied { .. }));
-    match question.id {
-        QuestionId::Episodes | QuestionId::Titles => {
-            let reasons: Vec<String> = question.facts.iter().filter_map(of_a_reason).collect();
-            let unknown = (reasons.is_empty() && left_behind()).then(|| not_mapped(doc, &question.titles));
-            reasons.into_iter().chain(unknown).collect()
-        }
-        _ => Vec::new(),
+/// What a question about the videos says when its facts say nothing new: the reasons in their own words, else what
+/// lazymkv does not know of the videos, so that an open one is never silent.
+fn left_to_say(doc: &ReviewDoc, question: &Question) -> Vec<Said> {
+    if !matches!(question.id, QuestionId::Episodes | QuestionId::Titles) {
+        return Vec::new();
     }
+    let place = Place::of(question);
+    let of_a_reason = |fact: &Fact| {
+        let (reason, title) = match fact {
+            Fact::Reason { reason, title } => (*reason, title.as_deref()),
+            Fact::ShortMovie { .. } => (ReviewReason::FilmTooShort, None),
+            _ => return None,
+        };
+        Some(place.at_its_video(reason_words(doc, &place, reason, title), title))
+    };
+    let mut said: Vec<Said> = question.facts.iter().filter_map(of_a_reason).collect();
+    if said.is_empty() && question.open {
+        said.push(place.at_its_video(not_mapped(doc, place.titles), None));
+    }
+    said
 }
 
 /// What `question` says beside its facts: that some extras need no answer, and that several episodes are asked about
@@ -131,9 +184,9 @@ fn of_its_tracks(doc: &ReviewDoc, question: &Question) -> Vec<String> {
     titles.flat_map(|title| &title.tracks).filter(|each| each.kind == kind).map(|each| track(each).became).collect()
 }
 
-/// Each sentence once, where it is said first.
-fn once(said: Vec<String>) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
+/// Each sentence once at its place, where it is said first. The same words can stand at two videos.
+fn once(said: Vec<Said>) -> Vec<Said> {
+    let mut all: Vec<Said> = Vec::new();
     for each in said {
         if !all.contains(&each) {
             all.push(each);
@@ -142,14 +195,14 @@ fn once(said: Vec<String>) -> Vec<String> {
     all
 }
 
-/// What `fact` says, one of `facts`, which stand together at a question or a point about `titles`. None where another
-/// sentence says it: a reason beside its exact fact, and that the movie is filed as it stands, which an answer says. A
-/// fact that nobody knows here has the general sentence.
-fn sentence(doc: &ReviewDoc, titles: &[String], facts: &[Fact], fact: &Fact) -> Option<String> {
+/// What `fact` says, which stands at `place`. None where another sentence says it: a reason beside its exact fact, and
+/// that the movie is filed as it stands, which an answer says. A fact that nobody knows here has the general sentence.
+fn sentence(flow: &Flow, place: &Place, fact: &Fact) -> Option<String> {
+    let (doc, facts) = (flow.doc(), place.facts);
     let said = match fact {
         Fact::Reason { reason, title } => {
             let title = title.as_deref();
-            return (!is_said_already(doc, facts, *reason, title)).then(|| reason_words(doc, titles, *reason, title));
+            return (!is_said_already(doc, facts, *reason, title)).then(|| reason_words(doc, place, *reason, title));
         }
         Fact::ShortMovie { held, long_enough } if long_enough.is_empty() => one_of_two_discs(*held),
         Fact::ShortMovie { held, long_enough } => too_short(doc, *held, long_enough),
@@ -170,7 +223,7 @@ fn sentence(doc: &ReviewDoc, titles: &[String], facts: &[Fact], fact: &Fact) -> 
         Fact::FoldersNotListed => FOLDER_LOOKED_FOR.to_string(),
         Fact::NoLibraryFolder { kind } => no_library_folder(*kind),
         Fact::NotCopied { count, kind } => return not_copied(doc, facts, *count, *kind),
-        Fact::NothingThere { .. } => nothing_there(doc),
+        Fact::NothingThere { title } => nothing_there(flow, title),
         Fact::NotMeasured { title, pass } => not_measured(doc, title, pass).to_string(),
         Fact::MenuOnMain { role, .. } => menu_on_main(doc, *role),
         Fact::NoOwnSound { why, .. } => no_own_sound(doc, *why),
@@ -186,10 +239,12 @@ fn sentence(doc: &ReviewDoc, titles: &[String], facts: &[Fact], fact: &Fact) -> 
 }
 
 const NOT_SURE_ENOUGH: &str = "lazymkv was not sure enough to do this by itself. Please look it over.";
-const DISC_LIST: &str = "The disc list is thediscdb.com, a public list of what is on each disc.";
+pub(super) const DISC_LIST: &str = "The disc list is thediscdb.com, a public list of what is on each disc.";
 const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
 /// What "Look again" does, and what an approval does where the folders cannot be shown (design part 6.3).
 pub(super) const FOLDER_LOOKED_FOR: &str = "lazymkv looks for the folder in your library again.";
+/// The copy of the whole disc has errors, and which video has them is not known.
+const COPY_NOT_RIGHT: &str = "Parts of the copy are not right, so some picture or sound may be damaged.";
 const NO_SOUND_YOU_WANT: &str = "The disc has no sound in a language you want.";
 
 /// The disc holds far less than the movie, and nothing else on it is long enough (design parts 6.1 and 6.4).
@@ -205,14 +260,28 @@ pub(super) fn no_library_folder(kind: Kind) -> String {
     }
 }
 
-/// Nothing is at the video's place any more. While the folder is asked for, nothing is put anywhere.
-fn nothing_there(doc: &ReviewDoc) -> String {
+/// Nothing is at the place of the video `title` any more. What is tried again is to put the video there, so that is
+/// promised only while it still goes there.
+fn nothing_there(flow: &Flow, title: &str) -> String {
     let gone = "The file that was in the way is gone.";
-    if doc.points.iter().any(|point| point.kind == PointKind::Folder && is_open(doc, point)) {
+    if !is_put_there(flow, title) {
         return gone.to_string();
     }
-    let what = if doc.tv { "video" } else { "movie" };
+    let what = if flow.doc().tv { "video" } else { "movie" };
     format!("{gone} lazymkv tries again to put the {what} there.")
+}
+
+/// Whether the video `title` still goes to the place that its file had. It does not while the folder is asked for, nor
+/// once an answer of the user is about this video, the season, the movie or show, or the folder: the engine makes a new
+/// name from those. What Next takes over changes nothing.
+fn is_put_there(flow: &Flow, title: &str) -> bool {
+    let doc = flow.doc();
+    let of_the_job = [IDENTITY_ID, COPIED_ID, WHOLE_ID, FOLDER_ID, SEASON_ID, FIRST_ID];
+    let of_the_video = title_of(doc, title).into_iter().flat_map(|title| &title.items).map(|item| item.id.as_str());
+    let is_the_users = |field: &str| flow.given(field).is_some_and(|given| given.by == By::User);
+    let asks_the_folder = doc.points.iter().any(|point| point.kind == PointKind::Folder && is_open(doc, point));
+    let is_answered = of_the_job.into_iter().chain(of_the_video).any(is_the_users);
+    !asks_the_folder && !is_answered && !flow.leaves_its_paths() && !flow.deletes()
 }
 
 /// Whether one of `facts` says `reason` in a better sentence: the exact fact for the same thing.
@@ -230,14 +299,18 @@ fn is_said_already(doc: &ReviewDoc, facts: &[Fact], reason: ReviewReason, title:
         (ReviewReason::NoWantedAudio, Fact::NoOwnSound { title, .. })
         | (ReviewReason::AudioReferenceUnclear, Fact::MenuOnMain { title, .. })
         | (ReviewReason::PathCollision, Fact::NothingThere { title }) => is_about(title),
+        // Not read, they can't be told apart. That two of them do not match was found all the same.
+        (ReviewReason::SubtitleAmbiguous, Fact::NotMeasured { title: other, pass }) => {
+            pass.pass == Pass::Subtitles && is_about(other) && !do_differ(doc, title)
+        }
         (ReviewReason::PathCollision, Fact::OneName { titles }) => title.is_none() || titles.iter().any(is_about),
         _ => false,
     };
     facts.iter().any(exact)
 }
 
-/// The sentence of a reason alone, at a question about `titles`.
-fn reason_words(doc: &ReviewDoc, titles: &[String], reason: ReviewReason, title: Option<&str>) -> String {
+/// The sentence of a reason alone.
+fn reason_words(doc: &ReviewDoc, place: &Place, reason: ReviewReason, title: Option<&str>) -> String {
     let whose = kind_word(doc);
     // A title is named only where there are others.
     let which = title.filter(|_| doc.titles.len() > 1).and_then(|title| number(doc, title));
@@ -253,7 +326,7 @@ fn reason_words(doc: &ReviewDoc, titles: &[String], reason: ReviewReason, title:
         ReviewReason::IdentityUnknown => "lazymkv could not find out which movie or show this is.",
         ReviewReason::IdentityAmbiguous => "lazymkv is not sure which movie or show this is.",
         ReviewReason::FolderFound => FOLDER_FOUND,
-        ReviewReason::TvUnmapped => return not_mapped(doc, titles),
+        ReviewReason::TvUnmapped => return not_mapped(doc, place.titles),
         ReviewReason::TitleAmbiguous => {
             "lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or \
              shorter than the movie."
@@ -285,12 +358,13 @@ fn reason_words(doc: &ReviewDoc, titles: &[String], reason: ReviewReason, title:
                 "Two subtitle tracks do not say the same. lazymkv can't tell which one goes with the {whose}."
             );
         }
+        ReviewReason::SubtitleAmbiguous if place.rows == 1 => "lazymkv can't tell what this subtitle track is for.",
         ReviewReason::SubtitleAmbiguous => "lazymkv can't tell what each of these subtitle tracks is for.",
         ReviewReason::RememberedStreamsDiffer => {
             "You answered this disc before, but its tracks are different now. So lazymkv asks again."
         }
         ReviewReason::PathCollision => "There is already a file with this name.",
-        ReviewReason::CopyHashErrors => "Parts of the copy are not right, so some picture or sound may be damaged.",
+        ReviewReason::CopyHashErrors => COPY_NOT_RIGHT,
         ReviewReason::VerifyFailed => {
             let video = which.map_or_else(|| "this video".to_string(), |number| format!("video {number}"));
             return format!("The copy of {video} failed its check twice, so it may not be complete.");

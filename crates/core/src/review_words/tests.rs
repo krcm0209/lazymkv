@@ -50,12 +50,26 @@ fn both_with(facts: &serde_json::Value) -> [ReviewDoc; 2] {
 }
 
 /// What a sheet says at its first question, or on the last page when it has none.
-fn said_on(doc: ReviewDoc) -> Vec<String> {
+fn said_at(doc: ReviewDoc) -> Vec<Said> {
     let flow = Flow::new(doc);
     match flow.questions().first() {
         Some(question) => says(&flow, question),
         None => notes(&flow),
     }
+}
+
+/// The same without the videos.
+fn said_on(doc: ReviewDoc) -> Vec<String> {
+    texts(said_at(doc))
+}
+
+fn texts(said: Vec<Said>) -> Vec<String> {
+    said.into_iter().map(|said| said.text).collect()
+}
+
+/// A sentence that stands at the video `number`, or under the sign.
+fn at(text: &str, number: Option<u32>) -> Said {
+    Said { text: text.to_string(), title: number.map(page::key) }
 }
 
 /// The same as one text.
@@ -110,7 +124,7 @@ fn the_engine_s_own_sheets_are_put_into_plain_words() {
         let flow = Flow::new(doc);
         for question in flow.questions() {
             assert_plain(&asks(&flow, &question), name);
-            says(&flow, &question).iter().for_each(|said| assert_sentence(said, name));
+            says(&flow, &question).iter().for_each(|said| assert_sentence(&said.text, name));
             for field in &question.fields {
                 for each in &field.choices {
                     let said = choice(&flow, field, each);
@@ -119,7 +133,7 @@ fn the_engine_s_own_sheets_are_put_into_plain_words() {
                 }
             }
         }
-        notes(&flow).iter().for_each(|said| assert_sentence(said, name));
+        notes(&flow).iter().for_each(|said| assert_sentence(&said.text, name));
         flow.missing().iter().for_each(|lacks| assert_sentence(&missing(&flow, lacks), name));
         for track_of in flow.doc().titles.iter().flat_map(|title| &title.tracks) {
             let said = track(track_of);
@@ -136,21 +150,23 @@ fn every_sheet() -> Vec<(String, Flow)> {
     made.chain(page::made().flows).collect()
 }
 
-/// A person reads the questions one after the other. The same sentence can stand at two videos, since each question
-/// about tracks or a file is about its own one. A question that is not open is not shown before the last page.
+/// A person reads the questions one after the other. The same sentence can stand at two videos, each for its own, and
+/// at each question about tracks or a file, which is about one. A question that is not open is not read before the last
+/// page.
 #[test]
 fn no_sheet_says_a_sentence_twice_and_no_open_question_is_silent() {
     for (name, flow) in every_sheet() {
-        let mut before: Vec<String> = Vec::new();
+        let mut before: Vec<Said> = Vec::new();
         for question in flow.questions() {
             let said = says(&flow, &question);
-            let mut own: Vec<&String> = said.iter().collect();
-            own.sort();
-            own.dedup();
-            assert_eq!(own.len(), said.len(), "{name}, {:?}: {said:?}", question.id);
-            // The sign says what a question about a file is asked for.
+            for (place, each) in said.iter().enumerate() {
+                assert!(!said[..place].contains(each), "{name}, {:?}: {said:?}", question.id);
+            }
+            let is_about_the_videos = matches!(question.id, QuestionId::Episodes | QuestionId::Titles);
+            // The sign says what a question about a file is asked for. One about tracks can be there without a reason.
             let is_said_by_the_sign = matches!(question.id, QuestionId::Collision(_));
-            if question.open && !question.facts.is_empty() && !is_said_by_the_sign {
+            let has_words = is_about_the_videos || (!question.facts.is_empty() && !is_said_by_the_sign);
+            if question.open && has_words {
                 assert!(!said.is_empty(), "{name}: nothing is said at {:?} of {:?}", question.id, question.facts);
             }
             let is_of_its_video =
@@ -164,6 +180,88 @@ fn no_sheet_says_a_sentence_twice_and_no_open_question_is_silent() {
         let last = notes(&flow);
         assert_eq!(last.iter().find(|each| before.contains(each)), None, "{name}, the last page");
     }
+}
+
+// ---- Where a sentence stands ----
+
+/// What says "this video" stands at that one, and never under the sign.
+#[test]
+fn this_video_is_never_said_without_its_video() {
+    for (name, flow) in every_sheet() {
+        let said = flow.questions().iter().flat_map(|question| says(&flow, question)).collect::<Vec<Said>>();
+        for each in said.into_iter().chain(notes(&flow)) {
+            let is_there = |key: &String| flow.doc().titles.iter().any(|title| &title.key == key);
+            assert!(each.title.as_ref().is_none_or(is_there), "{name}: {each:?}");
+            let says_this = each.text.to_lowercase().contains("this video");
+            assert!(!says_this || each.title.is_some(), "{name}: {each:?}");
+        }
+    }
+}
+
+/// Each of two videos has the sentences of its own facts, also where both are the same words.
+#[test]
+fn a_sentence_about_one_video_stands_at_that_video() {
+    let off = |number: u32, seconds: u32| {
+        let held = json!({"season": 1, "episodes": [number], "seconds": seconds, "listed_min": 47});
+        json!({"what": "length_off", "title": page::key(number), "held": held})
+    };
+    let first = at("This video runs 12 min. Episode 1 should run 47 min.", Some(1));
+    let second = at("This video runs 15 min. Episode 2 should run 47 min.", Some(2));
+    let sheet = page::three_episodes(json!(["episode_length_off", off(1, 720), off(2, 900)]));
+    assert_eq!(said_at(sheet), [first, second]);
+    let unlisted = |number: u32| {
+        let held = json!({"season": 7, "episodes": [number], "listed": null});
+        json!({"what": "unlisted", "title": page::key(number), "held": held})
+    };
+    let none = "TMDb has no season 7 of this show.";
+    let sheet = page::three_episodes(json!(["episode_unlisted", unlisted(1), unlisted(2)]));
+    assert_eq!(said_at(sheet), [at(none, Some(1)), at(none, Some(2))]);
+    // What is said of all of them stands under the sign, and so does what the disc list is.
+    let held = json!({"season": 1, "episodes": [2], "name": "Steam", "fitting": [3]});
+    let named = json!({"what": "misnumbered", "title": page::key(2), "held": held});
+    let calls = at("The disc list calls this episode 2, but its name, \"Steam\", belongs to episode 3.", Some(2));
+    let list = at("The disc list is thediscdb.com, a public list of what is on each disc.", None);
+    let unsure = at("lazymkv is not sure which episodes these videos are.", None);
+    assert_eq!(said_at(page::three_episodes(json!(["tv_unmapped", named]))), [unsure, calls, list]);
+}
+
+/// The only video of a disc is still the one that is meant. Its tracks are what their own question is about.
+#[test]
+fn a_disc_with_one_video_has_its_sentences_at_that_one() {
+    let mut one = page::three_episodes(json!(["tv_unmapped"]));
+    one.titles.truncate(1);
+    one.points[0].items.truncate(1);
+    assert_eq!(said_at(one), [at("lazymkv is not sure which episode this video is.", Some(1))]);
+    let unread = "lazymkv is not sure which sound track is the movie's own.";
+    assert_eq!(said_at(page::two_sounds(json!(["audio_reference_unclear"]))), [at(unread, None)]);
+}
+
+/// Several episodes with the same tracks have one set of answers, and a fact of the first one is said of all.
+#[test]
+fn what_is_said_of_a_group_stands_under_the_sign() {
+    let said = said_at(page::a_group());
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().all(|each| each.title.is_none()), "{said:?}");
+}
+
+/// A damaged copy is one question about all of its videos. The errors of a whole copy are of no single one.
+#[test]
+fn a_damaged_copy_names_its_videos() {
+    let titles = || json!([title(1, 6360, "feature", json!([])), title(2, 6900, "feature", json!([]))]);
+    let points = json!([
+        point("rip", Some(1), &[], json!(["copy_hash_errors", "read_errors"])),
+        point("rip", Some(2), &[], json!(["copy_hash_errors", "read_errors"])),
+    ]);
+    let said = said_at(page::read(movie(points, titles())));
+    let whole = "Parts of the copy are not right, so some picture or sound may be damaged.";
+    let read = |number: u32| at(&format!("The drive could not read parts of video {number}."), Some(number));
+    assert_eq!(said, [at(whole, None), read(1), read(2)]);
+    let one = page::read(movie(
+        json!([point("rip", Some(1), &[], json!(["verify_failed"]))]),
+        json!([title(1, 6360, "feature", json!([]))]),
+    ));
+    let failed = "The copy of this video failed its check twice, so it may not be complete.";
+    assert_eq!(said_at(one), [at(failed, Some(1))]);
 }
 
 /// `text` without what is a disc's own: its numbers, lengths, days and names. "The show" counts as "the movie", since
@@ -251,7 +349,7 @@ fn every_sentence_is_on_the_page() {
         let flow = Flow::new(doc);
         for question in flow.questions() {
             look_for(name.to_string(), &asks(&flow, &question));
-            says(&flow, &question).iter().for_each(|said| look_for(name.to_string(), said));
+            says(&flow, &question).iter().for_each(|said| look_for(name.to_string(), &said.text));
             for field in &question.fields {
                 // A movie or show of the list has its own name.
                 for each in field.choices.iter().filter(|each| each.does != Does::ThisOne) {
@@ -261,7 +359,7 @@ fn every_sentence_is_on_the_page() {
                 }
             }
         }
-        notes(&flow).iter().for_each(|said| look_for(name.to_string(), said));
+        notes(&flow).iter().for_each(|said| look_for(name.to_string(), &said.text));
         flow.missing().iter().for_each(|lacks| look_for(name.to_string(), &missing(&flow, lacks)));
     }
     let undone = page::every_does().into_iter().filter(|does| !shown.does.contains(does));
@@ -301,6 +399,35 @@ fn the_page_has_the_rare_forms_too() {
     assert!(lacking.is_empty(), "the page of words lacks: {lacking:#?}");
 }
 
+/// A row has the sentence that it is about. What else its question says stands in a row of its own.
+#[test]
+fn a_row_of_the_page_has_its_own_sentence_alone() {
+    let text = page::made().text.replace('\n', " ");
+    let once = [
+        "The disc list is thediscdb.com, a public list of what is on each disc.",
+        "Several look alike, or the best match is much longer or shorter than the movie.",
+        "lazymkv does not know which episodes these videos are.",
+        "The disc has other subtitle tracks like it.",
+    ];
+    for said in once {
+        assert_eq!(text.matches(said).count(), 1, "{said}");
+    }
+    assert!(text.contains("| 1 extra goes beside the movie. It needs no answer. |"));
+    assert!(text.contains("| The disc list is thediscdb.com, a public list of what is on each disc. |"));
+}
+
+/// While extras are kept, lazymkv keeps a video that looks like one, so it is not among those it would leave out.
+#[test]
+fn a_disc_that_keeps_extras_leaves_none_out() {
+    for (name, flow) in page::made().flows {
+        let points = flow.doc().points.iter().flat_map(|point| &point.facts);
+        let leaves_extras = |fact: &Fact| matches!(fact, Fact::LeftOut { titles, .. } if !titles.is_empty());
+        let offers = flow.questions().into_iter().flat_map(|question| question.fields);
+        let offers = offers.flat_map(|field| field.choices).any(|each| each.does == Does::Extra);
+        assert!(!(offers && points.into_iter().any(leaves_extras)), "{name}");
+    }
+}
+
 #[test]
 fn no_sentence_names_the_inside() {
     let page = page::made();
@@ -322,11 +449,11 @@ fn a_fact_nobody_knows_has_the_general_sentence() {
     }
     // A held job that asks nothing says the same on the last page, and a finished one does not.
     let mut doc = page::read(movie(json!([]), json!([])));
-    assert_eq!(notes(&Flow::new(doc.clone())), [general]);
+    assert_eq!(notes(&Flow::new(doc.clone())), [at(general, None)]);
     doc.held = crate::review_doc::HeldAs::Filed;
-    assert_eq!(notes(&Flow::new(doc)), [""; 0]);
+    assert_eq!(notes(&Flow::new(doc)), []);
     let asked = Flow::new(page::three_episodes(json!(["tv_unmapped"])));
-    assert_eq!(notes(&asked), [""; 0]);
+    assert_eq!(notes(&asked), []);
 }
 
 #[test]
@@ -415,10 +542,12 @@ fn what_an_earlier_question_said_is_not_said_again() {
         let mut doc = if tv { page::three_episodes(facts) } else { page::cards(&[6360], facts) };
         doc.points[0].items = vec![id];
         doc.not_ripped = 1;
+        // Nothing stands for the video yet, so the question is open.
+        doc.titles[0].items[0].stands = if tv { String::new() } else { "episode".to_string() };
         let flow = Flow::new(doc);
         let questions = flow.questions();
         assert_eq!(questions[0].id, QuestionId::Identity);
-        [says(&flow, &questions[0]), says(&flow, &questions[1])]
+        [texts(says(&flow, &questions[0])), texts(says(&flow, &questions[1]))]
     };
     let too_short = "Video 1 runs 1 h 46 min, and the movie runs 2 h 59 min. Another video on this disc is long enough \
                      to be the movie, but lazymkv did not copy it.";
@@ -458,9 +587,38 @@ fn the_disc_list_is_explained_once() {
     doc.titles.push(again);
     doc.points.push(point);
     let flow = Flow::new(doc);
-    let said: Vec<Vec<String>> = flow.questions().iter().map(|question| says(&flow, question)).collect();
+    let said: Vec<Vec<String>> = flow.questions().iter().map(|question| texts(says(&flow, question))).collect();
     assert_eq!(said, [vec![first.to_string(), LIST.to_string()], vec![first.to_string()]]);
     assert_eq!(said_on(page::with_sound(vec![own()], json!(["commentary_detected"]))), [first]);
+}
+
+/// A question that is not open need not be read, so what it says does not count as said.
+#[test]
+fn only_an_open_question_counts_as_read() {
+    const LIST: &str = "The disc list is thediscdb.com, a public list of what is on each disc.";
+    let two = |number: u32| {
+        let kept = sound(number, 1, "default", json!({"as": "kept_sound"}));
+        let (items, tracks): (Vec<_>, Vec<_>) = [kept, sound(number, 2, "drop", page::called_a_commentary())]
+            .into_iter()
+            .unzip();
+        let mut made = title(number, 6360, "feature", json!(items));
+        made["tracks"] = json!(tracks);
+        made
+    };
+    let ask = |number: u32, facts: serde_json::Value| {
+        let ids = [1, 2].map(|place| format!("{} audio {place}", page::key(number)));
+        point("audio", Some(number), &[&ids[0], &ids[1]], facts)
+    };
+    let said = |first: serde_json::Value| {
+        let points = json!([ask(1, first), ask(2, json!(["commentary_detected"]))]);
+        let flow = Flow::new(page::read(movie(points, json!([two(1), two(2)]))));
+        let questions = flow.questions();
+        assert_eq!(questions.len(), 2);
+        texts(says(&flow, &questions[1]))
+    };
+    let detected = "One sound track sounds like people talking about the movie.";
+    assert_eq!(said(json!(["commentary_detected"])), [detected]);
+    assert_eq!(said(json!([])), [detected, LIST]);
 }
 
 // ---- Sentences that were not true ----
@@ -472,7 +630,7 @@ fn a_movie_s_sheet_does_not_speak_of_episodes() {
     let flow = Flow::new(doc);
     let questions = flow.questions();
     let titles = questions.iter().find(|question| question.id == QuestionId::Titles).unwrap();
-    let said = says(&flow, titles);
+    let said = texts(says(&flow, titles));
     assert_eq!(said, ["lazymkv took this disc for a show, so it does not know which video is the movie."]);
 }
 
@@ -512,7 +670,8 @@ fn a_track_that_is_left_out_has_a_true_reason() {
         // The other track can be left out as well.
         (SubtitleDrop::ClosedCaptionsUnused, "The disc has another track for the deaf and hard of hearing."),
         (SubtitleDrop::ExtraForced, "The disc has another track for the parts in another language."),
-        (SubtitleDrop::ExtraDialogueTrack, "The disc has another track that says the same."),
+        // Without a look at their timing nobody compared them.
+        (SubtitleDrop::ExtraDialogueTrack, "The disc has other subtitle tracks like it."),
         // Also an English track, when no subtitles are wanted.
         (SubtitleDrop::OtherLanguage, "You do not keep subtitles in this language."),
         (SubtitleDrop::Partial, "It has far fewer lines than another track."),
@@ -543,7 +702,27 @@ fn subtitles_differ_only_where_they_were_compared() {
     assert_eq!(on(&["alignment", "alignment"]), [differ]);
     assert_eq!(on(&["count", "count"]), [unclear]);
     assert_eq!(on(&["alignment", "count"]), [unclear]);
-    assert_eq!(on(&["alignment"]), [unclear]);
+    let one = "lazymkv can't tell what this subtitle track is for.";
+    assert_eq!([on(&["alignment"]), on(&["count"])], [[one], [one]]);
+}
+
+/// That the subtitles were not read is the reason why lazymkv can't tell what they are for, so it is said alone.
+#[test]
+fn subtitles_that_were_not_read_are_said_once() {
+    let unread = |streams: &[u32]| {
+        json!({"what": "not_measured", "title": page::key(1), "pass": {"pass": "subtitles", "streams": streams}})
+    };
+    let on = |how: &str, streams: &[u32]| {
+        let two = [9, 10].map(|place| page::subtitles(1, place, "regular", 1224, how));
+        said_on(page::with_tracks("subtitles", two.to_vec(), json!(["subtitle_ambiguous", unread(streams)])))
+    };
+    let counted = "lazymkv did not read these subtitles, so it only knows how many lines they have.";
+    let nothing = "lazymkv did not read these subtitles, so it can't tell what they are for.";
+    assert_eq!(on("count", &[9, 10]), [counted]);
+    assert_eq!(on("count", &[40]), [nothing]);
+    // That two do not match was found, so it is not the same thing.
+    let differ = "Two subtitle tracks do not say the same. lazymkv can't tell which one goes with the movie.";
+    assert_eq!(on("alignment", &[40]), [differ, nothing]);
 }
 
 /// The menu names no main track. It names others as something else.
@@ -601,28 +780,94 @@ fn two_movies_are_not_two_versions_with_one_name() {
     let one_name = "Two videos have the same name. Give each version its own.";
     assert_eq!(said(["cut Extended Cut", "cut Extended Cut"]), [one_name]);
     assert_eq!(said(["feature", "cut Extended Cut"]), [""; 0]);
+    // The name was typed, and it counts as the movie itself.
+    let called = |name: &str| {
+        format!("A version called \"{name}\" gets the same file name as the movie. Give it another name.")
+    };
+    assert_eq!(said(["feature", "cut Theatrical Cut"]), [called("Theatrical Cut")]);
+    assert_eq!(said(["cut The  theatrical\u{202e} one", "feature"]), [called("The theatrical one")]);
+    assert_eq!(said(["cut Theatrical Cut", "cut Theatrical Cut"]), [one_name]);
 }
+
+/// A point about the file that was in the way of the video 1.
+fn a_file_that_is_gone() -> serde_json::Value {
+    let gone = json!(["path_collision", {"what": "nothing_there", "title": page::key(1)}]);
+    let mut collision = point("collision", Some(1), &[], gone);
+    collision["answerable"] = json!(false);
+    collision
+}
+
+const GONE: &str = "The file that was in the way is gone.";
+const AGAIN: &str = "The file that was in the way is gone. lazymkv tries again to put the movie there.";
 
 /// lazymkv puts nothing there while it does not know the folder.
 #[test]
 fn a_file_that_is_gone_is_tried_again_once_the_folder_is_known() {
-    let gone = json!(["path_collision", {"what": "nothing_there", "title": page::key(1)}]);
-    let mut collision = point("collision", Some(1), &[], gone);
-    collision["answerable"] = json!(false);
     let sheet = |points: serde_json::Value| {
         page::read(movie(points, json!([title(1, 6360, "feature", json!([]))])))
     };
-    let known = Flow::new(sheet(json!([collision])));
-    let again = "The file that was in the way is gone. lazymkv tries again to put the movie there.";
-    assert_eq!(notes(&known), [again]);
+    let known = Flow::new(sheet(json!([a_file_that_is_gone()])));
+    assert_eq!(notes(&known), [at(AGAIN, None)]);
     let folder = point("folder", None, &["folder"], json!(["folder_found", {"what": "folders_found", "count": 1}]));
-    let mut asked = sheet(json!([folder, collision]));
+    let mut asked = sheet(json!([folder, a_file_that_is_gone()]));
     asked.folder = serde_json::from_value(json!({"found": [{"name": MOVIE}], "new": "Kettles"})).unwrap();
-    assert_eq!(notes(&Flow::new(asked)), ["The file that was in the way is gone."]);
+    assert_eq!(notes(&Flow::new(asked)), [at(GONE, None)]);
+}
+
+/// The movie on a disc with two videos, whose folder can be changed; the file in its way is gone.
+fn a_movie_whose_way_is_free() -> Flow {
+    let mut doc = page::cards(&[7140, 7200], json!([]));
+    let folder = point("folder", None, &["folder"], json!([]));
+    doc.points.extend(page::read(movie(json!([folder, a_file_that_is_gone()]), json!([]))).points);
+    let named = json!({"found": [{"name": MOVIE}, {"name": "Kettles"}], "using": MOVIE, "new": "Seven Kettles"});
+    doc.folder = serde_json::from_value(named).unwrap();
+    doc.identity.candidates =
+        serde_json::from_value(json!([{"kind": "movie", "id": 7, "title": "Kettles at Sea", "year": 1999}])).unwrap();
+    Flow::new(doc)
+}
+
+/// What the user answers can send the video to another place, and then it is not put there.
+#[test]
+fn a_file_that_is_gone_is_not_tried_again_after_an_answer() {
+    let after = |field: &str, word: &str| {
+        let mut flow = a_movie_whose_way_is_free();
+        flow.answer(field, word, By::User).unwrap();
+        notes(&flow)
+    };
+    assert_eq!(notes(&a_movie_whose_way_is_free()), [at(AGAIN, Some(1))]);
+    let row = |number: u32| format!("{} title", page::key(number));
+    for (field, word) in [
+        (row(1), "not_wanted"),
+        (row(1), "cut Extended Cut"),
+        (row(1), "feature"),
+        ("folder".to_string(), "2"),
+        ("folder".to_string(), "new"),
+        ("identity".to_string(), "movie 7"),
+    ] {
+        assert_eq!(after(&field, word), [at(GONE, Some(1))], "{field}: {word}");
+    }
+    // What is said of another video changes nothing, and Next on what stands is no answer of the user's.
+    assert_eq!(after(&row(2), "cut Extended Cut"), [at(AGAIN, Some(1))]);
+    let mut passed = a_movie_whose_way_is_free();
+    passed.accept(&row(1)).unwrap();
+    passed.accept("folder").unwrap();
+    assert_eq!(notes(&passed), [at(AGAIN, Some(1))]);
+}
+
+/// The same of an episode, whose place comes from its number and its season.
+#[test]
+fn an_episode_s_file_that_is_gone_is_tried_again() {
     let mut show = page::three_episodes(json!([]));
-    show.points.push(page::read(movie(json!([collision]), json!([]))).points.remove(0));
+    show.points.push(page::read(movie(json!([a_file_that_is_gone()]), json!([]))).points.remove(0));
+    // A number that stands, as one has that was on its way to a file.
+    show.titles.iter_mut().filter_map(|title| title.episode.as_mut()).for_each(|line| line.suggested = false);
     let again = "The file that was in the way is gone. lazymkv tries again to put the video there.";
-    assert_eq!(notes(&Flow::new(show)), [again]);
+    assert_eq!(notes(&Flow::new(show.clone())), [at(again, Some(1))]);
+    for (field, word) in [(format!("{} episode", page::key(1)), "3"), ("season".to_string(), "2")] {
+        let mut flow = Flow::new(show.clone());
+        flow.answer(&field, word, By::User).unwrap();
+        assert_eq!(notes(&flow), [at(GONE, Some(1))], "{field}: {word}");
+    }
 }
 
 /// With no day the old file is not kept for one.
