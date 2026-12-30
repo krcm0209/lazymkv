@@ -274,7 +274,8 @@ impl Session {
                 // The snapshot, with the settings in it, is what the engine sends first. So they are known here, also
                 // for the messages it kept for the app and sends after the answer to hello.
                 let windows_on = self.picture.overview().is_some_and(|overview| overview.settings.messages.windows);
-                self.messages.take(notice, windows_on, in_ms(now_unix));
+                let misses_disc = notice.job_id.as_deref().is_some_and(|job| self.picture.misses_disc(job));
+                self.messages.take(notice, windows_on, misses_disc, in_ms(now_unix));
             }
             self.picture.take(incoming, now_unix);
         }
@@ -429,10 +430,10 @@ pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
 mod tests {
     use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{
-        parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Plain, Progress, Request,
-        SelfTest, Snapshot, PROTOCOL_VERSION,
+        parse_request, DiscPlace, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Plain, Progress,
+        Request, SelfTest, Snapshot, PROTOCOL_VERSION,
     };
-    use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
+    use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
     use lazymkv_platform::{ConnectError, TaskState, TrayIcon};
 
     use super::*;
@@ -803,6 +804,28 @@ mod tests {
         // The engine says at once that the switch is on.
         app.came(Incoming::Overview(Box::new(all_well())));
         assert_eq!(app.came(asked()), [due_in(5)]);
+    }
+
+    /// Of a job that goes on nobody has to know, unless it needs its disc and that is in no drive (SP-E95). The engine
+    /// tells of it before it sends the job's new state.
+    #[test]
+    fn a_job_that_goes_on_is_told_of_only_while_its_disc_is_missing() {
+        let waits_for = |state| lighthouse(at(18, 50), State::AwaitingShare { return_to: Box::new(state) });
+        let missing = waits_for(State::Ripping);
+        let again = "I can go on. Put the disc in again.";
+        for (what, job, said, shown) in [
+            ("missing", missing.clone(), again, vec![message(again)]),
+            ("in", with_disc(missing.clone()), "I am going on again.", vec![]),
+            ("in line", JobSummary { disc: Some(DiscPlace::InLine), ..missing }, again, vec![]),
+            ("not needed", waits_for(State::Remuxing), "I am going on again.", vec![]),
+        ] {
+            let mut app = App::connected(all_well(), vec![job]);
+            // What the job waited for is no longer true, whatever comes in its place.
+            app.came(told(NotifyEvent::Waiting { reason: WaitReason::Share }, "I cannot reach the network share."));
+            app.came(told(NotifyEvent::Resumed, said));
+            app.now += 5;
+            assert_eq!(app.on(Event::MessagesDue), shown, "{what}");
+        }
     }
 
     /// The engine hands over what it kept for the app after the `ok` of its hello, and the snapshot is always before

@@ -53,12 +53,13 @@ impl Messages {
         Messages::default()
     }
 
-    /// Takes what the engine told at `now_ms`. `windows_on` is the user's switch for Windows' messages at this moment.
-    pub fn take(&mut self, notice: &Notification, windows_on: bool, now_ms: u64) {
+    /// Takes what the engine told at `now_ms`. `windows_on` is the user's switch for Windows' messages at this moment,
+    /// and `misses_disc` is whether the job of `notice` needs its disc, which is in no drive.
+    pub fn take(&mut self, notice: &Notification, windows_on: bool, misses_disc: bool, now_ms: u64) {
         if let (NotifyEvent::Resumed, Some(job)) = (&notice.event, &notice.job_id) {
             self.goes_on(job);
         }
-        if !windows_on || !is_shown(&notice.event) {
+        if !windows_on || !is_shown(&notice.event, misses_disc) {
             return;
         }
         let said = Said::of(notice);
@@ -142,8 +143,9 @@ impl Said {
     }
 }
 
-/// Whether Windows shows a message for `event`. Without a `_`, so that a new event gets an answer here.
-fn is_shown(event: &NotifyEvent) -> bool {
+/// Whether Windows shows a message for `event`, with `misses_disc` as in [`Messages::take`]. Without a `_`, so that a
+/// new event gets an answer here.
+fn is_shown(event: &NotifyEvent, misses_disc: bool) -> bool {
     match event {
         NotifyEvent::DiscDone
         | NotifyEvent::AlreadyRipped
@@ -157,8 +159,9 @@ fn is_shown(event: &NotifyEvent) -> bool {
         | NotifyEvent::NewQuestion
         | NotifyEvent::EngineRestarted
         | NotifyEvent::NewVersion { .. } => true,
-        // Nobody has to do or know anything: what was missing is there again (SP-R26).
-        NotifyEvent::Resumed => false,
+        // What the job waited for is there again. Nobody has to do anything (SP-R26), unless the disc was taken out
+        // meanwhile: then the job goes on only once it is put in again (SP-E95).
+        NotifyEvent::Resumed => misses_disc,
     }
 }
 
@@ -230,12 +233,13 @@ mod tests {
     fn shown(notices: &[Notification]) -> Vec<TrayMessage> {
         let mut messages = Messages::new();
         for notice in notices {
-            messages.take(notice, true, 0);
+            messages.take(notice, true, false, 0);
         }
         messages.due(WAIT_MS)
     }
 
-    /// Whether the message of `event` is shown. A new event of the engine stops the build here until it has an answer.
+    /// Whether the message of `event` is shown while the job misses no disc. A new event of the engine stops the build
+    /// here until it has an answer.
     fn is_wanted(event: &NotifyEvent) -> bool {
         match event {
             NotifyEvent::DiscDone
@@ -283,10 +287,10 @@ mod tests {
     #[test]
     fn switched_off_shows_nothing() {
         let mut messages = Messages::new();
-        messages.take(&disc_done("a", LIGHTHOUSE), false, 0);
+        messages.take(&disc_done("a", LIGHTHOUSE), false, false, 0);
         assert_eq!(messages.next_due(), None);
-        messages.take(&disc_done("b", KETTLES), true, 1000);
-        messages.take(&needs_review("b", KETTLES), false, 2000);
+        messages.take(&disc_done("b", KETTLES), true, false, 1000);
+        messages.take(&needs_review("b", KETTLES), false, false, 2000);
         assert_eq!(messages.due(60_000), [message(KETTLES, OUT, "b")]);
     }
 
@@ -294,9 +298,9 @@ mod tests {
     #[test]
     fn two_for_one_job_become_one() {
         let mut messages = Messages::new();
-        messages.take(&disc_done("a", "The disc in drive E"), true, 10_000);
+        messages.take(&disc_done("a", "The disc in drive E"), true, false, 10_000);
         assert_eq!(messages.next_due(), Some(15_000));
-        messages.take(&needs_review("a", LIGHTHOUSE), true, 14_000);
+        messages.take(&needs_review("a", LIGHTHOUSE), true, false, 14_000);
         // The time counts from the first one.
         assert_eq!(messages.next_due(), Some(15_000));
         assert_eq!(messages.due(14_999), []);
@@ -308,9 +312,9 @@ mod tests {
     #[test]
     fn two_jobs_stay_two() {
         let mut messages = Messages::new();
-        messages.take(&disc_done("a", LIGHTHOUSE), true, 0);
-        messages.take(&disc_done("b", KETTLES), true, 2000);
-        messages.take(&needs_review("a", LIGHTHOUSE), true, 3000);
+        messages.take(&disc_done("a", LIGHTHOUSE), true, false, 0);
+        messages.take(&disc_done("b", KETTLES), true, false, 2000);
+        messages.take(&needs_review("a", LIGHTHOUSE), true, false, 3000);
         assert_eq!(messages.due(5000), [message(LIGHTHOUSE, &format!("{OUT} {ASKED}"), "a")]);
         assert_eq!(messages.next_due(), Some(7000));
         assert_eq!(messages.due(7000), [message(KETTLES, OUT, "b")]);
@@ -320,8 +324,8 @@ mod tests {
     #[test]
     fn six_seconds_apart_stay_two() {
         let mut messages = Messages::new();
-        messages.take(&disc_done("a", LIGHTHOUSE), true, 0);
-        messages.take(&needs_review("a", LIGHTHOUSE), true, 6000);
+        messages.take(&disc_done("a", LIGHTHOUSE), true, false, 0);
+        messages.take(&needs_review("a", LIGHTHOUSE), true, false, 6000);
         assert_eq!(messages.due(6000), [message(LIGHTHOUSE, OUT, "a")]);
         assert_eq!(messages.due(11_000), [message(LIGHTHOUSE, ASKED, "a")]);
     }
@@ -402,7 +406,7 @@ mod tests {
     #[test]
     fn a_clock_that_was_set_back_holds_nothing_up() {
         let mut messages = Messages::new();
-        messages.take(&disc_done("a", LIGHTHOUSE), true, 7_200_000);
+        messages.take(&disc_done("a", LIGHTHOUSE), true, false, 7_200_000);
         assert_eq!(messages.due(3_600_000), [message(LIGHTHOUSE, OUT, "a")]);
     }
 }

@@ -412,7 +412,8 @@ of this part, without the technical part. A text that is too long ends in "…".
 
 A message comes after five seconds. A second one about the same disc within that time joins it: "The disc is out. You
 can put in the next one. More than one title on the disc could be the movie." For a disc that goes on again Windows
-shows none. A click on a message opens the app at that disc.
+shows one only when you have to put the disc in: "I can go on. Put the disc in again." A click on a message opens the
+app at that disc.
 
 ### Only in messages
 
@@ -423,7 +424,7 @@ The page has other words for these, or nothing yet, but for the one on the extra
 | Before I copy it, I need to know what to keep. | a disc waits for your answers | before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask |
 | The disc is out. You can put in the next one. | | |
 | I am going on again. | a disc no longer waits; Windows does not show it | |
-| I can go on. Put the disc in again. | the same, when the disc is out | |
+| I can go on. Put the disc in again. | the same, when the disc is out; Windows shows this one | |
 | It is in the library. | a movie | it is in the library. The file is {file}; or, with more than one file: it is in the library, {number} files under {folder} |
 | It is in the library, with 1 extra. | the same, with an extra of the disc | the same, with the file or the folder |
 | It is in the library, with 3 extras. | the number is an example | the same |

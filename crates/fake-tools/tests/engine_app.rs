@@ -587,6 +587,24 @@ fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
     }
 }
 
+/// An app of another version passes over all that the engine tells, and after an update by hand the old one can still
+/// be open (SP-E96).
+#[test]
+fn a_kept_message_waits_for_an_app_of_the_engines_version() {
+    let h = scripted(vec![]);
+    h.restarted_after("3");
+    h.restart();
+    let (mut older, _) = opened(&h);
+    older.ok("hello", hello_of_an_older_app());
+    let mut app = app_client(&h);
+    assert_eq!(app.next_notice()["event"], "engine_restarted");
+    h.restart();
+    for client in [&mut older, &mut app] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+}
+
 /// `Client`'s reads set a notice aside until it is asked for, so the order is read from the lines themselves.
 #[test]
 fn the_message_of_a_crash_comes_after_the_ok_of_hello() {
@@ -817,6 +835,22 @@ fn without_the_app_the_message_is_kept_and_a_newer_one_takes_its_place() {
     next.ok("hello", hello_as("app"));
     h.restart();
     for client in [&mut c, &mut app, &mut next] {
+        assert_eq!(versions_told(&client.to_the_end().1), [""; 0]);
+    }
+}
+
+/// It would be told to nobody else, since each version is told once (SP-E96).
+#[test]
+fn a_new_version_is_kept_while_only_an_app_of_another_version_is_there() {
+    let (h, mut older) = first_release();
+    older.ok("hello", hello_of_an_older_app());
+    release(&h, "0.2.0");
+    look(&h, &mut older, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.2.0");
+    let mut app = app_client(&h);
+    assert_eq!(app.next_notice()["version"], "0.2.0");
+    h.restart();
+    for client in [&mut older, &mut app] {
         assert_eq!(versions_told(&client.to_the_end().1), [""; 0]);
     }
 }
@@ -1073,7 +1107,8 @@ fn a_job_says_where_its_disc_is_until_it_is_out() {
 
 const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";
 const STARTED: &str = "the desktop app was started";
-const SAID_HELLO: &str = "the desktop app said hello (0.0.0)";
+/// All crates of the workspace have one version.
+const SAID_HELLO: &str = concat!("the desktop app said hello (", env!("CARGO_PKG_VERSION"), ")");
 const GAVE_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
 const SILENT: &str = "the desktop app runs, but it has not reported to the engine";
 /// A start that is still under way when a test has done what it does meanwhile; times `ci_factor`.
@@ -1086,8 +1121,14 @@ const QUICK: AppTimes = AppTimes {
     most: 3,
 };
 
+/// The hello of a client that has the engine's version.
 fn hello_as(client: &str) -> Value {
-    json!({"client": client, "version": "0.0.0"})
+    json!({"client": client, "version": lazymkv_core::VERSION})
+}
+
+/// The hello of an app that was not updated with the engine.
+fn hello_of_an_older_app() -> Value {
+    json!({"client": "app", "version": "0.0.0-older"})
 }
 
 /// What engine.log says of the desktop app, without the times. `SILENT` is left out: with the `QUICK` looks it comes

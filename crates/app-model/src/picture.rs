@@ -162,6 +162,12 @@ impl Picture {
         needs_disc(&job.summary.state) && job.summary.disc == Some(DiscPlace::In)
     }
 
+    /// Whether the job `id` goes on only with its disc and that is in no drive.
+    pub fn misses_disc(&self, id: &str) -> bool {
+        let misses = |job: &KnownJob| needs_disc(&job.summary.state) && job.summary.disc.is_none();
+        self.jobs.iter().any(|job| job.summary.id == id && misses(job))
+    }
+
     /// When the app saw the last disc leave `drive`, in Unix seconds. None while a disc is in it, and when it was empty
     /// before the app looked.
     pub fn drive_empty_since(&self, drive: &str) -> Option<u64> {

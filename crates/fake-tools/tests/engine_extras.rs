@@ -2670,7 +2670,7 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
 #[test]
 fn the_desktop_app_is_told_what_is_new_once_it_comes() {
     let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
-    let hello = |client: &str| json!({"client": client, "version": "0.0.0"});
+    let hello = |client: &str| json!({"client": client, "version": lazymkv_core::VERSION});
     // Another client does not use it up.
     let mut other = Client::open(&h);
     other.ok("hello", hello("else"));
@@ -2701,7 +2701,7 @@ fn the_desktop_app_is_not_told_of_a_question_that_was_answered() {
     let mut console = Client::open(&h);
     console.ok("settings_set", json!({"keep": {"extras": "keep"}}));
     let mut app = Client::open(&h);
-    app.ok("hello", json!({"client": "app", "version": "0.0.0"}));
+    app.ok("hello", json!({"client": "app", "version": lazymkv_core::VERSION}));
     h.restart();
     let (_, news) = app.to_the_end();
     assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");

@@ -2400,9 +2400,13 @@ struct Owner {
     /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
     /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
     closed_folders: Vec<String>,
-    /// The messages kept until the desktop app says `hello`, in their order (WR-R10, WR-R11), in memory only. Def: the
-    /// installer's watcher, task 3. Use: the same.
+    /// The messages kept until a desktop app of the engine's own version says `hello`, in their order (WR-R10, WR-R11,
+    /// SP-E96), in memory only. Def: the installer's watcher, task 3. Use: the same.
     for_app: Vec<Notification>,
+    /// The connected apps that show what the engine tells: those of its own version (SP-E96). One of another version
+    /// passes over all of it, as an old one that is still open after an update by hand. Def and use: the desktop app's
+    /// status page, task 12.
+    apps_of_this_version: BTreeSet<u64>,
     /// What version-check.json holds, as far as it could be written; left as it is while `Parts::own_version` is None.
     /// Def: the notice about new versions, task 3. Use: the same.
     version_check: VersionCheck,
@@ -2564,6 +2568,7 @@ impl Owner {
             app_start: None,
             closed_folders: Vec::new(),
             for_app: Vec::new(),
+            apps_of_this_version: BTreeSet::new(),
             version_check,
         };
         owner.tell_news();
@@ -3037,6 +3042,7 @@ impl Owner {
             Msg::Gone { client } => {
                 self.kill_command_of(client);
                 self.keeper.gone(client, Instant::now());
+                self.apps_of_this_version.remove(&client);
             }
             Msg::Cleanup => self.start_cleanup(),
             Msg::CleanupDone => self.cleanup_ended(),
@@ -3613,7 +3619,7 @@ impl Owner {
         };
         let about = words::About { news: Some(news), ..words::About::default() };
         let notification = self.of_no_disc(NotifyEvent::NewQuestion, &about);
-        if self.keeper.has_app() {
+        if !self.apps_of_this_version.is_empty() {
             self.send(notification);
         } else {
             self.send_and_keep(notification);
@@ -4673,12 +4679,12 @@ impl Owner {
         self.for_app.push(notification);
     }
 
-    /// Sends `client`, when it is the desktop app, the kept messages, each once. One about a new version goes only
-    /// while the overview names that version: the release may be taken back or the notice switched off by now (VN-E2).
-    /// One about what is new in what to keep goes only while the overview has the same news.
-    /// Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
+    /// Sends `client`, when it is an app of the engine's own version (SP-E96), the kept messages, each once. One about
+    /// a new version goes only while the overview names that version: the release may be taken back or the notice
+    /// switched off by now (VN-E2). One about what is new in what to keep goes only while the overview has the same
+    /// news. Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
     fn send_kept(&mut self, client: u64) {
-        if !self.keeper.is_app(client) {
+        if !self.apps_of_this_version.contains(&client) {
             return;
         }
         let settings = self.store.settings().0;
@@ -4748,9 +4754,9 @@ impl Owner {
     }
 
     /// `Msg::VersionAnswer`: notes the version, and tells of one that is newer than this engine and was not told
-    /// before. The desktop app gets the message now when it is connected, else once it says hello, and then only the
-    /// one about the newest version (VN-R13). An answer that comes after the user switched the notice off is dropped.
-    /// Def: the notice about new versions, task 3.
+    /// before. A desktop app of the engine's own version gets the message now when it is connected, else once it says
+    /// hello, and then only the one about the newest version (VN-R13). An answer that comes after the user switched the
+    /// notice off is dropped. Def: the notice about new versions, task 3.
     fn on_version_answer(&mut self, answer: Result<String, String>) {
         let Some(own) = self.parts.own_version.as_ref().filter(|_| self.wants_versions()) else {
             return;
@@ -4769,7 +4775,7 @@ impl Owner {
         if !tell {
             return;
         }
-        if self.keeper.has_app() {
+        if !self.apps_of_this_version.is_empty() {
             return self.send(notification);
         }
         self.for_app.retain(|kept| !matches!(kept.event, NotifyEvent::NewVersion { .. }));
@@ -5907,6 +5913,9 @@ impl Owner {
             // The version is the client's own word: it stays on its line of the log, and short.
             let version: String = version.chars().filter(|c| !c.is_control()).take(HELLO_VERSION_CHARS).collect();
             self.store.log(&format!("the desktop app said hello ({version})"));
+        }
+        if kind == ClientKind::App && version == lazymkv_core::VERSION {
+            self.apps_of_this_version.insert(client);
         }
         serde_json::to_value(self.engine_info()).unwrap_or(Value::Null)
     }

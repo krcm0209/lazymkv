@@ -41,10 +41,11 @@ message, `new_version`, with the number in the field `version`:
 > lazymkv 0.2.0 is out. You have 0.1.0. You can download it from the lazymkv page on GitHub. Nothing is installed by
 > itself.
 
-The webhooks that are on get it at once. While the desktop app is connected, every client gets it as a `notice`, as
-with other messages. Otherwise it is kept for the app until its `hello`, and a newer one takes its place. A kept one is
-dropped at the `hello` when the overview no longer names that version. The `overview` and the `snapshot` hold the number
-as `new_version` for as long as it is newer, or `null`. `lazymkvctl status` prints it with the rest.
+The webhooks that are on get it at once. While a desktop app of the engine's own version is connected, every client gets
+it as a `notice`, as with other messages. Otherwise it is kept until such an app says `hello`, and a newer one takes its
+place ([SP-E96](app-status.md#rulings)). A kept one is dropped at the `hello` when the overview no longer names that
+version. The `overview` and the `snapshot` hold the number as `new_version` for as long as it is newer, or `null`.
+`lazymkvctl status` prints it with the rest.
 
 **An own version with an ending,** such as `0.1.0-rc.1`, counts as older than `0.1.0`.
 

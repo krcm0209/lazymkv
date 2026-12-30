@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E83 and SP-E87 to SP-E91.
+SP-E80 to SP-E83 and SP-E87 to SP-E97.
 
 ## What this pull request delivers
 
@@ -104,15 +104,17 @@ ones share the room, and a short one leaves the other what it does not need. In 
 The engine sends each of its notifications to the app too, as `notice`. `Messages` in `messages.rs` makes Windows'
 messages from them:
 
-- **Which:** all but `resumed`, since then nobody has to do or know anything. They are shown only while the app is
-  connected and the user's switch `messages.windows` is on at the moment the notice comes.
+- **Which:** all, but `resumed` only in one case. When what a job waited for is there again, nobody has to do anything,
+  unless the job needs its disc and that is in no drive: then "I can go on. Put the disc in again." is shown (SP-E95).
+  The app reads that from the job as it knows it when the notice comes. Messages are shown only while the app is
+  connected and the user's switch `messages.windows` is on at that moment.
 - **What it says:** the title is `about` and the text is `said` of [the message in its
   parts](app-engine.md#a-message-in-its-parts). So there is no command, no path and no job number in it. Windows takes
   63 and 255 UTF-16 units; what is longer is cut after a word and ends in "…".
 - **When:** five seconds after the notice. Another one about the same job within that time joins it, and a text that is
   equal is said once. Messages about no job are never joined (SP-E83).
-- **What takes one back:** a `resumed` within the five seconds takes back the text that the job waits, and the end of
-  the app takes back all. A lost connection takes back none, since what the engine said stays true.
+- **What takes one back:** a `resumed` within the five seconds, shown or not, takes back the text that the job waits,
+  and the end of the app takes back all. A lost connection takes back none, since what the engine said stays true.
 
 **A click** opens the window or brings it to the front, and leads to what the page has of that job at that moment: its
 entry in "Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no
@@ -123,7 +125,11 @@ which one either. So `MessageTags` in `platform` keeps the jobs of the messages 
 message that comes on the screen is the oldest of them. A click means the last one that came on. Without a word from
 Windows it means the last one that Windows took (SP-R28). Of a message that it does not show, as when its own switch
 for messages is off or somebody plays a game, Windows most likely says nothing. So a job counts for at most five
-minutes, the longest time that Windows leaves a message on the screen, and at most 20 wait.
+minutes, the longest time that Windows leaves a message on the screen, and at most 20 wait (SP-E94).
+
+**With no app there,** the engine keeps three of its messages: `engine_restarted`, `new_version` and `new_question`
+([notes](app-engine.md#what-the-engine-sends-and-answers)). The first app of the engine's own version that says `hello`
+gets them (SP-E93, SP-E96).
 
 ### What it writes
 
@@ -203,7 +209,7 @@ The owner approved the plan with these. SP-R25, R26 and R28 came with 3b. A dash
 | SP-R23 | The app's zoom is remembered. | One file. |
 | SP-R24 | A new state is said once, with title and state and never the percentage. Widened by SP-E74. | – |
 | SP-R25 | The engine sends its messages in parts as well, beside the whole text ([notes](app-engine.md#a-message-in-its-parts)). A command to type is wrong beside a button, and cutting it out in the app would break with the next change of a word. | One optional key. |
-| SP-R26 | A message waits five seconds before it is shown, and a second one for the same job joins it. None is shown for `resumed`. | Every message comes five seconds later. |
+| SP-R26 | A message waits five seconds before it is shown, and a second one for the same job joins it. None is shown for `resumed`, but for the one case of SP-E95. | Every message comes five seconds later. |
 | SP-R27 | "Needs you" wins over "working" on the icon, and "cannot work" over both. The tooltip then has two lines: the disc in work, and what waits. | – |
 | SP-R28 | Which message was clicked is told by `NIN_BALLOONSHOW` and a queue of tags. If Windows does not send it, the last one counts. Task 15 looks at that on the owner's PC. | A click leads to another disc's entry. |
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
@@ -304,6 +310,12 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
 | SP-E90 | While the set-up is open and nothing waits for a person, the icon says "Cannot work: open to see why" and not "Ready", since no disc starts then. | The app's pull request 4, which builds the set-up, has to look at these words again. |
 | SP-E91 | A disc that was copied before makes the icon "Needs you" only after "Copy it again" was pressed, when it has to be put in again. It has come out, its movie is in the library, and the button is an offer: the icon would call for weeks for nothing. A disc that lazymkv does not copy calls only while it is in its drive. | Whoever wants a second copy finds it on the page only. |
+| SP-E92 | The plain sentence of a filed disc names no file and no folder: "It is in the library.", with extras "It is in the library, with 3 extras.", for a show "Season 2, episodes 1 to 4 are in the library." A message of Windows holds no path, and the page has the ticket. The whole text, for the webhooks and a phone, keeps the path. | It changes sentences that stood in the plan, so the owner reads them again. |
+| SP-E93 | The engine keeps `new_question` for the first app that says `hello`, as it does `engine_restarted` and `new_version`, and drops it when the question was answered meanwhile. It tells it as it starts, before any app is there. | A client that is connected at that moment, such as `lazymkvctl watch`, does not get it. |
+| SP-E94 | The job of a message that Windows took counts for five minutes while Windows does not say that the message came on the screen. After that a click means the last message given. A message that Windows left out would shift all later clicks. | A click can lead to another entry of the page. Nothing is pressed by it. |
+| SP-E95 | `resumed` is shown in one case: the job needs its disc, and that is in no drive ("I can go on. Put the disc in again."). SP-R26 leaves it out because nobody has to do anything then, and here somebody has to. | One message more. |
+| SP-E96 | The kept messages go to the first app that says `hello` with the engine's own version. An app of another version passes over them, and after an update by hand nobody would ever see them. | They wait until the app is started afresh. |
+| SP-E97 | `lazymkvctl test-message` goes to the webhooks only, as before. The test of a message of Windows comes with the set-up (the app's pull request 4). | Nobody can try the switch without a disc. |
 
 ## What differs from the design
 
@@ -386,11 +398,16 @@ keep in the app, and a button for a wrong setting.
 
 ## What stays open
 
-- A click can lead to another disc than the message was about: when Windows left out a message, without a word, less
-  than five minutes before the one that was clicked, or when an older message is clicked in Windows' list of
-  notifications.
+- A click can lead to another disc than the message was about (SP-E94):
+  - when Windows left out a message, without a word, less than five minutes before the one that was clicked;
+  - when a message is clicked in Windows' list of notifications that is not the last one;
+  - when that one is the last, but Windows only put it into its list and never said that it came on the screen, less
+    than five minutes after another one did. The page then shows the disc of that other one.
+- While the icon is not in the taskbar, as while Explorer starts again, only the last message is kept (SH-E6). Those
+  about other discs are lost then, and only the page has the news.
 - A message that comes within five seconds before the end of the app is not shown. The page has it at the next start.
-- `lazymkvctl test-message` goes to the webhooks only. The set-up of pull request 4 gets a test of Windows' messages.
+- `lazymkvctl test-message` goes to the webhooks only. The set-up of pull request 4 gets a test of Windows' messages
+  (SP-E97).
 - "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
   before a release.
 - A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".

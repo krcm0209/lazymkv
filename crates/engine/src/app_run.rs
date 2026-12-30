@@ -144,11 +144,6 @@ impl AppKeeper {
     pub(crate) fn is_app(&self, client: u64) -> bool {
         self.apps.contains(&client)
     }
-
-    /// Whether an app is connected.
-    pub(crate) fn has_app(&self) -> bool {
-        !self.apps.is_empty()
-    }
 }
 
 #[cfg(test)]
@@ -188,12 +183,12 @@ mod tests {
         let mut keeper = AppKeeper::new(AppTimes::default(), at(0));
         assert_eq!(keeper.due(), Some(at(0)));
         assert_eq!(keeper.look(false, at(0)), Some(AppStep::Start));
-        assert!(!keeper.has_app(), "a start is no app yet");
+        assert!(keeper.apps.is_empty(), "a start is no app yet");
         keeper.hello(4);
         assert_eq!(keeper.due(), None);
-        assert!(keeper.is_app(4) && !keeper.is_app(5) && keeper.has_app());
+        assert!(keeper.is_app(4) && !keeper.is_app(5));
         keeper.gone(4, at(1));
-        assert!(!keeper.has_app());
+        assert!(!keeper.is_app(4));
     }
 
     #[test]
