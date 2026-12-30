@@ -80,7 +80,7 @@ The file itself only says "DTS". `ffprobe`, which lazymkv ships and already runs
 In 53 recorded jobs both programs looked at the same file, 649 tracks in all. **They agree on every track's type,
 name, default mark, forced mark and channels, and on every duration within 2 milliseconds** [M]. Two rare sound names
 (AC-3 with Surround EX, DTS-ES) are missing from `ffprobe`; lazymkv's check accepts the plain names there already
-(`crates/core/src/codec.rs`, `mkvmerge_names`). Languages differ only in spelling (`fre` and `fra`), which lazymkv
+(`crates/core/src/codec.rs`, `mkvmerge_names`, since 2026-12-30 `file_codec_names`). Languages differ only in spelling (`fre` and `fra`), which lazymkv
 already folds.
 
 Three gaps remain. The recordings hold no VC-1, E-AC-3, PCM, FLAC, MP2, AAC or DTS-HD High Resolution track, and the

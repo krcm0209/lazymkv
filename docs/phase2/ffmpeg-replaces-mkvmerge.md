@@ -1,6 +1,6 @@
 # FFmpeg in mkvmerge's place: notes
 
-These notes belong to the plan [2026-12-28-ffmpeg-replaces-mkvmerge.md](../superpowers/plans/2026-12-28-ffmpeg-replaces-mkvmerge.md) and to the report [avoiding-the-library-sources.md](avoiding-the-library-sources.md). They hold what was decided while building (FM-E1 onwards; the plan's own rulings are FM-R1 to FM-R24), the proof on real rips, and what the new way does not do. None of the rulings FM-E1 to FM-E17 was put to the owner by itself; each says what it costs if it is wrong.
+These notes belong to the plan [2026-12-28-ffmpeg-replaces-mkvmerge.md](../superpowers/plans/2026-12-28-ffmpeg-replaces-mkvmerge.md) and to the report [avoiding-the-library-sources.md](avoiding-the-library-sources.md). They hold what was decided while building (FM-E1 onwards; the plan's own rulings are FM-R1 to FM-R34, of which FM-R32 is withdrawn), the proof on real rips, and what the new way does not do. None of the rulings FM-E was put to the owner by itself; each says what it costs if it is wrong.
 
 ## The first pull request: FFmpeg can do it
 
@@ -45,7 +45,7 @@ What differs in the headers, and why it is left so:
 
 **The look.** The owner played the three copies from a folder on the staging share. The DVD's was played on 2026-12-29: its picture is 4:3. The other two were played on 2026-12-30 in VLC on a Mac, and both play fine. VLC shows neither Dolby Vision nor Atmos, so nobody has yet seen those two come on in a player; that the copy has them is known from the marks and the packets, which are equal to the rip's.
 
-**VC-1, on 2026-12-30.** A Blu-ray of the owner's with VC-1 pictures was ripped by lazymkv: the film and eight extras. MakeMKV stores the times of all nine in decoding order, FM-R12's good case: more than half of the pictures looked at are of the kind that is shown before one stored ahead of it, and no stored time is at or before the one ahead of it. The film (19.50 GiB, 31 tracks, 27 chapters) and the smallest extra (0.11 GiB, 30 tracks) were copied and compared as above: all 61 tracks have the same packets with the same times, and the three jumps into each land on the same picture. The film's copy took 21 minutes, its quick check 45 s. The bitmap header in the VC-1 track's set-up data says 0 pixels per metre in place of 1, a field no player uses for a film. FFmpeg needs no patch for VC-1.
+**VC-1, on 2026-12-30.** A Blu-ray of the owner's with VC-1 pictures was ripped by lazymkv: the film and eight extras. MakeMKV stores the times of all nine in decoding order, FM-R12's good case: more than half of the pictures looked at are of the kind that is shown before one stored ahead of it, and no stored time is at or before the one ahead of it. The film (19.50 GiB, 31 tracks, 27 chapters) and the smallest extra (0.11 GiB, 30 tracks) were copied and compared as above: all 61 tracks have the same packets with the same times, and the three jumps into each land on the same picture. The film's copy took 21 minutes, its quick check 45 s. The copy is 55 MB, 0.26 %, bigger than the rip. The bitmap header in the VC-1 track's set-up data says 0 pixels per metre in place of 1, a field no player uses for a film. FFmpeg needs no patch for VC-1.
 
 **Never seen in a rip:** FLAC, AAC, MP2 and DTS-HD High Resolution.
 
@@ -57,7 +57,7 @@ What differs in the headers, and why it is left so:
 - The picture's set-up data is compared by `copy-proof`, not by the engine.
 - A dropped track of the rip that begins 50 to 60 seconds before every kept one leaves the first piece without a packet to compare.
 - FFmpeg refuses a film in which one sound or subtitle packet lies before the one ahead of it in time, or in which pictures are more than 500 ms out of order (FM-E16).
-- FFmpeg's file is a little larger than the rip. The most seen is 55 MB, 0.3 %, for a film copied on 2026-12-30. The space check asks for the rip's size and 5 % more, which is enough for a film. A small extra on a nearly full disk can still run out of room in its copy: it is then left out with a note, and the film stays filed.
+- FFmpeg's file is a little larger than the rip. The most seen is 55 MB, 0.26 %, for the VC-1 film above. The space check asks for the rip's size and 5 % more, which is enough for a film. A small extra on a nearly full disk can still run out of room in its copy: it is then left out with a note, and the film stays filed.
 
 ### Rulings
 
@@ -79,3 +79,74 @@ What differs in the headers, and why it is left so:
 - **FM-E16. `-xerror` stays, although one step back in time makes a film impossible to file.** Without it FFmpeg moves the packet's time and says nothing. None of the 41 rips above has such a packet. If one ever comes, the way out to try is the `setts` filter for sound and subtitles too, with `max(PREV_OUTDTS, PTS-500)` and no `+1`. *Cost if wrong:* such a film waits for a person until then.
 - **FM-E17. The subtitle copy reports no progress.** FFmpeg's count says nothing while few subtitles are found. *Cost:* the bar stands still for that step.
 - **FM-E18. The last piece is read with an end, a day later (`7141%+86400`).** With none (`7141%`), `ffprobe` now and then listed no packet at all and still ended with 0, without a word. It failed two test runs on GitHub's Windows on 2026-12-30, and 3 of about 1,100 reads on a real Windows PC. The cause is in FFmpeg 9.0.2 and 8.1.2: `parse_read_intervals` in `ffprobe.c` does not clear the memory it keeps an interval in, and an interval without an end leaves three fields of it unset, which `read_interval_packets` then reads. With that memory filled on purpose, `2%` lists 0 of 23,107 packets every time and `2%+86400` lists them all.
+
+## The second pull request: FFmpeg does it
+
+FFmpeg makes the final file and the subtitle file, and `ffprobe` reads the headers of the rip and of the new file. No job runs `mkvmerge`.
+
+### The check of a finished film
+
+No film is filed without it. It has three steps, and the first step that finds something wrong is the last.
+
+1. The header of the new file is read into `partial-header.json` and held against what was decided.
+2. The counts. FFmpeg's report of the copy says how many packets and bytes it read and wrote of each track. The two must be equal, and equal to the numbers MakeMKV put into the rip's header. MakeMKV's bytes are not compared for text subtitles.
+3. The pieces. Three pieces of a minute, at the start, in the middle and at the end, are listed from the rip and from the new file and compared packet by packet. A film shorter than 240 seconds, and a title without pictures, is compared whole (FM-R33). A file that is compared whole must also list as many packets as FFmpeg read or wrote (FM-R34).
+
+What comes of a fault:
+
+- **A difference.** The user reads `the finished file differs from the rip: ...`, with the track and what differs. Nothing is filed and the rip stays. lazymkv does not try a second time by itself: Retry deletes the new file and copies again. When a share does not answer at that moment, the job waits for the share instead.
+- **The rip cannot be read, or the new file cannot.** The sentence says which of the two, and no difference is claimed. The job fails, or waits when that file's share does not answer.
+- **A cancel** ends the check and blames nobody. A stop that waits lets the check end (FM-R31). After a forced stop or a restart the film is copied again.
+
+`copy-check.json` in the title's folder holds, for each track, its number in both files and what FFmpeg wrote of it, how many pieces were compared, and the differences. It is written when the check passes and when it finds a difference, not when a read fails or the check is stopped. When it cannot be written, job.log says so and the film goes on. The listings of the pieces are not kept.
+
+A rip can lack MakeMKV's numbers. Then job.log says how many tracks lack them, and their packets are compared only between what FFmpeg read and what it wrote.
+
+### A hole in the rip
+
+FFmpeg passes over a damaged place, ends with exit code 0, and reads and writes fewer packets. With MakeMKV's numbers in the header, which is the normal case, the counts show it, and it is told as a difference.
+
+For a track without the numbers only FFmpeg's line `invalid as first byte of an EBML number` shows it, and that line then fails the film. The user reads that FFmpeg could not read a part of the rip and that the disc has to be ripped again. Retry copies the same rip and fails the same way; Rip again, with the disc, is the way out.
+
+### Extras
+
+Extras are copied and checked by the same code as the film, after the film is filed (FM-R25). A difference, a read that fails or a missing tool leaves the extra out with a note, and the film stays filed. An extra that already has a file in the library keeps it. A lost share makes the job wait, and the extra is made and checked again.
+
+- Before an extra takes a place in the library, a file that is in the way is looked at with `ffprobe`. When `ffprobe` ended by itself and said what is wrong, the file cannot be read and the extra takes the next name. When the read did not come to its end, the extra is left out (FM-R27). **The cost:** a passing read error that ends `ffprobe` this way can put a second file beside the first.
+- An extra of an older job needs `ffprobe` and its rip, to read the rip's header anew (FM-R28), also when its file already stands in its place. Without them it is noted as left out, and the file stays.
+- How long the check takes for a disc with many extras has not been measured.
+
+### Time and room
+
+- **The final copy has no time limit.** It is ended when the new file has not grown for `stall_timeout_s`. A listing of the check is ended when no packet has come for as long.
+- **The subtitle copy and its listings have one:** the longer of `exit_wait_min` and the title's own running time (FM-R14). So a subtitle copy that is slower than the film plays is ended, unless `exit_wait_min` is raised. And one that hangs on a dead share is ended only after the film's length.
+- **The time shown for a copy is wrong at first,** too short for the final copy. The speeds lazymkv learned are `mkvmerge`'s, for the final copy and for the subtitle copy, and FFmpeg took 1.2 times as long for the one 4K film timed. lazymkv keeps the last ten times of a kind and takes the middle one, so the old speeds stop counting once more than half of the ten are FFmpeg's. The check's time is in no estimate (FM-R30), and its progress starts again from nothing.
+- **A full disk.** An extra asks for room, its rip's size and 5 % more, before it is copied, and is left out when there is none. When the library fills up during the copy, FFmpeg fails, the extra is left out with FFmpeg's exit code and the film stays filed. Nothing waits for room for an extra.
+
+### The problem report
+
+A report now has the lines of a copy that failed: FFmpeg's errors and warnings, the last twenty of them, without what names the disc, and its counts for each track. [problem-report.md](../phase5/problem-report.md) says what goes in. A copy that FFmpeg ended with exit code 0 and lazymkv then refused adds no lines of FFmpeg's: `copy-check.json` holds the differences.
+
+### Where mkvmerge is still named
+
+Jobs and settings of an older version are read: the name in a job's journal, the old header files, the old rows of a report and the old `tool_paths.mkvmerge`. The developer tool reads recorded evidence that has `mkvmerge`'s answers. MKVToolNix's option variables are still taken away from the tools lazymkv starts, which does no harm (FM-R24). The release still ships `mkvmerge.exe`; the third pull request takes it out.
+
+### Old jobs and old settings
+
+- A job that waited for `mkvmerge` reads as waiting for `ffprobe`, and goes on when the tools of its step are there.
+- A settings file with `tool_paths.mkvmerge` loads, and is written without it (FM-R22).
+- A client and an engine of different versions read each other's settings. An older app that asks the newer engine for the self-test row `mkvmerge` alone is told that there is no such row.
+- The problem report of an old job keeps its `mkvmerge` files.
+
+### Tests that went with the old answers
+
+No test holds the stand-ins' headers and counts against what `mkvmerge` said of the same files any more, and none reads a file that the real `mkvmerge` wrote. The tests of its driver went with the driver; FFmpeg's driver has its own. One test with real programs, which replaced a filed file after a second copy, is gone too.
+
+### Rulings
+
+- **FM-E19. `ffprobe` is looked for before the film is copied,** since the check needs it, and a `header.json` that does not read is removed before that. *Cost:* none seen.
+- **FM-E20. A hole in a rip without MakeMKV's numbers is judged before the counts,** and only a line marked as an error counts. *Cost if wrong:* another sentence, and another share asked. It never decides whether a film is filed.
+- **FM-E21. `copy-check.json` is for the user and for a report.** Nothing reads it again, so one that cannot be written stops nothing. *Cost:* a report may lack it.
+- **FM-E22. An older app's change of `tool_paths.mkvmerge` is taken and dropped without a word.** *Cost:* its user is not told that the path does nothing.
+- **FM-E23. `mark_and_text` lives in `lazymkv-core`,** where the problem report needs it, and `lazymkv-tools` passes it on. This changes FM-E2's list only in where the helper stands. *Cost:* none seen.
+- **FM-E24. Of a failed copy the report takes only lines it knows:** those FFmpeg marks as errors or warnings, cleaned as every sentence is, and the count lines of the tracks. Every other line stays behind. *Cost:* a line that would have helped may be missing.
