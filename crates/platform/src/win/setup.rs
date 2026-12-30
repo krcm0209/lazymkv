@@ -1,8 +1,9 @@
 //! This PC, as `lazymkvctl setup` sees it (the installer's design, part 5.6): `ThisPc` reads which Windows it is, whose
-//! account this program and the desktop have, lazymkv's tasks, its two folders and which of its programs run. It tells
-//! the app to end, starts the engine's task, and waits for the end of a program. What decides something is read from
-//! Windows or the machine's part of the registry, never from the environment, which a program without raised rights can
-//! set for a raised one.
+//! account this program and the desktop have, lazymkv's tasks, its folders and which of its programs run. It tells the
+//! app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits for the
+//! end of a program. What decides something is read from Windows or the machine's part of the registry, never from the
+//! environment, which a program without raised rights can set for a raised one. The user's own folder alone comes from
+//! there, and nothing is done in it.
 
 use std::fs;
 use std::io;
@@ -21,18 +22,19 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
 
-use super::folder::{look_at_data_folder, program_data, registry_folder};
+use super::creds::CredentialStore;
+use super::folder::{look_at_app_folder, look_at_data_folder, program_data, registry_folder};
 use super::host::{WinHost, CURRENT_VERSION_KEY};
 use super::mutex::look_up_account;
 use super::task_service::Service;
-use super::tasks::schtasks;
+use super::tasks::{schtasks, system_folder};
 use super::{
     close_app, last_error, machine_registry_text, own_session, own_token, sid_string, until_nul, wide, LocalMemory,
 };
 use crate::security::AppNames;
 use crate::setup::{running_among, AccountName, Running, SetupPc, TaskThere, WindowsKind};
-use crate::tasks::TaskSet;
-use crate::{Host, RunError, TaskKind};
+use crate::tasks::{run_as_user, TaskSet};
+use crate::{native_user_starter, Host, RunError, TaskKind, UserSpawn};
 
 /// The key below `HKEY_LOCAL_MACHINE` whose value `CurrentBuildNumber` is the build of this Windows.
 const WINDOWS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
@@ -106,6 +108,20 @@ impl SetupPc for ThisPc {
         program_data()
     }
 
+    fn app_folder(&self) -> Option<PathBuf> {
+        program_data().map(|data| data.with_file_name("lazymkv-app"))
+    }
+
+    /// `menu-remove` finds the folder by the same variable, which it gets from this program.
+    fn user_folder(&self) -> Option<PathBuf> {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        local.is_absolute().then(|| local.join("lazymkv"))
+    }
+
+    fn own_program(&self) -> Result<PathBuf, String> {
+        std::env::current_exe().map_err(|error| format!("this program has no name: {error}"))
+    }
+
     fn ordinary_may_change(&self, path: &Path) -> bool {
         let gone = fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
         !gone && WinHost::new().user_writable(path)
@@ -115,8 +131,12 @@ impl SetupPc for ThisPc {
         look_at_data_folder(path)
     }
 
+    fn look_at_app_folder(&self, path: &Path) -> Result<(), String> {
+        look_at_app_folder(path)
+    }
+
     fn running(&self) -> Result<Running, String> {
-        let own = std::env::current_exe().map_err(|error| format!("this program has no name: {error}"))?;
+        let own = self.own_program()?;
         let own = own.file_name().unwrap_or_default().to_string_lossy();
         running_among(&WinHost::new().running_processes(), &own)
     }
@@ -130,6 +150,20 @@ impl SetupPc for ThisPc {
             RunError::Missing => "Task Scheduler does not have it".to_string(),
             RunError::Failed(detail) => detail,
         })
+    }
+
+    fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String> {
+        let spawn = UserSpawn {
+            program: program.to_path_buf(),
+            args: args.iter().map(|argument| argument.to_string()).collect(),
+            env: Vec::new(),
+            cwd: system_folder()?,
+        };
+        run_as_user(&*native_user_starter(), &spawn, most)
+    }
+
+    fn forget_passwords(&self) -> Result<(), String> {
+        CredentialStore::new().clear().map(drop)
     }
 
     /// The program is opened at once, so that its number can't come to mean another one.
@@ -281,6 +315,25 @@ mod tests {
         assert_eq!(windows.processor.as_deref(), Some("AMD64"));
         let folder = reg_query(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion", "ProgramFilesDir").unwrap();
         assert_eq!(ThisPc::new().program_folder(), Some(PathBuf::from(folder).join("lazymkv")));
+    }
+
+    #[test]
+    fn the_folders_of_the_engine_and_the_app_are_beside_each_other() {
+        let pc = ThisPc::new();
+        let (data, app) = (pc.data_folder().unwrap(), pc.app_folder().unwrap());
+        assert_eq!((data.parent(), app.file_name()), (app.parent(), Some("lazymkv-app".as_ref())));
+        assert_ne!(data, app);
+    }
+
+    /// CI's runner has no desktop of a user, so it sees a reason; a PC with one runs the program.
+    #[test]
+    fn a_program_runs_as_the_user_or_the_reason_is_told() {
+        let program = system_folder().unwrap().join("cmd.exe");
+        let ended = ThisPc::new().as_user(&program, &["/d", "/c", "exit 7"], Duration::from_secs(30) * ci_factor());
+        match ended {
+            Ok(code) => assert_eq!(code, Some(7)),
+            Err(reason) => assert!(!reason.starts_with("the start failed"), "{reason}"),
+        }
     }
 
     #[test]

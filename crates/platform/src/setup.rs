@@ -79,18 +79,32 @@ pub trait SetupPc {
     fn program_folder(&self) -> Option<PathBuf>;
     /// The engine's usual data folder. None when Windows does not name the place.
     fn data_folder(&self) -> Option<PathBuf>;
+    /// The desktop app's folder, beside the engine's. None when Windows does not name the place.
+    fn app_folder(&self) -> Option<PathBuf>;
+    /// lazymkv's folder in the user's own local application data, `%LOCALAPPDATA%\lazymkv`. This program's own
+    /// environment names it, so it is only looked at and named, and nothing is deleted there. None when it does not.
+    fn user_folder(&self) -> Option<PathBuf>;
+    /// The program that runs.
+    fn own_program(&self) -> Result<PathBuf, String>;
     /// Whether a program of the user without administrator rights could change `path`. False when nothing is there,
     /// unlike `Host::user_writable`.
     fn ordinary_may_change(&self, path: &Path) -> bool;
     /// Whether the engine would refuse this folder, as `protect_data_folder` words it. Changes nothing; Ok when there
     /// is none.
     fn look_at_folder(&self, path: &Path) -> Result<(), String>;
+    /// `look_at_folder` for the desktop app's folder.
+    fn look_at_app_folder(&self, path: &Path) -> Result<(), String>;
     /// Which programs of lazymkv run now.
     fn running(&self) -> Result<Running, String>;
     /// Tells the desktop app to end. False when no app listens for that.
     fn close_app(&self) -> Result<bool, String>;
     /// Starts the engine's task. Ok says that Windows took the request, not that the engine runs.
     fn start_engine(&self) -> Result<(), String>;
+    /// Runs `program` with the ordinary rights of the user at the desktop: its exit code, or None when it did not end
+    /// within `most` and was ended. Err when it did not start or its end is not known.
+    fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String>;
+    /// Deletes every password that lazymkv stored for the user of this program.
+    fn forget_passwords(&self) -> Result<(), String>;
     /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. Err when there is none.
     fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<(), String>;
     /// The time since a fixed moment, on a clock that nobody sets.

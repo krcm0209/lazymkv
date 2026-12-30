@@ -1,8 +1,8 @@
 //! The desktop app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): `engine`, which starts the
 //! engine at sign-in, and `app`, which starts the app with raised rights when it is asked to. Here is what needs no
 //! Windows call, compiled and tested on every system: the XML of a task, the check of the program it starts, the order
-//! of the steps, how a task stands, and the bounds on a call to Task Scheduler and on a run of schtasks.exe.
-//! `win::SchTasks` puts them together.
+//! of the steps, how a task stands, and the bounds on a call to Task Scheduler, on a run of schtasks.exe and on a
+//! program of the user. `win::SchTasks` puts them together.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::security::{task_sddl, tasks_folder_sddl};
 use crate::setup::TaskThere;
 use crate::tray::fit_units;
-use crate::{did_not_answer, within, Host, ProcessGuard, Spawn, APP_PROGRAM};
+use crate::{did_not_answer, within, Host, ProcessGuard, Spawn, UserSpawn, UserStarter, APP_PROGRAM};
 
 /// One of the two tasks. Def: the desktop app's shell, task 5. Use: the same, task 9.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -737,6 +737,23 @@ pub(crate) fn run_to_end(guard: &dyn ProcessGuard, spawn: &Spawn, limit: Duratio
     }
 }
 
+/// Starts `spawn` through `starter` and waits for its end: its exit code, or None when it did not end within `most` and
+/// was ended. Def: the installer's tasks, task 7. Use: `win::ThisPc`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_as_user(starter: &dyn UserStarter, spawn: &UserSpawn, most: Duration) -> Result<Option<i32>, String> {
+    let mut child = starter.start(spawn).map_err(|error| error.to_string())?;
+    let killer = child.killer();
+    match within(most, move || child.wait()) {
+        Some(Ok(Some(code))) => Ok(Some(code)),
+        Some(Ok(None)) => Err("it ended without a code".to_string()),
+        Some(Err(error)) => Err(format!("its end could not be read: {error}")),
+        None => {
+            killer.kill().map_err(|error| format!("it did not end and could not be ended: {error}"))?;
+            Ok(None)
+        }
+    }
+}
+
 /// The first `most` bytes of `stream`, which is read to its end.
 fn beginning(mut stream: Box<dyn Read + Send>, most: usize) -> Vec<u8> {
     let mut kept = Vec::new();
@@ -769,7 +786,7 @@ mod tests {
     use crate::fakes::{kill_handle, FakeHost};
     use crate::process::tests::helper;
     use crate::testutil::ci_factor;
-    use crate::{GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
+    use crate::{plain_user_starter, GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
 
     fn spec(kind: TaskKind, program: &str, arguments: &str) -> TaskSpec {
         TaskSpec { kind, program: program.into(), arguments: arguments.into(), user_sid: "S-1-5-21-1".into() }
@@ -1772,6 +1789,27 @@ mod tests {
         let spawn = Spawn { program: PathBuf::from("stuck.exe"), ..Spawn::default() };
         let error = run_to_end(&Stuck(Arc::clone(&killed)), &spawn, Duration::from_millis(100)).unwrap_err();
         assert_eq!(error, "stuck.exe did not answer within 0.1 s and was ended");
+        assert!(killed.load(Ordering::SeqCst));
+    }
+
+    /// `spawn` for a start as the user.
+    fn as_user(spawn: Spawn) -> UserSpawn {
+        UserSpawn { program: spawn.program, args: spawn.args, env: spawn.env, cwd: std::env::temp_dir() }
+    }
+
+    #[test]
+    fn a_program_of_the_user_gives_its_code_or_is_ended() {
+        let starter = plain_user_starter(Arc::new(StdProcessGuard));
+        assert_eq!(run_as_user(&*starter, &as_user(helper("nothing")), limit()), Ok(Some(0)));
+        let wrong = Spawn { args: vec!["--no-such-option".into()], ..helper("nothing") };
+        let code = run_as_user(&*starter, &as_user(wrong), limit()).unwrap();
+        assert!(code.is_some_and(|code| code != 0), "{code:?}");
+        let absent = Spawn { program: PathBuf::from("lazymkv-no-such-program"), ..Spawn::default() };
+        let error = run_as_user(&*starter, &as_user(absent), limit()).unwrap_err();
+        assert!(error.starts_with("the start failed: "), "{error}");
+        let killed = Arc::new(AtomicBool::new(false));
+        let stuck = plain_user_starter(Arc::new(Stuck(Arc::clone(&killed))));
+        assert_eq!(run_as_user(&*stuck, &as_user(Spawn::default()), Duration::from_millis(100)), Ok(None));
         assert!(killed.load(Ordering::SeqCst));
     }
 }

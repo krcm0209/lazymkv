@@ -1117,10 +1117,18 @@ pub struct FakePc {
     pub tasks: Result<Vec<TaskThere>, String>,
     pub program_folder: Option<PathBuf>,
     pub data_folder: Option<PathBuf>,
+    pub app_folder: Option<PathBuf>,
+    pub user_folder: Option<PathBuf>,
     /// What an ordinary program can change.
     pub changeable: Vec<PathBuf>,
     /// What the look at a folder says.
     pub data_look: Result<(), String>,
+    /// What every look but the first one says, when that is something else.
+    pub later_look: Option<Result<(), String>>,
+    /// How often it was looked.
+    pub looks: Cell<u32>,
+    /// What the look at the app's folder says.
+    pub app_look: Result<(), String>,
     /// Which programs of lazymkv run.
     pub at: Vec<(Duration, Running)>,
     /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
@@ -1131,6 +1139,14 @@ pub struct FakePc {
     pub close: Vec<(Duration, Result<bool, String>)>,
     /// Whether the app ends once `close_app` has told it to.
     pub app_ends: bool,
+    /// What `as_user` answers, one after the other. After the last one each program ends with 0.
+    pub user_codes: Vec<Result<Option<i32>, String>>,
+    /// The arguments of each program that `as_user` was asked to run.
+    pub started: RefCell<Vec<Vec<String>>>,
+    /// What `forget_passwords` answers.
+    pub passwords: Result<(), String>,
+    /// Whether it was asked to.
+    pub forgotten: Cell<bool>,
     /// The numbers of other programs that run, as Setup's own.
     pub others: Vec<u32>,
     /// The ones among them that `when_ended` waits for. None of them ends.
@@ -1177,13 +1193,22 @@ impl FakePc {
             tasks: Ok(Vec::new()),
             program_folder: Some(folder.join("Program Files").join("lazymkv")),
             data_folder: Some(folder.join("ProgramData").join("lazymkv")),
+            app_folder: Some(folder.join("ProgramData").join("lazymkv-app")),
+            user_folder: Some(folder.join("Local").join("lazymkv")),
             changeable: Vec::new(),
             data_look: Ok(()),
+            later_look: None,
+            looks: Cell::default(),
+            app_look: Ok(()),
             at: Vec::new(),
             start: Ok(Vec::new()),
             no_list: None,
             close: Vec::new(),
             app_ends: false,
+            user_codes: Vec::new(),
+            started: RefCell::default(),
+            passwords: Ok(()),
+            forgotten: Cell::default(),
             others: Vec::new(),
             watched: RefCell::default(),
             clock: Cell::default(),
@@ -1241,6 +1266,15 @@ impl FakePc {
         self
     }
 
+    /// The arguments of each program that `as_user` was asked to run.
+    pub fn started(&self) -> Vec<Vec<String>> {
+        self.started.borrow().clone()
+    }
+
+    pub fn passwords_forgotten(&self) -> bool {
+        self.forgotten.get()
+    }
+
     /// The engine's log.
     pub fn log(&self) -> PathBuf {
         self.data_folder.as_ref().expect("a data folder").join("engine.log")
@@ -1280,12 +1314,29 @@ impl SetupPc for FakePc {
         self.data_folder.clone()
     }
 
+    fn app_folder(&self) -> Option<PathBuf> {
+        self.app_folder.clone()
+    }
+
+    fn user_folder(&self) -> Option<PathBuf> {
+        self.user_folder.clone()
+    }
+
+    fn own_program(&self) -> Result<PathBuf, String> {
+        Ok(PathBuf::from("lazymkvctl.exe"))
+    }
+
     fn ordinary_may_change(&self, path: &Path) -> bool {
         self.changeable.iter().any(|changeable| changeable == path)
     }
 
     fn look_at_folder(&self, _path: &Path) -> Result<(), String> {
-        self.data_look.clone()
+        self.looks.set(self.looks.get() + 1);
+        self.later_look.as_ref().filter(|_| self.looks.get() > 1).unwrap_or(&self.data_look).clone()
+    }
+
+    fn look_at_app_folder(&self, _path: &Path) -> Result<(), String> {
+        self.app_look.clone()
     }
 
     fn running(&self) -> Result<Running, String> {
@@ -1313,6 +1364,23 @@ impl SetupPc for FakePc {
         self.start.as_ref().map_err(String::clone)?;
         self.engine_started.set(Some(self.now()));
         Ok(())
+    }
+
+    /// It takes no time, but for a program that is ended.
+    fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String> {
+        assert_eq!(program, Path::new("lazymkvctl.exe"), "no other program is started as the user");
+        let mut started = self.started.borrow_mut();
+        let answer = self.user_codes.get(started.len()).cloned().unwrap_or(Ok(Some(0)));
+        started.push(args.iter().map(|argument| argument.to_string()).collect());
+        if answer == Ok(None) {
+            self.pause(most);
+        }
+        answer
+    }
+
+    fn forget_passwords(&self) -> Result<(), String> {
+        self.forgotten.set(true);
+        self.passwords.clone()
     }
 
     fn when_ended(&self, pid: u32, _then: Box<dyn FnOnce() + Send>) -> Result<(), String> {

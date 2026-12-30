@@ -1,7 +1,8 @@
 //! `lazymkvctl setup` (the installer's design, part 5.6): what the Windows installer asks before it changes anything,
-//! and how it ends lazymkv before it replaces the files and starts it afterwards. The decisions are here and not in its
-//! script, so that every system tests them. Each command prints one sentence on standard output, which Setup shows, and
-//! gives an exit code. It is not a command for users, so the README does not name it.
+//! how it ends lazymkv before it replaces the files and starts it afterwards, and what a removal takes away beside the
+//! files. The decisions are here and not in its script, so that every system tests them. Each command prints one
+//! sentence on standard output, which Setup shows, or one for each thing that `setup undo` left, and gives an exit
+//! code. It is not a command for users, so the README does not name it.
 
 use std::cell::Cell;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -16,6 +17,7 @@ use serde_json::Value;
 
 use self::start::{start, Started};
 use self::stop::{stop, How, Stopped};
+use self::undo::undo;
 use crate::engine_cmds::unrecognized;
 use crate::peer::{Failure, Peer};
 use crate::{argument_error, Env};
@@ -23,6 +25,7 @@ use crate::{argument_error, Env};
 mod check;
 mod start;
 mod stop;
+mod undo;
 
 /// How often `setup stop` and `setup start` look which programs run.
 const LOOK: Duration = Duration::from_millis(500);
@@ -157,14 +160,17 @@ fn came<T>(receiver: Receiver<T>, most: Option<Duration>) -> Result<T, Option<Re
 ///   Exit 3 when it works on a disc and neither `--wait` nor `--force` was given. When the program PID ends, which is
 ///   Setup, this one ends at once, so that nothing waits for the engine any more (TS-R22).
 /// - `start`: starts the engine and waits until it answers.
+/// - `undo [--all]`: deletes what agent mode set up and the app's folder, and with `--all` also the passwords, the logs
+///   of agent mode and the data folder. Exit 1 when something is left, with a line for each thing.
 pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
     let words = argv.get(2..).unwrap_or_default();
     let command = match argv.get(1).map(String::as_str) {
         Some("check") => read_check(words).map(Command::Check).map_err(|message| ("setup check", message)),
         Some("stop") => read_stop(words).map_err(|message| ("setup stop", message)),
         Some("start") => unrecognized(words).map(|()| Command::Start).map_err(|message| ("setup start", message)),
+        Some("undo") => read_undo(words).map_err(|message| ("setup undo", message)),
         Some(other) => Err(("setup", format!("unknown command {other}"))),
-        None => Err(("setup", "the following arguments are required: check, stop or start".to_string())),
+        None => Err(("setup", "the following arguments are required: check, stop, start or undo".to_string())),
     };
     let command = match command {
         Ok(command) => command,
@@ -178,6 +184,7 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
         Command::Check(asked) => run_check(needs.pc, asked),
         Command::Stop { how, removal, watch } => run_stop(needs, how, removal, watch),
         Command::Start => run_start(needs),
+        Command::Undo { all } => run_undo(needs.pc, all),
     };
     let _ = writeln!(env.out, "{sentence}");
     code
@@ -194,6 +201,10 @@ enum Command {
         watch: Option<u32>,
     },
     Start,
+    Undo {
+        /// Whether the user's own data goes too.
+        all: bool,
+    },
 }
 
 fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
@@ -238,6 +249,15 @@ fn run_start(needs: SetupNeeds) -> (i32, String) {
     }
 }
 
+fn run_undo(pc: &dyn SetupPc, all: bool) -> (i32, String) {
+    let left = undo(pc, all);
+    if left.is_empty() {
+        (0, "Nothing of it is left.".to_string())
+    } else {
+        (1, left.join("\n"))
+    }
+}
+
 /// What `setup check` is asked about.
 enum Check {
     Installation {
@@ -279,9 +299,16 @@ fn read_stop(words: &[String]) -> Result<Command, String> {
     Ok(Command::Stop { how, removal, watch })
 }
 
+/// Reads the words after `setup undo`. Err is the message of an argument error.
+fn read_undo(words: &[String]) -> Result<Command, String> {
+    let mut args = Args::new(words, &["--all"]);
+    let all = args.switch("--all");
+    unrecognized(&args.positionals()?)?;
+    Ok(Command::Undo { all })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
@@ -337,7 +364,7 @@ mod tests {
     }
 
     fn fresh() -> FakePc {
-        FakePc::fresh(Path::new("no-such-folder"))
+        FakePc::fresh(&std::env::temp_dir().join("lazymkv-test-no-such-folder"))
     }
 
     /// The other end of the pipe: it hands each connection to a test's function, one after the other. One that the
@@ -559,7 +586,7 @@ mod tests {
     #[test]
     fn a_wrong_word_is_an_argument_error() {
         for (argv, error) in [
-            (&["setup"][..], "setup: error: the following arguments are required: check, stop or start"),
+            (&["setup"][..], "setup: error: the following arguments are required: check, stop, start or undo"),
             (&["setup", "nonsense"], "setup: error: unknown command nonsense"),
             (&["setup", "check", "extra"], "setup check: error: unrecognized arguments: extra"),
             (&["setup", "check", "--installed"], "setup check: error: argument --installed: expected one argument"),
@@ -576,6 +603,8 @@ mod tests {
             (&["setup", "stop", "--watch", "x"], "setup stop: error: argument --watch: invalid int value: 'x'"),
             (&["setup", "start", "extra"], "setup start: error: unrecognized arguments: extra"),
             (&["setup", "start", "--remove"], "setup start: error: unrecognized arguments: --remove"),
+            (&["setup", "undo", "all"], "setup undo: error: unrecognized arguments: all"),
+            (&["setup", "undo", "--all", "--force"], "setup undo: error: unrecognized arguments: --force"),
         ] {
             for pc in [None, Some(&fresh())] {
                 assert_eq!(ctl(argv, pc), (2, String::new(), format!("lazymkvctl {error}\n")), "{argv:?}");
@@ -585,9 +614,14 @@ mod tests {
 
     #[test]
     fn setup_works_on_windows_only() {
-        for argv in
-            [&["setup", "check"][..], &["setup", "check", "--remove"], &["setup", "stop"], &["setup", "start"]]
-        {
+        for argv in [
+            &["setup", "check"][..],
+            &["setup", "check", "--remove"],
+            &["setup", "stop"],
+            &["setup", "start"],
+            &["setup", "undo"],
+            &["setup", "undo", "--all"],
+        ] {
             assert_eq!(ctl(argv, None), (4, String::new(), "lazymkvctl: setup works on Windows only\n".into()));
         }
     }
@@ -681,5 +715,22 @@ mod tests {
         let pc = FakePc { start: Err("no such task".into()), ..idle() };
         let failed = "lazymkv is installed, but it did not start. Windows did not start its task: no such task";
         assert_eq!(ctl(&["setup", "start"], Some(&pc)), said(1, failed));
+    }
+
+    /// The uninstaller shows the lines as they are.
+    #[test]
+    fn undo_says_that_nothing_is_left_or_what() {
+        let nothing = said(0, "Nothing of it is left.");
+        assert_eq!(ctl(&["setup", "undo"], Some(&idle())), nothing);
+        let pc = idle();
+        assert_eq!(ctl(&["setup", "undo", "--all"], Some(&pc)), nothing);
+        assert!(pc.passwords_forgotten(), "`--all` reaches `undo`");
+        let pc = FakePc { user_codes: vec![Ok(Some(16)), Ok(Some(18))], ..idle() };
+        let (code, out, err) = ctl(&["setup", "undo", "--all"], Some(&pc));
+        assert_eq!((code, err.as_str()), (1, ""));
+        let begins: Vec<&str> = out.lines().filter_map(|line| line.split_once(": ")).map(|(begin, _)| begin).collect();
+        assert_eq!(begins, ["What agent mode set up is still there", "The logs of agent mode are still there"]);
+        assert!(out.ends_with(".\n"), "{out}");
+        assert_eq!(ctl(&["setup", "undo"], Some(&runs(APP))), said(1, "lazymkv still runs, so nothing was deleted."));
     }
 }
