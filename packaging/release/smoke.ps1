@@ -32,8 +32,9 @@
 # restart.
 #
 # Last, once no engine runs, bin\lazymkvctl.exe setup check (the installer design, part 5.6), which changes nothing: its
-# exit code and its sentence are printed. On a hosted runner ($env:GITHUB_ACTIONS), where lazymkv was never installed,
-# it must exit 0. Elsewhere it is only printed, since a PC with lazymkv on it may have a reason to be refused.
+# exit code is printed. On a hosted runner ($env:GITHUB_ACTIONS), where lazymkv was never installed, it must exit 0.
+# Elsewhere it need not, since a PC with lazymkv on it may have a reason to be refused. Such a reason can name an
+# account, so the sentence is printed only on a hosted runner or when the exit code is 0.
 #
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
@@ -427,7 +428,9 @@ try {
     Write-Line 'the engine was started again, stopped, and the watcher exited 0'
 
     $setup = Invoke-Program $ctl 'setup check' 120
-    Write-Line "lazymkvctl setup check exited $($setup.Code): $($setup.Out.Trim()) $($setup.Err.Trim())"
+    $said = ''
+    if ($env:GITHUB_ACTIONS -or $setup.Code -eq 0) { $said = ": $($setup.Out.Trim()) $($setup.Err.Trim())" }
+    Write-Line "lazymkvctl setup check exited $($setup.Code)$said"
     if ($env:GITHUB_ACTIONS -and $setup.Code -ne 0) { throw 'lazymkv could not be installed on this hosted runner' }
     $status = 'ok'
 } catch {

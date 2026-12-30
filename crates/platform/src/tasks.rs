@@ -204,13 +204,15 @@ impl TaskSet {
     }
 
     /// The set's tasks that are there, the earlier one last. `sid_of` gives the SID of the account of a name, None when
-    /// there is no such account, and Err with Windows' code when that is not known. Err when Windows does not give one
-    /// of the tasks, or its XML is not read to its end: `setup check` must not take such a task for one that is not
-    /// there. Def: the installer's tasks, task 5. Use: `win::ThisPc`.
+    /// there is no such account, and Err with Windows' code when that is not known. Then the name can still be that of
+    /// this program's own account, whose SID and full name `own` gives. Err when Windows does not give one of the
+    /// tasks, or its XML is not read to its end: `setup check` must not take such a task for one that is not there.
+    /// Def: the installer's tasks, task 5. Use: `win::ThisPc`.
     pub(crate) fn there(
         &self,
         service: &dyn TaskService,
         sid_of: &dyn Fn(&str) -> Result<Option<String>, u32>,
+        own: &dyn Fn() -> Option<(String, String)>,
     ) -> Result<Vec<TaskThere>, String> {
         let mut found = Vec::new();
         for name in self.own(true).chain(self.own(false)).chain(self.earlier.clone()) {
@@ -223,10 +225,12 @@ impl TaskSet {
             };
             let user_sid = text_of(&xml, "Principal", "UserId").and_then(|user| {
                 if user.starts_with("S-1-") {
-                    Some(user)
-                } else {
-                    sid_of(&user).unwrap_or(Some(user))
+                    return Some(user);
                 }
+                sid_of(&user).unwrap_or_else(|_| {
+                    let own = own().filter(|(_, name)| name.to_lowercase() == user.to_lowercase());
+                    Some(own.map_or(user, |(sid, _)| sid))
+                })
             });
             found.push(TaskThere { name, user_sid, other_data_folder });
         }
@@ -1224,17 +1228,18 @@ mod tests {
         }
     }
 
-    /// The user of a task is the one that it runs as, not the one of its trigger. A name is looked up, and stays when
-    /// Windows can't tell whose it is.
+    /// The user of a task is the one that it runs as, not the one of its trigger. A name is looked up. When Windows
+    /// can't tell whose it is, it stays, unless it is that of this program's own account.
     #[test]
     fn the_tasks_that_are_there_come_with_their_users() {
         let sid_of = |name: &str| match name {
             r"PC\Ada" => Ok(Some("S-1-5-21-7".to_string())),
             r"PC\gone" => Ok(None),
-            r"AWAY\Zoé & Co" => Err(1789),
+            r"AWAY\Zoé & Co" | r"away\JÜRGEN" | "Jürgen" => Err(1789),
             other => panic!("{other} is looked up"),
         };
-        let there = |desk: &Desk| TaskSet::release().there(desk, &sid_of);
+        let own = || Some(("S-1-5-21-9".to_string(), r"AWAY\Jürgen".to_string()));
+        let there = |desk: &Desk| TaskSet::release().there(desk, &sid_of, &own);
         let task = |name: &str, user: Option<&str>, other_data_folder: bool| TaskThere {
             name: name.to_string(),
             user_sid: user.map(str::to_string),
@@ -1256,6 +1261,9 @@ mod tests {
             (r"<UserId>PC\Ada</UserId>", Some("S-1-5-21-7")),
             (r"<UserId>PC\gone</UserId>", None),
             (r"<UserId>AWAY\Zoé &amp; Co</UserId>", Some(r"AWAY\Zoé & Co")),
+            (r"<UserId>away\JÜRGEN</UserId>", Some("S-1-5-21-9")),
+            // The account of that name on this PC would be another one.
+            ("<UserId>Jürgen</UserId>", Some("Jürgen")),
             ("<GroupId>S-1-5-32-545</GroupId>", None),
         ] {
             let desk = Desk::default();
@@ -1268,7 +1276,7 @@ mod tests {
     /// It judges the earlier task as an installation does.
     #[test]
     fn a_task_that_is_not_read_whole_makes_the_tasks_unknown() {
-        let there = |desk: &Desk| TaskSet::release().there(desk, &|_| Ok(None));
+        let there = |desk: &Desk| TaskSet::release().there(desk, &|_| Ok(None), &|| None);
         // Windows' own answer for a task whose rights leave out administrators.
         let error = "GetTask failed with 0x80070005";
         for name in [ENGINE, APP, EARLIER] {

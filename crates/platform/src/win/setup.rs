@@ -99,7 +99,11 @@ impl SetupPc for ThisPc {
     }
 
     fn tasks(&self) -> Result<Vec<TaskThere>, String> {
-        self.tasks.there(&Service, &account_sid)
+        self.tasks.there(&Service, &account_sid, &|| {
+            let own = own_token().ok()?.user_sid;
+            let name = full_name(&own)?;
+            Some((own, name))
+        })
     }
 
     fn program_folder(&self) -> Option<PathBuf> {
@@ -217,6 +221,12 @@ fn read_sid(text: &str) -> Option<LocalMemory> {
     (read != 0 && !sid.is_null()).then(|| LocalMemory(sid))
 }
 
+/// The account `sid` as `DOMAIN\name`. None when Windows gives it no name.
+fn full_name(sid: &str) -> Option<String> {
+    let (domain, name) = look_up_account(read_sid(sid)?.0).ok()?;
+    Some(format!(r"{domain}\{name}"))
+}
+
 /// The SID of the account `name`, such as `DOMAIN\name`. None when Windows says that there is no such account, and Err
 /// with its code when it can't tell.
 fn account_sid(name: &str) -> Result<Option<String>, u32> {
@@ -308,10 +318,8 @@ mod tests {
     }
 
     /// This process's account as `DOMAIN\name`.
-    fn full_name() -> String {
-        let sid = read_sid(&own()).unwrap();
-        let (domain, name) = look_up_account(sid.0).expect("this process's account has a name");
-        format!(r"{domain}\{name}")
+    fn own_name() -> String {
+        full_name(&own()).expect("this process's account has a name")
     }
 
     #[test]
@@ -358,27 +366,32 @@ mod tests {
 
     #[test]
     fn a_name_leads_to_its_account() {
-        assert!(account_sid(&full_name()) == Ok(Some(own())), "the name of this process's account leads elsewhere");
+        assert!(account_sid(&own_name()) == Ok(Some(own())), "the name of this process's account leads elsewhere");
         assert_eq!(account_sid("lazymkv-no-such-account"), Ok(None));
     }
 
-    /// Whether somebody is signed in depends on how the tests are started, so the call is tried with a text that every
-    /// Windows has: its session 0 has a name.
+    /// Whether the session has a user depends on how the tests are started. The call itself is tried with a text that
+    /// every Windows has: its session 0 has a name.
     #[test]
-    fn a_session_says_who_is_signed_in() {
+    fn an_account_is_signed_in_when_the_session_has_a_user() {
         let services = session_text(0, WTSWinStationName);
         assert!(services.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("services")), "{services:?}");
         assert_eq!(session_text(987_654, WTSUserName), None, "there is no such session");
-        assert!(ThisPc::new().signed_in_sid().is_none_or(|sid| sid == own()), "another account is signed in here");
+        let user = session_text(own_session().unwrap(), WTSUserName).is_some_and(|name| !name.is_empty());
+        let signed_in = ThisPc::new().signed_in_sid();
+        assert_eq!(signed_in.is_some(), user);
+        assert!(signed_in.is_none_or(|sid| sid == own()), "another account is signed in here");
     }
 
+    /// Windows may have written the account's number for the name when it took the second task, so this shows that such
+    /// a task has its user, and `a_name_leads_to_its_account` that a name is looked up.
     #[test]
     fn the_user_of_a_task_is_found_by_number_and_by_name() {
         let trial = Trial::protected();
         let pc = ThisPc { tasks: trial.tasks.set.clone(), ..ThisPc::new() };
         assert_eq!(pc.tasks(), Ok(Vec::new()));
         trial.make_engine("--no-window".into());
-        trial.make_earlier_of(&full_name());
+        trial.make_earlier_of(&own_name());
         let tasks = pc.tasks().unwrap();
         let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
         let set = &trial.tasks.set;

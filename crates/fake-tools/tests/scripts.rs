@@ -1750,8 +1750,8 @@ fn the_smoke_run_reads_what_the_menu_rows_found() {
 }
 
 /// The installer's tasks, task 5: once no engine runs any more, the smoke run asks the shipped lazymkvctl whether
-/// lazymkv can be installed. A hosted runner must be told yes; elsewhere the answer is only printed. Textual, on every
-/// system.
+/// lazymkv can be installed. A hosted runner must be told yes. Elsewhere the code is only printed, and the sentence too
+/// when the code is 0, since a refusal can name an account. Textual, on every system.
 #[test]
 fn the_smoke_run_asks_whether_lazymkv_can_be_installed() {
     let path = release_file("smoke.ps1");
@@ -1761,7 +1761,9 @@ fn the_smoke_run_asks_whether_lazymkv_can_be_installed() {
     for part in [
         "'the engine was started again, stopped, and the watcher exited 0'",
         "$setup = Invoke-Program $ctl 'setup check' ",
-        "Write-Line \"lazymkvctl setup check exited $($setup.Code): $($setup.Out.Trim())",
+        "$said = ''",
+        "if ($env:GITHUB_ACTIONS -or $setup.Code -eq 0) { $said = \": $($setup.Out.Trim())",
+        "Write-Line \"lazymkvctl setup check exited $($setup.Code)$said\"",
         "if ($env:GITHUB_ACTIONS -and $setup.Code -ne 0) { throw ",
         "$status = 'ok'",
     ] {

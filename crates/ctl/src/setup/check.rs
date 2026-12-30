@@ -2,8 +2,9 @@
 //! before anything is changed. Pure over `SetupPc`, but for the file with the last version in the data folder.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
+use std::time::Duration;
 
 use lazymkv_core::new_version::{is_older, LAST_VERSION_FILE};
 use lazymkv_platform::setup::{AccountName, SetupPc, TaskThere, WindowsKind};
@@ -17,6 +18,10 @@ const X64: &str = "AMD64";
 const PROGRAM_FOLDERS: [&str; 4] = ["bin", "resources", "menu-runtime", "licenses"];
 /// How much of `LAST_VERSION_FILE` is read, in bytes. The engine writes a version of 40 at most.
 const MOST_VERSION: u64 = 64;
+/// How often that file is tried again when it can't be read: for a second in all.
+const MORE_TRIES: u32 = 20;
+/// How long after each time.
+const TRY_AGAIN: Duration = Duration::from_millis(50);
 
 /// Why the version `this` can't be installed: the first reason in the order of the design's part 5.6. `installed` is
 /// the version that Windows' list of apps names (TS-R18). Err is the sentence for the user.
@@ -47,7 +52,8 @@ pub(crate) fn check(pc: &dyn SetupPc, this: &str, installed: Option<&str>) -> Re
         let look = pc.look_at_folder(folder);
         look.map_err(|detail| format!("lazymkv can't use its data folder. {detail}"))?;
     }
-    not_older(this, installed, data.as_deref().and_then(last_version).as_deref())
+    let last = data.and_then(|folder| last_version(&folder, &|time| pc.pause(time)));
+    not_older(this, installed, last.as_deref())
 }
 
 /// Why lazymkv can't be removed: it asks two things only, since what else is wrong with an installation is no reason
@@ -116,11 +122,25 @@ fn no_ordinary_program_can_change(pc: &dyn SetupPc, folder: &Path) -> Result<(),
     }
 }
 
-/// The version that used the data folder `folder` last, as its file says. None when there is no such file.
-fn last_version(folder: &Path) -> Option<String> {
+/// The version that used the data folder `folder` last, as its file says. Another program can hold the file for a
+/// moment, so one that can't be read is tried again after a `pause`. None when there is no such file, or when it can't
+/// be read then either.
+fn last_version(folder: &Path, pause: &dyn Fn(Duration)) -> Option<String> {
+    let file = folder.join(LAST_VERSION_FILE);
+    for _ in 0..MORE_TRIES {
+        match read_version(&file) {
+            Ok(version) => return Some(version),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(_) => pause(TRY_AGAIN),
+        }
+    }
+    read_version(&file).ok()
+}
+
+fn read_version(file: &Path) -> io::Result<String> {
     let mut text = String::new();
-    File::open(folder.join(LAST_VERSION_FILE)).ok()?.take(MOST_VERSION).read_to_string(&mut text).ok()?;
-    Some(text.trim().to_string())
+    File::open(file)?.take(MOST_VERSION).read_to_string(&mut text)?;
+    Ok(text.trim().to_string())
 }
 
 /// Err when `this` is older than one of the two others. It names the newer one of them.
@@ -139,7 +159,7 @@ fn not_older(this: &str, installed: Option<&str>, last: Option<&str>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::PathBuf;
 
@@ -336,6 +356,34 @@ mod tests {
         }
         assert_eq!(check(&with_folders("0.3.0\n"), "0.0.0", None), Ok(()), "TS-R18");
         assert_eq!(check_removal(&with_folders("0.3.0\n")), Ok(()), "TS-R16");
+    }
+
+    /// Another program can hold the file for a moment. A folder in its place can't be read on any system.
+    #[test]
+    fn a_last_version_that_can_not_be_read_is_tried_again_for_a_second() {
+        let pc = with_folders("");
+        let folder = pc.data_folder.clone().unwrap();
+        let file = folder.join("last-version.txt");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert_eq!(check(&pc, "0.2.0", None), Ok(()));
+        assert_eq!(pc.now(), Duration::from_secs(1));
+        // The file comes free.
+        let pauses = Cell::new(0);
+        let pause = |time: Duration| {
+            assert_eq!(time, Duration::from_millis(50));
+            pauses.set(pauses.get() + 1);
+            if pauses.get() == 20 {
+                fs::remove_dir(&file).unwrap();
+                fs::write(&file, "0.3.0\n").unwrap();
+            }
+        };
+        assert_eq!(last_version(&folder, &pause), Some("0.3.0".to_string()));
+        assert_eq!(pauses.get(), 20);
+        // No file is no reason to wait.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(check(&pc, "0.2.0", None), Ok(()));
+        assert_eq!(pc.now(), Duration::from_secs(1));
     }
 
     /// The file is no longer than a version, so what follows its beginning is not read.
