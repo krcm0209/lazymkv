@@ -13,8 +13,9 @@ name: App
 # Each test run also saves pictures of what the app draws, to look at: lazymkv-app-pictures from the plain one, and
 # lazymkv-app-trial-pictures from the one with `demo`, which has the trial's card as well.
 #
-# Last, the trial program is really started, by .github/scripts/app-start.ps1, which says what that proves and what it
-# does not. Its results are in the job's summary; pictures of the screen and the app's log are in lazymkv-app-start.
+# Last, the trial program and then, shortly, the shipped one are really started, by .github/scripts/app-start.ps1, which
+# says what that proves and what it does not. Its results are in the job's summary; pictures of the screen and the app's
+# logs are in lazymkv-app-start.
 #
 # It runs when something it builds from changes. The job first deletes every file outside the paths below, so it fails
 # when the app begins to need a file they lack (docs/ci.md).
@@ -23,7 +24,8 @@ name: App
 # key is made from the toolchain pin, .cargo/config.toml, and the app's Cargo.lock and Cargo.toml. The root's Cargo.lock
 # is not in it, since the app is not built from that file. Only main saves the cache: one is nearly a fifth of what
 # GitHub keeps for a repository, and no other pull request can read what a pull request saves. A pull request that
-# changes the app's crates starts from main's cache and compiles the changed ones.
+# changes the app's crates starts from main's cache and compiles the changed ones. release.yml's app job reads this
+# cache too, so a change of its paths or its key is made there as well.
 
 on:
   push:
@@ -205,15 +207,16 @@ jobs:
           if-no-files-found: error
 
       # After both programs are kept, so that a failure here can be looked into with the same program. The script has
-      # a limit for each of its waits, which are about 10 minutes together. It must come to its end, where it lets go of
+      # a limit for each of its waits, which are about 12 minutes together. It must come to its end, where it lets go of
       # the mouse and ends the program, so the step has more.
-      - name: Start the trial program
+      - name: Start the trial program and the shipped one
         timeout-minutes: 15
         shell: pwsh
         run: |
           $start = Join-Path $env:GITHUB_WORKSPACE '.github/scripts/app-start.ps1'
           $program = Join-Path $env:RUNNER_TEMP 'app-trial/lazymkv.exe'
-          & $start -Program $program -Kept (Join-Path $env:RUNNER_TEMP 'app-start') |
+          & $start -Program $program -Shipped (Join-Path $env:RUNNER_TEMP 'app/lazymkv.exe') `
+            -Kept (Join-Path $env:RUNNER_TEMP 'app-start') |
             Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Keep the pictures of the start and the app's log

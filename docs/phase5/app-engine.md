@@ -7,7 +7,8 @@ design", the [plan](../superpowers/plans/2026-12-28-tray-app-engine.md) is "the 
 
 The engine now tells a connected program what the desktop app has to show, and starts the app and keeps it running. Each
 check of the self-test says its result in one word, with a plain sentence for it, and a value can be tried before it is
-saved. The app itself does not talk to the engine yet, and no release carries it.
+saved. The app itself did not talk to the engine yet, and no release carried it; [pull request 3](app-status.md) brought
+both.
 
 ## What the engine sends and answers
 

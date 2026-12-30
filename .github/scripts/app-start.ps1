@@ -1,4 +1,5 @@
-# Starts the desktop app's trial program (crates/ui with the feature demo) as its task would, and looks at what it does:
+# Starts the desktop app's trial program (crates/ui with the feature demo) as its task would, and looks at what it does,
+# and then, shortly, the shipped program:
 #
 # 1. The first start gets --elevated --probe <file> and has 60 s to write the line `started`, then 60 s more to write
 #    `window open`.
@@ -29,6 +30,10 @@
 # 7. The window is opened again as in 5 and made so small that the button "End this app" is below its edge, and the
 #    button is pressed as a screen reader does it. The program must end within 15 s with exit code 0 and have written
 #    `ended`. This press and those in 6 are the only tests of their kind, since GPUI's test window cannot make one.
+# 8. The shipped program, which has no probe file, is started as the engine starts it, with --elevated --quiet. Once it
+#    has written its log, a further start of the same kind must end with code 0, so it holds the release's names; the
+#    time from the first start to that end is printed. 10 s after its start it must still run and have no window. A
+#    start without --quiet must end with code 0, and the first one must open its window within 10 s. Then it is ended.
 #
 # At any time a line `window failed` is a failure, told with the line of the app's log, where Windows' error code is if
 # there is one, and so is a crash in that log. Everything else is only printed: whose window is in front once the app's
@@ -42,16 +47,18 @@
 # A hosted runner's user is an administrator without Windows' question for raised rights. So this shows what the program
 # does once it has the rights, and nothing of how it gets them: not the task, not the question, not its refusals.
 #
-# The program makes its own data folder, `data` beside the folder it is in, and the probe file is in there. -Kept gets
-# the pictures, the probe file and the app's log, also after a failure. The script ends each program it started,
-# whatever happens, and no other. Its output is one line for each result, as a list for the job's summary. It needs a
-# desktop, which a hosted Windows runner has.
+# The trial program makes its own data folder, `data` beside the folder it is in, and the probe file is in there. The
+# shipped one keeps its log in the folder lazymkv-app of Windows' ProgramData, so 8 is for a PC where no lazymkv.exe
+# runs. -Kept gets the pictures, the probe file and both logs, also after a failure. The script ends each program it
+# started, whatever happens, and no other. Its output is one line for each result, as a list for the job's summary. It
+# needs a desktop, which a hosted Windows runner has.
 #
 # For PowerShell 7 (app.yml), run elevated.
-# Usage: pwsh -NoProfile -File .github/scripts/app-start.ps1 -Program <file> -Kept <folder>
+# Usage: pwsh -NoProfile -File .github/scripts/app-start.ps1 -Program <file> -Shipped <file> -Kept <folder>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Program,
+    [Parameter(Mandatory = $true)][string]$Shipped,
     [Parameter(Mandatory = $true)][string]$Kept
 )
 
@@ -63,6 +70,8 @@ $Kept = (New-Item -ItemType Directory -Force -Path $Kept).FullName
 $data = Join-Path (Split-Path (Split-Path $Program)) 'data'
 $probe = Join-Path $data 'probe.txt'
 $log = Join-Path $data 'app.log'
+$Shipped = (Resolve-Path -LiteralPath $Shipped).ProviderPath
+$shippedLog = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv-app\app.log'
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 $pressed = @{ LetGo = 0 } # by what the mouse's button that is down is let go, or 0 while none is
 
@@ -140,12 +149,29 @@ public static extern bool ClientToScreen(IntPtr window, ref Place place);
 public static extern bool GetGUIThreadInfo(uint thread, ref ThreadState state);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
 [DllImport("user32.dll")]
 public static extern IntPtr SendMessageTimeoutW(
     IntPtr window, uint message, IntPtr first, IntPtr second, uint how, uint limit, out IntPtr answer);
 [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
 public static extern IntPtr SendMessageWithBox(
     IntPtr window, uint message, IntPtr first, ref Box second, uint how, uint limit, out IntPtr answer);
+
+// The kinds (class names) of the windows of this process that are on the screen. A box of Windows' own is "#32770".
+public static string[] SeenWindowsOf(int process) {
+    var kinds = new System.Collections.Generic.List<string>();
+    IntPtr window = IntPtr.Zero;
+    while ((window = FindWindowExW(IntPtr.Zero, window, null, null)) != IntPtr.Zero) {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner != process || !IsWindowVisible(window)) { continue; }
+        var kind = new System.Text.StringBuilder(256);
+        GetClassNameW(window, kind, kind.Capacity);
+        kinds.Add(kind.ToString());
+    }
+    return kinds.ToArray();
+}
 
 // The program's window that is seen at this place of the screen, or the one of another program that covers it.
 public static IntPtr WindowAt(int x, int y) {
@@ -778,6 +804,57 @@ function Save-Screen([string]$Name) {
     }
 }
 
+# Starts the shipped program with these arguments.
+function Start-Shipped([string]$Arguments) {
+    # $Shipped is Test-Shipped's, the caller.
+    $process = Start-Process -FilePath $Shipped -ArgumentList $Arguments -PassThru
+    $started.Add($process)
+    $null = $process.Handle
+    return $process
+}
+
+# Does all of 8. Nothing is in the program that the trial's probe file would be, so it is looked at from outside.
+function Test-Shipped([string]$Shipped) {
+    if (@(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue).Count -gt 0) {
+        throw 'a lazymkv.exe runs already, so the shipped one cannot be tried'
+    }
+    $since = [DateTime]::UtcNow
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $first = Start-Shipped '--elevated --quiet'
+    # The app writes its log only while it holds its names, so a further start now hands over and ends.
+    Wait-Until 'the log of the shipped program' -Seconds 60 -Is {
+        if ($first.HasExited) { throw "it ended with code $($first.ExitCode)" }
+        (Test-Path -LiteralPath $shippedLog) -and (Get-Item -LiteralPath $shippedLog).LastWriteTimeUtc -ge $since
+    }
+    $further = Start-Shipped '--elevated --quiet'
+    if (-not $further.WaitForExit(5000)) { throw 'a further start of the shipped program did not end within 5 s' }
+    if ($further.ExitCode -ne 0) { throw "a further start of the shipped program ended with code $($further.ExitCode)" }
+    $took = [Math]::Round($clock.Elapsed.TotalSeconds, 1)
+    "- Shipped program: a further start was turned away $took s after the first"
+
+    $rest = [int](10000 - $clock.Elapsed.TotalMilliseconds)
+    if ($rest -gt 0) { $null = $first.WaitForExit($rest) }
+    if ($first.HasExited) { throw "the shipped program ended with code $($first.ExitCode)" }
+    $seen = @([AppStart.User32]::SeenWindowsOf($first.Id))
+    if ($seen.Count -gt 0) { throw "started with --quiet, the shipped program has a window: $($seen -join ', ')" }
+    '- Shipped program: it runs after 10 s and has no window'
+
+    $open = Start-Shipped '--elevated'
+    if (-not $open.WaitForExit(5000)) { throw 'the start without --quiet did not end within 5 s' }
+    if ($open.ExitCode -ne 0) { throw "the start without --quiet ended with code $($open.ExitCode)" }
+    $clock.Restart()
+    Wait-Until 'the window of the shipped program' -Seconds 10 -Is {
+        @([AppStart.User32]::SeenWindowsOf($first.Id) | Where-Object { $_ -ne '#32770' }).Count -gt 0
+    }
+    "- Shipped program: its window after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s, by a start without --quiet"
+    if ($first.WaitForExit(2000)) { throw "the shipped program ended with code $($first.ExitCode)" }
+    Save-Screen 'screen-shipped.png'
+    $first.Kill()
+    if (-not $first.WaitForExit(10000)) { throw 'the shipped program did not end within 10 s of the kill' }
+    $crashes = @(Get-Content -LiteralPath $shippedLog) -match '^\S+ \S+ crashed( at .+:\d+)?$'
+    if ($crashes.Count -gt 0) { throw "the shipped program's log has a crash: $($crashes -join '; ')" }
+}
+
 try {
     # A file from an earlier run would answer for this one.
     if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe }
@@ -832,6 +909,8 @@ try {
     # As `log::crash` in crates/app-model writes it, after the date and the time.
     $crashes = @(Get-Content -LiteralPath $log) -match '^\S+ \S+ crashed( at .+:\d+)?$'
     if ($crashes.Count -gt 0) { throw "the app's log has a crash: $($crashes -join '; ')" }
+
+    Test-Shipped $Shipped
 } catch {
     Save-Screen 'screen-at-the-failure.png'
     throw
@@ -850,6 +929,10 @@ try {
     }
     foreach ($file in @($probe, $log, (Join-Path $data 'app.previous.log'))) {
         if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $Kept -Force }
+    }
+    if (Test-Path -LiteralPath $shippedLog -PathType Leaf) {
+        Copy-Item -LiteralPath $shippedLog -Destination (Join-Path $Kept 'shipped-app.log') -Force
+        foreach ($line in @(Get-Content -LiteralPath $shippedLog -Tail 10)) { "- Shipped program's log: $line" }
     }
     if (Test-Path -LiteralPath $log -PathType Leaf) {
         foreach ($line in @(Get-Content -LiteralPath $log -Tail 20)) { "- Log: $line" }

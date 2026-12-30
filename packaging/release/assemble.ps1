@@ -14,8 +14,9 @@
 #      also uses: its Get-Mkvmerge fetches the portable archive and extracts mkvmerge.exe in one call, so step 2 runs
 #      before step 1 fetches the five source archives.
 #   3. Copies the minimal FFmpeg build's ffmpeg.exe and ffprobe.exe into resources\; the workflow checked their hashes.
-#   4. Copies the five programs of -Bin and the menu launcher of -MenuLaunch into bin\ and fails if any of the six
-#      holds the name VCRUNTIME140 or MSVCP140, read as bytes, since the zip carries no Visual C++ runtime. Copies the
+#   4. Copies the five programs of -Bin, the menu launcher of -MenuLaunch and the desktop app of -App into bin\ and
+#      fails if any of the seven holds the name VCRUNTIME140 or MSVCP140, read as bytes, since the zip carries no Visual
+#      C++ runtime. Copies the
 #      menu runtime's three files of -MenuRuntime into menu-runtime\, fails unless each copy has the SHA-256 that the
 #      manifest names for it in menu_runtime.built.files, and writes menu-runtime\runtime.json from those values.
 #      Then writes licenses\ (call 8): lazymkv's LICENSE and the crate notices as bytes; the ocrs models' part's body
@@ -23,11 +24,14 @@
 #      FFmpeg's two licence files, zlib's LICENSE, the build settings and the mingw-w64 runtime notice from the FFmpeg
 #      artifact; the menu runtime's eight files libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT,
 #      freetype-FTL.TXT, freetype-other-notices.txt, gcc-runtime-copyright.txt, menu-runtime-notice.txt and
-#      menu-runtime-build-settings.txt; and SOURCES.txt, one "<sha256>  <asset name>" line per source archive. The
+#      menu-runtime-build-settings.txt; and SOURCES.txt, one "<sha256>  <asset name>" line per source archive; and the
+#      desktop app's four texts from the repository, byte for byte: Anton-OFL.txt, Barlow-OFL.txt and Jersey10-OFL.txt,
+#      the licences of its fonts, and app-crate-notices.txt, the notices of its crates (crates\ui). The
 #      menu runtime's artifact holds a mingw-w64 runtime notice too: the two must be equal as bytes, and one is shipped.
 #   5. Call 8's check, on bytes read as UTF-8: lazymkvctl licenses run from the tree exits 0, prints the committed
 #      crates/ctl/crate-notices.txt exactly once, one "Bundled tool licence: <name>" heading for each file of
-#      licenses\ that is not one of the three repository texts, and none for those three (T6-R9).
+#      licenses\ that is not one of the three texts that lazymkvctl carries itself, and none for those three (T6-R9).
+#      The desktop app's four texts are among the former.
 #   6. The signing step, empty for now (design part 11.6): the release is unsigned (P15).
 #   7. Holds the whole tree to tree.ps1's list (Get-ReleaseProblem): a file that is missing, or anything that no
 #      release ships, fails the script. Then zips the tree with 7-Zip into lazymkv-<version>-windows-x64.zip (call 7),
@@ -36,7 +40,9 @@
 #
 # <version> is the lazymkv-engine package's version from cargo metadata, the workspace version. -Bin holds the five
 # release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64, -MenuLaunch the folder that
-# packaging/menu-launch/build.sh wrote, and -MenuRuntime the downloaded artifact menu-runtime-windows-x64. The
+# packaging/menu-launch/build.sh wrote, -MenuRuntime the downloaded artifact menu-runtime-windows-x64, and -App the
+# folder that holds lazymkv.exe, the release build of crates/ui without the feature demo, which release.yml's app job
+# makes. The
 # release's launcher comes only from -MenuLaunch, which holds that one file. -Bin may hold a file of the same name from
 # another build, and it is never read: a build together with other packages can change the launcher's bytes, so it
 # would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied; the
@@ -49,13 +55,14 @@
 #
 # PowerShell 7 on the hosted Windows runner only; it needs curl.exe, 7z and cargo on PATH.
 # Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -MenuLaunch <dir> -MenuRuntime <dir>
-#        -Out <dir>
+#        -App <dir> -Out <dir>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Bin,
     [Parameter(Mandatory = $true)][string]$Ffmpeg,
     [Parameter(Mandatory = $true)][string]$MenuLaunch,
     [Parameter(Mandatory = $true)][string]$MenuRuntime,
+    [Parameter(Mandatory = $true)][string]$App,
     [Parameter(Mandatory = $true)][string]$Out
 )
 
@@ -128,6 +135,7 @@ $Bin = Get-FullPath $Bin
 $Ffmpeg = Get-FullPath $Ffmpeg
 $MenuLaunch = Get-FullPath $MenuLaunch
 $MenuRuntime = Get-FullPath $MenuRuntime
+$App = Get-FullPath $App
 $Out = Get-FullPath $Out
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $manifest = [IO.File]::ReadAllText((Join-Path $repo 'packaging\tools.json')) | ConvertFrom-Json
@@ -161,6 +169,9 @@ $artifactFiles = @('ffmpeg.exe', 'ffprobe.exe', 'COPYING.LGPLv2.1', 'LICENSE.md'
 foreach ($file in $artifactFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $Ffmpeg $file) -PathType Leaf)) { throw "$Ffmpeg holds no $file" }
 }
+
+$appProgram = Join-Path $App 'lazymkv.exe'
+if (-not (Test-Path -LiteralPath $appProgram -PathType Leaf)) { throw "$App holds no lazymkv.exe" }
 
 # The launcher's folder is the shared build script's output: the one file, not a link, and nothing beside it.
 $launcherName = 'lazymkv-menu-launch.exe'
@@ -242,12 +253,13 @@ foreach ($program in $programs) {
     Copy-Bytes (Join-Path $Bin $program) (Join-Path $treeBin $program)
 }
 Copy-Bytes $launcher (Join-Path $treeBin $launcherName)
+Copy-Bytes $appProgram (Join-Path $treeBin 'lazymkv.exe')
 
-# None of the six programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
+# None of the seven programs may import the Visual C++ runtime, which the zip does not carry and Windows does not
 # ship; .cargo/config.toml links it statically (the review of pull request #21 (X1)). The check reads the import
 # names as bytes, each file decoded one character per byte (ISO 8859-1), since the runner has no dumpbin on PATH.
 $latin1 = [Text.Encoding]::GetEncoding(28591)
-foreach ($program in ($programs + @($launcherName))) {
+foreach ($program in ($programs + @($launcherName, 'lazymkv.exe'))) {
     $programText = $latin1.GetString([IO.File]::ReadAllBytes((Join-Path $treeBin $program)))
     foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {
         if ($programText.IndexOf($runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
@@ -255,7 +267,7 @@ foreach ($program in ($programs + @($launcherName))) {
         }
     }
 }
-Write-Host 'bin\: none of the six programs imports VCRUNTIME140 or MSVCP140'
+Write-Host 'bin\: none of the seven programs imports VCRUNTIME140 or MSVCP140'
 
 # menu-runtime\: the driver and the two archives. The manifest names exactly these three files (MR4-R3). The copies are
 # hashed, not the sources, and held to the manifest, and runtime.json is written from their hashes (MR4-R7).
@@ -290,6 +302,13 @@ Write-Host "menu-runtime\: the driver and the two archives as the manifest names
 Copy-Bytes (Join-Path $repo 'LICENSE') (Join-Path $licenses 'lazymkv-LICENSE.txt')
 $noticesPath = Join-Path $repo 'crates\ctl\crate-notices.txt'
 Copy-Bytes $noticesPath (Join-Path $licenses 'crate-notices.txt')
+
+# The desktop app's texts, as they are in the repository: the licences of the three fonts that are built into it, and
+# the notices of its crates, which are not the ones above, since it has a lock file of its own.
+foreach ($font in @('Anton', 'Barlow', 'Jersey10')) {
+    Copy-Bytes (Join-Path $repo "crates\ui\assets\fonts\$font-OFL.txt") (Join-Path $licenses "$font-OFL.txt")
+}
+Copy-Bytes (Join-Path $repo 'crates\ui\crate-notices.txt') (Join-Path $licenses 'app-crate-notices.txt')
 
 # The models' part's body, attribution then text with its final newline: the file holds exactly the bytes lazymkvctl
 # licenses --models writes to its standard output, so it is the text that licenses prints under the part's heading and
@@ -353,13 +372,14 @@ Write-Host -NoNewline $sourceLines
 
 # Step 5: call 8's check, lazymkvctl licenses run from the assembled tree (T6-R9).
 $repositoryTexts = @('lazymkv-LICENSE.txt', 'ocrs-models.txt', 'crate-notices.txt')
+$appTexts = @('Anton-OFL.txt', 'Barlow-OFL.txt', 'Jersey10-OFL.txt', 'app-crate-notices.txt')
 $bundledTexts = @('mkvtoolnix-COPYING.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md',
     'ffmpeg-build-settings.txt', 'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt') +
-    $runtimeLicences
+    $runtimeLicences + $appTexts
 $present = @(Get-ChildItem -LiteralPath $licenses -Force | ForEach-Object { $_.Name } | Sort-Object)
 $listed = @(($repositoryTexts + $bundledTexts) | Sort-Object)
 if (($present -join '|') -ne ($listed -join '|')) {
-    throw "licenses\ holds '$($present -join ', ')', not the eighteen files '$($listed -join ', ')'"
+    throw "licenses\ holds '$($present -join ', ')', not the twenty-two files '$($listed -join ', ')'"
 }
 $check = Join-Path $work 'licenses-from-tree.txt'
 Push-Location -LiteralPath $tree

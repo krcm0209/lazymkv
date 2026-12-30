@@ -3,6 +3,12 @@ name: Release
 # Builds lazymkv's Windows release as a dry run, and from a v<version> tag on, a draft release (design parts 11.4 and
 # 11.5, P24, P28; notes D1 and calls 6 to 8, 13 and 14; Rulings T6-R6 and T6-R9 to T6-R11).
 #
+# The app job builds lazymkv.exe, the desktop app, with --locked --release. crates/ui is a workspace of its own, with
+# its own lock file and target folder, so the package job's build does not change it and its crates add nothing to that
+# job's time. It restores the cache that app.yml saves on main, on a pull request only, and saves none; a run by hand or
+# for a tag compiles everything. It fails if the program needs the Visual C++ runtime, and its artifact
+# lazymkv-app-windows-x64 feeds the package job.
+#
 # The ffmpeg job calls ffmpeg.yml for a twice-built minimal FFmpeg and its Windows smoke run; its artifact
 # ffmpeg-windows-x64 feeds the package job. The menu-runtime job calls menu-runtime.yml for a twice-built menu
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
@@ -32,14 +38,12 @@ name: Release
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
 # .cargo/, the licence, this workflow, one of the two it calls or the action all three use, by hand, and for a v* tag
 # (T6-R10, widened by the review of pull request #21 (X5)): assemble.ps1 and smoke.ps1 depend on what the programs print
-# and do, so a change in the crates can break the release and would otherwise first show on a tag push. A change of the
-# desktop app alone, crates/ui and crates/app-model, does not run it: the release holds nothing of the app yet. The pull
-# request that puts the app into the release takes these two exceptions out again.
+# and do, so a change in the crates can break the release and would otherwise first show on a tag push.
 # No step writes an event value into a script; values reach scripts through env.
 
 on:
   pull_request:
-    paths: ['packaging/**', 'crates/**', '!crates/ui/**', '!crates/app-model/**',
+    paths: ['packaging/**', 'crates/**',
             'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'LICENSE',
             '.github/workflows/release.yml', '.github/workflows/ffmpeg.yml', '.github/workflows/menu-runtime.yml',
             '.github/actions/kept-downloads/**']
@@ -83,10 +87,68 @@ jobs:
         shell: bash
         run: bash packaging/release/gate-selftest.sh
 
+  app:
+    name: the desktop app (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+          cargo --version
+
+      # app.yml's cache, with its paths and key: GitHub finds it only by both. Read only, and not for a run by hand or
+      # for a tag, which build from the sources.
+      - name: Restore cargo's downloads and what app.yml built on main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            crates/ui/target
+          key: >-
+            app-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml')
+            }}-${{ hashFiles('crates/ui/Cargo.lock', 'crates/ui/Cargo.toml') }}
+          restore-keys: app-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Build the desktop app
+        run: cargo build --release --locked
+
+      # As app.yml and packaging/release/assemble.ps1 check it: a program that imports the Visual C++ runtime does not
+      # start on a Windows without it. The names are read as bytes, one character a byte (ISO 8859-1).
+      - name: The app needs no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $latin1 = [Text.Encoding]::GetEncoding(28591)
+          $program = (Resolve-Path -LiteralPath 'target\release\lazymkv.exe').ProviderPath
+          $programText = $latin1.GetString([IO.File]::ReadAllBytes($program))
+          foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {
+            if ($programText.IndexOf($runtime, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              throw "lazymkv.exe holds the name $runtime, so it imports the Visual C++ runtime"
+            }
+          }
+
+      - name: Upload the desktop app
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-app-windows-x64
+          path: crates/ui/target/release/lazymkv.exe
+          if-no-files-found: error
+          retention-days: 14
+
   package:
     name: package (Windows, dry run)
     runs-on: windows-latest
-    needs: [ffmpeg, menu-runtime]
+    needs: [ffmpeg, menu-runtime, app]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -157,6 +219,12 @@ jobs:
         with:
           name: menu-runtime-windows-x64
           path: ${{ runner.temp }}/menu-runtime-windows-x64
+
+      - name: Download the desktop app
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-app-windows-x64
+          path: ${{ runner.temp }}/app
 
       # T6-R6: the digest of each artifact's inputs, computed on Windows, must equal the one its Linux build wrote, so
       # the gate below judges the artifact against this checkout's inputs. FFmpeg's inputs are the manifest's and
@@ -236,6 +304,7 @@ jobs:
             -Ffmpeg (Join-Path $env:RUNNER_TEMP 'ffmpeg-windows-x64') `
             -MenuLaunch (Join-Path $env:RUNNER_TEMP 'menu-launch') `
             -MenuRuntime (Join-Path $env:RUNNER_TEMP 'menu-runtime-windows-x64') `
+            -App (Join-Path $env:RUNNER_TEMP 'app') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
 
       # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write.
@@ -265,7 +334,7 @@ jobs:
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: [package, gate-selftest]
+    needs: [package, gate-selftest, app]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

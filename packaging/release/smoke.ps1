@@ -27,7 +27,16 @@
 # that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
 # is ended from outside and status is waited for once more, up to 60 s: the process that was started must still run and
 # have one new child, and <Data>\engine.log must say that the engine before ended by itself. Then lazymkvctl stop, and
-# the process that was started must exit 0 within 30 s. The engine takes its notification addresses from the user's
+# the process that was started must exit 0 within 30 s.
+#
+# The desktop app. An engine that runs with --no-window starts the bin\lazymkv.exe of its tree at once, unless an app
+# runs already, so the second start above starts it, and lazymkvctl stop leaves it running. How many of them run is
+# printed and not judged: app.yml tries the program itself. After the watcher and its engine are gone, also after a
+# failure, the script ends the lazymkv.exe that runs from this tree, told apart by its full path, and no other. The app
+# keeps its log in the folder lazymkv-app of Windows' ProgramData, whatever -Data says. The script removes that folder
+# when it was not there before; on a PC where it was, the app's log there stays, with this run's lines.
+#
+# The engine takes its notification addresses from the user's
 # Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
 # restart.
 #
@@ -37,13 +46,13 @@
 # whether every file took it. Then Get-Acl reads the result back, and the script fails unless -Root's list is
 # protected and holds exactly those two entries and every item of the tree is owned by Administrators.
 #
-# Whatever happens, no process that the script started is left running (the watcher is ended before its engine), -Data
-# and the engine's standard error file are removed, and the last line is exactly "SMOKE-DONE status=ok" (exit 0) or
-# "SMOKE-DONE status=error" (exit 1). -Root is left for the caller. The script prints no account name and no host
-# name: access lists are printed in SDDL (Security Descriptor Definition Language) form with every S-1-5-21-... SID
-# (security identifier) written <sid>, the engine's and lazymkvctl's messages with the account, host and domain names
-# written <account>, <host> and <domain>, and the only paths printed are the ones given as parameters and the names
-# under them.
+# Whatever happens, no process that the script started is left running (the watcher is ended before its engine, and the
+# desktop app after both), -Data and the engine's standard error file are removed, and the last line is exactly
+# "SMOKE-DONE status=ok" (exit 0) or "SMOKE-DONE status=error" (exit 1). -Root is left for the caller. The script prints
+# no account name and no host name: access lists are printed in SDDL (Security Descriptor Definition Language) form with
+# every S-1-5-21-... SID (security identifier) written <sid>, the engine's and lazymkvctl's messages with the account,
+# host and domain names written <account>, <host> and <domain>, and the only paths printed are the ones given as
+# parameters and the names under them.
 #
 # For Windows PowerShell 5.1 (the mini PC, Task 6) and PowerShell 7 (release.yml's package job), run elevated.
 # -Root and -Data must not exist; their parent folders must.
@@ -189,6 +198,27 @@ function Get-ChildEngines([System.Diagnostics.Process]$Parent, $Since) {
     }
 }
 
+# The desktop apps that run from the file $Program, as process objects that hold their handles. The paths are compared
+# whole, ignoring case, so an app of another folder is not among them.
+function Get-Apps([string]$Program) {
+    foreach ($app in @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue)) {
+        try { $null = $app.Handle; $path = $app.Path } catch { continue }
+        if ($path -ine $Program -or $app.HasExited) { continue }
+        Write-Output $app
+    }
+}
+
+# Ends each desktop app that runs from $Program, waits up to 30 s for each, and fails if one still runs then.
+function Stop-Apps([string]$Program) {
+    foreach ($app in @(Get-Apps $Program)) {
+        # An app that ended in the meantime cannot be killed, and need not be.
+        try { $app.Kill() } catch { if (-not $app.HasExited) { throw } }
+        if (-not $app.WaitForExit(30000)) { throw "the desktop app $Program did not exit within 30 s of the kill" }
+        Write-Line "ended the desktop app $Program"
+    }
+    if (@(Get-Apps $Program).Count -gt 0) { throw "a desktop app $Program still runs" }
+}
+
 $status = 'error'
 $ctl = $null
 $engine = $null
@@ -197,6 +227,9 @@ $watcherStarted = $null
 $engineErr = $null
 $mayRemove = $false
 $tree = $null
+$appExe = $null
+$appData = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv-app'
+$appDataMade = $false
 try {
     $Zip = Get-FullPath $Zip
     $Root = Get-FullPath $Root
@@ -255,7 +288,8 @@ try {
     $engineExe = Join-Path $tree 'bin\lazymkv-engine.exe'
     $ctl = Join-Path $tree 'bin\lazymkvctl.exe'
     $launcher = Join-Path $tree 'bin\lazymkv-menu-launch.exe'
-    foreach ($program in @($engineExe, $ctl, $launcher)) {
+    $appExe = Join-Path $tree 'bin\lazymkv.exe'
+    foreach ($program in @($engineExe, $ctl, $launcher, $appExe)) {
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "the tree has no $program" }
     }
 
@@ -394,6 +428,8 @@ try {
     if ($engine.ExitCode -ne 0) { throw "the engine exited $($engine.ExitCode) after lazymkvctl stop" }
     Write-Line 'the engine stopped and exited 0'
 
+    # Looked at before anything can start the app, which makes the folder.
+    $appDataMade = -not (Test-Path -LiteralPath $appData)
     $watcher = Start-Process -FilePath $engineExe -ArgumentList ('--no-window --data "' + $Data + '"') `
         -WindowStyle Hidden -RedirectStandardError $engineErr -PassThru
     $null = $watcher.Handle
@@ -414,6 +450,7 @@ try {
     if (-not $log.Contains('ended by itself with the code')) {
         throw 'engine.log does not say that the engine before ended by itself'
     }
+    Write-Line "desktop apps that run from the tree: $(@(Get-Apps $appExe).Count)"
 
     $stop = Invoke-Program $ctl 'stop' 60
     if ($stop.Code -ne 0) { throw "lazymkvctl stop exited $($stop.Code): $($stop.Err.Trim())" }
@@ -480,6 +517,22 @@ try {
             $status = 'error'
         }
         if ($status -ne 'ok') { Write-EngineErr $engineErr }
+    }
+    # Only now, when no engine of this run is left to start the app again.
+    if ($null -ne $appExe) {
+        try {
+            Stop-Apps $appExe
+        } catch {
+            Write-Line "could not end the desktop app: $($_.Exception.Message)"
+            $status = 'error'
+        }
+    }
+    if ($appDataMade -and (Test-Path -LiteralPath $appData)) {
+        try {
+            Remove-Item -LiteralPath $appData -Recurse -Force
+        } catch {
+            Write-Line "could not remove $($appData): $($_.Exception.Message)"
+        }
     }
     # -Data must go; the standard error file is only this script's record, so failing to remove it is noted only.
     if ($mayRemove -and (Test-Path -LiteralPath $Data)) {

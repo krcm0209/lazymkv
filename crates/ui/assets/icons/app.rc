@@ -1,2 +1,31 @@
 // The program's icon. It has the number 1, since GPUI takes its windows' icon from there.
 1 ICON "app.ico"
+
+// The version resource, which Windows shows among a file's properties and by which Task Manager names the program.
+// build.rs writes version.h.
+#include "version.h"
+
+1 VERSIONINFO
+FILEVERSION LAZYMKV_VERSION_NUMBERS
+PRODUCTVERSION LAZYMKV_VERSION_NUMBERS
+FILEFLAGSMASK 0x3fL
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "lazymkv"
+            VALUE "FileVersion", LAZYMKV_VERSION
+            VALUE "InternalName", "lazymkv"
+            VALUE "OriginalFilename", "lazymkv.exe"
+            VALUE "ProductName", "lazymkv"
+            VALUE "ProductVersion", LAZYMKV_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -178,13 +178,6 @@ selftest() {
   for name in $(crates_of ui); do
     in_paths "crates/$name/src/lib.rs" "$app" || fail "the app is built from crates/$name, which app.yml's paths lack"
   done
-
-  # release.yml leaves two crates out, so none of the five programs may be built from them.
-  for name in engine ocr ctl tools menu-launch; do
-    case "$(crates_of "$name")" in
-      *" ui "* | *" app-model "*) fail "crates/$name is built from a crate that release.yml's paths leave out" ;;
-    esac
-  done
   [ "$failed" -eq 0 ] || exit 1
   echo "scope self-test: $cases cases and the tree's own files passed"
 }

@@ -116,8 +116,8 @@ command. The launcher works on Windows only; on other systems only the tests' st
 
 ### Build the release zip
 
-The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, a minimal
-FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, the
+desktop app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests that touch the
 code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The files of the
 zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one there. Two
 other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the lists of

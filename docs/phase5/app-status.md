@@ -25,7 +25,8 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
 
-The release zip still does not carry the app. All of the page's sentences are in [one list](app-status-words.md).
+Since 3b the release zip carries the app, as `bin\lazymkv.exe`, with the licences of its fonts and the notices of its
+crates in `licenses`. All of the page's sentences are in [one list](app-status-words.md).
 
 Since 3b [the icon beside the clock](#the-icon) says what lazymkv is doing too, and
 [Windows shows a message](#windows-messages) when something happens to a disc. A click on it opens the page at that
@@ -376,7 +377,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
   webhook. The line in Help comes with Help;
 - done: the icon's four states, its tooltip and the lines of its menu ([above](#the-icon));
 - done: Windows' messages, and a click that leads to its job ([above](#windows-messages));
-- the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
+- done: the app in the release zip, with the fonts' licences and the app's notices; `release.yml` leaves out nothing of
   the app; CI starts the shipped program, and the clean-up of `smoke.ps1` ends the app too; version information;
 - the first real start on the owner's PC (Task 15).
 

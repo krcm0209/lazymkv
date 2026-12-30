@@ -43,7 +43,8 @@ fails when the list is too short.
 
 The other workflows run for these reasons:
 
-- **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print.
+- **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print. The desktop
+  app is in the release, so a change of it runs the dry run too, and its `app` job builds it once more.
 - **`ffmpeg.yml` and `menu-runtime.yml`** run on their own only on `main`. On a pull request the Release dry run calls
   them, and a second run beside it would check nothing more.
 - **`menu-launch.yml`** runs for the launcher's own inputs, on any branch.
@@ -103,6 +104,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
   reads them.** It builds from the sources. A run started by hand builds them too.
 - **A release reads two caches: the OCR models and the kept downloads.** The build compares both models with the
   SHA-256 values in the source, and the release's assembly does so again. The next part is about the downloads.
+- **The Release dry run of a pull request reads the app's cache too**, which `app.yml` saves, so that the desktop app is
+  not built from nothing there. A run for a `v*` tag and a run started by hand do not read it: what a release holds of
+  the app is compiled in the run that makes it.
 - **When a saved build is gone**, pull requests build FFmpeg and the menu runtime twice again. That costs minutes and
   nothing else. Starting the **FFmpeg** and **Menu runtime** workflows by hand on `main` saves them again.
 
