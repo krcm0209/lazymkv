@@ -6478,7 +6478,8 @@ impl Owner {
     /// slot is free for it (design part 5.7); the job then holds the slot.
     fn wait_for_slot(&mut self, id: &str, event: Event) {
         // T36-R16: a job granted its place for an event that waits for the token already waits; a second Retry adds
-        // nothing (an approval is refused before it comes here, `already_answered`).
+        // nothing. An approval is refused before it comes here (`already_answered`), by `on_request`, or by
+        // `take_approval` when TMDb was asked for it.
         if self.placed.contains(id) {
             return;
         }
@@ -6962,21 +6963,23 @@ impl Owner {
 
     /// An approval taken (phase 3 design, part 6.4; ruling T34-R11; phase 4 design, part 8.6). Everything that can
     /// still refuse runs first: a job the owner no longer holds (`no_job`), an approval of a sheet that is no longer
-    /// the job's (`check_stamp`, RF-R3: an earlier answer went on while TMDb was asked), a job no longer held at the
-    /// disposition gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not
-    /// read, and the answers checked again and named for every title with the record they need (`named_answers`), so an
-    /// approval that answers one title of a show's sheet files every wanted title. Then the job takes the library
-    /// folder it began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save
-    /// (`fetched`: one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its
-    /// lines in `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`,
-    /// T34-E22), and the job's sheet record is dropped; then the review is recorded in `review.json` with what was
-    /// asked and what the user named, also when there is no answer beside them (`review_store::record`), the labels
-    /// appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and
-    /// the approved reasons: those the sheet showed, without those `approved_with` takes out when the merged answers
-    /// name another film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails refuses the
-    /// request. One window stays (the notes' known limits): when `review.json` cannot be written after the record's
-    /// files were, those files name an identity the plan does not until an identity is answered again. An approval
-    /// after the copy needs the job still held after its copy, reads no labels file, appends no label, and its
+    /// the job's (`check_stamp`, RF-R3: while TMDb was asked an earlier answer went on, or the job was discarded), one
+    /// of a job whose earlier answer got its place in the slot meanwhile and waits for the token (`already_answered`,
+    /// RF-E22, as `on_request` refuses it: the stamp is the same, and that answer is the one the job goes on with), a
+    /// job no longer held as it was (`not_held`: one that was discarded or went on, when the approval has no stamp), a
+    /// labels file that does not read, and the answers checked again and named for every title with the record they
+    /// need (`named_answers`), so an approval that answers one title of a show's sheet files every wanted title. Then
+    /// the job takes the library folder it began without, at either hold (`take_missing_folder`, which can refuse too).
+    /// Then a record to save (`fetched`: one TMDb was asked for now, or the one the job's last sheet fetched) is saved,
+    /// its files and its lines in `lookup-status.txt` written and the job's lookup book made again from the job folder
+    /// (`take_record`, T34-E22), and the job's sheet record is dropped; then the review is recorded in `review.json`
+    /// with what was asked and what the user named, also when there is no answer beside them (`review_store::record`),
+    /// the labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
+    /// answers and the approved reasons: those the sheet showed, without those `approved_with` takes out when the
+    /// merged answers name another film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails
+    /// refuses the request. One window stays (the notes' known limits): when `review.json` cannot be written after the
+    /// record's files were, those files name an identity the plan does not until an identity is answered again. An
+    /// approval after the copy needs the job still held after its copy, reads no labels file, appends no label, and its
     /// ReviewApproved carries no approved reason (T36-R10), so a decision that still has a reason is held at the gate.
     /// Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task
     /// 9; phase 4 pull request 3, Task 7; phase 4b, Task 5; the review page's answers, task 2.
@@ -6988,6 +6991,9 @@ impl Owner {
     ) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         self.check_stamp(job_id, pending.stamp.as_deref())?;
+        if self.placed.contains(job_id) {
+            return Err(already_answered(job_id));
+        }
         let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
         if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));

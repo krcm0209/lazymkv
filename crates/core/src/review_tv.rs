@@ -145,8 +145,9 @@ fn as_extras(inputs: &DocInputs<'_>, suggestions: &[tv::Suggested], standing: &[
     }
 }
 
-/// Whether the sheet is built for the plan's own identity: `with` names none, or that one.
-pub(crate) fn own_identity(plan: &Plan, with: &ReviewWith) -> bool {
+/// Whether the sheet is built for the plan's own identity: `with` names none, or that one. Use: `BuiltFor.another`, and
+/// the engine, which looks for no file in the way of another one's sheet.
+pub fn own_identity(plan: &Plan, with: &ReviewWith) -> bool {
     with.identity.is_none() || with.identity == plan.identity.tmdb
 }
 

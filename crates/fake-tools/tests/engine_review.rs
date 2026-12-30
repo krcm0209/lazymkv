@@ -451,6 +451,19 @@ struct Correction {
 
 const OTHER_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900002 };
 
+/// Sends `overrides`, which name `OTHER_FILM`, as the answer to the sheet that the job `id` has now, and waits until
+/// TMDb is asked for that film: the number of the request, which has no reply yet, and the gate that holds TMDb's
+/// answer back.
+fn correct(h: &Harness, c: &mut Client, id: &str, overrides: Value) -> (u64, Gate) {
+    let sheet = document(c, id);
+    let url = record_url(OTHER_FILM);
+    let tmdb = h.http().gate(&url);
+    h.http().answer(&url, 200, &common::film_record(OTHER_FILM.id, "Seven Quiet Kettles", 119));
+    let sent = c.send("review_action", approving(&sheet, json!({"overrides": overrides})));
+    h.wait("TMDb asked for the film", |h| h.http().requests().iter().any(|(asked, _)| *asked == url));
+    (sent, tmdb)
+}
+
 impl Correction {
     fn new() -> Correction {
         let h = harness();
@@ -460,12 +473,7 @@ impl Correction {
         let sheet = document(&mut c, &id);
         c.ok("review_action", approving(&sheet, json!({"overrides": drop_the_first_kept(&h, &id, &sheet)})));
         let first = saved(&h, &id);
-        let again = document(&mut c, &id);
-        let url = record_url(OTHER_FILM);
-        let tmdb = h.http().gate(&url);
-        h.http().answer(&url, 200, &common::film_record(OTHER_FILM.id, "Seven Quiet Kettles", 119));
-        let sent = c.send("review_action", approving(&again, json!({"overrides": {"identity": OTHER_FILM}})));
-        h.wait("TMDb asked for the film", |h| h.http().requests().iter().any(|(asked, _)| *asked == url));
+        let (sent, tmdb) = correct(&h, &mut c, &id, json!({"identity": OTHER_FILM}));
         Correction { id, target, c, sent, tmdb, first, slot, h }
     }
 
@@ -530,6 +538,54 @@ fn an_answer_that_waited_for_tmdb_is_taken_while_the_first_one_waits() {
     let review = json_file(&late.h.job_dir(&late.id).join("review.json"));
     assert_eq!(review["reviews"].as_array().unwrap().len(), 2, "{review}");
     assert_eq!(review["overrides"]["identity"], json!(OTHER_FILM), "{review}");
+}
+
+/// RF-E22: two discs were copied whole. The first answer for one waits for the slot, which the other disc's job has,
+/// and the correction waits for TMDb. Then the slot comes free, and the first answer has its place and waits for the
+/// drive alone, which a third disc's copy has. Nothing on the sheet has changed, but the job goes on with the first
+/// answer: the correction is refused and not saved, where it was said to be taken and then dropped.
+#[test]
+fn an_answer_that_waited_for_tmdb_is_refused_once_the_first_one_has_its_place() {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    h.scan_waits_for_lookups(false);
+    h.remove("tok0");
+    let other = common::held_after_copy(&h, "disc-b");
+    let slot = common::ProbeHold::new(&h);
+    let mut c = client(&h);
+    common::approve_titles(&mut c, &other, 0);
+    assert!(slot.wait_reached(), "the other disc's job never had the slot");
+    let copy = common::ProbeHold::on(&h, &["backup"]);
+    h.remove("tok0");
+    h.insert("tok0", "disc-c");
+    h.deliver();
+    assert!(copy.wait_reached(), "the third disc's copy never started");
+
+    let film = json!([{"title": 0, "role": "feature"}]);
+    let sheet = document(&mut c, &id);
+    c.ok("review_action", approving(&sheet, json!({"overrides": {"titles": film}})));
+    let first = saved(&h, &id);
+    let (sent, tmdb) = correct(&h, &mut c, &id, json!({"identity": OTHER_FILM, "titles": film}));
+    slot.release();
+    let gate = State::NeedsReview { held: Held::DispositionGate };
+    h.wait("the slot comes free", |h| h.record(&other).state == gate);
+    assert_eq!(seen_answered(&h, &id), Some(true), "the first answer still waits");
+    tmdb.open();
+    match c.reply_to(sent).1 {
+        Reply::Error { message, code, .. } => {
+            let waits = (Some(RefusalCode::AnsweredAlready), format!("job {id} is already being answered"));
+            assert_eq!((code, message), waits);
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(saved(&h, &id), first);
+    copy.release();
+    c.until_state(Some(&id), "Extracting");
+    let given = events(&h, &id).into_iter().find_map(|event| match event {
+        Event::ReviewApproved { overrides, .. } => Some(overrides.identity),
+        _ => None,
+    });
+    assert_eq!(given, Some(None), "the first answer, which names no film");
 }
 
 /// RF-R5: while another job has the slot, a job whose answer was taken is still held, and its summary says that it is

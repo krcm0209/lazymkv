@@ -18,6 +18,7 @@ use lazymkv_core::ipc::{Reply, CANCELLED};
 use lazymkv_core::job::{Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::Mode;
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
@@ -728,6 +729,42 @@ fn an_approval_given_while_it_waits_counts_after_the_restart() {
     assert_eq!(approvals(&h), 1);
     h.restart();
     assert_eq!(approvals(&h), 1, "an answer is given once");
+}
+
+/// RF-R2, RF-R5: the approval that the start gives again waits for its turn as before the stop, since the disc's second
+/// rip has the file phase's place again, and the job says so. So its sheet has the stamp that it had between the answer
+/// and the stop, and an answer to the sheet from before the first one is refused.
+#[test]
+fn an_approval_that_waits_again_after_the_restart_counts_as_an_answer() {
+    let stack = [DISC_A, "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &stack, settings());
+    let a = common::held(&h, DISC_A);
+    let (probe, second) = common::second_rip_holds_the_slot(&h, &a);
+    let stamp = |c: &mut Client| c.ok("review", json!({"job": a}))["stamp"].as_str().unwrap().to_string();
+    let answer = |stamp: &str| json!({"job": a, "action": "approve", "stamp": stamp});
+    let mut other = client(&h);
+    let before = stamp(&mut other);
+    other.ok("review_action", answer(&before));
+    let answered = stamp(&mut other);
+    assert_ne!(answered, before);
+    let (c, id) = waiting(&h);
+    probe.release();
+    stopped(c, id);
+    assert_eq!(kept_jobs(&h), [a.as_str()]);
+
+    let busy = ProbeHold::on(&h, &[&second]);
+    h.restart();
+    assert!(busy.wait_reached(), "the second rip's job has no step in the file phase after the restart");
+    assert_eq!(common::seen(&h, &a)["answered"], json!(true));
+    let mut c = client(&h);
+    assert_eq!(stamp(&mut c), answered);
+    match c.request("review_action", answer(&before)) {
+        Reply::Error { code, .. } => assert_eq!(code, Some(RefusalCode::AnsweredAlready)),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(given(&h, &a, is_approval), 0, "it waits");
+    busy.release();
+    h.wait("the approval is given", |h| given(h, &a, is_approval) == 1);
 }
 
 /// Disc A's job, still in its drive, stopped at its step `tag` as `first` says. It is told to go on while the engine

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,6 +27,7 @@ use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
 use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{self, DocInputs, FileThere, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck};
+use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{configured_root, same_path, Settings};
 use lazymkv_core::subtitle::text::READING;
@@ -132,15 +133,16 @@ struct SheetRecord {
     fetched: Option<Fetched>,
 }
 
-/// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan, what `read`
-/// found and the record `sheet_record` gives. A job folder whose `scan.txt` cannot be read gives
+/// The document of `job` (phase 3 design, part 6.2): `review_doc::build` over the job folder's scan, what `read` found
+/// and the record `sheet_record` gives. A job folder whose `scan.txt` cannot be read gives
 /// `review_doc::nothing_to_review`'s refusal first (such a job may have no scan), else the read error naming the file
 /// (`job_scan`). A sheet that nothing names a film or show for also asks TMDb for the disc's label
-/// (`suggest_by_label`), which can take up to the request's 10 s. The library is looked at once, before the document is
-/// built (`in_the_way`). Then the document gets what only the engine knows (RF-R8): the files in the job's way and the
-/// names beside them, until when a file that is moved aside is kept, by the job's own `retention_days` from `now_unix`
-/// (RF-R13), and each track's place (`give_places`). What cannot be read is left out, and the document stays. Changed:
-/// phase 4 pull request 3, Task 7; PU-14; the library folders plan, Task 4; the review page's answers, task 5.
+/// (`suggest_by_label`), which can take up to the request's 10 s. The files in the job's way are looked at once, before
+/// the document is built, and only for a sheet that shows them (`in_the_way`). Then the document gets what only the
+/// engine knows (RF-R8): the files in the job's way and the names beside them, until when a file that is moved aside is
+/// kept, by the job's own `retention_days` from `now_unix` (RF-R13), and each track's place (`give_places`). What
+/// cannot be read is left out, and the document stays. Changed: phase 4 pull request 3, Task 7; PU-14; the library
+/// folders plan, Task 4; the review page's answers, task 5.
 fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64) -> Built {
     let scanned = match job_scan(&job.context.job_dir, &job.context.record) {
         Ok(scanned) => scanned,
@@ -231,27 +233,34 @@ fn at_path<'a, T>(found: &'a BTreeMap<String, T>, path: &str) -> Option<&'a T> {
 /// each title's own path the name of a second file (RF-R12): the first of `second_names` that is free as Decide has it
 /// (`is_free`). Only paths under a library root of the job's own settings (`movies_root` or `tv_root`) are looked at,
 /// once that root answers. A path that is a file, or a link to one, has a file, and one that `fs::symlink_metadata`
-/// says is not found goes in the set (a folder the share would not open has opened since, and the title files there).
-/// A path that holds a folder or a link to anything else, or whose read fails any other way, is in neither. There is no
-/// name with nothing at the path, since the job then takes that one, nor when a name cannot be read or each is taken.
+/// says twice is not found goes in the set (a folder the share would not open has opened since, and the title files
+/// there). A path that holds a folder or a link to anything else, or whose read fails any other way, is in neither, and
+/// so is one that is not found while its root does not answer. There is no name with nothing at the path, since the job
+/// then takes that one, nor when a name cannot be read or each is taken. That nothing is at a path or a name is
+/// believed only when the root answers after the first look and a second one finds nothing either (`look_again`).
 ///
 /// One look covers the whole sheet, first the files and then the names, and takes no longer than the limit of one
-/// listing (`bounded_listing`), however much it reads. A library that hangs holds the sheet once. What was read until
-/// then counts, and the rest is as with a root that does not answer. Nothing is read at a hold after the copy, which
-/// has no collision yet (T36-R19). Runs on the review worker's thread, never the owner's. Changed: the review page's
-/// answers, task 5 (the names, the limit).
+/// listing (`bounded_listing`), however much it reads and however often it asks a root again. A library that hangs
+/// holds the sheet once. What was read until then counts, and the rest is as with a root that does not answer.
+///
+/// No root is asked and nothing is read for a sheet that shows no file in the way: that of a hold after the copy, which
+/// has no collision yet (T36-R19), of a filed job (ruling T33-R1), and one for another movie or show than the job's own
+/// (`review_tv::own_identity`, the rule of `BuiltFor.another`), whose titles do not take the job's paths. Runs on the
+/// review worker's thread, never the owner's. Changed: the review page's answers, task 5 (the names, the limit) and the
+/// final fixes (the second look, the sheets without one).
 fn in_the_way(inputs: &DocInputs<'_>, shares: &Arc<dyn ShareConnector>) -> InTheWay {
     let (record, settings) = (inputs.record, inputs.settings);
-    if record.state == (State::NeedsReview { held: Held::AfterCopy }) {
+    let is_at_the_gate = record.state == (State::NeedsReview { held: Held::DispositionGate });
+    if !is_at_the_gate || !record.plan.as_ref().is_some_and(|plan| review_tv::own_identity(plan, &inputs.with)) {
         return InTheWay::default();
     }
     let roots = [&settings.movies_root, &settings.tv_root].map(|root| configured_root(root.as_deref()));
     let mut answers: BTreeMap<&str, bool> = BTreeMap::new();
-    let mut asked: Vec<(String, Vec<String>)> = Vec::new();
+    let mut asked: Vec<(String, String, Vec<String>)> = Vec::new();
     for path in &record.collisions {
         let Some(root) = roots.into_iter().flatten().find(|root| Path::new(path).starts_with(root)) else { continue };
         if *answers.entry(root).or_insert_with(|| shares.reach(root) == Reach::Reachable) {
-            asked.push((path.clone(), second_names(inputs, path)));
+            asked.push((root.to_string(), path.clone(), second_names(inputs, path)));
         }
     }
     let Some(root) = answers.iter().find(|(_, answers)| **answers).map(|(root, _)| *root) else {
@@ -264,9 +273,9 @@ fn in_the_way(inputs: &DocInputs<'_>, shares: &Arc<dyn ShareConnector>) -> InThe
         // Taken only to write down what was read: a read that hangs must not hold the lock.
         let found = || seen.lock().unwrap_or_else(PoisonError::into_inner);
         let mut taken = Vec::new();
-        for (path, names) in asked {
+        for (root, path, names) in asked {
             // `symlink_metadata` first: a link is something at the path even when its target is gone.
-            match fs::symlink_metadata(&path) {
+            match look_again(connector.as_ref(), &root, is_not_found, || fs::symlink_metadata(&path)) {
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     found().nothing_at.insert(path);
                     continue;
@@ -278,13 +287,13 @@ fn in_the_way(inputs: &DocInputs<'_>, shares: &Arc<dyn ShareConnector>) -> InThe
                 let file = FileThere { bytes: meta.len(), modified_unix: modified_unix(&meta).unwrap_or(0) };
                 found().files.insert(path.clone(), file);
             }
-            taken.push((path, names));
+            taken.push((root, path, names));
         }
-        for (path, names) in taken {
+        for (root, path, names) in taken {
             if let Some(folder) = Path::new(&path).parent().filter(|_| !names.is_empty()) {
                 connector.before_listing(folder);
             }
-            if let Some(name) = first_free(&names, &own) {
+            if let Some(name) = first_free(connector.as_ref(), &root, &names, &own) {
                 found().free.insert(path, name.to_string());
             }
         }
@@ -297,12 +306,8 @@ fn in_the_way(inputs: &DocInputs<'_>, shares: &Arc<dyn ShareConnector>) -> InThe
 }
 
 /// The names that a second file at `path` can get, from the first copy number to the last, each by the namer that files
-/// it (`path_as_copy`): those of the title whose decision has that path. None for a filed job, whose sheet asks nothing
-/// about a file in the way (ruling T33-R1).
+/// it (`path_as_copy`): those of the title whose decision has that path.
 fn second_names(inputs: &DocInputs<'_>, path: &str) -> Vec<String> {
-    if inputs.record.state == State::Filed {
-        return Vec::new();
-    }
     let has_it = |title: &&TitleRecord| {
         let decided = title.decision.as_ref().and_then(|decision| decision.path.as_ref());
         decided.is_some_and(|decided| same_path(&decided.path, path))
@@ -311,10 +316,41 @@ fn second_names(inputs: &DocInputs<'_>, path: &str) -> Vec<String> {
     (KEEP_BOTH_COPY..=COPY_LABEL_MAX).map_while(|n| review_doc::path_as_copy(inputs, &title.key, n)).collect()
 }
 
-/// The first of `names` that is free (`is_free`); None when each is taken, and when one before it cannot be read.
-fn first_free<'a>(names: &'a [String], own: &[FiledFile]) -> Option<&'a str> {
+/// What `look` finds under the library root `root`, where one answer that `is_nothing` is not believed: a share that
+/// drops for a moment has nothing at any path. So `look` runs once more after a `reach` of the root that answers, and
+/// what it finds then counts, as in `folders::Library::folders_in`. A root that does not answer is an Err with the
+/// reason. Def: the review page's answers, the final fixes.
+fn look_again<T>(
+    shares: &dyn ShareConnector,
+    root: &str,
+    is_nothing: impl Fn(&io::Result<T>) -> bool,
+    look: impl Fn() -> io::Result<T>,
+) -> io::Result<T> {
+    let found = look();
+    if !is_nothing(&found) {
+        return found;
+    }
+    match shares.reach(root) {
+        Reach::Reachable => look(),
+        Reach::Unreachable(why) => Err(io::Error::other(why)),
+    }
+}
+
+fn is_not_found<T>(found: &io::Result<T>) -> bool {
+    found.as_ref().is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+/// The first of `names`, under the library root `root`, that is free (`is_free`, looked at again as `look_again` has
+/// it); None when each is taken, and when one before it cannot be read or the root does not answer then.
+fn first_free<'a>(
+    shares: &dyn ShareConnector,
+    root: &str,
+    names: &'a [String],
+    own: &[FiledFile],
+) -> Option<&'a str> {
     for name in names {
-        match is_free(Path::new(name), own) {
+        let says_free = |free: &io::Result<bool>| matches!(free, Ok(true));
+        match look_again(shares, root, says_free, || is_free(Path::new(name), own)) {
             Ok(true) => return Some(name),
             Ok(false) => {}
             Err(_) => return None,
@@ -667,6 +703,9 @@ mod tests {
     use lazymkv_core::tracks::audio::AudioFacts;
     use lazymkv_core::tracks::subtitle::SubtitleFacts;
     use lazymkv_platform::fakes::FakeShares;
+    use lazymkv_platform::{NoReach, SHARE_CALL_LIMIT};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     const ID: &str = "0000000000000000000000000000000a-1";
     const STAGING: &str = "S:/made-up-staging";
@@ -1142,7 +1181,7 @@ mod tests {
         let library = job.context.settings.movies_root.clone().unwrap();
         let fake = Arc::new(FakeShares::new());
         // Long enough for a library that answers, also on a busy computer.
-        let limit = std::time::Duration::from_secs(1);
+        let limit = Duration::from_secs(1);
         let shares: Arc<dyn ShareConnector> = Arc::new(lazymkv_platform::Bounded::new(Arc::clone(&fake) as _, limit));
 
         fake.set_reach(&library, Reach::Unreachable("made-up cable out".to_string()));
@@ -1161,6 +1200,163 @@ mod tests {
         gate.release();
         assert_eq!(fake.listings(&library), 2, "each sheet waits once");
         assert_eq!(collision_of(&job, &shares).1.second_path, Some(numbered(&path, 2)));
+    }
+
+    /// The sheet of a filed job and one for another movie or show than the job's own show no file in the way, so none
+    /// is looked for: a library that hangs holds neither. Each is the sheet that a look would give, whatever it finds.
+    #[test]
+    fn a_sheet_that_shows_no_file_in_the_way_looks_for_none() {
+        let s = Scratch::new("review-no-look");
+        let (mut job, path) = held_for_a_file(&s);
+        let library = job.context.settings.movies_root.clone().unwrap();
+        let fake = Arc::new(FakeShares::new());
+        let shares: Arc<dyn ShareConnector> = Arc::clone(&fake) as _;
+        let gate = State::NeedsReview { held: Held::DispositionGate };
+        let another = |kind| Some(TmdbIdentity { kind, id: 900002 });
+        let (movie, show) = (another(TmdbKind::Movie), another(TmdbKind::Tv));
+        let text = |doc: &ReviewDoc| serde_json::to_string(doc).unwrap();
+        for (state, identity) in
+            [(State::Filed, None), (State::Filed, movie), (gate.clone(), movie), (gate.clone(), show)]
+        {
+            (job.context.record.state, job.with.identity) = (state, identity);
+            let which = format!("{:?}, {identity:?}", job.context.record.state);
+            let doc = build_review(&job, &shares, NOW).doc.unwrap();
+
+            let scanned = job_scan(&job.context.job_dir, &job.context.record).unwrap();
+            let read = read_evidence(&job.context, &scanned, shares.as_ref(), NOW);
+            let sheet = sheet_record(&job, &scanned, &read);
+            let there = BTreeMap::from([(path.clone(), "5 bytes, 2027-01-15".to_string())]);
+            let nothing_at = BTreeSet::from([path.clone()]);
+            for (there, nothing_at) in [(&there, &BTreeSet::new()), (&BTreeMap::new(), &nothing_at)] {
+                let mut looked = review_doc::build(&DocInputs {
+                    collisions: there, nothing_at, tmdb: sheet.tmdb.as_ref(), tmdb_missing: sheet.missing.as_deref(),
+                    ..inputs(&job, &scanned, &read)
+                })
+                .unwrap();
+                looked.stamp = Some(job.stamp.clone());
+                assert_eq!(text(&doc), text(&looked), "{which}");
+            }
+        }
+        assert_eq!((fake.reaches(&library), fake.listings(&library)), (0, 0));
+        // The job's own movie, named by the request, is no other one.
+        job.context.record.state = gate;
+        job.with.identity = job.context.record.plan.as_ref().unwrap().identity.tmdb;
+        assert_eq!(collision_of(&job, &shares).1.file.map(|file| file.bytes), Some(5));
+    }
+
+    /// A share that drops once, just before the look at the folder `at`, so that nothing is found in the library.
+    /// `then` runs with it. At the next `reach` that answers, the library has all its files again.
+    struct Drops<F> {
+        fake: Arc<FakeShares>,
+        library: String,
+        at: String,
+        then: F,
+        limit: Duration,
+        dropped: AtomicBool,
+    }
+
+    impl<F: Fn(&FakeShares) + Send + Sync + 'static> Drops<F> {
+        /// The document of `job` through a share that drops at `at`.
+        fn sheet(job: &ReviewJob, at: &str, limit: Duration, then: F) -> ReviewDoc {
+            let library = job.context.settings.movies_root.clone().unwrap();
+            let (fake, at) = (Arc::new(FakeShares::new()), at.to_string());
+            let shares: Arc<dyn ShareConnector> =
+                Arc::new(Drops { fake, library, at, then, limit, dropped: AtomicBool::new(false) });
+            build_review(job, &shares, NOW).doc.unwrap()
+        }
+    }
+
+    impl<F> Drops<F> {
+        fn elsewhere(&self) -> String {
+            format!("{} elsewhere", self.library)
+        }
+    }
+
+    impl<F: Fn(&FakeShares) + Send + Sync> ShareConnector for Drops<F> {
+        fn reach(&self, root: &str) -> Reach {
+            let answer = self.fake.reach(root);
+            if answer == Reach::Reachable && root == self.library && Path::new(&self.elsewhere()).exists() {
+                fs::rename(self.elsewhere(), &self.library).unwrap();
+            }
+            answer
+        }
+
+        fn free_bytes(&self, root: &str) -> io::Result<u64> {
+            self.fake.free_bytes(root)
+        }
+
+        fn volume(&self, root: &str) -> Option<String> {
+            self.fake.volume(root)
+        }
+
+        fn listing_limit(&self) -> Duration {
+            self.limit
+        }
+
+        fn before_listing(&self, dir: &Path) {
+            if dir == Path::new(&self.at) && !self.dropped.swap(true, Ordering::SeqCst) {
+                fs::rename(&self.library, self.elsewhere()).unwrap();
+                (self.then)(&self.fake);
+            }
+        }
+
+        fn try_login(&self, share: &str, _: &str, _: &str) -> Result<(), (NoReach, String)> {
+            panic!("a login was tried at {share}")
+        }
+    }
+
+    /// Puts the library back that `Drops` took away.
+    fn put_back(library: &str) {
+        fs::rename(format!("{library} elsewhere"), library).unwrap();
+    }
+
+    /// A share that drops for a moment has none of its files, and may answer again right after that. The sheet is then
+    /// the one of a share that never dropped: the file is still in the way, and a name that is taken is not free.
+    #[test]
+    fn a_file_that_a_dropped_share_did_not_have_is_looked_for_again() {
+        let s = Scratch::new("review-dropped-share");
+        let (job, path) = held_for_a_file(&s);
+        fs::write(numbered(&path, 2), b"another").unwrap();
+        let library = job.context.settings.movies_root.clone().unwrap();
+        let steady: Arc<dyn ShareConnector> = Arc::new(FakeShares::new());
+        let (doc, item) = collision_of(&job, &steady);
+        assert_eq!((item.file, item.second_path), (file_at(&path).0, Some(numbered(&path, 3))));
+        for at in [&library, &folder_of(&path)] {
+            assert_eq!(Drops::sheet(&job, at, SHARE_CALL_LIMIT, |_| {}), doc, "dropped at {at}");
+        }
+    }
+
+    /// While the share does not answer, what is not found is not known: the sheet is the one of a library that does not
+    /// answer, and keeps what was read before. That the share is asked again is inside the look's one time limit.
+    #[test]
+    fn a_file_that_is_not_found_while_the_share_is_away_is_not_gone() {
+        let s = Scratch::new("review-share-away");
+        let (job, path) = held_for_a_file(&s);
+        let library = job.context.settings.movies_root.clone().unwrap();
+        let away = {
+            let library = library.clone();
+            move |fake: &FakeShares| fake.set_reach(&library, Reach::Unreachable("made-up cable out".to_string()))
+        };
+        let fake = FakeShares::new();
+        away(&fake);
+        let silent = collision_of(&job, &(Arc::new(fake) as Arc<dyn ShareConnector>)).0;
+
+        assert_eq!(Drops::sheet(&job, &library, SHARE_CALL_LIMIT, away.clone()), silent);
+        put_back(&library);
+        let doc = Drops::sheet(&job, &folder_of(&path), SHARE_CALL_LIMIT, away);
+        put_back(&library);
+        let item = doc.titles.iter().flat_map(|title| &title.items).find(|item| item.kind == ItemKind::Collision);
+        assert_eq!(item.map(|item| (item.file, item.second_path.clone())), Some((file_at(&path).0, None)));
+
+        let stalled = Arc::new(Mutex::new(None));
+        let hangs = {
+            let (library, stalled) = (library.clone(), Arc::clone(&stalled));
+            move |fake: &FakeShares| *stalled.lock().unwrap() = Some(fake.stall(&library))
+        };
+        assert_eq!(Drops::sheet(&job, &library, Duration::from_secs(1), hangs), silent, "it hangs when asked again");
+        // Put back first, so that the look that still runs moves nothing when it is let go.
+        put_back(&library);
+        assert!(stalled.lock().unwrap().take().is_some());
     }
 
     /// RF-R11: a track's place is among the tracks of its kind in the staged file, from 1, and only of a finished rip
