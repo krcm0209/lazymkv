@@ -61,6 +61,11 @@ mod top_bar;
 /// the same, task 9.
 pub mod links;
 
+/// What the desktop app and the helper that stores a secret say to each other (the app's design, part 9.9), compiled
+/// and tested on every system. `win::hand_over` and `win::take_over` make the Windows calls. Def: the app's set-up,
+/// task 3. Use: `lazymkvctl store-secret`, and the app's set-up, task 15.
+pub mod hand_over;
+
 /// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
 /// the steps that make, remove, start and look them up, and the check of the programs they start, compiled and tested
 /// on every system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the

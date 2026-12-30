@@ -37,6 +37,7 @@ mod drives;
 mod eject;
 mod files;
 mod folder;
+mod hand_over;
 mod host;
 mod instance;
 mod job;
@@ -75,6 +76,7 @@ pub use folder::{
 #[cfg(any(test, feature = "fakes"))]
 pub(crate) use folder::hold;
 pub(crate) use folder::profile_folder;
+pub use hand_over::{hand_over, take_over, NotHandedOver, LONGEST};
 pub use host::WinHost;
 pub use instance::{
     close_app, keep_libraries_to_known_folders, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal,

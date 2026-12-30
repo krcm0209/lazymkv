@@ -59,7 +59,7 @@ impl PipeConnector {
 
     /// One open of the pipe's client end (step 2 of `connect`): the handle, or the failure's operating-system code,
     /// read at once.
-    fn open(&self) -> Result<OwnedHandle, i32> {
+    pub(super) fn open(&self) -> Result<OwnedHandle, i32> {
         // SAFETY: the name is NUL-terminated and lives in `self`; the attributes and the template may be null, for a
         // default descriptor, a handle no child inherits and no template.
         let raw = unsafe {
