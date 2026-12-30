@@ -2,6 +2,9 @@
 //! Rust over `SetupPc`, so that every system tests them.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::{TaskKind, APP_PROGRAM};
 
 /// What Windows says of the account with a SID (security identifier; TS-R15). Def: the installer's tasks, task 5.
 /// Use: `SetupPc::account`.
@@ -37,6 +40,27 @@ pub struct WindowsKind {
     pub processor: Option<String>,
 }
 
+/// Which of lazymkv's programs run, in any session of Windows (TS-R19). Def: the installer's tasks, task 6.
+/// Use: `SetupPc::running`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Running {
+    /// The engine, or the watcher that starts it again, which is the same program.
+    pub engine: bool,
+    /// The desktop app.
+    pub app: bool,
+}
+
+/// What of lazymkv runs, by the file names of all programs that run, among them this program's, `own`. Err for a list
+/// without that one, since the list is empty when Windows did not give it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn running_among(names: &[String], own: &str) -> Result<Running, String> {
+    let runs = |program: &str| names.iter().any(|name| name.eq_ignore_ascii_case(program));
+    if !runs(own) {
+        return Err(format!("its list does not have {own}, which runs"));
+    }
+    Ok(Running { engine: runs(TaskKind::Engine.program()), app: runs(APP_PROGRAM) })
+}
+
 /// The PC, as `lazymkvctl setup` sees it. `win::ThisPc` is the real one, `fakes::FakePc` the stand-in.
 /// Def: the installer's tasks, task 5. Use: lazymkv-ctl.
 pub trait SetupPc {
@@ -61,4 +85,38 @@ pub trait SetupPc {
     /// Whether the engine would refuse this folder, as `protect_data_folder` words it. Changes nothing; Ok when there
     /// is none.
     fn look_at_folder(&self, path: &Path) -> Result<(), String>;
+    /// Which programs of lazymkv run now.
+    fn running(&self) -> Result<Running, String>;
+    /// Tells the desktop app to end. False when no app listens for that.
+    fn close_app(&self) -> Result<bool, String>;
+    /// Starts the engine's task. Ok says that Windows took the request, not that the engine runs.
+    fn start_engine(&self) -> Result<(), String>;
+    /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. Err when there is none.
+    fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<(), String>;
+    /// The time since a fixed moment, on a clock that nobody sets.
+    fn now(&self) -> Duration;
+    /// The time in Unix seconds, as the engine notes it.
+    fn unix(&self) -> u64;
+    /// Waits for `time`.
+    fn pause(&self, time: Duration);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_runs_is_told_by_the_names_of_the_programs() {
+        let among = |names: &[&str]| {
+            running_among(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), "lazymkvctl.exe")
+        };
+        assert_eq!(among(&["System", "LAZYMKVCTL.EXE"]), Ok(Running::default()));
+        assert_eq!(among(&["lazymkvctl.exe", "Lazymkv-Engine.exe"]), Ok(Running { engine: true, app: false }));
+        assert_eq!(among(&["lazymkv.exe", "lazymkvctl.exe"]), Ok(Running { engine: false, app: true }));
+        assert_eq!(among(&["lazymkvctl.exe", "lazymkv-ocr.exe", "lazymkv"]), Ok(Running::default()), "other programs");
+        // An empty list is how the look at the programs fails.
+        for names in [&[][..], &["lazymkv-engine.exe"]] {
+            assert_eq!(among(names), Err("its list does not have lazymkvctl.exe, which runs".to_string()));
+        }
+    }
 }

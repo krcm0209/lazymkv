@@ -3,18 +3,20 @@
 //! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe, a fake host and a PC
 //! that Setup looks at. Every engine and client test builds its `Platform` from these (Tasks 22 to 29).
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use lazymkv_core::ipc::START_REFUSED_FILE;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
-use crate::setup::{AccountName, SetupPc, TaskThere, WindowsKind};
+use crate::setup::{AccountName, Running, SetupPc, TaskThere, WindowsKind};
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
     IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
     TaskState, Tray, TrayMessage, TrayView};
@@ -1103,7 +1105,8 @@ pub fn kill_handle(kill: impl Fn() -> io::Result<()> + Send + Sync + 'static) ->
 }
 
 /// A PC as a test describes it, for `lazymkvctl setup`. Each field is what the trait's function of a similar name
-/// answers. Def: the installer's tasks, task 5. Use: lazymkv-ctl.
+/// answers. Its clock begins at zero, `UNIX` in Unix time, and only `pause` moves it, but for `real_time`. A list with
+/// moments says what is so from each of them on, in their order. Def: the installer's tasks, task 5. Use: lazymkv-ctl.
 pub struct FakePc {
     pub raised: bool,
     pub windows: WindowsKind,
@@ -1118,6 +1121,39 @@ pub struct FakePc {
     pub changeable: Vec<PathBuf>,
     /// What the look at a folder says.
     pub data_look: Result<(), String>,
+    /// Which programs of lazymkv run.
+    pub at: Vec<(Duration, Running)>,
+    /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
+    pub start: Result<Vec<(Duration, Running)>, String>,
+    /// Why Windows does not say what runs.
+    pub no_list: Option<String>,
+    /// What `close_app` answers.
+    pub close: Vec<(Duration, Result<bool, String>)>,
+    /// Whether the app ends once `close_app` has told it to.
+    pub app_ends: bool,
+    /// The numbers of other programs that run, as Setup's own.
+    pub others: Vec<u32>,
+    /// The ones among them that `when_ended` waits for. None of them ends.
+    pub watched: RefCell<Vec<u32>>,
+    /// How far `pause` has moved the clock.
+    pub clock: Cell<Duration>,
+    /// When the engine's task was started.
+    pub engine_started: Cell<Option<Duration>>,
+    /// Whether `close_app` has told the app to end.
+    pub app_told: Cell<bool>,
+    /// `real_time`'s part.
+    pub real: Option<RealTime>,
+}
+
+/// The clock of `FakePc::real_time`, and what runs.
+pub struct RealTime {
+    pub since: Instant,
+    pub running: Box<dyn Fn() -> Running>,
+}
+
+/// What holds at `now`: the last entry whose moment has come.
+fn latest<T>(entries: &[(Duration, T)], now: Duration) -> Option<&T> {
+    entries.iter().rev().find(|(from, _)| *from <= now).map(|(_, entry)| entry)
 }
 
 impl FakePc {
@@ -1125,6 +1161,8 @@ impl FakePc {
     pub const ADA: &str = "S-1-5-21-1000-2000-3000-1001";
     /// The SID of the account "Jürgen".
     pub const JUERGEN: &str = "S-1-5-21-1000-2000-3000-1002";
+    /// The Unix time at which its clock begins.
+    pub const UNIX: u64 = 1_800_000_000;
 
     /// An x64 PC with Windows 11 that never had lazymkv, with the administrator Ada at its desktop. Its accounts are
     /// Ada and Jürgen. lazymkv's folders would be below `folder`, and neither is made.
@@ -1141,7 +1179,71 @@ impl FakePc {
             data_folder: Some(folder.join("ProgramData").join("lazymkv")),
             changeable: Vec::new(),
             data_look: Ok(()),
+            at: Vec::new(),
+            start: Ok(Vec::new()),
+            no_list: None,
+            close: Vec::new(),
+            app_ends: false,
+            others: Vec::new(),
+            watched: RefCell::default(),
+            clock: Cell::default(),
+            engine_started: Cell::default(),
+            app_told: Cell::default(),
+            real: None,
         }
+    }
+
+    /// A PC whose clock is the real one, on which `running` says what runs, for a test with a whole engine. `pause`
+    /// sleeps. Def: the installer's tasks, task 6. Use: the same.
+    pub fn real_time(running: impl Fn() -> Running + 'static) -> FakePc {
+        let real = RealTime { since: Instant::now(), running: Box::new(running) };
+        FakePc { real: Some(real), ..FakePc::fresh(Path::new("no-such-folder")) }
+    }
+
+    /// From `moment` on, `running` is what runs.
+    pub fn until(mut self, moment: Duration, running: Running) -> FakePc {
+        self.at.push((moment, running));
+        self
+    }
+
+    /// The app ends once it is told to.
+    pub fn ends_when_told(self) -> FakePc {
+        FakePc { app_ends: true, ..self }
+    }
+
+    /// No app listens for the event that ends it.
+    pub fn without_event(self) -> FakePc {
+        FakePc { close: vec![(Duration::ZERO, Ok(false))], ..self }
+    }
+
+    pub fn app_was_told(&self) -> bool {
+        self.app_told.get()
+    }
+
+    /// The engine's task starts `running`, which stays.
+    pub fn starts(self, running: Running) -> FakePc {
+        FakePc { start: Ok(vec![(Duration::ZERO, running)]), ..self }
+    }
+
+    /// The engine's task starts the engine, which runs for `time`.
+    pub fn starts_and_ends_after(self, time: Duration) -> FakePc {
+        let engine = Running { engine: true, app: false };
+        FakePc { start: Ok(vec![(Duration::ZERO, engine), (time, Running::default())]), ..self }
+    }
+
+    /// An engine left `message` in the data folder, at `time`, as the reason why it did not start. The message is one
+    /// that JSON holds as it is.
+    pub fn refused(self, time: u64, message: &str) -> FakePc {
+        let folder = self.data_folder.as_ref().expect("a data folder");
+        std::fs::create_dir_all(folder).unwrap();
+        let text = format!(r#"{{"time":{time},"version":"0.2.0","message":"{message}"}}"#);
+        std::fs::write(folder.join(START_REFUSED_FILE), text).unwrap();
+        self
+    }
+
+    /// The engine's log.
+    pub fn log(&self) -> PathBuf {
+        self.data_folder.as_ref().expect("a data folder").join("engine.log")
     }
 }
 
@@ -1184,6 +1286,60 @@ impl SetupPc for FakePc {
 
     fn look_at_folder(&self, _path: &Path) -> Result<(), String> {
         self.data_look.clone()
+    }
+
+    fn running(&self) -> Result<Running, String> {
+        if let Some(detail) = &self.no_list {
+            return Err(detail.clone());
+        }
+        if let Some(real) = &self.real {
+            return Ok((real.running)());
+        }
+        let now = self.now();
+        let started = self.engine_started.get().zip(self.start.as_ref().ok());
+        let started = started.and_then(|(from, entries)| latest(entries, now.saturating_sub(from)));
+        let mut running = started.or_else(|| latest(&self.at, now)).copied().unwrap_or_default();
+        running.app &= !(self.app_ends && self.app_told.get());
+        Ok(running)
+    }
+
+    fn close_app(&self) -> Result<bool, String> {
+        let answer = latest(&self.close, self.now()).cloned().unwrap_or(Ok(true));
+        self.app_told.set(self.app_told.get() || answer == Ok(true));
+        answer
+    }
+
+    fn start_engine(&self) -> Result<(), String> {
+        self.start.as_ref().map_err(String::clone)?;
+        self.engine_started.set(Some(self.now()));
+        Ok(())
+    }
+
+    fn when_ended(&self, pid: u32, _then: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        if !self.others.contains(&pid) {
+            return Err(format!("there is no program {pid}"));
+        }
+        self.watched.borrow_mut().push(pid);
+        Ok(())
+    }
+
+    fn now(&self) -> Duration {
+        self.real.as_ref().map_or(self.clock.get(), |real| real.since.elapsed())
+    }
+
+    fn unix(&self) -> u64 {
+        FakePc::UNIX + self.now().as_secs()
+    }
+
+    fn pause(&self, time: Duration) {
+        match &self.real {
+            Some(_) => std::thread::sleep(time),
+            None => {
+                self.clock.set(self.clock.get() + time);
+                // Nothing that a test describes takes so long, and a loop without an end would not fail.
+                assert!(self.clock.get() < Duration::from_secs(86_400), "the clock of the stand-in ran for a day");
+            }
+        }
     }
 }
 

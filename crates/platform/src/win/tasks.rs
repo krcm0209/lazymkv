@@ -93,7 +93,7 @@ pub(super) fn system_folder() -> Result<PathBuf, String> {
 /// Runs schtasks.exe with `arguments` to its end, at most for `LIMIT`, as `JobProcessGuard` starts every program: with
 /// only the variables of `CHILD_ENV_NAMES`, no window and no input, in a Job Object of its own, so that ending it ends
 /// nothing else. A program that a task starts is not in that Job Object, since Task Scheduler starts it.
-fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
+pub(super) fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
     let system = system_folder()?;
     let spawn = Spawn {
         program: system.join("schtasks.exe"),
