@@ -5663,7 +5663,8 @@ impl Owner {
                 Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
             };
             if let Some(stage) = waits {
-                lines.push(JobLine { id: id.clone(), origin: None, stage, running: None, to_come: None });
+                let id = id.clone();
+                lines.push(JobLine { id, origin: None, stage, running: None, to_come: None, opening_ms: 0 });
                 continue;
             }
             lines.extend(self.paces.watch.line(&self.store.job_dir(id), record, &job.settings, &state, now_ms));

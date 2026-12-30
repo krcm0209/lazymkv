@@ -97,6 +97,7 @@ use crate::look::LOOK_EVERY;
 use crate::menu_keep::{apply_note, hand_over, keep_for_job, NoteChange};
 use crate::menu_map::{after_an_answer, disc_id_of, has_mark, made_a_map, make_for_job, AgentSeam, MapNotes, MapWanted};
 use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepRunner};
+use crate::pace::opening_ms;
 use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
 use crate::review_store::{self, ReviewFile, Reviewed};
@@ -1468,8 +1469,10 @@ pub(crate) fn not_run_line(name: &str, error: &io::Error) -> String {
     format!("ended {name}: {error}")
 }
 
-/// The piece of `kind` for the title `key` of `plan`: its size is the title's bytes as the scan gives them.
+/// The piece of `kind` for the title `key` of `plan`, of an extra by the extra's kind: its size is the title's bytes as
+/// the scan gives them.
 fn title_piece(kind: PaceKind, plan: Option<&Plan>, key: &str) -> Work {
+    let kind = if plan.is_some_and(|plan| plan.is_extra(key)) { kind.of_extra() } else { kind };
     let planned = plan.and_then(|plan| plan.titles.iter().find(|planned| planned.key == key));
     Work { kind, title: Some(key.to_string()), size: planned.and_then(|planned| planned.size) }
 }
@@ -1590,19 +1593,21 @@ impl Step<'_> {
         self.news(News::Began(work.clone()));
     }
 
-    /// Tells that `work` is done, in `ms` when that was measured. Its title's role is the record's plan's.
+    /// Tells that `work` is done, in `ms` when that was measured. An extra's rip and extraction are told without the
+    /// time in which the disc or its copy was opened (KP6-E26), and without a time when that is not known or was
+    /// longer (KP6-E27). Of an extra's final file no time is passed on (KP6-E25): it is small, mostly the program's
+    /// start, and would say too much for a movie. The passes are never an extra's, also not while Decide reads one
+    /// that an answer made an episode, and the record's plan still calls an extra.
     fn is_over(&self, work: Work, ms: Option<u64>) {
-        self.is_over_by(self.job.record.plan.as_ref(), work, ms);
-    }
-
-    /// `is_over` for a step that works by `plan`, which in Extracting can be newer than the record's (`made_again`). Of
-    /// an extra's rip, extraction and final file no time is passed on (KP6-E25): an extra is small, mostly the
-    /// programs' start, and would say hours too much for a movie. The passes are never an extra's, also not while
-    /// Decide reads one that an answer made an episode, and the record's plan still calls an extra.
-    fn is_over_by(&self, plan: Option<&Plan>, work: Work, ms: Option<u64>) {
-        let of_its_file = matches!(work.kind, PaceKind::Rip | PaceKind::Extract | PaceKind::Remux);
-        let is_extra = |key: &String| plan.is_some_and(|plan| plan.is_extra(key));
-        let ms = ms.filter(|_| !(of_its_file && work.title.as_ref().is_some_and(is_extra)));
+        let is_extra = |key: &String| self.job.record.plan.as_ref().is_some_and(|plan| plan.is_extra(key));
+        let ms = match work.kind {
+            PaceKind::RipExtra | PaceKind::ExtractExtra => {
+                let opening_ms = opening_ms(&self.job.job_dir, work.kind);
+                ms.zip(opening_ms).and_then(|(ms, opening_ms)| ms.checked_sub(opening_ms)).filter(|ms| *ms > 0)
+            }
+            PaceKind::Remux => ms.filter(|_| !work.title.as_ref().is_some_and(is_extra)),
+            _ => ms,
+        };
         self.news(News::Done { work, ms });
     }
 
@@ -2987,7 +2992,7 @@ impl Step<'_> {
                     }) {
                         return Err(cancelled());
                     }
-                    self.is_over_by(Some(&plan), piece, Some(extracted.run.elapsed_ms));
+                    self.is_over(piece, Some(extracted.run.elapsed_ms));
                     return Ok(event(Event::TitleExtracted));
                 }
                 RipOutcome::Licence { message } => {
