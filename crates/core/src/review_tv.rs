@@ -19,13 +19,14 @@ use crate::plan::kind::{
 use crate::plan::tv::{self, Found, SeasonSession, SuggestOrder};
 use crate::plan::{Plan, PlannedRole, PlannedTitle};
 use crate::record::TitleRecord;
+use crate::refusal::{Refusal, RefusalCode};
 use crate::remembered::{signature, Overrides, StreamSignature, TitleOverrideEntry, TitleRole};
 use crate::review::ReviewReason;
 use crate::review_doc::{
     did_not_rip, has_no_file, identity_standing, in_a_folder_that_is_gone, label_unanswered_line, library_folder,
-    listed_row, named_twice, not_in_copy, not_offered, shown_text, DocEpisode, DocIdentity, DocInputs, DocNaming,
-    DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith,
-    SeasonFrom, NOTHING_TO_EXTRACT, NOT_IN_COPY,
+    listed_row, named_twice, not_in_copy, not_offered, nothing_to_extract, shown_text, DocEpisode, DocIdentity,
+    DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind,
+    ReviewDoc, ReviewWith, SeasonFrom, IDENTITY_ID, NOT_IN_COPY, SEASON_ID,
 };
 use crate::settings::{configured_root, Settings};
 
@@ -1285,10 +1286,15 @@ const NOT_A_SEASON: &str = "Not a season. Type a number, or 0 for the specials."
 /// The first episode on a disc is no whole number from 1 (PU-15).
 const NOT_A_FIRST: &str = "Not an episode number. Type a number from 1.";
 
-/// Sentence 26 for `word`, with the word for an extra while `extras` are kept.
-fn not_an_episode(word: &str, extras: bool) -> String {
+/// The place of a refusal of the first episode on a disc (PU-15), which is given with the request and is no item.
+const FIRST_ID: &str = "first";
+
+/// Sentence 26 for the item `id`'s `word`, with the word for an extra while `extras` are kept.
+fn not_an_episode(id: &str, word: &str, extras: bool) -> Refusal {
     let or_else = if extras { ", x for an extra, or n." } else { ", or n." };
-    format!("\"{word}\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season{or_else}")
+    let message =
+        format!("\"{word}\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season{or_else}");
+    Refusal::new(RefusalCode::NotAnEpisode, message).about(id)
 }
 
 /// A whole number written in digits alone (no sign, no space); None for anything else or a number past `u32`.
@@ -1315,7 +1321,7 @@ fn episode_numbers(text: &str) -> Option<Vec<u32>> {
 /// season is sentence 25. Anything else is sentence 26. Letters are read in either case and spaces around the word are
 /// not part of it. "x" and "extra" are answers only while `extras` are kept (`ReviewDoc.extras_kept`). Def: phase 4
 /// pull request 3, Task 5. Use: Tasks 7, 10. Changed: what-to-keep plan 6, T7.
-pub fn episode_answer(id: &str, word: &str, season: Option<u32>, extras: bool) -> Result<TitleRole, String> {
+pub fn episode_answer(id: &str, word: &str, season: Option<u32>, extras: bool) -> Result<TitleRole, Refusal> {
     let typed = word.trim();
     let lower = typed.to_ascii_lowercase();
     if lower == "n" || lower == NOT_WANTED {
@@ -1328,26 +1334,30 @@ pub fn episode_answer(id: &str, word: &str, season: Option<u32>, extras: bool) -
         let (season, episodes) = rest
             .split_once('e')
             .and_then(|(season, numbers)| Some((whole(season)?, episode_numbers(numbers)?)))
-            .ok_or_else(|| not_an_episode(word, extras))?;
+            .ok_or_else(|| not_an_episode(id, word, extras))?;
         return Ok(TitleRole::Episodes { season, episodes });
     }
-    let episodes = episode_numbers(&lower).ok_or_else(|| not_an_episode(word, extras))?;
+    let episodes = episode_numbers(&lower).ok_or_else(|| not_an_episode(id, word, extras))?;
     match season {
         Some(season) => Ok(TitleRole::Episodes { season, episodes }),
-        None => Err(format!("\"{id}={typed}\" needs a season. Add --answer season=N, or write sNe{typed}.")),
+        None => {
+            let message = format!("\"{id}={typed}\" needs a season. Add --answer season=N, or write sNe{typed}.");
+            Err(Refusal::new(RefusalCode::NotAnEpisode, message).about(id))
+        }
     }
 }
 
 /// A whole number; 0 is the specials. Else sentence 10's third form. Spaces around the word are not part of it. Def:
 /// phase 4 pull request 3, Task 5. Use: Tasks 7, 10.
-pub fn season_answer(word: &str) -> Result<u32, String> {
-    whole(word.trim()).ok_or_else(|| NOT_A_SEASON.to_string())
+pub fn season_answer(word: &str) -> Result<u32, Refusal> {
+    whole(word.trim()).ok_or_else(|| Refusal::new(RefusalCode::NotASeason, NOT_A_SEASON).about(SEASON_ID))
 }
 
 /// The first episode on a disc (PU-15): a whole number from 1. Else what to type. Spaces around the word are not part
 /// of it.
-pub fn first_answer(word: &str) -> Result<u32, String> {
-    whole(word.trim()).filter(|number| *number >= 1).ok_or_else(|| NOT_A_FIRST.to_string())
+pub fn first_answer(word: &str) -> Result<u32, Refusal> {
+    let first = whole(word.trim()).filter(|number| *number >= 1);
+    first.ok_or_else(|| Refusal::new(RefusalCode::NotAFirst, NOT_A_FIRST).about(FIRST_ID))
 }
 
 /// Sentence 14, once for each answered episode that `show.listed` does not hold; empty when `listed` is empty. Only
@@ -1376,41 +1386,53 @@ pub fn unlisted_notes(show: &DocShow, titles: &[TitleOverrideEntry]) -> Vec<Stri
 }
 
 /// Sentence 20, which while extras are kept names that word too.
-fn no_episode(doc: &ReviewDoc, title: u32) -> String {
+fn no_episode(doc: &ReviewDoc, title: &DocTitle) -> Refusal {
     let mark = if doc.extras_kept { "mark it an extra or not wanted" } else { "mark it not wanted" };
-    format!("job {}: title {title} has no episode. Give every title an episode number, or {mark}.", doc.job)
+    let message = format!(
+        "job {}: title {} has no episode. Give every title an episode number, or {mark}.",
+        doc.job, title.scan_title
+    );
+    Refusal::new(RefusalCode::NeedsAnEpisode, message).about(&title.key)
+}
+
+/// The refusal `message` of answers for the other kind: what is wrong is what the disc is, a film or a show.
+fn other_kind(message: String) -> Refusal {
+    Refusal::new(RefusalCode::OtherKind, message).about(IDENTITY_ID)
 }
 
 /// Sentence 22.
-pub(crate) fn mixed(job: &str) -> String {
-    format!("job {job}: the answers mix film roles and episodes. A disc is filed as a film or as a show.")
+pub(crate) fn mixed(job: &str) -> Refusal {
+    other_kind(format!("job {job}: the answers mix film roles and episodes. A disc is filed as a film or as a show."))
 }
 
 /// Sentence 23's first form: film roles on a show's sheet, or a show given on a film's.
-pub(crate) fn shows_take_episodes(job: &str) -> String {
-    format!("job {job}: a show's titles take episode numbers, not film roles.")
+pub(crate) fn shows_take_episodes(job: &str) -> Refusal {
+    other_kind(format!("job {job}: a show's titles take episode numbers, not film roles."))
 }
 
 /// Sentence 23's other form: episodes on a film's sheet, or a film given on a show's.
-pub(crate) fn films_take_roles(job: &str) -> String {
-    format!("job {job}: a film's titles take film roles, not episode numbers.")
+pub(crate) fn films_take_roles(job: &str) -> Refusal {
+    other_kind(format!("job {job}: a film's titles take film roles, not episode numbers."))
 }
 
-/// Sentence 24.
-fn no_number_yet(job: &str) -> String {
-    format!("job {job} has titles with no episode number yet. Answer them with: lazymkvctl review {job}")
+/// Sentence 24, about the first title that waits for its number, whose key is `key`.
+fn no_number_yet(job: &str, key: &str) -> Refusal {
+    let message = format!("job {job} has titles with no episode number yet. Answer them with: lazymkvctl review {job}");
+    Refusal::new(RefusalCode::NeedsAnEpisode, message).about(key)
 }
 
 /// The refusal of a title whose line shows numbers but no season, when no season is answered (design part 8.6).
-fn no_season(job: &str, title: u32) -> String {
-    format!("job {job}: title {title} has no season. Answer the season too (season=N).")
+fn no_season(job: &str, title: u32) -> Refusal {
+    let message = format!("job {job}: title {title} has no season. Answer the season too (season=N).");
+    Refusal::new(RefusalCode::NeedsASeason, message).about(SEASON_ID)
 }
 
 /// The refusal of answers that leave no title of a show's sheet to file.
-fn nothing_to_file(job: &str) -> String {
-    format!(
+fn nothing_to_file(job: &str) -> Refusal {
+    let message = format!(
         "job {job}: the answers leave no title to file. Give at least one title an episode number, or discard the job."
-    )
+    );
+    Refusal::new(RefusalCode::NothingKept, message)
 }
 
 /// The episode item of `title`, if its sheet is a show's.
@@ -1468,13 +1490,15 @@ fn stands_without_season(title: &DocTitle) -> bool {
 }
 
 /// The refusal of a season answer that would leave `title`'s standing numbers in another season (T43-E56).
-fn stands_in_another_season(job: &str, title: u32, standing: u32, episodes: &[u32], answered: u32) -> String {
+fn stands_in_another_season(job: &str, title: &DocTitle, standing: u32, episodes: &[u32], answered: u32) -> Refusal {
     let first = episodes.first().copied().unwrap_or_default();
-    format!(
-        "job {job}: title {title} already has season {standing} {}. To move it, answer the title itself, as in \
+    let message = format!(
+        "job {job}: title {} already has season {standing} {}. To move it, answer the title itself, as in \
          s{answered}e{first}.",
+        title.scan_title,
         episodes_words(episodes)
-    )
+    );
+    Refusal::new(RefusalCode::OtherSeason, message).about(&title.key)
 }
 
 /// Ok when every title of a show's sheet has a role once one title is named (T43-R11, design part 8.3): the
@@ -1483,7 +1507,7 @@ fn stands_in_another_season(job: &str, title: u32, standing: u32, episodes: &[u3
 /// no title answered, and at a hold after the copy, where a title the answers do not name is not wanted (T44-R19).
 /// Def: the final review's fix wave (T43-E55). Use: `check_episodes`, `lazymkvctl review`. Changed: phase 4 pull
 /// request 4, Task 7.
-pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
     if overrides.titles.is_empty() || doc.held == HeldAs::AfterCopy {
         return Ok(());
     }
@@ -1493,11 +1517,11 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
     for title in shown {
         match every.iter().find(|entry| entry.title == title.scan_title).map(|entry| &entry.role) {
             Some(TitleRole::Episodes { episodes, .. }) if episodes.is_empty() => {
-                return Err(no_episode(doc, title.scan_title));
+                return Err(no_episode(doc, title));
             }
             Some(_) => {}
             None if stands_without_season(title) => return Err(no_season(&doc.job, title.scan_title)),
-            None => return Err(no_episode(doc, title.scan_title)),
+            None => return Err(no_episode(doc, title)),
         }
     }
     Ok(())
@@ -1517,7 +1541,7 @@ pub fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), S
 /// 20; and in place of answers that leave nothing to file come a role for a title the copy does not hold (its
 /// sentence 13) and answers that want no title (its sentence 12). Def: phase 4 pull request 3,
 /// Task 5. Use: Task 7. Changed: the final review's fix wave; pull request 4, Task 7.
-pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
     let job = doc.job.as_str();
     let after_copy = doc.held == HeldAs::AfterCopy;
     if overrides.identity.is_some_and(|identity| identity.kind == TmdbKind::Movie) {
@@ -1541,7 +1565,7 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
         // Numbers for a title of a copy job that was never extracted are not refused here, as before.
         let numbered = title.left_out.is_none() && matches!(entry.role, TitleRole::Episodes { .. });
         if let Some(refused) = has_no_file(doc, title, &entry.role).filter(|_| !numbered) {
-            return Err(refused);
+            return Err(refused.into());
         }
     }
     if let Some(answered) = overrides.season {
@@ -1549,37 +1573,37 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
             let Some(item) = episode_item_of(title) else { continue };
             if let Some(TitleRole::Episodes { season, episodes }) = standing_episodes(title, item) {
                 if season != answered {
-                    return Err(stands_in_another_season(job, title.scan_title, season, &episodes, answered));
+                    return Err(stands_in_another_season(job, title, season, &episodes, answered));
                 }
             }
         }
     }
     if overrides.titles.is_empty() {
-        let waiting = doc.titles.iter().flat_map(|title| &title.items).any(waits_for_an_answer);
-        return if waiting { Err(no_number_yet(job)) } else { Ok(()) };
+        let waiting = doc.titles.iter().filter(|title| title.items.iter().any(waits_for_an_answer));
+        let first = waiting.min_by_key(|title| title.scan_title);
+        return first.map_or(Ok(()), |title| Err(no_number_yet(job, &title.key)));
     }
     // An extra is no episode, so it is no title to file by itself.
     let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
     if after_copy {
         // An episodes answer with no number is malformed, not an unnamed title: sentence 20, as `every_title_named`
         // gives it at the gate, the first in title order.
-        let mut numberless: Vec<u32> = overrides
-            .titles
-            .iter()
-            .filter(|entry| matches!(&entry.role, TitleRole::Episodes { episodes, .. } if episodes.is_empty()))
-            .map(|entry| entry.title)
-            .collect();
-        numberless.sort_unstable();
-        if let Some(title) = numberless.first() {
-            return Err(no_episode(doc, *title));
+        let numberless = |number: u32| {
+            overrides.titles.iter().any(|entry| {
+                entry.title == number
+                    && matches!(&entry.role, TitleRole::Episodes { episodes, .. } if episodes.is_empty())
+            })
+        };
+        if let Some(title) = shown.iter().find(|title| numberless(title.scan_title)) {
+            return Err(no_episode(doc, title));
         }
-        let missing = |number: u32| shown.iter().any(|title| title.scan_title == number && title.missing_from_copy);
+        let missing = |number: u32| shown.iter().find(|title| title.scan_title == number && title.missing_from_copy);
         let wanted = |entry: &&TitleOverrideEntry| !is_left(entry);
-        if let Some(entry) = overrides.titles.iter().filter(wanted).find(|entry| missing(entry.title)) {
-            return Err(not_in_copy(entry.title));
+        if let Some(title) = overrides.titles.iter().filter(wanted).find_map(|entry| missing(entry.title)) {
+            return Err(not_in_copy(title.scan_title, &title.key));
         }
         if overrides.titles.iter().all(is_left) {
-            return Err(NOTHING_TO_EXTRACT.to_string());
+            return Err(nothing_to_extract());
         }
     }
     every_title_named(doc, overrides)?;
@@ -1594,10 +1618,12 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Stri
             let TitleRole::Episodes { season: other, episodes: others } = &second.role else { continue };
             let shared = episodes.iter().filter(|number| other == season && others.contains(number)).min();
             if let Some(episode) = shared {
-                return Err(format!(
+                let message = format!(
                     "job {job}: titles {} and {} both name season {season} episode {episode}. One episode is one file.",
                     first.title, second.title
-                ));
+                );
+                let about = shown.iter().find(|title| title.scan_title == second.title).map(|title| title.key.clone());
+                return Err(Refusal { about, ..Refusal::new(RefusalCode::SameEpisode, message) });
             }
         }
     }
@@ -1634,12 +1660,12 @@ mod tests {
     use crate::plan::tv::{AssignedEpisode, Episode, LeftOut, SeasonSession};
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlanInputs, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
+    use crate::refusal::assert_refusals;
     use crate::review::ReviewReason;
     use crate::remembered::{Overrides, Remembered, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
-        answers_given, answers_of, build, check, group_question, letter_word, naming_every_title, question, render,
-        DocInputs, FirstEpisode, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID,
-        SEASON_ID,
+        self, build, group_question, letter_word, naming_every_title, question, render, Answers, DocInputs,
+        FirstEpisode, ItemKind, PointKind, ReviewDoc, ReviewWith, RipCheck, SeasonFrom, IDENTITY_ID, SEASON_ID,
     };
     use crate::remembered::SubtitleOverride;
     use crate::robot::parse;
@@ -4090,6 +4116,173 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         TitleRole::Episodes { season, episodes: numbers.to_vec() }
     }
 
+    // Most tests here pin a refusal's sentence, so the next seven give it alone. Its code and its place are
+    // `each_refusal_has_its_code_and_place`'s.
+
+    fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
+        review_doc::answers_of(doc, words).map_err(|refusal| refusal.message)
+    }
+
+    fn answers_given(
+        doc: &ReviewDoc,
+        words: &[(String, String)],
+        by_enter: &BTreeSet<String>,
+    ) -> Result<Answers, String> {
+        review_doc::answers_given(doc, words, by_enter).map_err(|refusal| refusal.message)
+    }
+
+    fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+        review_doc::check(doc, overrides).map_err(|refusal| refusal.message)
+    }
+
+    fn every_title_named(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+        super::every_title_named(doc, overrides).map_err(|refusal| refusal.message)
+    }
+
+    fn episode_answer(id: &str, word: &str, season: Option<u32>, extras: bool) -> Result<TitleRole, String> {
+        super::episode_answer(id, word, season, extras).map_err(|refusal| refusal.message)
+    }
+
+    fn season_answer(word: &str) -> Result<u32, String> {
+        super::season_answer(word).map_err(|refusal| refusal.message)
+    }
+
+    fn first_answer(word: &str) -> Result<u32, String> {
+        super::first_answer(word).map_err(|refusal| refusal.message)
+    }
+
+    /// RF-R6: what is wrong and where, beside today's sentence, for each refusal of a show's sheet and of the sheet of
+    /// a show held after its copy.
+    #[test]
+    fn each_refusal_has_its_code_and_place() {
+        let said = |doc: &ReviewDoc, pairs: &[(&str, &str)]| review_doc::answers_of(doc, &words(pairs)).unwrap_err();
+        let refused = |doc: &ReviewDoc, overrides: &Overrides| review_doc::check(doc, overrides).unwrap_err();
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let named = |identity: TmdbIdentity| Overrides { identity: Some(identity), ..Overrides::default() };
+        let in_season = |season: u32| Overrides { season: Some(season), ..Overrides::default() };
+        let (feature, ignored) = (TitleRole::Feature, TitleRole::Ignored);
+
+        // Three titles whose numbers are suggestions; the same with numbers that stand in season 3; with numbers that
+        // stand in no season; and nine titles held after their copy, which lacks one.
+        let (disc, mut record) = three();
+        let show = sheet(&record, &disc, &Given::default());
+        let (_, stands) = mapped();
+        record.plan.as_mut().unwrap().evidence.name = None;
+        for planned in &mut record.plan.as_mut().unwrap().titles {
+            (planned.role, planned.suggested) = (suggestion(None, vec![planned.title + 1]), false);
+        }
+        let seasonless = sheet(&record, &disc, &Given::default());
+        let copied = copied_disc(&COPIED);
+        let copy = copy_sheet(&copy_hold(&copied, &[LACKING]), &season_1(), &copied);
+        let lacking = copy.titles.iter().find(|title| title.scan_title == LACKING).unwrap().key.clone();
+        let second = copy.titles.iter().find(|title| title.scan_title == 2).unwrap().key.clone();
+        let films = "job job-1: a film's titles take film roles, not episode numbers.";
+
+        assert_refusals(vec![
+            (refused(&show, &named(film)), films, RefusalCode::OtherKind, Some("identity")),
+            (
+                refused(&show, &given(&[(0, feature.clone()), (1, episodes(3, &[2]))])),
+                "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+            (
+                refused(&show, &given(&[(0, feature)])),
+                "job job-1: a show's titles take episode numbers, not film roles.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+            (
+                said(&show, &[("t01-00002 episode", "1x4")]),
+                "\"1x4\" is not an episode answer. Type a number, 12-13 for two, s2e5 for another season, or n.",
+                RefusalCode::NotAnEpisode,
+                Some("t01-00002 episode"),
+            ),
+            (
+                said(&seasonless, &[("t01-00002 episode", "14")]),
+                "\"t01-00002 episode=14\" needs a season. Add --answer season=N, or write sNe14.",
+                RefusalCode::NotAnEpisode,
+                Some("t01-00002 episode"),
+            ),
+            (said(&show, &[(SEASON_ID, "x")]), SEASON_WORDS, RefusalCode::NotASeason, Some("season")),
+            (super::first_answer("0").unwrap_err(), FIRST_WORDS, RefusalCode::NotAFirst, Some("first")),
+            (
+                refused(&show, &given(&[(1, episodes(3, &[16]))])),
+                "job job-1: title 0 has no episode. Give every title an episode number, or mark it not wanted.",
+                RefusalCode::NeedsAnEpisode,
+                Some("t00-00001"),
+            ),
+            (
+                refused(&copy, &given(&[(2, episodes(1, &[]))])),
+                "job job-1: title 2 has no episode. Give every title an episode number, or mark it not wanted.",
+                RefusalCode::NeedsAnEpisode,
+                Some(second.as_str()),
+            ),
+            (
+                refused(&show, &Overrides::default()),
+                "job job-1 has titles with no episode number yet. Answer them with: lazymkvctl review job-1",
+                RefusalCode::NeedsAnEpisode,
+                Some("t00-00001"),
+            ),
+            (
+                refused(&seasonless, &given(&[(0, episodes(3, &[1]))])),
+                "job job-1: title 1 has no season. Answer the season too (season=N).",
+                RefusalCode::NeedsASeason,
+                Some("season"),
+            ),
+            (
+                refused(&show, &given(&[(0, episodes(3, &[2])), (1, episodes(3, &[2])), (2, episodes(3, &[3]))])),
+                "job job-1: titles 0 and 1 both name season 3 episode 2. One episode is one file.",
+                RefusalCode::SameEpisode,
+                Some("t01-00002"),
+            ),
+            (
+                refused(&stands, &in_season(2)),
+                "job job-1: title 0 already has season 3 episode 1. To move it, answer the title itself, as in s2e1.",
+                RefusalCode::OtherSeason,
+                Some("t00-00001"),
+            ),
+            (
+                refused(&show, &given(&[(0, ignored.clone()), (1, ignored.clone()), (2, ignored.clone())])),
+                "job job-1: the answers leave no title to file. Give at least one title an episode number, or discard \
+                 the job.",
+                RefusalCode::NothingKept,
+                None,
+            ),
+            (
+                refused(&copy, &given(&[(1, ignored.clone())])),
+                "the answers leave no title to extract: give at least one title a role, or discard the job",
+                RefusalCode::NothingKept,
+                None,
+            ),
+            (
+                refused(&show, &given(&[(0, ignored.clone()), (0, ignored)])),
+                "the answers name t00-00001 episode twice",
+                RefusalCode::Twice,
+                Some("t00-00001 episode"),
+            ),
+            // The sheet does not show the title, so its key is not known here.
+            (
+                refused(&show, &given(&[(7, episodes(3, &[1]))])),
+                "the answers name title 7, which this job did not rip: to file it, rip the disc again (rip-again)",
+                RefusalCode::NotCopied,
+                None,
+            ),
+            (
+                refused(&copy, &given(&[(40, episodes(1, &[1]))])),
+                "the answers name title 40, which this sheet does not offer",
+                RefusalCode::NotCopied,
+                None,
+            ),
+            (
+                refused(&copy, &given(&[(LACKING, episodes(1, &[7]))])),
+                "title 8 is not in the copy's scan, so it cannot be extracted",
+                RefusalCode::NotCopied,
+                Some(lacking.as_str()),
+            ),
+        ]);
+    }
+
     /// Answers that give each (scan title, role) and nothing else.
     fn given(entries: &[(u32, TitleRole)]) -> Overrides {
         let titles = entries.iter().map(|(title, role)| TitleOverrideEntry { title: *title, role: role.clone() });
@@ -4618,7 +4811,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         // Extras alone are nothing to file.
         let alone = [("t00-00001 episode", "x"), ("t01-00002 episode", "n"), ("t02-00003 episode", "extra")];
         let alone = answers_of(&doc, &words(&alone)).unwrap().overrides;
-        assert_eq!(check(&doc, &alone), Err(nothing_to_file("job-1")));
+        assert_eq!(check(&doc, &alone), Err(nothing_to_file("job-1").message));
     }
 
     /// The same through the plans: a disc that no database knows, whose episodes the user names on the sheet. The extra
@@ -5025,8 +5218,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         // A title that the copy lacks can be called an extra, which is then left out, and no episode.
         let lacking = |role: TitleRole| given(&[(1, episodes(1, &[1])), (LACKING, role)]);
         assert_eq!(check(&doc, &lacking(TitleRole::Extra)), Ok(()));
-        assert_eq!(check(&doc, &lacking(episodes(1, &[2]))), Err(not_in_copy(LACKING)));
-        assert_eq!(check(&doc, &given(&[(1, TitleRole::Extra)])), Err(NOTHING_TO_EXTRACT.to_string()));
+        assert_eq!(check(&doc, &lacking(episodes(1, &[2]))), Err(not_in_copy(LACKING, "").message));
+        assert_eq!(check(&doc, &given(&[(1, TitleRole::Extra)])), Err(nothing_to_extract().message));
     }
 
     /// Without extras a show's sheet has none of their words and keys, and refuses the word in today's sentence.

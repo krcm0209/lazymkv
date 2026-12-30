@@ -25,6 +25,7 @@ pub mod record;
 pub mod recording;
 pub mod robot;
 pub mod reconcile;
+pub mod refusal;
 pub mod remembered;
 pub mod report;
 pub mod review;

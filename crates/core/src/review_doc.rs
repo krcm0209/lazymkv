@@ -24,6 +24,7 @@ use crate::plan::season::episode_numbers_text;
 use crate::plan::tv::{LeftOut, SeasonSession, SuggestOrder};
 use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
+use crate::refusal::{Refusal, RefusalCode};
 use crate::remembered::{
     AudioOverride, AudioTrackOverride, By, Collision, CollisionAnswer, Overrides, SubtitleOverride,
     SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
@@ -810,22 +811,28 @@ const LEFT_OPEN_IS_AN_EXTRA: &str =
 pub(crate) const NOT_IN_COPY: &str = "not in the copy's scan";
 
 /// The refusal of answers at a hold after the copy that give no title answer (sentence 11).
-fn no_title_after_copy(job: &str) -> String {
-    format!("job {job} is held after its copy: say which titles to extract (review {job})")
+fn no_title_after_copy(job: &str) -> Refusal {
+    let message = format!("job {job} is held after its copy: say which titles to extract (review {job})");
+    Refusal::new(RefusalCode::NothingKept, message)
 }
 
 /// The refusal of answers at a hold after the copy that leave no title wanted (sentence 12).
-pub(crate) const NOTHING_TO_EXTRACT: &str =
-    "the answers leave no title to extract: give at least one title a role, or discard the job";
-
-/// The refusal of a role for a title the copy's scan does not list (sentence 13).
-pub(crate) fn not_in_copy(title: u32) -> String {
-    format!("title {title} is not in the copy's scan, so it cannot be extracted")
+pub(crate) fn nothing_to_extract() -> Refusal {
+    let message = "the answers leave no title to extract: give at least one title a role, or discard the job";
+    Refusal::new(RefusalCode::NothingKept, message)
 }
 
-/// The refusal of answers at a hold after the copy that name a title the sheet does not offer (sentence 21).
-pub(crate) fn not_offered(title: u32) -> String {
-    format!("the answers name title {title}, which this sheet does not offer")
+/// The refusal of a role for a title, whose key is `key`, that the copy's scan does not list (sentence 13).
+pub(crate) fn not_in_copy(title: u32, key: &str) -> Refusal {
+    let message = format!("title {title} is not in the copy's scan, so it cannot be extracted");
+    Refusal::new(RefusalCode::NotCopied, message).about(key)
+}
+
+/// The refusal of answers at a hold after the copy that name a title the sheet does not offer (sentence 21). It has no
+/// place, since the sheet does not show the title.
+pub(crate) fn not_offered(title: u32) -> Refusal {
+    let message = format!("the answers name title {title}, which this sheet does not offer");
+    Refusal::new(RefusalCode::NotCopied, message)
 }
 
 /// The refusal of a role for a title of a filed copy job that was never extracted (sentence 14, T36-R21).
@@ -840,24 +847,28 @@ fn not_extracted_at_hold(title: u32) -> String {
 }
 
 /// The refusal of a track or collision answer at a hold after the copy (sentence 15), and of a label there, which the
-/// engine refuses before anything else (T36-R10). Def: phase 3 pull request 6, Task 4. Use: Task 9.
-pub fn tracks_after_copy(job: &str) -> String {
-    format!("job {job} is held after its copy: its tracks are answered once its titles are extracted")
+/// engine refuses before anything else (T36-R10). The caller adds the item it is about. Def: phase 3 pull request 6,
+/// Task 4. Use: Task 9.
+pub fn tracks_after_copy(job: &str) -> Refusal {
+    let message = format!("job {job} is held after its copy: its tracks are answered once its titles are extracted");
+    Refusal::new(RefusalCode::TracksLater, message)
 }
 
 /// The refusal of an approval that would file the title `key` without sound (KC-9). That the title is not wanted is a
 /// way out only while another title of the sheet would still be filed (`others`; KP3-E19).
-fn no_sound(key: &str, others: bool) -> String {
+fn no_sound(key: &str, others: bool) -> Refusal {
     let or_else = if others { ", or say that the title is not wanted" } else { "" };
-    format!("title {key} would have no sound. Keep at least one of its sound tracks{or_else}.")
+    let message = format!("title {key} would have no sound. Keep at least one of its sound tracks{or_else}.");
+    Refusal::new(RefusalCode::NoSound, message).about(key)
 }
 
 /// The same where a kept special track is what the title would have (KP3-E19). The word is `AUDIO_CHOICES`'s.
-fn only_special_sound(key: &str) -> String {
-    format!(
+fn only_special_sound(key: &str) -> Refusal {
+    let message = format!(
         "title {key} would have only a commentary or another special track, not the movie's own sound. Answer \"keep\" \
          on that track to use it all the same, or keep another one."
-    )
+    );
+    Refusal::new(RefusalCode::NoSound, message).about(key)
 }
 
 /// How both refusals end where the title of `job` has sound tracks that the sheet does not list (KP3-E24). It names
@@ -866,9 +877,9 @@ fn sound_in_other_languages(job: &str) -> String {
     format!(" To see its sound tracks in other languages too: lazymkvctl review {job} --all")
 }
 
-/// The refusal of an answer for an extra that has no line on the sheet (what-to-keep plan 6, T7).
-fn extra_takes_no_answer(title: u32) -> String {
-    format!("title {title} is an extra and takes no answer here")
+/// The refusal of the answer `id` for an extra that has no line on the sheet (what-to-keep plan 6, T7).
+fn extra_takes_no_answer(title: u32, id: &str) -> Refusal {
+    Refusal::new(RefusalCode::NotAChoice, format!("title {title} is an extra and takes no answer here")).about(id)
 }
 
 /// The entry of `ReviewDoc.extras` for `title`.
@@ -884,10 +895,10 @@ pub fn counted_extra_of<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a CountedE
 }
 
 /// The refusal of an answer for the item `id`, which `doc` does not have.
-fn no_item(doc: &ReviewDoc, id: &str) -> String {
+fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
     match counted_extra_of(doc, id) {
-        Some(extra) => extra_takes_no_answer(extra.scan_title),
-        None => format!("no item \"{id}\" on this sheet"),
+        Some(extra) => extra_takes_no_answer(extra.scan_title, id),
+        None => Refusal::new(RefusalCode::NotOnSheet, format!("no item \"{id}\" on this sheet")).about(id),
     }
 }
 
@@ -1870,12 +1881,15 @@ fn title_reasons(title: &TitleRecord) -> Vec<ReviewReason> {
 /// has no plan: there is nothing to review` for a job with no plan; None when there is something to review. A reader
 /// whose scan cannot be read gives this refusal before the scan's error (such a job may have no scan). Def: the final
 /// review (E-I4). Use: P3-T9, P3-T13.
-pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
+pub fn nothing_to_review(record: &JobRecord) -> Option<Refusal> {
+    let not_waiting = |why: &str| {
+        Refusal::new(RefusalCode::NotWaiting, format!("job {} {why}: there is nothing to review", record.id))
+    };
     match &record.state {
         State::NeedsReview { held: Held::DispositionGate | Held::AfterCopy } | State::Filed => {}
-        other => return Some(format!("job {} is {}: there is nothing to review", record.id, other.as_str())),
+        other => return Some(not_waiting(&format!("is {}", other.as_str()))),
     }
-    record.plan.is_none().then(|| format!("job {} has no plan: there is nothing to review", record.id))
+    record.plan.is_none().then(|| not_waiting("has no plan"))
 }
 
 /// The review document of a job held at the disposition gate or filed (phase 3 design, part 6.2; rulings T32-R1 to
@@ -1924,7 +1938,7 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<String> {
 /// asks nothing: a show's sheet has its line, a film's counts it (`lists_extra`, `ReviewDoc.extras`). Def: P3-T4. Use:
 /// P3-T5, P3-T8, P3-T9, P3-T14. Changed: phase 4 pull request 3, Tasks 4, 7 and 11; pull request 4, Task 1; phase 4b,
 /// PU-1 and PU-2; the library folders plan, Task 4.
-pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
+pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, Refusal> {
     document(inputs, inputs.all)
 }
 
@@ -1933,12 +1947,12 @@ pub fn build(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
 /// KP3-E24). No point names such an item and `DocTitle.sound_not_listed` stays, so what the sheet asks about, its
 /// groups and its refusals are those of the sheet that `inputs` gives. For a job from before the questions on what to
 /// keep it is `build`'s.
-pub fn build_to_check(inputs: &DocInputs<'_>) -> Result<ReviewDoc, String> {
+pub fn build_to_check(inputs: &DocInputs<'_>) -> Result<ReviewDoc, Refusal> {
     document(inputs, true)
 }
 
 /// `build`, with an item for each sound track in another language where `other_languages`.
-fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, String> {
+fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, Refusal> {
     let record = inputs.record;
     if let Some(refusal) = nothing_to_review(record) {
         return Err(refusal);
@@ -2491,7 +2505,7 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 /// No track, collision or rip point: nothing is extracted yet. The titles are asked about as at the gate
 /// (`ask_about_titles`). A film's extras that the copy holds are counted as at the gate, those it lacks are not.
 /// Changed: phase 4 pull request 4, Task 7; what-to-keep plan 6, T7.
-fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Result<ReviewDoc, String> {
+fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Result<ReviewDoc, Refusal> {
     let record = inputs.record;
     let tv = review_tv::sheet_kind(plan, &inputs.with) == Kind::Tv;
     let (show, mut lines) = match tv {
@@ -2673,46 +2687,57 @@ fn cut_word(word: &str) -> Option<&str> {
 }
 
 /// The item `id` of `doc` offering `word`, or the refusal. A title item that offers `cut` offers `cut <name>` with it.
-fn offered<'a>(doc: &'a ReviewDoc, id: &str, word: &str) -> Result<&'a Item, String> {
+fn offered<'a>(doc: &'a ReviewDoc, id: &str, word: &str) -> Result<&'a Item, Refusal> {
     let item = items_of(doc).find(|item| item.id == id).ok_or_else(|| no_item(doc, id))?;
     let given = if item.kind == ItemKind::Title && cut_word(word).is_some() { "cut" } else { word };
     if item.answers.iter().any(|answer| answer == given) {
         Ok(item)
     } else {
-        Err(format!("\"{word}\" is not an answer for {id} ({})", item.answers.join(", ")))
+        let message = format!("\"{word}\" is not an answer for {id} ({})", item.answers.join(", "));
+        Err(Refusal::new(RefusalCode::NotAChoice, message).about(id))
     }
 }
 
 /// A track item's stream, or why the item names none.
-fn stream_of(item: &Item) -> Result<u32, String> {
-    item.stream.ok_or_else(|| format!("item {} names no stream", item.id))
+fn stream_of(item: &Item) -> Result<u32, Refusal> {
+    item.stream.ok_or_else(|| Refusal::from(format!("item {} names no stream", item.id)))
 }
 
-/// The refusal of a cut with no usable name (sentence 16, first half), naming the scan title `title`.
-fn cut_needs_name(title: u32) -> String {
-    format!("title {title}'s cut needs a name of 1 to {EDITION_MAX_CHARS} characters")
+/// The refusal of a cut with no usable name (sentence 16, first half), naming the scan title `title`, whose item is
+/// `id`.
+fn cut_needs_name(title: u32, id: &str) -> Refusal {
+    let message = format!("title {title}'s cut needs a name of 1 to {EDITION_MAX_CHARS} characters");
+    Refusal::new(RefusalCode::VersionNeedsName, message).about(id)
 }
 
-/// The refusal of answers that name a title the job did not rip (sentence 13 of T34-R8). Def: phase 3 pull request
-/// 4, Task 6 (inline). Use: `check_titles`, `review_tv::check_episodes`.
-pub(crate) fn did_not_rip(title: u32) -> String {
-    format!("the answers name title {title}, which this job did not rip: to file it, rip the disc again (rip-again)")
+/// The refusal of answers that name a title the job did not rip (sentence 13 of T34-R8). It has no place, since the
+/// sheet does not show the title. Def: phase 3 pull request 4, Task 6 (inline). Use: `check_titles`,
+/// `review_tv::check_episodes`.
+pub(crate) fn did_not_rip(title: u32) -> Refusal {
+    let message = format!(
+        "the answers name title {title}, which this job did not rip: to file it, rip the disc again (rip-again)"
+    );
+    Refusal::new(RefusalCode::NotCopied, message)
 }
 
 /// The refusal of answers that leave the title `number` (key `key`) of a film's sheet with no role (sentence 14 of
 /// T34-R8).
-fn unsaid(number: u32, key: &str) -> String {
-    format!("the answers do not say what title {number} ({key}) is: once one title has a role, every title needs one")
+fn unsaid(number: u32, key: &str) -> Refusal {
+    let message = format!(
+        "the answers do not say what title {number} ({key}) is: once one title has a role, every title needs one"
+    );
+    Refusal::new(RefusalCode::NeedsAnAnswer, message).about(key)
 }
 
 /// The identity a word for the ID `IDENTITY_ID` gives (T34-R11, question 1; T43-R7): `movie <id>`, `tv <id>`, or a
 /// number of the sheet's list counted from 1, a film or a show. Whether its kind is the sheet's is `check`'s. Err is
 /// the refusal.
-fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, String> {
+fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, Refusal> {
+    let refused = |message: String| Refusal::new(RefusalCode::NotAnIdentity, message).about(IDENTITY_ID);
     let not_an_answer = || {
-        format!(
+        refused(format!(
             "\"{word}\" is not an answer for {IDENTITY_ID} (a number of the list, or \"movie\" or \"tv\" and a TMDb ID)"
-        )
+        ))
     };
     let given = |kind: TmdbKind, id: &str| match id.parse::<i64>() {
         Ok(id) if id > 0 => Ok(TmdbIdentity { kind, id }),
@@ -2726,8 +2751,10 @@ fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, String> {
             let chosen = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|at| listed.get(at));
             match chosen {
                 Some(candidate) => Ok(TmdbIdentity { kind: candidate.kind, id: candidate.id }),
-                None if listed.is_empty() => Err(format!("{number} is not a number of the list (it is empty)")),
-                None => Err(format!("{number} is not a number of the list (it has {})", listed.len())),
+                None if listed.is_empty() => {
+                    Err(refused(format!("{number} is not a number of the list (it is empty)")))
+                }
+                None => Err(refused(format!("{number} is not a number of the list (it has {})", listed.len()))),
             }
         }
         _ => Err(not_an_answer()),
@@ -2736,7 +2763,7 @@ fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, String> {
 
 /// The role a title item stands as, for a title the owner did not name: its `stands` word turned back into a role. A
 /// title of a film's sheet that stands as an episode has no film role to keep, so it must be named.
-fn standing_role(item: &Item) -> Result<TitleRole, String> {
+fn standing_role(item: &Item) -> Result<TitleRole, Refusal> {
     match item.stands.as_str() {
         "feature" => Ok(TitleRole::Feature),
         "not_wanted" => Ok(TitleRole::Ignored),
@@ -2774,7 +2801,7 @@ fn standing_role(item: &Item) -> Result<TitleRole, String> {
 /// words. For words of which Enter gave some there is `answers_given`.
 /// Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14, phase 3 pull request 4 Tasks 7, 12, 13. Changed: phase 4 pull
 /// request 3, Tasks 5 and 6, and its final review's correction round.
-pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
+pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, Refusal> {
     answers_given(doc, words, &BTreeSet::new())
 }
 
@@ -2785,7 +2812,7 @@ pub fn answers_given(
     doc: &ReviewDoc,
     words: &[(String, String)],
     by_enter: &BTreeSet<String>,
-) -> Result<Answers, String> {
+) -> Result<Answers, Refusal> {
     let typed: Vec<(String, String)> = words.iter().filter(|(id, _)| !by_enter.contains(id)).cloned().collect();
     let of_the_user: BTreeMap<String, String> =
         review_tv::expand_groups(doc, &typed).into_iter().filter(|(id, _)| !by_enter.contains(id)).collect();
@@ -2812,7 +2839,7 @@ pub fn answers_given(
             doc.titles.iter().find_map(|title| Some((title, title.items.iter().find(|item| item.id == *id)?)));
         let (title, item) = found.ok_or_else(|| no_item(doc, id))?;
         if let Some(refused) = not_copied_for(title, word) {
-            return Err(refused);
+            return Err(refused.into());
         }
         if item.kind != ItemKind::Episode {
             offered(doc, id, word)?;
@@ -2867,7 +2894,7 @@ pub fn answers_given(
                     review_tv::EXTRA => TitleRole::Extra,
                     _ => {
                         let typed = cut_word(word).unwrap_or_default();
-                        TitleRole::Cut { edition: cut_name(typed).map_err(|_| cut_needs_name(item.title))? }
+                        TitleRole::Cut { edition: cut_name(typed).map_err(|_| cut_needs_name(item.title, &item.id))? }
                     }
                 };
                 named.insert(item.title);
@@ -2907,7 +2934,7 @@ pub fn answers_given(
 /// already on a filed job, whose question is closed: the folder that is used, or the namer's own. On a held job that is
 /// an answer too: it may have been approved with another folder and still wait to be filed. So it is on a sheet built
 /// for another film or show, as which the job is not filed.
-fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, String> {
+fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, Refusal> {
     let answer = if word == FOLDER_NEW {
         FolderAnswer::New
     } else if is_number(word) {
@@ -2928,7 +2955,7 @@ fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Opti
 /// Err unless `word` can be an answer for the folder: a number from 1, or `new`. For a reader without the list the word
 /// was picked from, as the engine's when it has built no sheet for the film or show that a request names: whether the
 /// list has that number cannot be told there. Def: the library folders plan, Task 4. Use: the engine's owner.
-pub fn check_folder_word(word: &str) -> Result<(), String> {
+pub fn check_folder_word(word: &str) -> Result<(), Refusal> {
     let from_one = is_number(word) && word.bytes().any(|digit| digit != b'0');
     if word == FOLDER_NEW || from_one { Ok(()) } else { Err(no_folder_answer(word)) }
 }
@@ -2938,18 +2965,20 @@ fn is_number(word: &str) -> bool {
 }
 
 /// The refusals of a word for the folder (sentence 5 of the library folders plan).
-fn no_folder_answer(word: &str) -> String {
-    format!("\"{word}\" is not an answer for {FOLDER_ID} (a number from the list, or {FOLDER_NEW})")
+fn no_folder_answer(word: &str) -> Refusal {
+    let message = format!("\"{word}\" is not an answer for {FOLDER_ID} (a number from the list, or {FOLDER_NEW})");
+    Refusal::new(RefusalCode::FolderNotInList, message).about(FOLDER_ID)
 }
 
 /// `listed` is how many folders the sheet lists.
-fn no_such_folder(number: &str, listed: usize) -> String {
+fn no_such_folder(number: &str, listed: usize) -> Refusal {
     let answers = match listed {
         0 => FOLDER_NEW.to_string(),
         1 => format!("1 or {FOLDER_NEW}"),
         last => format!("a number from 1 to {last}, or {FOLDER_NEW}"),
     };
-    format!("there is no folder {number} on this sheet: answer with {answers}")
+    let message = format!("there is no folder {number} on this sheet: answer with {answers}");
+    Refusal::new(RefusalCode::FolderNotInList, message).about(FOLDER_ID)
 }
 
 /// Whether `doc` is the sheet of another film or show than the job's own, with folders of that one, and the job can
@@ -2973,7 +3002,7 @@ fn track_id(doc: &ReviewDoc, title: u32, word: &str, stream: u32) -> String {
 
 /// Ok unless `entries` call a title an extra whose item does not offer the word, as on the sheet of a job that keeps
 /// none; a title that stands as one may be named so. The refusal is that of the word (`offered`).
-fn extras_are_kept(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
+fn extras_are_kept(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), Refusal> {
     for entry in entries.iter().filter(|entry| entry.role == TitleRole::Extra) {
         let its_own = |item: &&Item| {
             item.title == entry.title && matches!(item.kind, ItemKind::Title | ItemKind::Episode)
@@ -3005,7 +3034,7 @@ enum Filed {
 /// known to the sheet and named once; so is one but `extra` for an extra that was left out (`has_no_file`). An extra
 /// that the sheet only counts takes no answer at all (`ReviewDoc.extras`), and extras alone leave no title to file. A
 /// title that stands as an extra needs no role (14): one that is not named stays one (`plan::made_again`, KP6-E21).
-fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), String> {
+fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), Refusal> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -3016,14 +3045,15 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     }
     let title_items = items_of(doc).filter(|item| item.kind == ItemKind::Title);
     let shown: Vec<(u32, &str)> = title_items.map(|item| (item.title, title_key_of(item))).collect();
+    let key_of = |title: u32| shown.iter().find(|(number, _)| *number == title).map_or("", |(_, key)| *key);
     let after_copy = doc.held == HeldAs::AfterCopy;
     let stays = |number: u32| {
         let mut items = items_of(doc).filter(|item| item.kind == ItemKind::Title && item.title == number);
         items.any(|item| item.stands == review_tv::EXTRA)
     };
     for entry in entries {
-        if doc.extras.iter().any(|extra| extra.scan_title == entry.title) {
-            return Err(extra_takes_no_answer(entry.title));
+        if let Some(extra) = doc.extras.iter().find(|extra| extra.scan_title == entry.title) {
+            return Err(extra_takes_no_answer(entry.title, &format!("{} title", extra.key)));
         }
         if !shown.iter().any(|(number, _)| *number == entry.title) {
             if after_copy {
@@ -3035,13 +3065,12 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
     let mut named: BTreeSet<u32> = BTreeSet::new();
     for entry in entries {
         if !named.insert(entry.title) {
-            let key = shown.iter().find(|(number, _)| *number == entry.title).map_or("", |(_, key)| *key);
-            return Err(named_twice(&format!("{key} title")));
+            return Err(named_twice(&format!("{} title", key_of(entry.title))));
         }
     }
     let titled = |entry: &TitleOverrideEntry| doc.titles.iter().find(|shown| shown.scan_title == entry.title);
     if let Some(refused) = entries.iter().find_map(|entry| has_no_file(doc, titled(entry)?, &entry.role)) {
-        return Err(refused);
+        return Err(refused.into());
     }
     // An extra is not the film, so it is no title to file by itself.
     let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
@@ -3050,18 +3079,17 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
         // extra that is not there is left out.
         let missing = |title: u32| doc.titles.iter().any(|shown| shown.scan_title == title && shown.missing_from_copy);
         if let Some(entry) = entries.iter().find(|entry| !is_left(entry) && missing(entry.title)) {
-            return Err(not_in_copy(entry.title));
+            return Err(not_in_copy(entry.title, key_of(entry.title)));
         }
         if entries.iter().all(is_left) {
-            return Err(NOTHING_TO_EXTRACT.to_string());
+            return Err(nothing_to_extract());
         }
     } else if let Some((number, key)) = shown.iter().find(|(number, _)| !named.contains(number) && !stays(*number)) {
         return Err(unsaid(*number, key));
     }
     if entries.iter().all(is_left) {
-        return Err(
-            "the answers leave no title to file: at least one title must be the film or a named cut".to_string()
-        );
+        let message = "the answers leave no title to file: at least one title must be the film or a named cut";
+        return Err(Refusal::new(RefusalCode::NothingKept, message));
     }
     let mut roles: Vec<(u32, Filed)> = Vec::new();
     for entry in entries {
@@ -3069,7 +3097,8 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
             TitleRole::Feature => Filed::Film,
             TitleRole::Ignored | TitleRole::Extra => Filed::NotWanted,
             TitleRole::Cut { edition } => {
-                Filed::Cut(cut_name(edition).map_err(|_| cut_needs_name(entry.title))?.to_lowercase())
+                let nameless = |_| cut_needs_name(entry.title, &format!("{} title", key_of(entry.title)));
+                Filed::Cut(cut_name(edition).map_err(nameless)?.to_lowercase())
             }
             TitleRole::Episodes { .. } => unreachable!("an episodes role is refused above, or its title is not shown"),
         };
@@ -3085,9 +3114,9 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
                 _ => false,
             };
             if one_file {
-                return Err(format!(
-                    "titles {first} and {second} are given the same role and name, so both would be one file"
-                ));
+                let message =
+                    format!("titles {first} and {second} are given the same role and name, so both would be one file");
+                return Err(Refusal::new(RefusalCode::SameName, message).about(key_of(*second)));
             }
         }
     }
@@ -3114,7 +3143,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), S
 /// without sound are refused (`check_sound`). Labels are not `check`'s. Def: P3-T4. Use: P3-T5, P3-T8, P3-T9, P3-T14,
 /// phase 3 pull request 4 Tasks 7 and 11, phase 3 pull request 6 Task 9. Changed: phase 4 pull request 3, Task 5; pull
 /// request 4, Task 7; the what-to-keep design's plan 3, Task 7.
-pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
     check_after(doc, &Overrides::default(), overrides)
 }
 
@@ -3122,7 +3151,7 @@ pub fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
 /// again while it waits for its place, and its sheet is then still the one from before the first approval. So
 /// `check_sound` judges both together, as they are written (`Overrides::merged`); all else is judged of `overrides`
 /// alone. The what-to-keep design, plan 3, KC-9.
-pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), String> {
+pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), Refusal> {
     // A show's sheet after the copy refuses a track answer and no title answer first (T44-R20).
     let copied_show = doc.held == HeldAs::AfterCopy && doc.show.is_some();
     if copied_show {
@@ -3134,7 +3163,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
         _ => {}
     }
     if overrides.season.is_some() && doc.show.is_none() {
-        return Err(format!("no item \"{SEASON_ID}\" on this sheet"));
+        return Err(no_item(doc, SEASON_ID));
     }
     if doc.held == HeldAs::AfterCopy && !copied_show {
         copy_refusals(doc, overrides)?;
@@ -3165,8 +3194,9 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
         once(&id)?;
         if word == "default" {
             if let Some(first) = defaults.insert(entry.title, id.clone()) {
-                let refused = format!("the answers make both {first} and {id} the default; a title has one default track");
-                return Err(refused);
+                let message =
+                    format!("the answers make both {first} and {id} the default; a title has one default track");
+                return Err(Refusal::new(RefusalCode::TwoFirst, message).about(id));
             }
         }
     }
@@ -3183,7 +3213,11 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
     for entry in &overrides.collision {
         let item = items_of(doc)
             .find(|item| item.kind == ItemKind::Collision && item.path.as_deref().is_some_and(|path| same_path(path, &entry.path)))
-            .ok_or_else(|| format!("no collision with \"{}\" on this sheet", shown_text(&entry.path)))?;
+            .ok_or_else(|| {
+                // The answer names a path alone, so there is no item to point at.
+                let message = format!("no collision with \"{}\" on this sheet", shown_text(&entry.path));
+                Refusal::new(RefusalCode::NotOnSheet, message)
+            })?;
         offered(doc, &item.id, entry.action.as_str())?;
         once(&item.id)?;
     }
@@ -3201,7 +3235,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
 /// There is no other exception (KP3-E24): what the decision made again would hold is not known here, and a track
 /// without an answer can become the movie's own sound there, though it is a commentary too. Where the title has a sound
 /// track that the sheet does not list (`DocTitle.sound_not_listed`), the refusal says how to see it.
-fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), String> {
+fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), Refusal> {
     if !doc.with_choices || doc.held == HeldAs::AfterCopy {
         return Ok(());
     }
@@ -3221,11 +3255,14 @@ fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> R
             None => item.stands != "drop" && item.special,
         };
         let others = doc.titles.iter().any(|other| other.key != title.key && is_wanted(other, &named.titles));
-        let refusal = match sound_with(title, &named.audio).any(special) {
+        let mut refusal = match sound_with(title, &named.audio).any(special) {
             true => only_special_sound(&title.key),
             false => no_sound(&title.key, others),
         };
-        return Err(refusal + &title.sound_not_listed.then(|| sound_in_other_languages(&doc.job)).unwrap_or_default());
+        if title.sound_not_listed {
+            refusal.message.push_str(&sound_in_other_languages(&doc.job));
+        }
+        return Err(refusal);
     }
     Ok(())
 }
@@ -3269,11 +3306,14 @@ fn is_wanted(title: &DocTitle, entries: &[TitleOverrideEntry]) -> bool {
 }
 
 /// The refusals of answers at a hold after the copy before their titles are read (T36-R10, T44-R20): a track or
-/// collision answer (sentence 15), then no title answer (sentence 11).
-fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+/// collision answer (sentence 15), then no title answer (sentence 11). The first is about the first track answered; a
+/// collision answer names a path, which has no item here.
+fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
     let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
     if tracks {
-        return Err(tracks_after_copy(&doc.job));
+        let sound = overrides.audio.first().map(|entry| track_id(doc, entry.title, "audio", entry.stream));
+        let subtitle = || overrides.subtitles.first().map(|entry| track_id(doc, entry.title, "sub", entry.stream));
+        return Err(Refusal { about: sound.or_else(subtitle), ..tracks_after_copy(&doc.job) });
     }
     if overrides.titles.is_empty() {
         return Err(no_title_after_copy(&doc.job));
@@ -3282,8 +3322,10 @@ fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
 }
 
 /// The refusal of a film's sheet answered with no title while a title still stands as an episode (T43-E61).
-fn no_film_yet(job: &str) -> String {
-    format!("job {job} has no title that is the film yet. Answer the titles with: lazymkvctl review {job}")
+fn no_film_yet(job: &str) -> Refusal {
+    let message =
+        format!("job {job} has no title that is the film yet. Answer the titles with: lazymkvctl review {job}");
+    Refusal::new(RefusalCode::NoMovieYet, message)
 }
 
 /// The answers that are saved at a hold after the copy (T36-R9), on a film's sheet and a show's alike (T44-R19):
@@ -3445,8 +3487,8 @@ pub fn answer_line(item: &Item, word: &str) -> String {
 
 /// The refusal of answers that name the item `id` twice (P3-T8), which `check` and lazymkvctl's `--answer` give.
 /// Def: P3-T8. Use: P3-T8, the final review (C-M1).
-pub fn named_twice(id: &str) -> String {
-    format!("the answers name {id} twice")
+pub fn named_twice(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::Twice, format!("the answers name {id} twice")).about(id)
 }
 
 /// The answer word Enter gives on an item's question: a title's proposal when it has one (T44-R7), else its `stands`,
@@ -3936,6 +3978,7 @@ mod tests {
     use crate::plan::movie::TitleRule;
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
+    use crate::refusal::assert_refusals;
     use crate::remembered::{
         AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, SubtitleOverride, SubtitleTrackOverride,
         TitleOverrideEntry, TitleRole,
@@ -4197,9 +4240,18 @@ mod tests {
         Settings { movies_root: folder("M:/Movies"), tv_root: folder("T:/Shows"), ..Settings::default() }
     }
 
-    /// The document of `record` with no staged file, no subtitle lines and the given collisions.
-
+    /// `doc_or_refusal`'s document, or the refusal's sentence alone.
     fn doc_with(record: &JobRecord, disc: &Disc, all: bool, collisions: &BTreeMap<String, String>) -> Result<ReviewDoc, String> {
+        doc_or_refusal(record, disc, all, collisions).map_err(|refusal| refusal.message)
+    }
+
+    /// The document of `record` with no staged file, no subtitle lines and the given collisions.
+    fn doc_or_refusal(
+        record: &JobRecord,
+        disc: &Disc,
+        all: bool,
+        collisions: &BTreeMap<String, String>,
+    ) -> Result<ReviewDoc, Refusal> {
         let staged = BTreeMap::from([(KEY.to_string(), "S:/staging/job-1/title_t00.mkv".to_string())]);
         let lines = BTreeMap::from([((KEY.to_string(), 9), vec!["Where are you going?".to_string(), "Wait.".to_string()])]);
         let unread = BTreeMap::from([((KEY.to_string(), 33), "the time cap was reached".to_string())]);
@@ -4263,6 +4315,318 @@ mod tests {
 
     fn words(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect()
+    }
+
+    // Most tests here pin a refusal's sentence, so the next five give it alone. Its code and its place are
+    // `each_refusal_has_its_code_and_place`'s.
+
+    fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers, String> {
+        super::answers_of(doc, words).map_err(|refusal| refusal.message)
+    }
+
+    fn answers_given(
+        doc: &ReviewDoc,
+        words: &[(String, String)],
+        by_enter: &BTreeSet<String>,
+    ) -> Result<Answers, String> {
+        super::answers_given(doc, words, by_enter).map_err(|refusal| refusal.message)
+    }
+
+    fn check(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), String> {
+        super::check(doc, overrides).map_err(|refusal| refusal.message)
+    }
+
+    fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> Result<(), String> {
+        super::check_after(doc, earlier, overrides).map_err(|refusal| refusal.message)
+    }
+
+    fn check_folder_word(word: &str) -> Result<(), String> {
+        super::check_folder_word(word).map_err(|refusal| refusal.message)
+    }
+
+    /// RF-R6: what is wrong and where, beside today's sentence, for each refusal of a movie's sheet, of the sheet of a
+    /// movie held after its copy and of a job with no sheet. A show's sheet has its own in `review_tv`.
+    #[test]
+    fn each_refusal_has_its_code_and_place() {
+        let said = |doc: &ReviewDoc, id: &str, word: &str| super::answers_of(doc, &words(&[(id, word)])).unwrap_err();
+        let given = |doc: &ReviewDoc, overrides: Overrides| super::check(doc, &overrides).unwrap_err();
+        let titles = |doc: &ReviewDoc, entries: &[(u32, TitleRole)]| {
+            let entries = entries.iter().map(|(title, role)| entry(*title, role.clone())).collect();
+            super::check(doc, &roles(entries)).unwrap_err()
+        };
+        let sound = |stream: u32, action: AudioOverride| AudioTrackOverride { title: SCAN_TITLE, stream, action };
+        let drops = |streams: &[u32]| Overrides {
+            audio: streams.iter().map(|stream| sound(*stream, AudioOverride::Drop)).collect(),
+            ..Overrides::default()
+        };
+        let default = |stream: u32| sound(stream, AudioOverride::Keep { order: Some(0), default: true });
+        let subtitle = |title: u32| SubtitleTrackOverride { title, stream: 9, action: SubtitleOverride::Drop };
+        let subtitles = |entries: &[u32]| Overrides {
+            subtitles: entries.iter().map(|title| subtitle(*title)).collect(),
+            ..Overrides::default()
+        };
+        let at_path = |times: usize| Overrides {
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }; times],
+            ..Overrides::default()
+        };
+        let named = |kind: TmdbKind| {
+            Overrides { identity: Some(TmdbIdentity { kind, id: 900002 }), ..Overrides::default() }
+        };
+        let (film, ignored) = (TitleRole::Feature, TitleRole::Ignored);
+        let episode = TitleRole::Episodes { season: 1, episodes: vec![2] };
+
+        // A job that rips, and one without a plan.
+        let disc = film_disc();
+        let mut ripping = record(&disc);
+        ripping.state = State::Ripping;
+        let unplanned = JobRecord { plan: None, ..record(&disc) };
+        let no_sheet = |job: &JobRecord| doc_or_refusal(job, &disc, false, &BTreeMap::new()).unwrap_err();
+        // One movie: with a file at its path; with an extra that the sheet only counts; with one folder in the library;
+        // of a job with the answers on what to keep, where a sound track can be a special one; and one whose title
+        // stands as an episode.
+        let one = sheet(&record(&disc), &disc, true);
+        let mut colliding = record(&disc);
+        decided(&mut colliding).reviews = vec![ReviewReason::PathCollision];
+        let colliding = sheet(&colliding, &disc, false);
+        let extras = vec![CountedExtra { key: "t02-00804".to_string(), scan_title: 4 }];
+        let with_extra = ReviewDoc { extras, ..one.clone() };
+        let new = "F (2000)".to_string();
+        let none_found = DocFolder { found: vec![], gone: None, using: None, new, another: false };
+        let with_folder = ReviewDoc { folder: Some(none_found), ..one.clone() };
+        let chosen = ReviewDoc { with_choices: true, ..one.clone() };
+        let mut special = chosen.clone();
+        special.titles[0].sound_not_listed = true;
+        for item in special.titles[0].items.iter_mut().filter(|item| item.stream == Some(8)) {
+            item.special = true;
+        }
+        let standing_as_episode = |doc: &ReviewDoc, title: usize| {
+            let mut doc = doc.clone();
+            doc.titles[title].items[0].stands = "episode".to_string();
+            doc
+        };
+        let listed = identity_sheet(&disc);
+        // Two movies, and three titles held after their copy, which lacks the third.
+        let two = rival_sheet(&rival_disc());
+        let copied = copy_disc();
+        let mut held = copy_hold(&copied);
+        held.titles[2].copy_index = None;
+        let copy = copy_doc(&held, &copied);
+        let copy_tracks = "job job-1 is held after its copy: its tracks are answered once its titles are extracted";
+        let one_file = "titles 2 and 5 are given the same role and name, so both would be one file";
+        let an_extra = "title 4 is an extra and takes no answer here";
+        let no_season = "no item \"season\" on this sheet";
+        let nameless = "title 5's cut needs a name of 1 to 32 characters";
+        let not_ripped =
+            "the answers name title 7, which this job did not rip: to file it, rip the disc again (rip-again)";
+
+        assert_refusals(vec![
+            (no_sheet(&ripping), "job job-1 is Ripping: there is nothing to review", RefusalCode::NotWaiting, None),
+            (no_sheet(&unplanned), "job job-1 has no plan: there is nothing to review", RefusalCode::NotWaiting, None),
+            (
+                said(&listed, IDENTITY_ID, "film 9"),
+                "\"film 9\" is not an answer for identity (a number of the list, or \"movie\" or \"tv\" and a TMDb ID)",
+                RefusalCode::NotAnIdentity,
+                Some("identity"),
+            ),
+            (
+                said(&listed, IDENTITY_ID, "6"),
+                "6 is not a number of the list (it has 5)",
+                RefusalCode::NotAnIdentity,
+                Some("identity"),
+            ),
+            (
+                said(&one, IDENTITY_ID, "1"),
+                "1 is not a number of the list (it is empty)",
+                RefusalCode::NotAnIdentity,
+                Some("identity"),
+            ),
+            (
+                said(&one, "t00-00801 sub 11", "drop"),
+                "no item \"t00-00801 sub 11\" on this sheet",
+                RefusalCode::NotOnSheet,
+                Some("t00-00801 sub 11"),
+            ),
+            (said(&one, SEASON_ID, "1"), no_season, RefusalCode::NotOnSheet, Some("season")),
+            (
+                given(&one, Overrides { season: Some(1), ..Overrides::default() }),
+                no_season,
+                RefusalCode::NotOnSheet,
+                Some("season"),
+            ),
+            // The answer names a path, and the sheet has no item for it: there is no ID to give.
+            (
+                given(&one, at_path(1)),
+                "no collision with \"M:/Movies/F (2000)/F (2000) - 2160p.mkv\" on this sheet",
+                RefusalCode::NotOnSheet,
+                None,
+            ),
+            (
+                said(&one, "t00-00801 sub 9", "louder"),
+                "\"louder\" is not an answer for t00-00801 sub 9 (regular, sdh, forced, commentary, drop)",
+                RefusalCode::NotAChoice,
+                Some("t00-00801 sub 9"),
+            ),
+            (said(&with_extra, "t02-00804 sub 3", "drop"), an_extra, RefusalCode::NotAChoice, Some("t02-00804 sub 3")),
+            (
+                titles(&with_extra, &[(SCAN_TITLE, film.clone()), (4, ignored.clone())]),
+                an_extra,
+                RefusalCode::NotAChoice,
+                Some("t02-00804 title"),
+            ),
+            (
+                given(&one, drops(&[1, 1])),
+                "the answers name t00-00801 audio 1 twice",
+                RefusalCode::Twice,
+                Some("t00-00801 audio 1"),
+            ),
+            (
+                given(&one, subtitles(&[SCAN_TITLE, SCAN_TITLE])),
+                "the answers name t00-00801 sub 9 twice",
+                RefusalCode::Twice,
+                Some("t00-00801 sub 9"),
+            ),
+            (
+                given(&colliding, at_path(2)),
+                "the answers name t00-00801 collision twice",
+                RefusalCode::Twice,
+                Some("t00-00801 collision"),
+            ),
+            (
+                titles(&one, &[(SCAN_TITLE, film.clone()), (SCAN_TITLE, ignored.clone())]),
+                "the answers name t00-00801 title twice",
+                RefusalCode::Twice,
+                Some(FIRST_ID),
+            ),
+            (
+                said(&with_folder, FOLDER_ID, "third"),
+                "\"third\" is not an answer for folder (a number from the list, or new)",
+                RefusalCode::FolderNotInList,
+                Some("folder"),
+            ),
+            (
+                super::check_folder_word("0").unwrap_err(),
+                "\"0\" is not an answer for folder (a number from the list, or new)",
+                RefusalCode::FolderNotInList,
+                Some("folder"),
+            ),
+            (
+                said(&with_folder, FOLDER_ID, "9"),
+                "there is no folder 9 on this sheet: answer with new",
+                RefusalCode::FolderNotInList,
+                Some("folder"),
+            ),
+            (said(&two, SECOND_ID, "cut"), nameless, RefusalCode::VersionNeedsName, Some(SECOND_ID)),
+            (
+                titles(&two, &[(SCAN_TITLE, film.clone()), (SECOND, cut("///"))]),
+                nameless,
+                RefusalCode::VersionNeedsName,
+                Some(SECOND_ID),
+            ),
+            (
+                titles(&two, &[(SECOND, film.clone()), (SCAN_TITLE, film.clone())]),
+                one_file,
+                RefusalCode::SameName,
+                Some(RIVAL),
+            ),
+            (
+                titles(&two, &[(SCAN_TITLE, ignored.clone()), (SECOND, ignored.clone())]),
+                "the answers leave no title to file: at least one title must be the film or a named cut",
+                RefusalCode::NothingKept,
+                None,
+            ),
+            (
+                titles(&copy, &[(SECOND, ignored.clone())]),
+                "the answers leave no title to extract: give at least one title a role, or discard the job",
+                RefusalCode::NothingKept,
+                None,
+            ),
+            (
+                given(&copy, Overrides::default()),
+                "job job-1 is held after its copy: say which titles to extract (review job-1)",
+                RefusalCode::NothingKept,
+                None,
+            ),
+            (
+                titles(&two, &[(SECOND, film.clone())]),
+                "the answers do not say what title 2 (t00-00801) is: once one title has a role, every title needs one",
+                RefusalCode::NeedsAnAnswer,
+                Some(KEY),
+            ),
+            (
+                said(&standing_as_episode(&two, 1), FIRST_ID, "not_wanted"),
+                "the answers do not say what title 5 (t01-00805) is: once one title has a role, every title needs one",
+                RefusalCode::NeedsAnAnswer,
+                Some(RIVAL),
+            ),
+            // The sheet does not show the title, so its key is not known here.
+            (titles(&one, &[(7, film.clone())]), not_ripped, RefusalCode::NotCopied, None),
+            (
+                titles(&copy, &[(4, film.clone())]),
+                "the answers name title 4, which this sheet does not offer",
+                RefusalCode::NotCopied,
+                None,
+            ),
+            (
+                titles(&copy, &[(THIRD, film.clone())]),
+                "title 7 is not in the copy's scan, so it cannot be extracted",
+                RefusalCode::NotCopied,
+                Some("t02-00807"),
+            ),
+            (
+                given(&chosen, drops(&[1, 8])),
+                "title t00-00801 would have no sound. Keep at least one of its sound tracks.",
+                RefusalCode::NoSound,
+                Some(KEY),
+            ),
+            (
+                given(&special, drops(&[1])),
+                "title t00-00801 would have only a commentary or another special track, not the movie's own sound. \
+                 Answer \"keep\" on that track to use it all the same, or keep another one. To see its sound tracks in \
+                 other languages too: lazymkvctl review job-1 --all",
+                RefusalCode::NoSound,
+                Some(KEY),
+            ),
+            (
+                given(&one, Overrides { audio: vec![default(1), default(8)], ..Overrides::default() }),
+                "the answers make both t00-00801 audio 1 and t00-00801 audio 8 the default; a title has one default \
+                 track",
+                RefusalCode::TwoFirst,
+                Some("t00-00801 audio 8"),
+            ),
+            (
+                given(&standing_as_episode(&one, 0), Overrides::default()),
+                "job job-1 has no title that is the film yet. Answer the titles with: lazymkvctl review job-1",
+                RefusalCode::NoMovieYet,
+                None,
+            ),
+            (given(&copy, drops(&[1])), copy_tracks, RefusalCode::TracksLater, Some("t00-00801 audio 1")),
+            (given(&copy, subtitles(&[SECOND])), copy_tracks, RefusalCode::TracksLater, Some("t01-00805 sub 9")),
+            (given(&copy, at_path(1)), copy_tracks, RefusalCode::TracksLater, None),
+            (
+                titles(&two, &[(SCAN_TITLE, film.clone()), (SECOND, episode.clone())]),
+                "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+            (
+                titles(&two, &[(SCAN_TITLE, ignored), (SECOND, episode)]),
+                "job job-1: a film's titles take film roles, not episode numbers.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+            (
+                given(&two, named(TmdbKind::Tv)),
+                "job job-1: a show's titles take episode numbers, not film roles.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+            (
+                given(&tv_sheet(&disc), named(TmdbKind::Movie)),
+                "job job-1: a film's titles take film roles, not episode numbers.",
+                RefusalCode::OtherKind,
+                Some("identity"),
+            ),
+        ]);
     }
 
     #[test]

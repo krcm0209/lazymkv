@@ -122,7 +122,7 @@ fn built_with(
     folder: Option<&WorkFolder>,
     with: ReviewWith,
     all: bool,
-) -> Result<ReviewDoc, String> {
+) -> Result<ReviewDoc, Refusal> {
     build(&DocInputs { folder, with, all, ..inputs_of(record, disc) })
 }
 

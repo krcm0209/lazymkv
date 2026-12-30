@@ -1,7 +1,8 @@
 use super::discard::confirm_discard;
 use crate::{run, Env};
 use lazymkv_core::folders::{FolderAnswer, FoundFolder};
-use lazymkv_core::ipc::{reply_error, reply_ok};
+use lazymkv_core::ipc::{error_line, reply_error, reply_ok};
+use lazymkv_core::refusal::{Refusal, RefusalCode};
 use lazymkv_core::remembered::{
     overrides_from_value, AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, SubtitleOverride,
     SubtitleTrackOverride,
@@ -175,8 +176,10 @@ fn value_of(doc: &ReviewDoc) -> Value {
 enum Say {
     /// An `ok` reply carrying this result.
     Ok(Value),
-    /// An `error` reply with this message.
+    /// An `error` reply with this message and no code.
     Error(&'static str),
+    /// An `error` reply with this message and the code that TMDb did not answer.
+    TmdbSilent(&'static str),
     /// Reads the request, then closes the connection without a reply.
     Hangup,
 }
@@ -202,9 +205,12 @@ fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
             requests.push(request);
             let reply = match says.next() {
                 Some(Say::Ok(result)) => reply_ok(id, result),
-                Some(Say::Error(message)) => reply_error(id, message, &[]),
+                Some(Say::Error(message)) => error_line(id, message),
+                Some(Say::TmdbSilent(message)) => {
+                    reply_error(id, &Refusal::new(RefusalCode::TmdbSilent, message).about("identity"), &[])
+                }
                 Some(Say::Hangup) => continue,
-                None => reply_error(id, "unexpected request", &[]),
+                None => error_line(id, "unexpected request"),
             };
             let _ = writeln!(writer, "{PUSH}\n{reply}").and_then(|()| writer.flush());
         }
@@ -1628,7 +1634,7 @@ fn a_tv_row_is_a_choice() {
 #[test]
 fn a_search_with_no_result_and_a_search_tmdb_does_not_answer_ask_again() {
     let doc = identity_doc(Vec::new());
-    let silent = Say::Error("TMDb did not answer (made-up reason)");
+    let silent = Say::TmdbSilent("TMDb did not answer (made-up reason)");
     let then = vec![found(&[]), silent, Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let stdin = "no such film\nsecond try\nmovie 5\ny\n";
     let (code, out, err, requests) = review(&["review", JOB], &doc, then, stdin, true);
@@ -1645,12 +1651,13 @@ fn a_search_with_no_result_and_a_search_tmdb_does_not_answer_ask_again() {
     let then = vec![found(&[]), Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let (_, _, _, requests) = review(&["review", JOB], &doc, then, "zzz\n3\ny\n", true);
     assert_eq!(identity_in(&requests[3]), the_film(33));
-    // Any other refusal of the search ends the review with the engine's words.
-    let refused = Say::Error("no job made-up-1");
-    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![refused], "zzz\ny\n", true);
-    assert_eq!((code, err.as_str()), (1, "lazymkvctl: no job made-up-1\n"));
-    assert_eq!(kinds(&requests), ["review", "identity_search"]);
-    assert!(!out.contains(ACCEPTED), "{out}");
+    // Any other refusal of the search ends the review with the engine's words. The code says which it is, not the text.
+    for refused in ["no job made-up-1", "TMDb did not answer (made-up reason)"] {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Error(refused)], "zzz\ny\n", true);
+        assert_eq!((code, err), (1, format!("lazymkvctl: {refused}\n")));
+        assert_eq!(kinds(&requests), ["review", "identity_search"]);
+        assert!(!out.contains(ACCEPTED), "{out}");
+    }
 }
 
 #[test]

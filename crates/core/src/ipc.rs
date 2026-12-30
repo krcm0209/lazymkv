@@ -17,6 +17,7 @@ use crate::pace::PaceKind;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
+use crate::refusal::{Refusal, RefusalCode};
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
 use crate::review_doc::ReviewWith;
 use crate::settings::{Settings, SettingsProblem};
@@ -451,15 +452,15 @@ fn decode<T: serde::de::DeserializeOwned>(kind: &str, payload: Value) -> Result<
 /// Unknown keys are ignored. Def: T7. Use: T26.
 pub fn parse_request(line: &str) -> Result<(Option<u64>, Request), String> {
     if line.len() > MAX_LINE_BYTES {
-        return Err(reply_error(None, LINE_TOO_LONG, &[]));
+        return Err(error_line(None, LINE_TOO_LONG));
     }
     let value: Value = serde_json::from_str(line)
-        .map_err(|e| reply_error(None, &format!("the line is not a JSON message: {e}"), &[]))?;
+        .map_err(|e| error_line(None, &format!("the line is not a JSON message: {e}")))?;
     let Value::Object(mut message) = value else {
-        return Err(reply_error(None, "the line is not a JSON message: it is not an object", &[]));
+        return Err(error_line(None, "the line is not a JSON message: it is not an object"));
     };
     let id = message.get("id").and_then(Value::as_u64);
-    let refuse = |text: &str| reply_error(id, text, &[]);
+    let refuse = |text: &str| error_line(id, text);
     let Some(v) = message.get("v").and_then(Value::as_u64) else {
         return Err(refuse("the message has no protocol version"));
     };
@@ -573,9 +574,23 @@ pub fn reply_ok(id: Option<u64>, result: Value) -> String {
 }
 
 /// The `error` reply to request `id` (design part 9.3), without its newline (Ruling T7-h). `problems` is always
-/// present, an empty list unless a `settings_set` was refused (Ruling T7-b). Def: T7. Use: T26.
-pub fn reply_error(id: Option<u64>, message: &str, problems: &[SettingsProblem]) -> String {
-    envelope_line("error", id, json!({"message": message, "problems": problems}))
+/// present, an empty list unless a `settings_set` was refused (Ruling T7-b). `code` and `about` are left out when the
+/// refusal has none, so that its line is the one from before them (RF-R6). Def: T7. Use: T26.
+pub fn reply_error(id: Option<u64>, refusal: &Refusal, problems: &[SettingsProblem]) -> String {
+    let mut payload = json!({"message": refusal.message, "problems": problems});
+    if let Some(code) = refusal.code {
+        payload["code"] = json!(code);
+    }
+    if let Some(about) = &refusal.about {
+        payload["about"] = json!(about);
+    }
+    envelope_line("error", id, payload)
+}
+
+/// `reply_error` for a sentence that has no code, no place and no settings beside it. Def: the review page's answers,
+/// task 1. Use: `parse_request`, the engine.
+pub fn error_line(id: Option<u64>, message: &str) -> String {
+    reply_error(id, &Refusal::from(message.to_string()), &[])
 }
 
 /// Which stream a `command_output` line came from (design part 9.3). Def: T7. Use: T26, T28.
@@ -656,6 +671,10 @@ pub enum Reply {
         message: String,
         /// The refused settings, empty unless a `settings_set` was refused.
         problems: Vec<SettingsProblem>,
+        /// What is wrong, when the engine says it (RF-R6). `Other` for one that this client does not know.
+        code: Option<RefusalCode>,
+        /// The answer's ID or the title's key that the refusal speaks of, when it speaks of one.
+        about: Option<String>,
     },
     /// Any other type: a push, left as its envelope.
     Push(Envelope),
@@ -686,7 +705,14 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
                 Some(list) => serde_json::from_value(list.clone())
                     .map_err(|e| format!("the engine's error reply has a problems list that does not fit: {e}"))?,
             };
-            Ok(Reply::Error { id: envelope.id, message: message.to_string(), problems })
+            // Neither keeps the sentence from the reader: a code that does not read is one it does not know.
+            let code = envelope
+                .payload
+                .get("code")
+                .filter(|code| !code.is_null())
+                .map(|code| serde_json::from_value(code.clone()).unwrap_or(RefusalCode::Other));
+            let about = envelope.payload.get("about").and_then(Value::as_str).map(str::to_string);
+            Ok(Reply::Error { id: envelope.id, message: message.to_string(), problems, code, about })
         }
         _ => Ok(Reply::Push(envelope)),
     }
@@ -1174,7 +1200,7 @@ mod tests {
     }
 
     fn error(id: Option<u64>, message: &str) -> Reply {
-        Reply::Error { id, message: message.to_string(), problems: vec![] }
+        Reply::Error { id, message: message.to_string(), problems: vec![], code: None, about: None }
     }
 
     #[test]
@@ -1205,7 +1231,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_json_is_an_error_reply_with_no_id() {
-        let Reply::Error { id, message, problems } = refusal("not json") else { panic!("not an error reply") };
+        let Reply::Error { id, message, problems, .. } = refusal("not json") else { panic!("not an error reply") };
         assert_eq!(id, None);
         assert!(message.starts_with("the line is not a JSON message: "), "{message}");
         assert!(problems.is_empty());
@@ -1362,7 +1388,7 @@ mod tests {
         assert_eq!(parse_request(&line("9")), review(given));
         assert_eq!(parse_request(&line("null")), review(ReviewWith::default()));
         let refused = parse_request(&line("0"));
-        assert_eq!(refused, Err(reply_error(Some(2), "a first episode is a number from 1", &[])));
+        assert_eq!(refused, Err(error_line(Some(2), "a first episode is a number from 1")));
         let refused = parse_request(&line("-1")).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
     }
@@ -1850,12 +1876,51 @@ mod tests {
     #[test]
     fn a_refused_settings_set_lists_key_and_problem() {
         let problems = [SettingsProblem { key: "tuning_root".to_string(), problem: "tuning_root is not set".to_string() }];
-        let line = reply_error(Some(4), "the settings were refused", &problems);
+        let refused = Refusal::from("the settings were refused".to_string());
+        let line = reply_error(Some(4), &refused, &problems);
         assert_eq!(line, concat!(r#"{"v":1,"type":"error","id":4,"payload":{"message":"the settings were refused","#,
             r#""problems":[{"key":"tuning_root","problem":"tuning_root is not set"}]}}"#));
         assert_eq!(read_reply(&line), Ok(Reply::Error { id: Some(4), message: "the settings were refused".to_string(),
-            problems: problems.to_vec() }));
-        assert_eq!(reply_error(None, "x", &[]), r#"{"v":1,"type":"error","id":null,"payload":{"message":"x","problems":[]}}"#);
+            problems: problems.to_vec(), code: None, about: None }));
+    }
+
+    /// RF-R6: a refusal without a code is today's line, byte for byte.
+    #[test]
+    fn a_refusal_without_a_code_writes_the_line_of_today() {
+        let refusal = Refusal::from("x".to_string());
+        let line = reply_error(None, &refusal, &[]);
+        assert_eq!(line, r#"{"v":1,"type":"error","id":null,"payload":{"message":"x","problems":[]}}"#);
+        assert_eq!(read_reply(&line), Ok(error(None, "x")));
+    }
+
+    /// RF-R6: the code and the place stand after what the line holds today, and read back.
+    #[test]
+    fn a_refusal_with_a_code_writes_it_after_the_problems() {
+        let refusal = Refusal::new(RefusalCode::NoSound, "no sound").about("t00-00801");
+        let line = reply_error(Some(3), &refusal, &[]);
+        assert!(line.ends_with(
+            r#""payload":{"message":"no sound","problems":[],"code":"no_sound","about":"t00-00801"}}"#));
+        let read = |code: Option<RefusalCode>, about: Option<&str>| Ok(Reply::Error { id: Some(3),
+            message: "no sound".to_string(), problems: vec![], code, about: about.map(str::to_string) });
+        assert_eq!(read_reply(&line), read(Some(RefusalCode::NoSound), Some("t00-00801")));
+
+        // A refusal may have a code and no place.
+        let line = reply_error(Some(3), &Refusal::new(RefusalCode::NoSound, "no sound"), &[]);
+        assert!(line.ends_with(r#""problems":[],"code":"no_sound"}}"#), "{line}");
+        assert_eq!(read_reply(&line), read(Some(RefusalCode::NoSound), None));
+    }
+
+    /// The sentence of a refusal is never lost to a code that this client cannot read.
+    #[test]
+    fn a_code_this_client_does_not_know_reads_as_other() {
+        for (code, about) in [(r#""a_newer_word""#, "null"), ("7", "7"), ("{}", "[]")] {
+            let line = format!(
+                r#"{{"v":1,"type":"error","id":3,"payload":{{"message":"no","code":{code},"about":{about}}}}}"#);
+            assert_eq!(read_reply(&line), Ok(Reply::Error { id: Some(3), message: "no".to_string(),
+                problems: vec![], code: Some(RefusalCode::Other), about: None }), "{code}");
+        }
+        let line = r#"{"v":1,"type":"error","id":3,"payload":{"message":"no","code":null,"about":null}}"#;
+        assert_eq!(read_reply(line), Ok(error(Some(3), "no")));
     }
 
     #[test]

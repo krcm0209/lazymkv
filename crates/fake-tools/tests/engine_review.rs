@@ -12,6 +12,7 @@ use common::{Client, WAIT};
 use lazymkv_core::decision::FileDecision;
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::remembered::{
     overrides_from_value, Overrides, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
 };
@@ -204,6 +205,42 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     for each in &kept {
         assert!(!each.is_empty() && !each.contains(','), "one subtitle track kept: {kept:?}");
     }
+}
+
+/// RF-R6: a refused answer says in the error line what is wrong and which item or title it is about, so that a client
+/// can show the sentence there. An error of a program has neither. Nothing is saved.
+#[test]
+fn a_refused_answer_names_its_code_and_its_place() {
+    let h = harness();
+    let (id, _) = hold_two_subs(&h);
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let items = doc.titles.iter().flat_map(|title| &title.items);
+    let sounds = items.filter(|item| item.kind == ItemKind::Audio);
+    let silent: Vec<Value> =
+        sounds.map(|item| json!({"title": item.title, "stream": item.stream, "action": "drop"})).collect();
+    let subtitle = subtitle_item_id(&doc, first_kept_subtitle(&h, &id));
+    let mut refused = |answers: Value| {
+        let mut approval = json!({"job": id, "action": "approve"});
+        approval.as_object_mut().unwrap().extend(answers.as_object().unwrap().clone());
+        match c.request("review_action", approval) {
+            Reply::Error { message, code, about, .. } => (message, code, about),
+            other => panic!("not refused: {other:?}"),
+        }
+    };
+    let unknown = json!({"title": 0, "stream": 99, "action": "drop"});
+    let unknown = refused(json!({"overrides": {"subtitles": [unknown]}}));
+    let sentence = "no item \"t00-00800 sub 99\" on this sheet".to_string();
+    assert_eq!(unknown, (sentence, Some(RefusalCode::NotOnSheet), Some("t00-00800 sub 99".to_string())));
+    let (message, code, about) = refused(json!({"named": {subtitle.clone(): "louder"}}));
+    assert!(message.starts_with(&format!("\"louder\" is not an answer for {subtitle} (")), "{message}");
+    assert_eq!((code, about), (Some(RefusalCode::NotAChoice), Some(subtitle)));
+    let silent = refused(json!({"overrides": {"audio": silent}}));
+    let sentence = "title t00-00800 would have no sound. Keep at least one of its sound tracks.".to_string();
+    assert_eq!(silent, (sentence, Some(RefusalCode::NoSound), Some(KEY.to_string())));
+    let (message, code, about) = refused(json!({"overrides": {"sound": []}}));
+    assert_eq!((code, about), (None, None), "{message}");
+    assert!(!h.job_dir(&id).join("review.json").exists());
 }
 
 /// KP3-R9: an approval that only names a track with the word it stands as is recorded, in review.json and in the disc's
@@ -549,7 +586,14 @@ fn an_approval_after_the_copy_without_a_wanted_title_is_refused() {
     let label = ReviewLabel { title: 0, stream: 3, kind: LabelKind::Subtitle, label: "sdh".to_string() };
     let labels = serde_json::to_value([label]).unwrap();
     let approval = json!({"job": id, "action": "approve", "overrides": film, "labels": labels});
-    assert_eq!(c.err("review_action", approval), tracks_later(&id));
+    // The refusal is about the track that the label names (RF-R6).
+    match c.request("review_action", approval) {
+        Reply::Error { message, code, about, .. } => {
+            assert_eq!((message, code), (tracks_later(&id), Some(RefusalCode::TracksLater)));
+            assert_eq!(about.as_deref(), Some("t00-00800 sub 3"));
+        }
+        other => panic!("not refused: {other:?}"),
+    }
     h.settle();
     for file in ["review.json", "review-labels.json"] {
         assert!(!h.job_dir(&id).join(file).exists(), "{file} was written");

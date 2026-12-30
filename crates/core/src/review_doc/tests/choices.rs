@@ -244,7 +244,7 @@ fn settings_of(keep: Option<&Keep>) -> Settings {
 
 /// The document that `make` makes of `record` for a job with these answers, with `--all` or without it.
 fn made(
-    make: fn(&DocInputs<'_>) -> Result<ReviewDoc, String>,
+    make: fn(&DocInputs<'_>) -> Result<ReviewDoc, Refusal>,
     all: bool,
     record: &JobRecord,
     disc: &Disc,

@@ -201,7 +201,7 @@ fn an_extra_that_was_not_copied_is_not_counted_on_a_film_s_sheet() {
                 1 extra goes beside the movie. It needs no answer.\n";
     assert!(text.contains(said), "{text}");
     let given = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(4, TitleRole::Feature)]);
-    assert_eq!(check(&doc, &given), Err(did_not_rip(4)));
+    assert_eq!(check(&doc, &given), Err(did_not_rip(4).message));
 }
 
 /// PU-1: the sheet of a film that is too short says that another title is long enough to be it. When that title was

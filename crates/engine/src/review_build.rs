@@ -23,6 +23,7 @@ use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{JobRecord, TuningCopy};
 use lazymkv_core::recording::files::FilesEntry;
+use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{self, DocInputs, PointKind, ReviewDoc, ReviewWith, RipCheck};
 use lazymkv_core::settings::{configured_root, Settings};
 use lazymkv_core::subtitle::text::READING;
@@ -67,7 +68,7 @@ pub(crate) struct ReviewJob {
 /// it fetched one, which the owner keeps in memory for the approval that follows and never saves (Z4-31, T43-R14).
 /// Def: phase 4 pull request 3, Task 7.
 pub(crate) struct Built {
-    pub doc: Result<ReviewDoc, String>,
+    pub doc: Result<ReviewDoc, Refusal>,
     pub fetched: Option<Fetched>,
 }
 
@@ -91,7 +92,7 @@ pub(crate) fn spawn_review(
     thread::spawn(move || {
         let built = panic::catch_unwind(AssertUnwindSafe(|| build_review(&job, &shares, now_unix)));
         reply(built.unwrap_or_else(|payload| Built {
-            doc: Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload))),
+            doc: Err(format!("{REVIEW_PANICKED}{}", panic_text(&*payload)).into()),
             fetched: None,
         }));
     })
