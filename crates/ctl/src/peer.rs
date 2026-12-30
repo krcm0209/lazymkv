@@ -1,9 +1,9 @@
-//! A connection to the engine for a command that asks it more than one thing, or reads its snapshot: `keep`, and
-//! `review` and `discard`, which send each request over a connection of its own (`ask`).
+//! A connection to the engine for a command that asks it more than one thing, or reads its snapshot: `keep`, `setup`,
+//! and `review` and `discard`, which send each request over a connection of its own (`ask`).
 
 use std::io::{BufRead, Write};
 
-use lazymkv_core::ipc::{read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
+use lazymkv_core::ipc::{engine_version, read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::{IpcConnector, IpcStream};
@@ -90,12 +90,20 @@ impl Peer {
 
     /// The snapshot every connection starts with (design part 9.3). A line before it is skipped.
     pub(crate) fn snapshot(&mut self) -> Result<Snapshot, Failure> {
+        let snapshot = serde_json::from_value(self.snapshot_payload()?);
+        snapshot.map_err(|_| Failure::Gone(UNREADABLE_SNAPSHOT.to_string()))
+    }
+
+    /// The version that the snapshot names; None when it names none. Nothing else of it is read, so the snapshot of
+    /// another version does no harm.
+    pub(crate) fn engine_version(&mut self) -> Result<Option<String>, Failure> {
+        Ok(engine_version(&self.snapshot_payload()?).map(str::to_string))
+    }
+
+    fn snapshot_payload(&mut self) -> Result<Value, Failure> {
         loop {
             match self.read()? {
-                Reply::Push(envelope) if envelope.kind == "snapshot" => {
-                    let snapshot = serde_json::from_value(envelope.payload);
-                    return snapshot.map_err(|_| Failure::Gone(UNREADABLE_SNAPSHOT.to_string()));
-                }
+                Reply::Push(envelope) if envelope.kind == "snapshot" => return Ok(envelope.payload),
                 _ => {}
             }
         }

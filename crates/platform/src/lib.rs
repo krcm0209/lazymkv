@@ -68,6 +68,10 @@ pub mod links;
 pub mod tasks;
 pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 
+/// The PC as `lazymkvctl setup` sees it (the installer's design, part 5.6). `win::ThisPc` is the real one. Def: the
+/// installer's tasks, task 5. Use: lazymkv-ctl.
+pub mod setup;
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;
@@ -650,10 +654,12 @@ pub trait IpcConnector {
 /// The texts of its errors are technical details; the app puts its own sentence before them.
 /// Def: T8; the desktop app's shell, task 5. Use: the same, task 9.
 pub trait Autostart {
-    /// Registers the tasks, in place of those that are there, which needs raised rights. Each one is removed first, so
-    /// after an error one may be missing until the next installation.
+    /// Registers the tasks in a folder of their own, in place of those that are there and of the older one, which needs
+    /// raised rights. Each one is removed first, so after an error one may be missing until the next installation. An
+    /// older one with a data folder of its own is an error, and stays.
     fn install(&self) -> Result<(), String>;
-    /// Removes the tasks, which needs raised rights. Ok also when they are not there.
+    /// Removes the tasks, the older one too, and their folder unless it holds something else. It needs raised rights.
+    /// Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
     /// Starts the task `kind` now; for the engine's, the older task that the set replaces when its own is not there.
     /// The app's any program of the user may start; the engine's needs raised rights, and `Failed` comes without them.

@@ -15,7 +15,7 @@ use lazymkv_core::job::Tool;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME};
 use windows_sys::Win32::Security::Authorization::{ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    AccessCheck, CreateRestrictedToken, DuplicateTokenEx, SecurityIdentification, SetTokenInformation,
+    AccessCheck, CreateRestrictedToken, DuplicateTokenEx, MapGenericMask, SecurityIdentification, SetTokenInformation,
     TokenImpersonation, TokenIntegrityLevel, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
     LABEL_SECURITY_INFORMATION, LUA_TOKEN, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_IMPERSONATION_LEVEL, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
@@ -23,8 +23,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_APPEND_DATA,
-    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA, WRITE_DAC,
-    WRITE_OWNER,
+    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -52,7 +52,7 @@ const TICKS_PER_MINUTE: i128 = 600_000_000;
 const MEDIUM_INTEGRITY_SID: &str = "S-1-16-8192";
 /// The rights that make a folder writable (Ruling W17): add a file or a folder, delete a child, delete it, or change
 /// its access list or owner.
-const FOLDER_WRITE_RIGHTS: u32 =
+pub(super) const FOLDER_WRITE_RIGHTS: u32 =
     FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER;
 /// The rights that make a file writable (Ruling W17): write, append, delete it, or change its access list or owner.
 const FILE_WRITE_RIGHTS: u32 = FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC | WRITE_OWNER;
@@ -63,7 +63,7 @@ const PRIVILEGE_UNITS: usize = 64;
 const LABEL_UNITS: usize = 261;
 /// The key below `HKEY_LOCAL_MACHINE` whose values `ProgramFilesDir (x86)` and `ProgramFilesDir` name the Program Files
 /// folders (design part 3.6; Ruling W18, amended after the whole-branch review (F1)).
-const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+pub(super) const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
 
 /// The engine's `Host` on Windows (design part 4.2's helpers outside the traits; parts 3.6, 4.6, 7.2; Rulings W17,
 /// W18): the system clock, the local time from the time-zone rules, MakeMKV's key from the registry, MakeMKV's debug
@@ -261,10 +261,26 @@ pub(crate) fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
 /// at the first call that fails.
 fn writable(path: &Path) -> io::Result<bool> {
     let descriptor = descriptor_of(path)?;
-    let token = filtered_token()?;
-    let granted = granted_access(&descriptor, &token)?;
-    let wanted = if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS };
-    Ok(granted & wanted != 0)
+    let rights = if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS };
+    descriptor_writable(descriptor.0, &filtered_token()?, rights)
+}
+
+/// `writable` for the folder `path`, which counts the right to change its attributes too: that one is enough to make a
+/// junction of an empty folder. Def: the installer's tasks, the final review (TS-E14). Use: `win::folder`.
+pub(super) fn folder_changeable(path: &Path) -> io::Result<bool> {
+    let descriptor = descriptor_of(path)?;
+    descriptor_writable(descriptor.0, &filtered_token()?, FOLDER_WRITE_RIGHTS | FILE_WRITE_ATTRIBUTES)
+}
+
+/// Whether `descriptor` grants `token`, which is `filtered_token`'s, any of `rights`; Err when it cannot be judged. It
+/// is the valid descriptor of a file or a folder, or of a folder in Task Scheduler, whose rights are the same, and has
+/// an owner and a group. Def: the installer's tasks, task 1, out of `writable`. Use: the same and `win::task_service`.
+pub(super) fn descriptor_writable(
+    descriptor: PSECURITY_DESCRIPTOR,
+    token: &OwnedHandle,
+    rights: u32,
+) -> io::Result<bool> {
+    Ok(granted_access(descriptor, token)? & rights != 0)
 }
 
 /// The owner, group, access list and mandatory label of `path`: `AccessCheck` needs the owner and the group, and the
@@ -304,7 +320,7 @@ fn descriptor_of(path: &Path) -> io::Result<LocalMemory> {
 /// The user's filtered token, the token a non-elevated process of the user gets (design part 3.6, Ruling W17), as an
 /// identification-level impersonation token at medium integrity: the linked token when this process's token is the
 /// elevated half of a split token, else a limited copy of this process's token.
-fn filtered_token() -> io::Result<OwnedHandle> {
+pub(super) fn filtered_token() -> io::Result<OwnedHandle> {
     let own = process_token()?;
     if elevation_type(own.as_raw_handle())? == ElevationType::Full {
         linked_token(own.as_raw_handle())
@@ -397,8 +413,9 @@ pub(crate) fn set_medium_integrity(token: &OwnedHandle) -> io::Result<()> {
 
 /// The rights `token` is granted on the object `descriptor` describes; 0 when the check denies every right.
 /// `MAXIMUM_ALLOWED` returns every right granted, so the caller's answer is "any write right", not "every write
-/// right".
-fn granted_access(descriptor: &LocalMemory, token: &OwnedHandle) -> io::Result<u32> {
+/// right". A general right, such as GENERIC_ALL, counts as the rights of a file that it stands for: Windows writes
+/// those into the list of a file, and may leave a general one in a list that came as a text.
+fn granted_access(descriptor: PSECURITY_DESCRIPTOR, token: &OwnedHandle) -> io::Result<u32> {
     let mapping = GENERIC_MAPPING {
         GenericRead: FILE_GENERIC_READ,
         GenericWrite: FILE_GENERIC_WRITE,
@@ -408,13 +425,13 @@ fn granted_access(descriptor: &LocalMemory, token: &OwnedHandle) -> io::Result<u
     let mut privileges = [0u32; PRIVILEGE_UNITS];
     let mut length = size_of_val(&privileges) as u32;
     let (mut granted, mut status) = (0u32, 0);
-    // SAFETY: the descriptor is the one GetNamedSecurityInfoW allocated, alive until `descriptor` drops (a descriptor
-    // that lacks a part AccessCheck needs fails the call, it is not read out of bounds); the token handle is open while
-    // `token` lives; `mapping` outlives the call; `privileges` is `length` bytes of `u32`s, aligned for the
-    // PRIVILEGE_SET the call writes to it; the call writes the rights and the status to `granted` and `status`.
+    // SAFETY: the descriptor is valid and outlives the call, as every caller passes it (one that lacks a part
+    // AccessCheck needs fails the call, it is not read out of bounds); the token handle is open while `token` lives;
+    // `mapping` outlives the call; `privileges` is `length` bytes of `u32`s, aligned for the PRIVILEGE_SET the call
+    // writes to it; the call writes the rights and the status to `granted` and `status`.
     let checked = unsafe {
         AccessCheck(
-            descriptor.0,
+            descriptor,
             token.as_raw_handle(),
             MAXIMUM_ALLOWED,
             &mapping,
@@ -427,6 +444,8 @@ fn granted_access(descriptor: &LocalMemory, token: &OwnedHandle) -> io::Result<u
     if checked == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: both pointers are to live locals; the call rewrites `granted` in place.
+    unsafe { MapGenericMask(&mut granted, &mapping) };
     Ok(if status != 0 { granted } else { 0 })
 }
 

@@ -14,7 +14,7 @@ const TASK_STARTS: Duration = Duration::from_secs(15);
 pub struct Args {
     /// `--elevated`: this process was started again to get raised rights.
     pub elevated: bool,
-    /// `--quiet`: start without opening the window.
+    /// `--quiet`: start without opening the window. With a tasks argument it says where a refusal goes ([`Said`]).
     pub quiet: bool,
     /// `--install-tasks` or `--remove-tasks`.
     pub tasks: Option<TaskWish>,
@@ -36,6 +36,26 @@ impl TaskWish {
             TaskWish::Install => words::TASKS_NOT_MADE,
             TaskWish::Remove => words::TASKS_NOT_REMOVED,
         }
+    }
+}
+
+/// Where a start says why it does not go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// In a box, which waits for a click.
+    Box,
+    /// On standard output.
+    Written,
+}
+
+impl Said {
+    /// For these arguments after the program's name. With `--quiet` a start that is to make or remove the tasks shows
+    /// no box, since the installer waits for its end (TS-R9). That holds for every refusal, so it is told from the
+    /// arguments as they came: one that `parse_args` refuses may be among them.
+    pub fn of(args: &[String]) -> Said {
+        let given = |name: &str| args.iter().any(|arg| arg == name);
+        let for_tasks = given("--install-tasks") || given("--remove-tasks");
+        if for_tasks && given("--quiet") { Said::Written } else { Said::Box }
     }
 }
 
@@ -135,6 +155,20 @@ mod tests {
         assert_eq!(decide(&quiet, &token(true, Full)), Decision::RunApp { quiet: true });
         // Asked for rights and still without them: say so, never ask again.
         assert_eq!(decide(&raised, &token(false, Limited)), Decision::NeedsRights);
+    }
+
+    /// TS-R9. An argument that is refused changes nothing about it.
+    #[test]
+    fn only_a_quiet_start_for_the_tasks_is_answered_in_writing() {
+        let said = |list: &[&str]| Said::of(&list.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+        for list in [&["--install-tasks", "--quiet"][..], &["--quiet", "--remove-tasks"],
+            &["--remove-tasks", "--quiet", "--nonsense"]] {
+            assert_eq!(said(list), Said::Written, "{list:?}");
+        }
+        for list in [&[][..], &["--install-tasks"], &["--remove-tasks", "--nonsense"], &["--quiet"],
+            &["--quiet", "--nonsense"], &QUIET_APP] {
+            assert_eq!(said(list), Said::Box, "{list:?}");
+        }
     }
 
     #[test]

@@ -702,6 +702,7 @@ fn a_replay_builds_the_same_path() {
     let (plan, words) = common::relayed(&h, &id, &["plan", "--job", &id]);
     assert!(!words.iter().any(|word| word == "--folder"), "a plan has no folder: {words:?}");
     let write = |name: String, value: &Value| {
+        h.puts(&name);
         let path = h.data().join(name);
         fs::write(&path, value.to_string()).unwrap();
         path.display().to_string()

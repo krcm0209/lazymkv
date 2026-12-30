@@ -278,7 +278,8 @@ keep in the app, and a button for a wrong setting.
 
 **The review page:** "Answer" leads there instead of to the console window, and "Change something" on a ticket.
 
-**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them.
+**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them. Done by `lazymkvctl setup undo`,
+by the list `APP_FILES` in `core` ([the set-up's notes](tasks-and-setup.md)).
 
 **Later work in the engine:**
 
