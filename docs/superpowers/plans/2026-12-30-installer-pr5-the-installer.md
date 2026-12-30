@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** waits for the owner's approval, and for krcm0209/lazymkv#157, which puts `lazymkv.exe` into the release.
+**Status:** approved by the owner on 2026-12-30, to be built with subagents, one draft pull request and pushes to it. It waits for krcm0209/lazymkv#157, which puts `lazymkv.exe` into the release.
 
 **Goal:** Each run of the release workflow makes `lazymkv-<version>-setup.exe`, and installs, updates and removes lazymkv with it on a fresh Windows.
 
