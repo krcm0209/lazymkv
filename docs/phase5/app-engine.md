@@ -428,13 +428,15 @@ Windows' Task Scheduler:
 
 From the plan:
 
-- The app says `hello` and sends `ui_quit`.
-- It compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows `notice`
-  while `messages.windows` is on. All of this is done ([notes](app-status.md)).
-- `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
-- The first real start of the app by the engine is looked at on the owner's PC.
-- A test of Windows' own message. The plain sentence for a disc that waits, is held or failed is in its job's summary
-  (`plain`), and `test_message` tests the webhooks.
+- Done: the app says `hello` and sends `ui_quit` ([notes](app-status.md)).
+- Done: it compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows
+  `notice` while `messages.windows` is on ([notes](app-status.md#windows-messages)).
+- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`) and `scripts/engine-task.ps1` copies it.
+- Not yet: the first real start of the app by the engine, on the owner's PC. It is
+  [Task 15](app-status.md#not-tested-task-15-on-the-owners-pc) of that plan.
+- Not taken: a test of Windows' own message. It moved to [pull request 4](#what-pull-request-4-takes), with the set-up
+  (SP-E97). `test_message` tests the webhooks only. The plain sentence for a disc that waits, is held or failed is in
+  its job's summary (`plain`).
 
 And what the app has to know:
 
@@ -471,6 +473,7 @@ From the plan:
 - MakeMKV's five messages about its key and the words for them. They share `licence_refused` now. "MakeMKV accepts its
   key." becomes a line of its own.
 - Whether the wait for `check_value` is felt (EP-R20): it waits its turn behind the check that runs.
+- A test of Windows' own message, from pull request 3.
 
 And what the set-up has to know:
 

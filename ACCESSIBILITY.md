@@ -48,8 +48,8 @@ needs a window that does not.
 ### The desktop app
 
 The app is being built and is in no release. So far it is a window with a status page and a Help page that holds one
-sentence, and an icon beside the clock. What is said here is about that window. Later pages have to meet the same aims.
-The tests of the status page use made-up states of it.
+sentence, an icon beside the clock, and Windows messages. The table and the list below are about the window. Later pages
+have to meet the same aims. The tests of the status page use made-up states of it.
 
 | | Tested by CI | Tried by hand | Not tried |
 |---|---|---|---|
@@ -66,6 +66,8 @@ The tests of the status page use made-up states of it.
 - In a contrast theme it uses the theme's colors, without glow and decoration.
 - Nothing in it moves or blinks.
 - The questions before a copy is stopped or deleted are Windows' own message boxes.
+- The icon's tooltip says in words what lazymkv is doing, and whether something needs you. **Not tried** on a real PC or
+  with a screen reader.
 
 The app is built with [GPUI](https://gpui.rs/) 0.3.0. It passes the names and roles on to screen readers through
 Windows' interface for them. We found nothing from its makers on which screen readers they have tested.
@@ -74,9 +76,9 @@ Windows' interface for them. We found nothing from its makers on which screen re
 
 - Each message is plain text in whole sentences. One about a disc begins with the title or the disc's name. If neither
   is known, it begins with the drive, as in "The disc in drive D".
-- Today messages go to a [webhook](docs/privacy.md#your-webhook), such as Home Assistant's. How they are shown or read
+- Messages go to a [webhook](docs/privacy.md#your-webhook), such as Home Assistant's. How they are shown or read
   out is up to the app on your phone.
-- The desktop app will also show them as Windows messages. **Not tried** with a screen reader.
+- The desktop app also shows them as Windows messages. **Not tried** on a real PC or with a screen reader.
 - The drive opens when the disc can come out.
 
 ### Movies and shows

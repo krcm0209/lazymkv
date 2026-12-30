@@ -17,9 +17,9 @@ while it was built SH-E1 to SH-E47. Both are in tables below.
 - It follows Windows' text size and contrast themes at once, and has a zoom of its own from 100% to 200%.
 - Every control on the page works by keyboard and has a name for a screen reader.
 
-It does nothing with a disc yet. The app does not talk to the engine, and the release zip does not carry it. The status
-page holds one sign and one card, and Help says that it comes later. What each later pull request adds is in the last
-sections.
+In this pull request it did nothing with a disc: the status page held one sign and one card, and the release zip did not
+carry the app. Since pull request 3 the app talks to the engine ([notes](app-status.md)) and the zip carries it. Help
+still says that it comes later. What each later pull request adds is in the last sections.
 
 ## How it fits together
 
@@ -71,6 +71,7 @@ the two lock files. The job `notices` also makes the licence notices of the app'
    mouse and presses its buttons and some keys through Windows, as a hand would. It goes by what the window says is
    under the mouse, by the colors on the screen, and by the picture that the window gave the mouse last. The runner has
    a mouse, but Windows does not draw it there.
+5. Since pull request 3 it then starts the shipped program too, shortly.
 
 | Step | First run, without a cache | Run on `cc870217`, with the cache |
 |---|---|---|
@@ -201,7 +202,7 @@ no cost was named.
 | SH-R8 | No graphics while the window is closed. | The other way is to ask for them once and keep them. The first sitting showed that it is not needed. |
 | SH-R9 | The app keeps a small log. Without it a crash of a program without a console leaves no trace. | – |
 | SH-R10 | "lazymkv keeps working" is said once on each PC. | One file. |
-| SH-R11 | The release zip does not carry the app yet. An empty page is of no use to anyone. | – |
+| SH-R11 | The release zip does not carry the app yet. An empty page is of no use to anyone. Since pull request 3 it does. | – |
 | SH-R12 | The kit's test window counts every letter as 0.6 of the font size, so real letters are looked at in pictures and in the trial. | A text that is cut off with real letters would be seen late. |
 | SH-R13 | The tasks are only made for programs that no ordinary program can change. Else such a program could put its own in that place and get highest rights without a question. | An installation in another folder is refused. |
 
@@ -214,7 +215,7 @@ no cost was named.
 | SH-E3 | The draft pull request was opened early and each task pushed after its review, since Windows code is compiled only in CI. | A few more CI runs. |
 | SH-E4 | The ring around the control with the focus has a color of its own, held by the contrast test on every ground. In a contrast theme it is the color of the window's text, the only one that Windows pairs with the window's color. | One color. |
 | SH-E5 | The page titles are with all other sentences, so the owner can read them as one list. | Nothing. |
-| SH-E6 | A message that comes before the icon is in the taskbar is kept, the last one only. At sign-in the taskbar can come late. | One field. |
+| SH-E6 | A message that comes while the icon is not in the taskbar is kept, the last one only. At sign-in the taskbar can come late, and Explorer can start again. | The messages before the last are lost; the status page has the news. |
 | SH-E7 | The icon's size is asked from Windows each time it is shown, for the scale of the screen where the taskbar is. After a new scale it is shown anew, since the taskbar then asks for all icons again. Microsoft says that of Windows 10. On Windows 11 nobody has looked. | A slightly soft icon until its next change. |
 | SH-E8 | The draft was opened during the review of the third task, not after it. CI answers what a reader cannot. | One CI run. |
 | SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. Settled on 2026-12-30 ([notes](app-status.md#windows-messages)). | Nothing now. |
@@ -315,17 +316,15 @@ So both files give our own crates the same version of every crate they name. The
   - `hello` and `ui_quit` are answered by the engine;
   - one version constant is in `core` (`lazymkv_core::VERSION`);
   - the engine's reason for not starting is in `start-refused.json`.
-- **Pull request 3**, in two halves. The first is done, see [its notes](app-status.md): the pipe, the status page, the
-  bulbs, titles that get smaller, the page for "not running". Of the second these are done: the icon's state, tooltip
-  and menu ([notes](app-status.md#the-icon)), and Windows' messages with a click that leads to the disc (SH-E9,
-  [notes](app-status.md#windows-messages)). It also takes the release zip with the app, the fonts' licences and the
-  app's notices. Also:
-  - `release.yml` leaves out changes of `crates/ui` and `crates/app-model` as long as the zip holds nothing of the app.
-    These two exceptions go;
-  - CI starts the shipped program once. Until now it starts only the trial program;
-  - done in the first half: `Page::ALL` is the one list of the pages;
-  - done in the first half: a button, a card and a `Live` text take a name that is made while the program runs, as a
-    list of jobs needs;
+- **Pull request 3:** done but for the first start on the owner's PC, see [its notes](app-status.md):
+  - the pipe, the status page, the bulbs, titles that get smaller, the page for "not running";
+  - the icon's state, tooltip and menu ([notes](app-status.md#the-icon));
+  - Windows' messages with a click that leads to the disc (SH-E9, [notes](app-status.md#windows-messages));
+  - the release zip with the app, the fonts' licences and the app's notices, and `release.yml` no longer leaves out
+    changes of `crates/ui` and `crates/app-model`;
+  - CI starts the shipped program;
+  - `Page::ALL` is the one list of the pages, and a button, a card and a `Live` text take a name that is made while the
+    program runs;
   - version information in `app.rc`.
 - **Pull request 4:** all optical drives, mapped drive letters, the helper with ordinary rights for keys, Windows'
   folder dialog; another way to open a page if its address has a query (SH-E13).

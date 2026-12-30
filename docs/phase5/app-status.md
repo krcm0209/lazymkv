@@ -1,17 +1,18 @@
 # Phase 5a: the desktop app's status page
 
-These are the notes of the first half (3a) of the desktop app's third pull request, krcm0209/lazymkv#143. The design is
-`docs/superpowers/specs/2026-12-27-tray-app-design.md` ("the design"), the plan
-`docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29. The
-second half (3b) has the icon's states, the messages from the icon and the app in the release zip.
+These are the notes of the desktop app's third pull request, which came in two halves: 3a, krcm0209/lazymkv#143, and
+3b, krcm0209/lazymkv#157. The design is `docs/superpowers/specs/2026-12-27-tray-app-design.md` ("the design"), the plan
+`docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E83, SP-E85, SP-E87 to SP-E97 and SP-E100 to SP-E102.
+while it was built and after its reviews SP-E1 to SP-E102. Both are in [tables below](#rulings).
 
-## What this pull request delivers
+## What the two halves deliver
 
-The app talks to the engine, and its status page shows what lazymkv is doing.
+The app talks to the engine, and shows what lazymkv is doing. All of its sentences are in
+[one list](app-status-words.md).
+
+3a brought the status page:
 
 - A sign says what matters most: which disc is in work, that a disc can come out, that something waits, or that
   lazymkv does not run.
@@ -20,18 +21,21 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
   added today.
 - Buttons go on with a waiting disc, stop a copy, delete a failed copy, copy a disc once more, check again, and start
   or restart lazymkv. Before it stops or deletes, lazymkv asks.
-- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them. Since
-  3b a disc that was answered says "Answered. It goes on in a moment." until lazymkv goes on with it (SP-E85).
+- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them.
 - A screen reader is told once of a new state, of a disc or a question that comes to wait for you, and of a check of
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
 
-Since 3b the release zip carries the app, as `bin\lazymkv.exe`, with the licences of its fonts and the notices of its
-crates in `licenses`. All of the page's sentences are in [one list](app-status-words.md).
+3b brought the rest of the pull request:
 
-Since 3b [the icon beside the clock](#the-icon) says what lazymkv is doing too, and
-[Windows shows a message](#windows-messages) when something happens to a disc. A click on it opens the page at that
-disc.
+- [The icon beside the clock](#the-icon) says what lazymkv is doing.
+- [Windows shows a message](#windows-messages) when something happens to a disc. A click on it opens the page at that
+  disc.
+- The page says whose disc waits for its turn, shows a new question on what to keep that came with an update, and says
+  of an answered disc that it goes on.
+- What the engine says to the app has no command, and says "movie" everywhere.
+- The release zip carries the app as `bin\lazymkv.exe`, with the licences of its fonts and the notices of its crates in
+  `licenses`.
 
 ## How it fits together
 
@@ -146,8 +150,10 @@ when the connection changes: `connected`, `lost`, `not running`, `other version`
 
 The jobs are those of [the shell's notes](app-shell.md#what-ci-runs-and-what-it-measured). `ci.yml` tests
 `app-model` and `platform` on Linux and Windows; a pull request's run has no macOS job ([docs/ci.md](../ci.md)).
-`app.yml` builds and tests `crates/ui` on Windows, keeps pictures of the states, and starts the trial program. CI runs
-neither clippy nor rustfmt.
+`app.yml` builds and tests `crates/ui` on Windows, keeps pictures of the states, and starts the trial program and,
+shortly, the shipped one. CI runs neither clippy nor rustfmt.
+
+The runs of 3a:
 
 | Commit | What came of it |
 |---|---|
@@ -159,15 +165,22 @@ neither clippy nor rustfmt.
 | `a51b04c4` | Every check passed, with the changes after the last review and with the engine's watcher from `main`. 8315 tests on Linux; 1153 (engine) and 7406 (the rest) on Windows; the app's tests: 92 plain and 99 with `demo` |
 | `3c3dbe7d` | Every check passed, with extras from `main` (krcm0209/lazymkv#151). 8544 tests on Linux; 1235 (engine) and 7551 (the rest) on Windows; the app's tests as before |
 
-For the extras the app got one message and one field that it passes over for now. After that `main` came in once more,
-with the notice about a new version (krcm0209/lazymkv#152), and the app got one more of each. Nothing else in the code
-changed.
+For the extras the app got one message and one field. After that `main` came in once more, with the notice about a new
+version (krcm0209/lazymkv#152), and the app got one more of each. Nothing else in the code changed.
 
-The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
-through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the
-final review and by the session that built the page, and nothing was wrong with a drawing. The run of `a51b04c4` drew one
-new state and two that changed; the others are the same to the last pixel. No picture shows "Next: ..." or "lazymkv
-tries this one again ...".
+The runs of 3b, up to its review:
+
+| Commit | What came of it |
+|---|---|
+| `8ce11035` | The app's job passed, with the engine's part. One job on Windows failed: two tests of the list of words did not read its Windows line ends |
+| `29ed1455` | Every check passed |
+| `41ca3458` | Every check passed, on Linux and Windows |
+
+The pictures of 3a show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were
+looked through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the final
+review and by the session that built the page, and nothing was wrong with a drawing. The run of `a51b04c4` drew one new
+state and two that changed; the others are the same to the last pixel. No picture shows "Next: ..." or "lazymkv tries
+this one again ...".
 
 The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
 matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
@@ -307,11 +320,15 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E75 | While a disc is in work, "Next: {title}" names each disc in another drive that waits for its turn. The engine lets such a disc wait without a message, and it looked refused. Since SP-E80 the engine says which these are, and a disc whose job is known has its title there. | Nothing. |
 | SP-E76 | "Starting…" is gone, since the page changes at once and the word could never show. | Nothing. |
 | SP-E77 | After an update the sign's line says what the card says: "lazymkv does the rest" once the restart was asked for, "Restart the PC to finish the update." when only that helps, else "Start it again to finish". | Nothing. |
+| SP-E78 | 3b's engine work was built in three parts, each with its review: the messages in parts and "movie"; whose disc is in a drive; and what an update changed, with the news for a screen reader. | Nothing. |
+| SP-E79 | A message about no disc has lazymkv's name as its title, and says its whole text without the command and the details, since a message of Windows needs a title. | One word. |
 | SP-E80 | The engine says of each job whether its disc is in a drive or waits in line there, and of each drive whether its disc waits ([notes](app-engine.md#where-a-disc-is)). It replaces SP-E14, SP-E16, SP-E19 and the guess in SP-E75. A job whose disc waits in line asks for nothing. The app still notes by itself when a drive began to read and when a disc left, since the engine sends no times. | A mistake of the engine shows on the page at once. |
 | SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it (SP-E89). | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
 | SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
 | SP-E83 | Messages without a job are never joined with another, and a click on one only opens the window. Two texts that are equal are said once. The five seconds count from the first message of the job. | Two messages in a row. |
-| SP-E85 | Done on 2026-12-30, once `main` had [the review's answers](review-answers.md) (krcm0209/lazymkv#154). From the moment in which the engine has an answer until it goes on with that disc, the disc's entry says "Answered. It goes on in a moment." and has no button and no details. The icon does not call for it, and a screen reader is told nothing of it. The app only shows the engine's `answered`, which is true too of a disc that the answer on another disc's folder set free. When the answer can't be saved, the question is back, and a screen reader is told that the disc waits. A filed disc that was answered again has only its ticket. | While a long copy runs, "in a moment" can be an hour. An answer can still be corrected in that time, but only with `lazymkvctl review`. |
+| SP-E84 | The release took the app without waiting for krcm0209/lazymkv#116, a draft that later work may make needless. | One merge by hand in the release's scripts. |
+| SP-E85 | Done on 2026-12-30, once `main` had [the review's answers](review-answers.md) (krcm0209/lazymkv#154). From the moment in which the engine has an answer until it goes on with that disc, the disc's entry says "Answered. It goes on in a moment." and has no button and no details. The icon does not call for it, and a screen reader is told nothing of it. The app only shows the engine's `answered`, which is true too of a disc that the answer on another disc's folder set free. When the answer can't be saved, the question is back, and a screen reader is told that the disc waits. A filed disc that was answered again has only its ticket. | "In a moment" can be long ([what stays open](#what-stays-open)). |
+| SP-E86 | 3b keeps the engine's refusals as they are (SP-E37). The review page's work gives them codes. | A refusal can still show a job's number. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
@@ -323,6 +340,8 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E95 | `resumed` is shown in one case: the job needs its disc, and that is in no drive ("I can go on. Put the disc in again."). SP-R26 leaves it out because nobody has to do anything then, and here somebody has to. | One message more. |
 | SP-E96 | The kept messages go to the first app that says `hello` with the engine's own version. An app of another version passes over them, and after an update by hand nobody would ever see them. | They wait until the app is started afresh. |
 | SP-E97 | `lazymkvctl test-message` goes to the webhooks only, as before. The test of a message of Windows comes with the set-up (the app's pull request 4). | Nobody can try the switch without a disc. |
+| SP-E98 | The release's trial run only prints whether the desktop app was started. Where an app runs already, the new one ends at once, and `app.yml` shows that the shipped program starts. | A release whose engine never starts its app shows only in the printed count. |
+| SP-E99 | The app keeps its folder `lazymkv-app` in one place for each PC, also when the engine has another `--data`. The release's trial run removes it only when it was not there before. | A trial run on a PC with an installed app adds lines to its log. |
 | SP-E100 | A question in a message of Windows that still waits for its five seconds is taken back when the engine tells of the answer, or that the job goes on. It would be untrue by the time it is shown. | If the answer then can't be saved, no message comes. The page and the icon ask again. |
 | SP-E101 | "Other discs go on while this one waits." is left out when every held disc was answered, since the line belongs to a question. | Nothing. |
 | SP-E102 | The card "Waiting for you" has no pink frame while every entry in it is an answered disc. Pink is the frame of what needs the user. With any other entry it keeps the frame, also with one that needs nobody, such as a job that waits for the network folder. | Nothing. |
@@ -339,75 +358,51 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
   copied". The engine's own sentence is in the card only.
 - Until the set-up exists, the bar has no "Set-up" and "Finish the set-up first" names no step and has no button
   (SP-R20).
-
 - Every message of Windows comes five seconds late (SP-R26). The design joins two messages for one job, and this is what
   it costs.
 - There are messages the design does not name: that lazymkv stopped by itself, that it can't use a folder, that a new
   version is out, and what is new in what to keep. The engine keeps the first and the last two for an app that is not
   running, though the design has no message come later.
 
-## Not tested
-
-- **The app has never run against a real engine.** Its tests use made-up states and a pipe in memory. Only the trial
-  program is started in CI, and it connects to nothing. No test starts the program that would be shipped.
-- So none of this has been seen on a real PC: the page following a disc, the boxes in front of the window, Task
-  Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
-  restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
-- "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
-- Nobody has seen the icon's new texts on a real taskbar: two lines in the tooltip, a long title, one with "&", and the
-  plain lines of the menu.
-- **No message of Windows has been seen**, but for the trial's. Whether Windows says that one came on the screen,
-  whether it shows two for different discs one after the other or the second in place of the first, and whether a click
-  on the older one leads to its disc, is looked at in Task 15.
-- A click in Windows' list of notifications, on a message that has left the screen, has not been tried either.
-- **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
-- The pictures come from a runner whose screen gives at most 1028 by 749 pixels.
-- Titles in letters that are written from right to left are in no picture and no test.
-- The tests of the page use stand-in letters (SH-R12).
-- Processor time and memory have not been measured with this page.
-- The sitting on the owner's PC is Task 15 of 3b.
-
-## What the next pull requests take
-
-**3b:**
-
-- done: the engine's messages in parts and "movie" in all of them. The refusals keep their texts for now (SP-E37);
-- done: the engine says whose disc is in a drive (SP-E80), which ends the app's guessing;
-- done: `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The
-  page passes it over, since it is about no disc; Windows' message says it;
-- done: `keep_news`, the new question on what to keep that came with an update ([notes](what-to-keep.md)), is an entry
-  of the page (SP-E81);
-- done: a disc that waits for its turn is called that (SP-E88), and no news for a screen reader is lost between two
-  drawings (SP-E74);
-- done: `new_question`, the message with the same news. The page passes it over; Windows' message says it, also to
-  whoever keeps everything. For this the engine now keeps it for an app that is not there yet;
-- done: `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)).
-  The page passes it over; Windows' message says it, and `docs/privacy.md` and `SECURITY.md` name the app beside the
-  webhook. The line in Help comes with Help;
-- done: a disc that was answered says so (SP-E85);
-- done: the icon's four states, its tooltip and the lines of its menu ([above](#the-icon));
-- done: Windows' messages, and a click that leads to its job ([above](#windows-messages));
-- done: the app in the release zip, with the fonts' licences and the app's notices; `release.yml` leaves out nothing of
-  the app; CI starts the shipped program, and the clean-up of `smoke.ps1` ends the app too; version information;
-- the first real start on the owner's PC (Task 15).
-
-**Pull request 4, the set-up:** "Set-up" in the bar, the button to a check's step, the open step on the sign, what to
-keep in the app, and a button for a wrong setting.
-
-**The review page:** "Answer" leads there instead of to the console window, and "Change something" on a ticket.
-
-**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them.
-
-**Later work in the engine:**
-
-- a job names its disc, so that two unnamed discs that wait can be told apart;
-- `hello` and `ui_quit` are read under every protocol number, before that number ever changes. Else an engine of another
-  protocol starts an app again that the user closed;
-- "Restart when lazymkv is idle" asks again each minute. `shutdown` has a `wait` now, with which the engine would stop by
-  itself after the running step; the page does not use it;
-- with a second client connected, the app's expected time can be almost ten minutes off until a new one is sent.
-
 ## What stays open
+
+### What can go wrong
+
+The page and its values:
+
+- A disc that had to be taken out by hand stays on the page when the connection is lost, another disc takes its place
+  meanwhile and nothing tells of that one.
+- With a second client connected, the app's expected time can be almost ten minutes off until a new one is sent. It puts
+  itself right.
+- A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".
+- An app that starts in the middle of a copy shows 0% for about a second.
+- One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
+- A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
+  engine can't write that disc's record when its turn comes.
+- A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
+  then. Until then the entry can ask for a disc that is in a drive already. Only a disc that could not be read goes on
+  with its old job, and that entry goes at once.
+- "Answered. It goes on in a moment." can stand for an hour during a long copy. It also stands for a disc that the
+  answer on another disc's folder set free, which nobody answered ([RF-E8](review-answers.md)).
+- An answer that waits can be corrected with `lazymkvctl review` only. The page has no button for it.
+- A disc that waits for a TMDb key counts as one that goes on by itself, so the icon does not call for it. A failed
+  check does.
+
+Words and looks:
+
+- The review sheet, which "Answer" opens, says "film" in places where the page says "movie", until the review page.
+- A refusal can show the engine's text with a job's number or a command (SP-E37, SP-E86).
+- "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
+  before a release.
+- A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
+- Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
+- Windows may leave the sign "&" of a title out of the tooltip: its tooltips can take it for the mark of a shortcut, and
+  Microsoft does not say what the taskbar does. It is passed on as it is, since writing it twice would show two where
+  the taskbar takes it as a letter. In the menu it is always right.
+- After an engine start, a disc whose copy is done and that came back in another drive is called "The disc that was in
+  drive E" while it is in E.
+
+Messages and the app:
 
 - A click can lead to another disc than the message was about (SP-E94):
   - when Windows left out a message, without a word, less than five minutes before the one that was clicked;
@@ -417,22 +412,52 @@ keep in the app, and a button for a wrong setting.
 - While the icon is not in the taskbar, as while Explorer starts again, only the last message is kept (SH-E6). Those
   about other discs are lost then, and only the page has the news.
 - A message that comes within five seconds before the end of the app is not shown. The page has it at the next start.
+- A message can be out of date: one up to five seconds after the engine is gone, one that waited for the icon, or one
+  that Windows itself held back.
 - `lazymkvctl test-message` goes to the webhooks only. The set-up of pull request 4 gets a test of Windows' messages
   (SP-E97).
-- "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
-  before a release.
-- A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".
-- An app that starts in the middle of a copy shows 0% for about a second.
-- One refused look at the pipe can show "lazymkv can't be reached" for some seconds after a stop.
-- A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
-- Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
-- A refusal can show the engine's text with a job's number or a command (SP-E37).
-- A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
-  engine can't write that disc's record when its turn comes.
-- A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
-  then. Until then the entry can ask for a disc that is in a drive already. Only a disc that could not be read goes on
-  with its old job, and that entry goes at once.
-- Windows may leave the sign "&" of a title out of the tooltip: its tooltips can take it for the mark of a shortcut, and
-  Microsoft does not say what the taskbar does. It is passed on as it is, since writing it twice would show two where
-  the taskbar takes it as a letter. In the menu it is always right.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.
+
+### Not tested: Task 15, on the owner's PC
+
+- **The app has never run against a real engine.** Its tests use made-up states and a pipe in memory. CI starts the
+  trial program and, shortly, the shipped one, neither beside an engine. Task 15 is the first such try.
+- So none of this has been seen on a real PC: the page following a disc, the boxes in front of the window, Task
+  Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
+  restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
+- How long the engine's start of the app takes. After 10 s without the app's name the engine starts a second one.
+- Processor time and memory with this page.
+- Nobody has seen the icon's texts on a real taskbar: two lines in the tooltip, a long title, one with "&", and the
+  plain lines of the menu.
+- **No message of Windows has been seen**, but for the trial's. Task 15 looks at whether Windows says that one came on
+  the screen, whether it shows two for different discs one after the other or the second in place of the first, and
+  whether a click on the older one leads to its disc (SP-R28). A click in Windows' list of notifications has not been
+  tried either.
+- Whether the window that "Restart lazymkv" starts comes to the front (SP-E71).
+- **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
+
+Not tested otherwise:
+
+- "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
+- The pictures of the states that 3b added or changed have not been looked through.
+- Titles in letters that are written from right to left are in no picture and no test.
+- A long path in a disc's technical line is in no made-up state.
+- The tests of the page use stand-in letters (SH-R12).
+
+### What the next pull requests take
+
+**Pull request 4, the set-up:** "Set-up" in the bar, the button to a check's step, the open step on the sign, what to
+keep in the app, a button for a wrong setting, and a test of Windows' messages.
+
+**The review page:** "Answer" leads there instead of to the console window, "Change something" on a ticket, and "movie"
+in the rest of the sheet.
+
+**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them.
+
+**Later work in the engine:**
+
+- a job names its disc, so that two unnamed discs that wait can be told apart;
+- `hello` and `ui_quit` are read under every protocol number, before that number ever changes. Else an engine of another
+  protocol starts an app again that the user closed;
+- "Restart when lazymkv is idle" asks again each minute. `shutdown` has a `wait` now, with which the engine would stop by
+  itself after the running step; the page does not use it.
