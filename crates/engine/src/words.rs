@@ -129,7 +129,7 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         NotifyEvent::NeedsReview { reasons } => needs_review(reasons, about, id),
         NotifyEvent::Waiting { reason: WaitReason::Answers } => ANSWERS.to_string(),
         NotifyEvent::Waiting { reason: WaitReason::Lookup } if wants_a_token(record) => with_details(TOKEN, record),
-        NotifyEvent::Waiting { reason } => with_details(wait_words(*reason), record),
+        NotifyEvent::Waiting { reason } => with_details(&wait_words(*reason, id), record),
         NotifyEvent::Resumed if about.disc_out && record.is_some_and(|record| record.state.is_disc_phase()) => {
             "I can go on. Put the disc in again.".to_string()
         }
@@ -317,16 +317,20 @@ fn wants_a_token(record: Option<&JobRecord>) -> bool {
     message.is_some_and(|message| reasons.iter().any(|reason| message.contains(&reason_text(reason))))
 }
 
-/// What a job waits for, and what happens next.
-fn wait_words(reason: WaitReason) -> &'static str {
-    match reason {
+/// What the job `id` waits for, and what happens next.
+fn wait_words(reason: WaitReason, id: &str) -> String {
+    let said = match reason {
         WaitReason::Share => {
             "I cannot reach the network share or write to it. Check that the storage is on. I try again by myself."
         }
         WaitReason::Space => "there is not enough free space. Free some, and I go on by myself.",
         WaitReason::Makemkv => {
-            "MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then \
-             Register, and type a current key, or install the newest MakeMKV. I go on by myself after that."
+            return format!(
+                "MakeMKV has no key yet, its key or free trial has run out, or it is too old. On the ripping PC, open \
+                 MakeMKV. Choose Help, then Register, and paste a key, or start the free trial by opening a Blu-ray \
+                 there. If MakeMKV is too old, install the newest one. Then close MakeMKV and choose Try again on the \
+                 status page, or run lazymkvctl retry {id}."
+            );
         }
         WaitReason::Network => {
             "MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself."
@@ -337,7 +341,8 @@ fn wait_words(reason: WaitReason) -> &'static str {
              once it is there."
         }
         WaitReason::Answers => ANSWERS,
-    }
+    };
+    said.to_string()
 }
 
 /// A film names its file, or with more than one file their number and the first one's folder; a show its episodes, the
@@ -675,9 +680,10 @@ mod tests {
             (WaitReason::Space, "Casablanca: there is not enough free space. Free some, and I go on by myself."),
             (
                 WaitReason::Makemkv,
-                "Casablanca: MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, \
-                 choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself \
-                 after that.",
+                "Casablanca: MakeMKV has no key yet, its key or free trial has run out, or it is too old. On the \
+                 ripping PC, open MakeMKV. Choose Help, then Register, and paste a key, or start the free trial by \
+                 opening a Blu-ray there. If MakeMKV is too old, install the newest one. Then close MakeMKV and choose \
+                 Try again on the status page, or run lazymkvctl retry abc-1.",
             ),
             (
                 WaitReason::Network,

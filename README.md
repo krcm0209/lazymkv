@@ -246,6 +246,9 @@ Then:
    Read-Host 'Webhook URL' | .\lazymkvctl.exe secret set ha_webhook_url
    ```
 
+   If one could not be stored, or step 7 finds none, open a Command Prompt that is **not** elevated, go to the `bin`
+   folder and run `.\lazymkvctl.exe store-secret tmdb_token` (or `ha_webhook_url`). It asks for the value there.
+
 7. **Check the setup.** The self-test looks for MakeMKV, the disc drive and the bundled tools, tries each folder, and
    tests the token and the webhook. Its last check, the start at sign-in, fails for now, since lazymkv does not set
    that up yet:

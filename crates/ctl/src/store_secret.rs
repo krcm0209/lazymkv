@@ -6,7 +6,7 @@
 use lazymkv_core::ipc::{is_secret_name, share_credential, SECRET_NAMES};
 use lazymkv_platform::SecretStore;
 
-use crate::share_login::{ask_hidden, ask_login, say_where_to_run};
+use crate::share_login::{ask_hidden, ask_login, NO_LOGON_SESSION};
 use crate::{argument_error, Env, Vault};
 
 /// The message of exit 4 when this build has no Credential Manager, as on Linux and macOS.
@@ -16,7 +16,11 @@ const NO_VALUE_WORD: &str = "it takes one NAME, and never the value as a word";
 /// Why an empty value is not stored, wherever it comes from.
 const NO_VALUE: &str = "no value was given";
 /// Why a value counts as not stored when the store took it and has it no more.
-const NOT_KEPT: &str = "Credential Manager took the entry but does not give it back; try once more";
+const NOT_KEPT: &str = "Credential Manager took the entry but does not give it back";
+/// What helps a person when Windows stores nothing for a window with raised rights, whether it says so or not. The app
+/// shows a text of its own.
+const ELSEWHERE: &str = "Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. Then \
+                         type the same command there.";
 
 /// `store-secret` (`argv[0]`); returns the exit code, as `share-login` does: 0 stored, 1 not stored, 2 an argument
 /// error, 4 no vault. Nothing that it writes holds the value. Def: the app's set-up, task 3. Use: `run_with`.
@@ -43,7 +47,9 @@ pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
     };
     if let Err(reason) = stored {
         let _ = writeln!(env.err, "This could not be stored: {reason}");
-        say_where_to_run(command, &reason, env.err);
+        if pipe.is_none() && (reason == NOT_KEPT || reason.contains(NO_LOGON_SESSION)) {
+            let _ = writeln!(env.err, "{ELSEWHERE}");
+        }
         return 1;
     }
     if pipe.is_none() {
@@ -58,7 +64,8 @@ fn share_in(name: &str) -> Option<&str> {
 }
 
 /// Asks for the value of the secret `name`: a share's as `share-login` asks for it, any other in one hidden line, under
-/// the name that its field has in the app.
+/// the name that its field has in the app. The spaces and tabs around that one go, since pasting often brings some
+/// along; when nothing else was typed, `keep` refuses the rest.
 fn ask(name: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String> {
     if let Some(share) = share_in(name) {
         return ask_login(share, env, echo);
@@ -69,7 +76,7 @@ fn ask(name: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String>
         "webhook_url" => "Web address",
         _ => name,
     };
-    ask_hidden(what, NO_VALUE, env, echo)
+    Ok(ask_hidden(what, NO_VALUE, env, echo)?.trim_matches([' ', '\t']).to_string())
 }
 
 /// Stores `value` and reads it back: under Administrator protection Windows says yes and keeps nothing (SU-R8). An
@@ -103,6 +110,9 @@ mod tests {
     const VALUE: &str = "value sentinel ü";
     const PIPE: &str = r"\\.\pipe\lazymkv-secret-0123456789abcdef0123456789abcdef";
     const SHARE: &str = r"share:\\homeserver\my media";
+    /// What a person who typed the command reads when Windows stores nothing.
+    const ELSEWHERE: &str = "Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. \
+                             Then type the same command there.";
 
     /// What one run gave: its exit code, standard output, standard error, and the echo calls in order.
     struct Ran {
@@ -172,15 +182,14 @@ mod tests {
 
     #[test]
     fn store_secret_reads_back() {
-        for (words, typed, asked) in [
-            (&["tmdb_token", PIPE][..], "", ""),
-            (&["tmdb_token"], "typed sentinel\n", "Your TMDb key (not shown): \n"),
-        ] {
-            let ran = store(words, typed, &Forgetful);
-            let why = "Credential Manager took the entry but does not give it back; try once more";
-            assert_eq!((ran.code, ran.out.as_str()), (1, ""));
-            assert_eq!(ran.err, format!("{asked}This could not be stored: {why}\n"));
-        }
+        let why = "Credential Manager took the entry but does not give it back";
+        let ran = store(&["tmdb_token"], "typed sentinel\n", &Forgetful);
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert_eq!(ran.err, format!("Your TMDb key (not shown): \nThis could not be stored: {why}\n{ELSEWHERE}\n"));
+        // The app shows a text of its own.
+        let ran = store(&["tmdb_token", PIPE], "", &Forgetful);
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert_eq!(ran.err, format!("This could not be stored: {why}\n"));
     }
 
     #[test]
@@ -193,17 +202,23 @@ mod tests {
         assert_eq!((ran.code, ran.err.as_str()), (1, "This could not be stored: Windows' error 5\n"));
     }
 
-    /// The same help as `share-login` gives for a window with raised rights, under this command's name.
+    /// A window with raised rights; the app, which shows a text of its own, gets the reason alone.
     #[test]
     fn store_secret_says_where_to_run_it_when_the_store_refuses_with_1312() {
         let secrets = MemorySecrets::new();
         let why = "Credential Manager refused the entry: no logon session (os error 1312)";
         secrets.refuse_sets(why);
-        let ran = store(&["tmdb_token"], "typed sentinel\n", &secrets);
-        let help = "lazymkvctl store-secret: this prompt cannot store a login; run lazymkvctl store-secret in a \
-                    Command Prompt that is not elevated";
+        for (name, typed, asked) in [
+            ("tmdb_token", "typed sentinel\n", "Your TMDb key (not shown): "),
+            (SHARE, "user-sentinel\npass sentinel\n", r"user name for \\homeserver\my media: password (not shown): "),
+        ] {
+            let ran = store(&[name], typed, &secrets);
+            assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+            assert_eq!(ran.err, format!("{asked}\nThis could not be stored: {why}\n{ELSEWHERE}\n"));
+        }
+        let ran = store(&["tmdb_token", PIPE], "", &secrets);
         assert_eq!((ran.code, ran.out.as_str()), (1, ""));
-        assert_eq!(ran.err, format!("Your TMDb key (not shown): \nThis could not be stored: {why}\n{help}\n"));
+        assert_eq!(ran.err, format!("This could not be stored: {why}\n"));
     }
 
     #[test]
@@ -240,20 +255,21 @@ mod tests {
         }
     }
 
+    /// Spaces and tabs around a key or an address come from pasting it. In a share's login they can be meant.
     #[test]
     fn store_secret_asks_in_the_console() {
         let secrets = MemorySecrets::new();
-        let ran = store(&["tmdb_token"], " typed sentinel \r\n", &secrets);
+        let ran = store(&["tmdb_token"], " \ttyped sentinel\t \r\n", &secrets);
         assert_eq!((ran.code, ran.out.as_str()), (0, "Stored. Go back to lazymkv and choose Check again.\n"));
         assert_eq!(ran.err, "Your TMDb key (not shown): \n");
         assert_eq!(ran.echo, [false, true]);
-        assert_eq!(secrets.get("tmdb_token").as_deref(), Some(" typed sentinel "));
+        assert_eq!(secrets.get("tmdb_token").as_deref(), Some("typed sentinel"));
 
-        let ran = store(&[SHARE], "user-sentinel\r\npass sentinel\r\n", &secrets);
+        let ran = store(&[SHARE], " user-sentinel\r\n\tpass sentinel \r\n", &secrets);
         assert_eq!((ran.code, ran.out.as_str()), (0, "Stored. Go back to lazymkv and choose Check again.\n"));
         assert_eq!(ran.err, "user name for \\\\homeserver\\my media: password (not shown): \n");
         assert_eq!(ran.echo, [false, true]);
-        assert_eq!(secrets.get(SHARE).as_deref(), Some("user-sentinel\npass sentinel"));
+        assert_eq!(secrets.get(SHARE).as_deref(), Some(" user-sentinel\n\tpass sentinel "));
     }
 
     #[test]
@@ -262,6 +278,7 @@ mod tests {
         for (name, typed, reason) in [
             ("tmdb_token", "", "no value was given"),
             ("tmdb_token", "\r\n", "no value was given"),
+            ("webhook_url", " \t\r\n", "no value was given"),
             (SHARE, "\n", "no user name was given"),
             (SHARE, "user-sentinel\n\n", "no password was given"),
         ] {

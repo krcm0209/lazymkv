@@ -6,6 +6,7 @@ use crate::lang::language_name;
 use serde_json::{json, Map, Value};
 
 /// One line under a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     /// An answer: the word `Keep::set` takes, its label, and what it gives.
     Answer { value: String, label: String, gives: &'static str },
@@ -124,7 +125,13 @@ mod tests {
         assert_eq!(put(Some("eng,deu"), "every", true).as_deref(), Some("every"));
         assert_eq!(put(Some("every"), "deu", true).as_deref(), Some("deu"));
         assert_eq!(put(Some("deu"), "deu", false), None);
+        assert_eq!(put(Some("eng,deu"), "deu", false).as_deref(), Some("eng"));
+        assert_eq!(put(Some("eng,deu"), "eng", true).as_deref(), Some("eng,deu"));
         let commentaries = question(Key::Commentaries);
         assert_eq!(with_choice(commentaries, Some("keep"), "leave_out", true).as_deref(), Some("leave_out"));
+        assert_eq!(with_choice(commentaries, Some("keep"), "leave_out", false).as_deref(), Some("keep"));
+        let subtitles = question(Key::SubtitleLanguages);
+        assert_eq!(with_choice(subtitles, Some("eng,deu"), "none", true).as_deref(), Some("none"));
+        assert_eq!(with_choice(subtitles, Some("none"), "eng", true).as_deref(), Some("eng"));
     }
 }

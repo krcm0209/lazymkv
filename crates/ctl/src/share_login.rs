@@ -32,8 +32,9 @@ pub type TakeOver<'a> = &'a dyn Fn(&str, &mut dyn FnMut(&str) -> Result<(), Stri
 pub const NO_VAULT: &str = "lazymkvctl share-login: no Credential Manager exists in this build";
 
 /// The store's refusal that means this logon cannot store a login: Windows' ERROR_NO_SUCH_LOGON_SESSION, which the
-/// elevated half of the mini PC's logon gives after a restart or a sign-out (OR-3).
-const NO_LOGON_SESSION: &str = "(os error 1312)";
+/// elevated half of the mini PC's logon gives after a restart or a sign-out. Def: OR-3. Use: OR-3; the app's set-up,
+/// task 3.
+pub(crate) const NO_LOGON_SESSION: &str = "(os error 1312)";
 
 /// `share-login` (`argv[0]`); returns the exit code: 0 stored, 1 refused, 2 an argument error, 4 no vault (OR-3).
 /// SHARE is read with `share_of`, so a root below the share names it. The user name is read after its prompt on
@@ -61,7 +62,13 @@ pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
     };
     if let Err(error) = vault.secrets.set(&share_secret_name(&share), &value) {
         refused(env.err, &error);
-        say_where_to_run(name, &error, env.err);
+        if error.contains(NO_LOGON_SESSION) {
+            let _ = writeln!(
+                env.err,
+                "lazymkvctl share-login: this prompt cannot store a login; run lazymkvctl share-login in a Command \
+                 Prompt that is not elevated"
+            );
+        }
         return 1;
     }
     let _ = writeln!(
@@ -69,18 +76,6 @@ pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
         "stored lazymkv's login for {share}; the engine uses it when the share refuses the engine's own access"
     );
     0
-}
-
-/// Says on `err` where `command` can store, when `error` is the refusal of a logon that cannot (`NO_LOGON_SESSION`).
-/// Def: OR-3. Use: OR-3; the app's set-up, task 3.
-pub(crate) fn say_where_to_run(command: &str, error: &str, err: &mut dyn Write) {
-    if error.contains(NO_LOGON_SESSION) {
-        let _ = writeln!(
-            err,
-            "lazymkvctl {command}: this prompt cannot store a login; run lazymkvctl {command} in a Command Prompt that \
-             is not elevated"
-        );
-    }
 }
 
 /// Asks for the user name and the password of `share`: the two as the value that is stored for it. Err is why there is

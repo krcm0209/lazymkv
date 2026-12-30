@@ -94,6 +94,8 @@ had, and `selftest` passed all 11 checks, and the trial's folder on the mini PC 
 2. **`secret set` meeting 1312.** When the store refuses the engine's `secret_set` of a share's login with 1312, the
    refusal adds `an elevated program cannot store a login in this Windows session: run lazymkvctl share-login
    \\server\share in a Command Prompt that is not elevated`. Other secrets, and other codes, keep the plain refusal.
+   Amended 2026-12-30 (phase 5a, the desktop app's set-up): for any other secret the refusal with 1312 now names
+   `lazymkvctl store-secret` and the secret's name. Other codes keep the plain refusal.
 3. **`lazymkv-engine --no-window`** (`crates/engine/src/lib.rs`, `native.rs`): the usage line is now `usage:
    lazymkv-engine [--no-window] [--data DIR]`. With `--no-window` the engine hides its console window right after
    reading its arguments, before the elevation check, and every refusal after that goes to the hidden window.
@@ -186,6 +188,8 @@ written. The review's minors M2, M3, M4, M7 and M8 are not rulings and stay as l
   text changed, the hint would be missing and the refusal itself would still show.
 - **ES-E6.** The engine's hint is given only for a share's login (`share:` names): the TMDb token and the webhook are
   stored already, and storing them anew where the elevated store refuses is a known limit (the design's non-goals).
+  Amended 2026-12-30: they have a hint too, since `lazymkvctl store-secret` stores them from a prompt that is not
+  elevated.
 - **ES-E7.** `--no-window` hides the window after the arguments are read and before anything else; a usage error comes
   first only because the arguments must be read to see `--no-window`. The task's console closes as soon as the engine
   exits, so no refusal, before or after the hiding, can be read there; the task script's text gives the command that
@@ -244,7 +248,8 @@ written. The review's minors M2, M3, M4, M7 and M8 are not rulings and stay as l
 - Any program of the owner's account can read lazymkv's stored login, as with every Credential Manager entry (phase 2
   design part 6.1).
 - Changing the TMDb token or the webhook where the elevated store refuses still needs the owner's elevated `net use`
-  first (part 1 of the trial), or waits for a later change.
+  first (part 1 of the trial), or waits for a later change. Amended 2026-12-30: that change is `lazymkvctl
+  store-secret`, run from a prompt that is not elevated.
 - The sign-in trigger starts the engine at a sign-in only; an engine that stopped on its own stays down until the next
   sign-in or a start by hand.
 - `secret unset` where the elevated store refuses (after a restart or a sign-out) cannot remove a secret: it says so
