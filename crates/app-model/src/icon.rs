@@ -228,6 +228,9 @@ mod tests {
         assert_eq!(tooltip(&quiet().drive(at(20, 6), E, Reading, None)), "Your disc: Reading the disc");
         let read = quiet().disc(at(20, 6), Some(LABEL), lighthouse(at(20, 7), State::Detected));
         assert_eq!(tooltip(&read), "PAPER_LIGHTHOUSE: Reading the disc");
+        let trouble = JobSummary { struggling: true, ..lighthouse(at(20, 7), State::Detected) };
+        let note = "PAPER_LIGHTHOUSE: The drive has trouble with this disc. lazymkv keeps trying.";
+        assert_eq!(tooltip(&read.job(trouble)), note);
         assert_eq!(tooltip(&copied_to(0.0, EXPECTED)), "The Paper Lighthouse: 0%");
         // The drive only opens now.
         let done = copied_to(0.99, EXPECTED).job(lighthouse(at(20, 16), State::RipVerified { after_copy: false }));
@@ -235,7 +238,7 @@ mod tests {
         // The share stays while the drive has trouble.
         let trouble = JobSummary { struggling: true, ..lighthouse(at(20, 12), State::Ripping) };
         assert_eq!(tooltip(&copied_to(0.44, EXPECTED).job(trouble)), "The Paper Lighthouse: 44%");
-        // An app that has not seen the end of the copy does not ask for the disc, and so does its page.
+        // An app that has not seen the end of the copy does not ask for the disc, and neither does its page.
         let in_work = Story::begins(all_well(), vec![lighthouse(at(18, 0), State::Remuxing)]);
         assert_eq!(tooltip(&in_work), "The Paper Lighthouse: lazymkv does the rest");
         // The next disc comes first, as on the sign.

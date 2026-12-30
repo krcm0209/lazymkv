@@ -90,7 +90,9 @@ icon calls for nothing that is not on the page. These stand in the card and do n
   about it.
 
 A disc that has to be taken out by hand can be the one in work too. Then only "Needs you" tells of it. When something
-else has waited longer, "Needs you" names that, and the first line says of this disc "The drive did not let it go".
+else has waited longer, "Needs you" names that. The first line then says of this disc "The drive did not let it go", but
+only while it is the first in work. A disc that another drive reads or copies comes before it, and so does a copy with
+newer work.
 
 **The room.** Windows takes 127 UTF-16 units for a tooltip. Only titles are cut, never what is said of them. Two long
 ones share the room, and a short one leaves the other what it does not need. In the menu a title has at most 60 units.

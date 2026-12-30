@@ -465,8 +465,10 @@ The page has other words for these, or nothing yet, but for the one on the extra
 The text beside the icon, its tooltip, tells of a disc by its title and how far it is: "The Paper Lighthouse: 62%",
 "The Paper Lighthouse: Take the disc out", "Seven Quiet Kettles: Waiting for the network folder". Apart from the
 percentage these are the sign's own words, and so are "lazymkv is starting", "lazymkv is being updated" and "lazymkv:
-Checking what your discs are doing". While a disc is in work and something else needs you there are two lines, first the
-disc in work. A title that is too long ends in "…".
+Checking what your discs are doing". When the drive has trouble with a disc before its copy begins, the tooltip has the
+note [below the row of lights](#below-the-row-of-lights): "The drive has trouble with this disc. lazymkv keeps trying."
+During the copy it keeps the percentage. While a disc is in work and something else needs you there are two lines, first
+the disc in work. A title that is too long ends in "…".
 
 The menu begins with the same line for the disc in work.
 
