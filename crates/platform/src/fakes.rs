@@ -977,6 +977,8 @@ struct HostState {
     labels: BTreeMap<PathBuf, String>,
     running: Vec<String>,
     app_key: Option<String>,
+    key_trouble: Option<String>,
+    key_brought: usize,
     debug_log: Option<PathBuf>,
     writable: BTreeSet<PathBuf>,
     optical: Vec<String>,
@@ -1025,6 +1027,16 @@ impl FakeHost {
         lock(&self.state).app_key = Some(key.to_string());
     }
 
+    /// Makes `bring_makemkv_key` fail with `reason`. Def: Administrator protection, task 5. Use: the same.
+    pub fn set_key_trouble(&self, reason: &str) {
+        lock(&self.state).key_trouble = Some(reason.to_string());
+    }
+
+    /// How often `bring_makemkv_key` has been called. Def: Administrator protection, task 5. Use: the same.
+    pub fn key_brought(&self) -> usize {
+        lock(&self.state).key_brought
+    }
+
     /// Sets the path `makemkv_debug_log` reports (design part 4.2). Def: T8. Use: T11, T13, T14, T22 to T29.
     pub fn set_debug_log(&self, path: &Path) {
         lock(&self.state).debug_log = Some(path.to_path_buf());
@@ -1067,6 +1079,12 @@ impl Host for FakeHost {
 
     fn makemkv_app_key(&self) -> Option<String> {
         lock(&self.state).app_key.clone()
+    }
+
+    fn bring_makemkv_key(&self) -> Result<(), String> {
+        let mut state = lock(&self.state);
+        state.key_brought += 1;
+        state.key_trouble.clone().map_or(Ok(()), Err)
     }
 
     fn makemkv_debug_log(&self) -> Option<PathBuf> {

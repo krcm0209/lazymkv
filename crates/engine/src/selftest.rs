@@ -1233,7 +1233,11 @@ impl CheckEnv {
                     // The listing printed its final message, so its summary is whole (M2; as steps.rs reads a job's).
                     _ if listing.kill == Kill::ExitWait => (CheckCode::NotRun, EXIT_WAIT_PASSED.to_string()),
                     (_, Some(message)) => {
-                        let detail = format!("MakeMKV printed licence message {}: {}", message.code, message.text);
+                        let mut detail = format!("MakeMKV printed licence message {}: {}", message.code, message.text);
+                        // The run could not say why it had no key, so it is asked again here (AP-R12).
+                        if let Err(reason) = self.host.bring_makemkv_key() {
+                            detail += &format!("; MakeMKV's key could not be copied for lazymkv: {reason}");
+                        }
                         (CheckCode::LicenceRefused, detail)
                     }
                     (None, None) => (CheckCode::NotRun, format!("{name} printed no version")),
@@ -2992,6 +2996,36 @@ pub(crate) mod tests {
             said(CheckCode::NotRun, None, &format!("the drive listing could not run: {denied}")),
             said(CheckCode::Cancelled, None, "the drive listing was cancelled"),
         ]);
+    }
+
+    /// AP-R12: after a licence message the check says why MakeMKV's key is not there, and at no other time.
+    #[test]
+    fn a_licence_message_says_that_the_key_could_not_be_copied() {
+        let version = "MSG:1005,0,1,\"MakeMKV v2.0.0 win(x64-release) started\",\"%1 started\",\
+            \"MakeMKV v2.0.0 win(x64-release)\"\n";
+        let licence = "MSG:5053,0,0,\"Made-up licence message\",\"Made-up licence message\"\n";
+        let s = Scratch::new("listing-key");
+        fs::write(s.0.join("makemkvcon"), "a made-up tool\n").unwrap();
+        let mut settings = Settings::default();
+        settings.tool_paths.makemkvcon = Some(s.0.join("makemkvcon").display().to_string());
+        let [limits, ..] = listing_limits(&settings);
+        let row = |prints: String, trouble: Option<&str>| {
+            let host = FakeHost::new("2026-10-23", 1_792_800_000);
+            if let Some(reason) = trouble {
+                host.set_key_trouble(reason);
+            }
+            let processes = Arc::new(MadeUp { prints, then: Then::Ends, killed: Arc::default() });
+            let env = CheckEnv { processes, host: Arc::new(host), limits_override: Some(limits), ..fake_env(&s.0) };
+            let row = env.makemkv_check(&settings, false);
+            (row.code, row.detail)
+        };
+        let refused = format!("{version}{licence}{LAST}");
+        let said = "MakeMKV printed licence message 5053: Made-up licence message";
+        let why = format!("{said}; MakeMKV's key could not be copied for lazymkv: access denied");
+        assert_eq!(row(refused.clone(), Some("access denied")), (CheckCode::LicenceRefused, why));
+        assert_eq!(row(refused, None), (CheckCode::LicenceRefused, said.to_string()));
+        let ok = (CheckCode::Ok, "MakeMKV 2.0.0".to_string());
+        assert_eq!(row(format!("{version}{LAST}"), Some("access denied")), ok);
     }
 
     /// A row's word and the drives it names.

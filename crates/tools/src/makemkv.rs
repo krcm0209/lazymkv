@@ -898,6 +898,9 @@ fn run_makemkv(
     if let Some(busy) = makemkv_among(ctx.host.running_processes()) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, busy));
     }
+    // Before every run, since the user may have typed a new key. A key that can't be copied stops nothing: MakeMKV
+    // then prints its licence message, and the self-test says why (AP-R12).
+    let _ = ctx.host.bring_makemkv_key();
     let mut ending = Ending::of(&call);
     let mut reader = LineReader::new(call);
     let final_at: OnceLock<Instant> = OnceLock::new();

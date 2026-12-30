@@ -1,7 +1,8 @@
 //! The engine's `Host` on Windows (design part 4.2's helpers outside the traits; parts 3.6, 4.6, 7.2; Rulings W17,
-//! W18): the clock and the local time, MakeMKV's registration key, MakeMKV's debug log in the profile folder the
-//! registry names for this process's account, a Toolhelp process snapshot, the volume label, the Program Files install
-//! paths from the registry, and the writable test with the user's filtered token.
+//! W18): the clock and the local time, MakeMKV's registration key and its copy to lazymkv's hidden account under
+//! Administrator protection, MakeMKV's debug log in the profile folder the registry names for this process's account,
+//! a Toolhelp process snapshot, the volume label, the Program Files install paths from the registry, and the writable
+//! test with the user's filtered token.
 
 use std::ffi::OsString;
 use std::io;
@@ -29,17 +30,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegSetKeyValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
 
 use super::drives::optical_drives;
 use super::{
-    elevation_type, linked_token, own_token, profile_folder, registry_text, until_nul, wide, LocalMemory,
-    MAXIMUM_ALLOWED, SE_GROUP_INTEGRITY,
+    elevation_type, linked_token, own_token, profile_folder, real_user_sid, registry_text, until_nul, wide,
+    LocalMemory, MAXIMUM_ALLOWED, SE_GROUP_INTEGRITY,
 };
 use crate::localtime::format_local_time;
-use crate::security::ElevationType;
+use crate::security::{is_key_text, ElevationType};
 use crate::Host;
 
 /// Milliseconds from 1601-01-01, where `FILETIME` counts from, to the Unix epoch.
@@ -59,6 +62,10 @@ const FILE_WRITE_RIGHTS: u32 = FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRI
 /// The `u32`s of the privilege-set buffer `AccessCheck` writes: 256 bytes, as `u32`s so that the `PRIVILEGE_SET` at
 /// its start is aligned.
 const PRIVILEGE_UNITS: usize = 64;
+/// The key below a user's part of the registry that holds MakeMKV's settings.
+const MAKEMKV_KEY: &str = r"Software\MakeMKV";
+/// The value of `MAKEMKV_KEY` that holds MakeMKV's registration key.
+const APP_KEY_VALUE: &str = "app_Key";
 /// The units of a volume-name buffer: `MAX_PATH` and its NUL.
 const LABEL_UNITS: usize = 261;
 /// The key below `HKEY_LOCAL_MACHINE` whose values `ProgramFilesDir (x86)` and `ProgramFilesDir` name the Program Files
@@ -102,6 +109,10 @@ impl Host for WinHost {
 
     fn makemkv_app_key(&self) -> Option<String> {
         app_key()
+    }
+
+    fn bring_makemkv_key(&self) -> Result<(), String> {
+        bring_app_key()
     }
 
     /// `MakeMKV_log.txt` in the profile folder, where MakeMKV 2.0.0 writes its debug log (design part 7.2; review
@@ -193,8 +204,47 @@ pub(super) fn local_system_time(unix_ms: u64) -> Option<SYSTEMTIME> {
 /// MakeMKV's registration key, `app_Key` under `HKCU\Software\MakeMKV` (design part 7.2), or None when it is unset,
 /// empty or cannot be read. The value is never formatted into a log line, an error or a message (S61).
 fn app_key() -> Option<String> {
-    let text = registry_text(HKEY_CURRENT_USER, r"Software\MakeMKV", "app_Key", RRF_RT_REG_SZ)?;
+    let text = registry_text(HKEY_CURRENT_USER, MAKEMKV_KEY, APP_KEY_VALUE, RRF_RT_REG_SZ)?;
     (!text.is_empty()).then(|| String::from_utf16_lossy(&text))
+}
+
+/// `Host::bring_makemkv_key` (AP-R10, AP-R11). Nothing to do when the user behind this process is its own account, as
+/// without Administrator protection. Else the key is read from the user's part of the registry, which is loaded below
+/// `HKEY_USERS` while they are signed in, and written to this account's own if it differs. A user without a key leaves
+/// the copy as it is. No error holds the key (S61).
+/// Def: Administrator protection, task 5. Use: `WinHost`.
+fn bring_app_key() -> Result<(), String> {
+    let user = real_user_sid().map_err(|error| error.to_string())?;
+    if user == own_token().map_err(|error| error.to_string())?.user_sid {
+        return Ok(());
+    }
+    let users_key = format!(r"{user}\{MAKEMKV_KEY}");
+    let Some(text) = registry_text(HKEY_USERS, &users_key, APP_KEY_VALUE, RRF_RT_REG_SZ | RRF_NOEXPAND) else {
+        return Ok(());
+    };
+    // An empty value is no key, as for `app_key`.
+    if text.is_empty() {
+        return Ok(());
+    }
+    let text = String::from_utf16_lossy(&text);
+    if !is_key_text(&text) {
+        return Err("MakeMKV's key has an unusual form".to_string());
+    }
+    if app_key().as_ref() == Some(&text) {
+        return Ok(());
+    }
+    let (key, value, data) = (wide(MAKEMKV_KEY), wide(APP_KEY_VALUE), wide(&text));
+    // `is_key_text` bounds the length, so the count of bytes fits.
+    let bytes = (data.len() * 2) as u32;
+    // SAFETY: both names and the data are NUL-terminated and outlive the call, and `bytes` is the size of `data` with
+    // its NUL, the most the call reads.
+    let status = unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr().cast(), bytes)
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32).to_string());
+    }
+    Ok(())
 }
 
 /// The image names of the running processes from a Toolhelp snapshot (design part 5.3), or an empty list when the

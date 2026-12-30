@@ -291,6 +291,13 @@ pub fn test_name(tag: &str) -> String {
     format!("lazymkv-test-{tag}-{}-{n}", std::process::id())
 }
 
+/// Whether `text` can be MakeMKV's key: 1 to 128 printable ASCII characters without a space. Only such a text is
+/// copied from the user's part of the registry (AP-R10).
+/// Def: Administrator protection, task 5. Use: `win::WinHost`.
+pub fn is_key_text(text: &str) -> bool {
+    (1..=128).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,6 +523,17 @@ mod tests {
     fn only_windows_own_variables_stay() {
         let names = ["Path", "GPUI_DISABLE_DIRECT_COMPOSITION", "SystemRoot", "RUST_LOG"].map(OsString::from);
         assert_eq!(names_to_drop(names), ["GPUI_DISABLE_DIRECT_COMPOSITION", "RUST_LOG"].map(OsString::from));
+    }
+
+    /// MakeMKV's key is one word of printable ASCII, and nothing else is copied as one (AP-R10). All made up.
+    #[test]
+    fn only_a_plain_text_counts_as_a_key() {
+        for text in ["T-abc_123@XYZ".to_string(), "a".repeat(128)] {
+            assert!(is_key_text(&text), "{text:?}");
+        }
+        for text in ["".to_string(), "a".repeat(129), "T abc".to_string(), "T-ü".to_string(), "T-a\n".to_string()] {
+            assert!(!is_key_text(&text), "{text:?}");
+        }
     }
 
     /// Windows keeps the current folder of each drive, and more, in entries whose name starts with `=`.

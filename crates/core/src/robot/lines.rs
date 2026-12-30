@@ -83,14 +83,15 @@ impl RunSummary {
 
 /// Spec 9.4's licence and key messages: today the rows of `MESSAGE_CLASSES`, each of class `Licence`, which
 /// `LineReader` reports as `LineEvent::Licence`. Def: T5. Use: T5, T35.
-pub const LICENCE_CODES: [u32; 5] = [5021, 5050, 5052, 5055, 5095];
+pub const LICENCE_CODES: [u32; 6] = [5021, 5050, 5052, 5053, 5055, 5095];
 
 /// The MakeMKV message codes with the failure class each one gives (T35-R4). A scan fails with the class, and a rip
 /// too unless it is `Licence`, so a new row needs no other change. Def: T35. Use: T35.
-pub const MESSAGE_CLASSES: [(u32, FailureClass); 5] = [
+pub const MESSAGE_CLASSES: [(u32, FailureClass); 6] = [
     (5021, FailureClass::Licence),
     (5050, FailureClass::Licence),
     (5052, FailureClass::Licence),
+    (5053, FailureClass::Licence),
     (5055, FailureClass::Licence),
     (5095, FailureClass::Licence),
 ];
@@ -493,12 +494,20 @@ mod tests {
 
     #[test]
     fn each_licence_code_is_reported() {
-        assert_eq!(LICENCE_CODES, [5021, 5050, 5052, 5055, 5095]);
+        assert_eq!(LICENCE_CODES, [5021, 5050, 5052, 5053, 5055, 5095]);
         for code in LICENCE_CODES {
             let (events, summary) = read(Call::Scan, &[msg(code, "key problem", &[])]);
             assert_eq!(events, vec![LineEvent::Licence { code, text: "key problem".to_string() }]);
             assert_eq!(summary.licence.map(|message| message.code), Some(code));
         }
+    }
+
+    /// MakeMKV without a key and without a trial prints 5053 and then 5010 (Administrator protection, task 5).
+    #[test]
+    fn a_disc_without_any_key_is_a_licence_problem() {
+        let lines = [msg(5053, "This functionality is shareware.", &[]), msg(5010, "Failed to open disc", &[])];
+        let (_, summary) = read(Call::Scan, &lines);
+        assert_eq!(summary.licence.map(|message| message.code), Some(5053));
     }
 
     #[test]

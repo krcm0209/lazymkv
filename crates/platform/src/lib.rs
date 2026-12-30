@@ -707,6 +707,14 @@ pub trait Host: Send + Sync {
     fn local_time(&self, unix_ms: u64) -> String;
     /// MakeMKV's registration key, or None when none is set.
     fn makemkv_app_key(&self) -> Option<String>;
+    /// Copies MakeMKV's key to where MakeMKV looks when lazymkv runs it, if that is not where the user's own MakeMKV
+    /// keeps it: with Windows' Administrator protection on, lazymkv runs as a hidden account. It is called before each
+    /// run of MakeMKV, since the user may have typed a new key. Ok also when there is nothing to copy. An error is the
+    /// bare reason, without the key, which the caller shows to the user. Ok here, for a host that has one account.
+    /// Def: Administrator protection, task 5. Use: `lazymkv_tools::makemkv`, the self-test's MakeMKV check.
+    fn bring_makemkv_key(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// MakeMKV's debug log, or None when the machine has none.
     fn makemkv_debug_log(&self) -> Option<PathBuf>;
     /// The image names of the programs running now, such as `makemkvcon64.exe`.
