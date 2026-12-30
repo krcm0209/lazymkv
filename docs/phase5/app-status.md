@@ -5,7 +5,7 @@ These are the notes of the desktop app's third pull request, which came in two h
 `docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its reviews SP-E1 to SP-E113. Both are in [tables below](#rulings).
+while it was built and after its reviews SP-E1 to SP-E115. Both are in [tables below](#rulings).
 
 ## What the two halves deliver
 
@@ -179,6 +179,8 @@ The runs of 3b:
 | `41ca3458` | Every check passed, on Linux and Windows |
 | `881a9442` | The first release package with the app in it. One test of the engine failed on Windows: it held one of two right orders of an eject for the only one. The package's trial run counted no app and did not judge it |
 | `ec9343ad` | Every check passed, with the changes after the last review and with `main` as of krcm0209/lazymkv#161. The package's trial run: a real engine started the shipped app, and the app said hello. 8943 tests on Linux; 1290 (engine) and 7899 (the rest) on Windows; the app's tests: 95 plain and 103 with `demo`. 76 pictures |
+| `56bf564d` | Every check passed, with `main` as of krcm0209/lazymkv#153. 9068 tests on Linux; 1293 (engine) and 8062 (the rest) on Windows. This build was tried on the owner's PC ([Task 15](#task-15-the-first-try-on-a-real-pc)) |
+| `2525cd40` | Every check passed, with the three changes after that try. 9082 tests on Linux; 1294 (engine) and 8075 (the rest) on Windows; the app's tests: 96 plain and 103 with `demo` |
 
 The pictures of 3a show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were
 looked through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the final
@@ -237,7 +239,7 @@ The owner approved the plan with these. SP-R25, R26 and R28 came with 3b. A dash
 | SP-R25 | The engine sends its messages in parts as well, beside the whole text ([notes](app-engine.md#a-message-in-its-parts)). A command to type is wrong beside a button, and cutting it out in the app would break with the next change of a word. | One optional key. |
 | SP-R26 | A message waits five seconds before it is shown, and a second one for the same job joins it. None is shown for `resumed`, but for the one case of SP-E95. | Every message comes five seconds later. |
 | SP-R27 | "Needs you" wins over "working" on the icon, and "cannot work" over both. The tooltip then has two lines: the disc in work, and what waits. | – |
-| SP-R28 | Which message was clicked is told by `NIN_BALLOONSHOW` and a queue of tags. If Windows does not send it, the last one counts. Task 15 looks at that on the owner's PC. | A click leads to another disc's entry. |
+| SP-R28 | Which message was clicked is told by `NIN_BALLOONSHOW` and a queue of tags. If Windows does not send it, the last one counts. Not tried on a real PC yet. | A click leads to another disc's entry. |
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
 | SP-R30 | A button stands only where the engine takes it. | – |
 | SP-R31 | Java never counts as a problem, since it stops nothing. | – |
@@ -320,7 +322,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E68 | "Try again" on a failed disc can only put it in line behind other work, and the engine does not tell that. The entry then says "lazymkv tries this one again when the work before it is done." in place of the button, until the job's state changes, a snapshot or a loss. | One more sentence. |
 | SP-E69 | A pipe that opens and sends no snapshot counts as refused after 30 s, not 10 (SP-R2). The engine opens it before MakeMKV's first look at the drives, which took 5 to 12 s in 80 recorded starts. The page blamed another Windows user meanwhile. | An engine that hangs is told of 20 s later. |
 | SP-E70 | The same "Answer" counts once in two seconds, since a double click would open two consoles with the same questions. | Nothing. |
-| SP-E71 | The app hands on its right to come to the front before it starts its own task for "Restart lazymkv". Else the new window could open behind the others. | Nothing. Task 15 looks at it. |
+| SP-E71 | The app hands on its right to come to the front before it starts its own task for "Restart lazymkv". Else the new window could open behind the others. | Nothing. Not tried on a real PC yet. |
 | SP-E72 | A job that failed after its copy was done never takes the sign with "Could not be copied", and is in the card only. The copy is good, and the sign would send the user to clean the disc. | Nothing. |
 | SP-E73 | "You already have this one" and "Done" show only when the disc's job is filed. For any other disc that was copied before, the line is "This one was copied before. The disc comes out." and the digits say "Out". One whose copy failed stays as in SP-E30. | One more sentence. |
 | SP-E74 | A screen reader is also told once of a new entry in "Waiting for you" and of a check of the user's that ended. Not at the first page of a connection, and not of a disc that the sign's new line names already. Since 3b the page is compared with the one that was drawn last, so two changes before the window draws are said together. | Nothing. |
@@ -363,6 +365,8 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E111 | While the disc is opened for a later title, the engine tells what is copied already: when that title begins, and to an app that connects then. | One more message for each title. |
 | SP-E112 | An app that connects between two titles shows 0% until the disc is opened for the next one, 6 to 12 seconds in the recorded copies. | The page says for some seconds that the copy has just started. |
 | SP-E113 | After a finished copy the page says "The disc is out", which stays true once the disc was taken. Nothing tells lazymkv of that with a slot drive or an open tray. "Take the disc out" stays for a disc that the drive did not let go. | Nothing asks the user to take the disc out but the open drive itself. |
+| SP-E114 | With `keep_tuning_evidence` on, the engine counts the reading of the subtitles as still to come until the title's sound was measured, also where that reading is left out afterwards. So the page shows no time for the library before that. The setting is off unless somebody turns it on. Later work. | Whoever turns it on sees "No estimate yet" during the whole copy and longer. |
+| SP-E115 | A message of Windows 11 is gone once it has left the screen: Windows no longer keeps the messages of an icon in its list of notifications, as Windows 10 did. The icon and the page go on saying what is needed. Messages that stay need another kind of message, which is work of its own. | Whoever is not at the PC misses the message. |
 
 ## What differs from the design
 
@@ -429,7 +433,7 @@ Messages and the app:
 
 - A click can lead to another disc than the message was about (SP-E94):
   - when Windows left out a message, without a word, less than five minutes before the one that was clicked;
-  - when a message is clicked in Windows' list of notifications that is not the last one;
+  - when a message is clicked in Windows' list of notifications that is not the last one (Windows 10 only, SP-E115);
   - when that one is the last, but Windows only put it into its list and never said that it came on the screen, less
     than five minutes after another one did. The page then shows the disc of that other one.
 - While the icon is not in the taskbar, as while Explorer starts again, only the last message is kept (SH-E6). Those
@@ -441,28 +445,40 @@ Messages and the app:
   (SP-E97).
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.
 
-### Not tested: Task 15, on the owner's PC
+### Task 15: the first try on a real PC
 
-- **The folder comes first.** The engine starts no app from a folder that an ordinary program can change (SP-E105), and
-  `C:\lazymkv` on that PC may be one. `engine-task.ps1` says so. Until that is settled the engine does not start the app
-  there, and the first step of Task 15 cannot be done.
-- **Nobody has seen the app beside a real engine.** Its tests use made-up states and a pipe in memory. `app.yml` starts
-  the trial program and, for a short time, the shipped one, neither beside an engine. In the release's trial run a real
-  engine starts the shipped one and gets its hello; no one looks at the page there. Task 15 is the first real try.
-- So none of this has been seen on a real PC: the page following a disc, the boxes in front of the window, Task
-  Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
-  restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
-- How long the engine's start of the app takes. After 10 s without the app's name the engine starts a second one.
-- Processor time and memory with this page.
-- Nobody has seen the icon's texts on a real taskbar: two lines in the tooltip, a long title, one with "&", and the
-  plain lines of the menu.
-- **No message of Windows has been seen**, but for the trial's. Task 15 looks at whether Windows says that one came on
-  the screen, whether it shows two for different discs one after the other or the second in place of the first, and
-  whether a click on the older one leads to its disc (SP-R28). A click in Windows' list of notifications has not been
-  tried either, nor one while the window is minimized.
-- What Narrator says after a click on a message whose disc has no entry on the page any more.
+On 2026-12-30 the build of `56bf564d` ran on the owner's PC with Windows 11, with a real engine and one 4K disc.
+
+| What | What came of it |
+|---|---|
+| The folder | An ordinary program could change `C:\lazymkv` (SP-E105). Its rights were set by hand, with the owner's yes |
+| The engine starts the app | 5.4 s after its own start. The app said hello 0.13 s after it began |
+| `lazymkvctl stop` | The app said at once that lazymkv is not running, and started nothing. After the next start it was connected again within 5 s |
+| The engine ended by force | The app said that the connection was lost, the engine's watcher started a new one, and the app was connected again after 6.1 s |
+| The page during a copy of 52 GB in 49 minutes | It followed the disc to the end, but the percentage jumped before the copy began (SP-E110). The time for the disc was 7 minutes too late at first, and 2 minutes before the end |
+| The library | No time during the copy (SP-E114). After the sound was measured it said 17:00, later 16:55; the movie was there at 16:53 |
+| The icon | It was there, and a click on it opened the window |
+| Windows' messages | The one for the copied disc came on the screen while the window was open. It was gone before anybody clicked it, and was not in Windows' list (SP-E115) |
+| Keyboard and text size | Tab, Enter, Ctrl + and Ctrl - work, by the owner's hand |
+| Processor time | With the window closed 0.007% (limit 0.5%), with the window open during a copy 0.35% (limit 5%) |
+| Memory | At most 32 MB (limit 120 MB) |
+
+The owner's try led to three changes: the percentage (SP-E110 to SP-E112), "The disc comes out in about 5 minutes" in
+place of "You can take the disc out ...", and "The disc is out" (SP-E113).
+
+Not tried there:
+
+- **The changed percentage with a real disc.** Its tests use the recorded lines of real copies.
+- **A click on a message of Windows**, and with it whether Windows says that one came on the screen, whether it shows
+  two for different discs one after the other or the second in place of the first, and whether a click on the older one
+  leads to its disc (SP-R28).
+- The boxes in front of the window, Task Scheduler's answers to "Start lazymkv" and "Repair", the console window with
+  the questions (also from an app that restarted itself with raised rights), the restart after an update, closing the
+  icon, and the zoom after a restart.
 - Whether the window that "Restart lazymkv" starts comes to the front (SP-E71).
-- **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
+- Two lines in the icon's tooltip, a long title, one with "&", and the plain lines of the menu.
+- **No screen reader has read the page**, and nobody has looked at it in a contrast theme on a real PC. What Narrator
+  says after a click on a message whose disc has no entry on the page any more is not known either.
 
 Not tested otherwise:
 
