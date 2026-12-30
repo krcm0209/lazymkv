@@ -52,7 +52,7 @@ These stand in its place:
 
 | Text | When |
 |---|---|
-| lazymkv does the rest | no disc is in the drive; also after an update, once you asked for the restart and a disc is still in work |
+| lazymkv does the rest | no disc is in the drive; also after an update, once you asked for the restart and a disc is still in work. The icon's tooltip says it of a copy that lazymkv still works on, when the sign no longer asks for the disc |
 | Reading the disc | the disc is read |
 | Copying from the disc | the disc is copied |
 | You can put the next one in | the disc is copied, and the work on the copy goes on |
@@ -436,7 +436,7 @@ will say them.
 
 | Text | Where |
 |---|---|
-| lazymkv | the name of the window and of the icon |
+| lazymkv | the name of the window |
 | Status | the button of the status page |
 | Help | the button of the Help page |
 | Help comes with a later version. | the Help page |
@@ -452,8 +452,20 @@ will say them.
 
 ## The icon beside the clock
 
+The text beside the icon, its tooltip, tells of a disc by its title and how far it is: "The Paper Lighthouse: 62%",
+"The Paper Lighthouse: Take the disc out", "Seven Quiet Kettles: Waiting for the network folder". Apart from the
+percentage these are the sign's own words, and so are "lazymkv is starting", "lazymkv is being updated" and "lazymkv:
+Checking what your discs are doing". While a disc is in work and something else needs you there are two lines, first the
+disc in work. A title that is too long ends in "…".
+
+The menu begins with the same line for the disc in work.
+
 | Text | Where |
 |---|---|
+| Ready for a disc | the tooltip: no disc is in a drive, and nothing waits for you |
+| Needs you: {title} | the tooltip: the first thing in "Waiting for you" that goes on only when you do something |
+| Cannot work: open to see why | the tooltip: lazymkv does not run, can't be reached or was updated, or its set-up is not finished |
+| Disc comes out at about {time} | its menu, below the disc that is copied; left out while there is no time |
 | Open lazymkv | its menu |
 | Close this icon (discs still work) | its menu |
 | Discs still work. Windows messages stop until you open lazymkv again or sign in again. Close the icon? | a question before the icon goes |

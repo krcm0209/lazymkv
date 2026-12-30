@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use lazymkv_core::check_text::check_text;
-use lazymkv_core::ipc::{DiscPlace, DiscWaiting, SelfTestCheck};
-use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
+use lazymkv_core::ipc::{DiscPlace, DiscWaiting, DriveState, SelfTestCheck};
+use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State, WaitReason};
 use lazymkv_core::keep::{Keep, News};
 use lazymkv_core::settings::SettingsProblem;
 
@@ -43,37 +43,63 @@ pub(super) fn title_beside(press: &Press, picture: &Picture) -> Option<String> {
 
 /// All that waits, as the card shows it.
 fn entries(view: &View) -> Vec<Entry> {
+    all(view).into_iter().map(|waiting| waiting.entry).collect()
+}
+
+/// The title of the first entry that is for a person to act on, as the card shows it, and the job of its disc. The icon
+/// calls for it, so it calls for nothing that is not in the card.
+pub(super) fn needs_you<'a>(view: &View<'a>) -> Option<(String, Option<&'a KnownJob>)> {
+    let first = all(view).into_iter().find(|waiting| waiting.needs_you);
+    first.map(|Waiting { entry, job, .. }| (entry.title, job))
+}
+
+/// An entry of the card.
+struct Waiting<'a> {
+    entry: Entry,
+    /// The job of its disc, where the engine told of one.
+    job: Option<&'a KnownJob>,
+    /// Nothing goes on with it until a person does something. Else it goes on by itself, or nothing is left to do.
+    needs_you: bool,
+}
+
+fn all<'a>(view: &View<'a>) -> Vec<Waiting<'a>> {
     let picture = view.picture;
-    let jobs = picture.jobs().filter_map(|job| Some((job.summary.created_unix, of_job(view, job)?, Some(job))));
+    let jobs = picture.jobs().filter_map(|job| {
+        let (entry, needs_you) = of_job(view, job)?;
+        Some((job.summary.created_unix, Waiting { entry, job: Some(job), needs_you }))
+    });
     let asides = picture.aside().iter().map(|aside| {
         let job = aside.job.as_ref().and_then(|id| job_of(picture, id));
-        (aside.at, of_aside(view, aside), job)
+        let (entry, needs_you) = of_aside(view, aside);
+        (aside.at, Waiting { entry, job, needs_you })
     });
-    let mut told: Vec<(u64, Entry, Option<&KnownJob>)> = jobs.chain(asides).collect();
-    told.sort_by_key(|(since, ..)| *since);
+    let mut told: Vec<(u64, Waiting)> = jobs.chain(asides).collect();
+    told.sort_by_key(|(since, _)| *since);
     let discs = view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc));
-    let without_a_job = discs.chain(settings(view)).chain(checks(view)).map(|entry| (entry, None));
-    let mut entries = told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect());
-    let question = new_question(view, &entries);
-    entries.extend(question);
-    entries
+    let without_a_job = discs.chain(settings(view)).chain(checks(view));
+    let without_a_job = without_a_job.map(|entry| Waiting { entry, job: None, needs_you: true });
+    let mut all = told_apart(told.into_iter().map(|(_, waiting)| waiting).chain(without_a_job).collect());
+    let question = new_question(view, &all);
+    // No disc waits for it (SP-E82).
+    all.extend(question.map(|entry| Waiting { entry, job: None, needs_you: false }));
+    all
 }
 
-/// The entries, which come with the job of their disc where the engine told of one. Discs of one show have the same
-/// title, so where several of them wait each is called by its episodes too (SP-E52). Where the engine names none, they
-/// stay equal.
-fn told_apart(told: Vec<(Entry, Option<&KnownJob>)>) -> Vec<Entry> {
-    let titles: Vec<String> = told.iter().map(|(entry, _)| entry.title.clone()).collect();
+/// The same entries with titles that differ. Discs of one show have the same title, so where several of them wait each
+/// is called by its episodes too (SP-E52). Where the engine names none, they stay equal.
+fn told_apart(mut told: Vec<Waiting>) -> Vec<Waiting> {
+    let titles: Vec<String> = told.iter().map(|waiting| waiting.entry.title.clone()).collect();
     let is_shared = |title: &str| titles.iter().filter(|other| *other == title).count() > 1;
-    let called = |(entry, job): (Entry, Option<&KnownJob>)| {
-        let longer = job.filter(|_| is_shared(&entry.title)).and_then(title_with_episodes);
-        Entry { title: longer.map_or(entry.title, str::to_owned), ..entry }
-    };
-    told.into_iter().map(called).collect()
+    for Waiting { entry, job, .. } in &mut told {
+        if let Some(longer) = job.filter(|_| is_shared(&entry.title)).and_then(title_with_episodes) {
+            entry.title = longer.to_owned();
+        }
+    }
+    told
 }
 
-/// The entry of a job, None for one that needs nobody.
-fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
+/// The entry of a job and whether it needs somebody. None for a job of which the card says nothing.
+fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<(Entry, bool)> {
     if job.summary.disc == Some(DiscPlace::InLine) {
         // The user has put it in again, and the job goes on by itself when its turn comes (SP-E80).
         return None;
@@ -81,10 +107,10 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
     let id = &job.summary.id;
     let button = |label, press: Press, main| view.pending.button(label, press, main);
     let (told, details) = told_by_engine(job);
-    let (own_words, buttons) = match &job.summary.state {
+    let (own_words, buttons, needs_you) = match &job.summary.state {
         State::NeedsReview { .. } => {
             let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
-            (waiting_for(words::WAITS_FOR_ANSWERS), vec![answer])
+            (waiting_for(words::WAITS_FOR_ANSWERS), vec![answer], true)
         }
         State::Failed { class, .. } => {
             let own_words = if was_stopped(job) { words::LINE_STOPPED } else { words::LINE_NOT_COPIED };
@@ -102,19 +128,28 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             let delete = button(words::BUTTON_DELETE_COPY, Press::DeleteCopy(id.clone()), false);
             let can_try = capable && !disc_missing && !waits_its_turn;
             let buttons = can_try.then_some(again).into_iter().chain([delete]).collect();
-            return Some(Entry { details, ..entry(id.clone(), view.title(job), said, buttons) });
+            return Some((Entry { details, ..entry(id.clone(), view.title(job), said, buttons) }, !waits_its_turn));
         }
         // The engine refuses every press on a disc that is not there.
         state if state.is_disc_phase() && !view.picture.disc_in(job) => {
-            return Some(entry(id.clone(), view.title(job), words::WAITING_FOR_DISC.into(), Vec::new()));
+            return Some((entry(id.clone(), view.title(job), words::WAITING_FOR_DISC.into(), Vec::new()), true));
         }
         state => {
-            let own_words = waiting_for(waits_for(wait_reason(state)?));
-            (own_words, vec![button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true)])
+            let reason = wait_reason(state)?;
+            let again = button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true);
+            (waiting_for(waits_for(reason)), vec![again], !comes_by_itself(reason))
         }
     };
     let said = told.map_or(own_words, str::to_string);
-    Some(Entry { details, ..entry(id.clone(), view.title(job), said, buttons) })
+    Some((Entry { details, ..entry(id.clone(), view.title(job), said, buttons) }, needs_you))
+}
+
+/// Whether what a job waits for is there again some time without anybody.
+fn comes_by_itself(reason: WaitReason) -> bool {
+    match reason {
+        WaitReason::Share | WaitReason::Network | WaitReason::Lookup => true,
+        WaitReason::Space | WaitReason::Makemkv | WaitReason::Tool | WaitReason::Answers => false,
+    }
 }
 
 /// What the engine says of `job`, and the technical details. The whole text, which has a command to type and the
@@ -137,8 +172,9 @@ fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> En
     Entry { key, title: title.into(), said, details: None, buttons }
 }
 
-/// The entry of a disc that no job's state tells of.
-fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
+/// The entry of a disc that no job's state tells of, and whether it needs somebody. It stays until the next disc comes
+/// into the drive, which can take weeks, so there has to be something to do still.
+fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> (Entry, bool) {
     let own_words = match aside.kind {
         AsideKind::CopiedBefore => copied_before(aside.job.as_ref().and_then(|id| job_of(view.picture, id))).0,
         AsideKind::NotCopied => words::LINE_NOT_TAKEN,
@@ -154,9 +190,17 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
         known.is_none_or(|job| reduce(&job.summary.state, &Event::RipAgain).is_ok())
     };
     let again = |id: &String| view.pending.button(words::BUTTON_COPY_AGAIN, Press::CopyAgain(id.clone()), false);
-    let buttons = job.filter(can_again).map(again).into_iter().collect();
+    let buttons: Vec<PageButton> = job.filter(can_again).map(again).into_iter().collect();
+    let needs_you = match aside.kind {
+        AsideKind::ByHand => true,
+        // It can be copied again, or was asked for already.
+        AsideKind::CopiedBefore => aside.copy_again_asked || !buttons.is_empty(),
+        // It has to be taken out.
+        AsideKind::NotCopied => view.drive(&aside.drive).is_some_and(|drive| drive.state != DriveState::Empty),
+    };
     let details = visible(aside.details.as_deref()).map(str::to_string);
-    Entry { details, ..entry(key_of_aside(&aside.drive), view.title_of_aside(aside), said.into(), buttons) }
+    let entry = entry(key_of_aside(&aside.drive), view.title_of_aside(aside), said.into(), buttons);
+    (Entry { details, ..entry }, needs_you)
 }
 
 /// The key of the entry about a disc in `drive` that no job's state tells of.
@@ -181,7 +225,7 @@ fn of_disc(view: &View, disc: &DiscWaiting) -> Entry {
 
 /// The new question on what to keep that came with an update, for as long as the engine tells of it and nobody has
 /// answered it (SP-E81). No disc waits for it. `others` are the entries above it.
-fn new_question(view: &View, others: &[Entry]) -> Option<Entry> {
+fn new_question(view: &View, others: &[Waiting]) -> Option<Entry> {
     view.overview.keep_news.as_ref()?;
     let said = match view.overview.settings.keep.as_ref().and_then(Keep::news)? {
         news @ News::Extras => news.said(),
@@ -189,7 +233,8 @@ fn new_question(view: &View, others: &[Entry]) -> Option<Entry> {
         News::ExtrasByEverything => return None,
     };
     // One sheet has all the questions on what to keep, so one button for it is enough.
-    let has_it = others.iter().flat_map(|entry| &entry.buttons).any(|button| button.press == Press::AnswerKeep);
+    let mut buttons = others.iter().flat_map(|waiting| &waiting.entry.buttons);
+    let has_it = buttons.any(|button| button.press == Press::AnswerKeep);
     let answer = (!has_it).then(|| view.pending.button(words::BUTTON_ANSWER, Press::AnswerKeep, true));
     Some(entry("keep news".into(), words::KEEP_NEWS_TITLE, said.into(), answer.into_iter().collect()))
 }

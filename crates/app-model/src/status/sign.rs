@@ -6,7 +6,7 @@ use lazymkv_core::job::{wait_reason, State, WaitReason};
 
 use super::waiting::{key_of_aside, key_of_waiting};
 use super::{
-    copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, View, Work,
+    copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, Told, View, Work,
 };
 use crate::checks::free_space;
 use crate::link::Link;
@@ -28,7 +28,8 @@ pub(super) struct Front {
     pub(super) bulbs: Option<Bulbs>,
     pub(super) note: Option<String>,
     pub(super) running: Running,
-    pub(super) said: String,
+    /// As [`super::Status::said`].
+    pub(super) said: Told,
     /// As [`super::Status::about`].
     pub(super) about: Vec<String>,
     /// The sign names the first disc in work, so the first card need not.
@@ -44,7 +45,7 @@ impl Front {
             bulbs: None,
             note: None,
             running: Running::Yes,
-            said: new_state(title, line),
+            said: Told::of(title, line),
             about: Vec::new(),
             shows_work: false,
         }
@@ -58,7 +59,7 @@ impl Front {
 
     /// Has a screen reader say something else than the sign's own lines.
     fn saying(mut self, title: &str, state: &str) -> Front {
-        self.said = new_state(title, state);
+        self.said = Told::of(title, state);
         self
     }
 
@@ -67,10 +68,6 @@ impl Front {
         self.note = Some(words::NOTE_TROUBLE.into());
         self.saying(title, words::NOTE_TROUBLE)
     }
-}
-
-fn new_state(title: &str, state: &str) -> String {
-    filled(words::NEW_STATE, &[("title", title), ("state", state)])
 }
 
 /// The sign while the app is not connected. Its lights are off.
@@ -151,6 +148,34 @@ pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
     let scene = scene(view, work);
     let about = scene.about(view);
     Front { about, ..front(view, scene) }
+}
+
+/// What the icon says of the first of `work`, also while the sign tells of something else: how far it is, and the time
+/// at which its disc comes out where the page has one. The percentage stands where the page has the large one.
+pub(super) fn of_work<'a>(view: &View<'a>, work: &[Work<'a>]) -> Option<(Told, Option<String>)> {
+    let first = *work.first()?;
+    if let Work::Copy(job) = first {
+        return Some(match scene(view, work) {
+            Scene::DiscOut(job) => (Told::of(view.title(job), words::TITLE_DISC_OUT), None),
+            // Its disc has gone, or nobody knows where it is.
+            _ => (Told::of(view.title(job), words::LINE_NO_DISC), None),
+        });
+    }
+    let Front { said, digits, bulbs, .. } = in_work(view, first);
+    let Work::Disc(job) = first else { return Some((said, None)) };
+    if bulbs.is_none() {
+        return Some((said, None));
+    }
+    let disc_out = if job.summary.struggling { None } else { view.clock.ahead(job.summary.expected_disc_out_unix) };
+    Some((Told { state: digits.large, ..said }, disc_out))
+}
+
+/// What the icon says while no disc is in work: what the sign tells of. None without a disc.
+pub(super) fn of_no_work(view: &View) -> Option<Told> {
+    match scene(view, &[]) {
+        Scene::NoDisc => None,
+        scene => Some(front(view, scene).said),
+    }
 }
 
 fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {

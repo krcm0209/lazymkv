@@ -25,8 +25,10 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
 
-The release zip still does not carry the app. The icon beside the clock looks and reads as before, and no Windows
-message tells of a disc. All of the page's sentences are in [one list](app-status-words.md).
+The release zip still does not carry the app, and no Windows message tells of a disc. All of the page's sentences are in
+[one list](app-status-words.md).
+
+Since 3b [the icon beside the clock](#the-icon) says what lazymkv is doing too.
 
 ## How it fits together
 
@@ -40,6 +42,7 @@ what it is told.
 | `Incoming` | reads one line of the engine |
 | `Picture` | holds what the engine told |
 | `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait. Its `Shown` holds the page of a window, and says from the page that was drawn last and the one that is drawn now what a screen reader is told |
+| `tray_view` | makes the icon's picture, tooltip and menu from the connection and the picture, with the page's own functions |
 | `Asks` | what a press on a button does: a request, a question first, or a program to open |
 | `Session` | holds `Linker`, `Picture` and `Asks`, takes each event and says what `ui` has to do (SP-E46) |
 
@@ -59,8 +62,40 @@ still has the button. A press about the connection goes to `Linker`, any other t
 the pipe, a question for a box of Windows, or a program to open. The engine's answer, or the box's, comes back through
 the channel. Until then the button does nothing more.
 
-**What it writes.** The folder `lazymkv-app` now holds `app.log`, `app.previous.log`, `app-closed-once` and
-`app-zoom`. The log gets a line when the connection changes: `connected`, `lost`, `not running`, `other version`.
+### The icon
+
+`tray_view` in `icon.rs` gives the whole icon as one plain value. The app asks for it after everything that happens,
+also while the window is closed, and tells Windows only when it differs from the last one. The first row that fits
+counts:
+
+| Icon | When | Tooltip |
+|---|---|---|
+| Cannot work | the app is not connected, unless it looks for lazymkv or lazymkv starts or is being updated | "Cannot work: open to see why" |
+| Needs you | an entry of "Waiting for you" is for a person | the disc in work, if there is one, then "Needs you:" with the title of the first such entry |
+| Working | the page counts a disc as in work: it is read or copied, or lazymkv works on its copy | its title with the percentage, or with what happens with it |
+| Cannot work | the set-up is not finished, so no disc starts | as above |
+| Ready | else | "Ready for a disc", or the disc that the sign tells of and its state |
+
+**What is for a person.** `waiting.rs` makes the entries of the card, and says of each whether it needs somebody. So the
+icon calls for nothing that is not on the page. These stand in the card and do not call:
+
+- a job that waits for the network folder, the internet or the databases, which come back by themselves;
+- a failed job that waits for its turn after "Try again" (SP-E68);
+- the new question on what to keep (SP-E82);
+- a disc that lazymkv does not copy, once it is out of its drive, and a disc that was copied before and has no "Copy it
+  again". Such an entry stays until the next disc comes into that drive, and nothing is left to do about it.
+
+A disc that has to be taken out by hand can be the one in work too. Then only "Needs you" tells of it.
+
+**The room.** Windows takes 127 UTF-16 units for a tooltip. Only titles are cut, never what is said of them. Two long
+ones share the room, and a short one leaves the other what it does not need. In the menu a title has at most 60 units.
+
+**The menu** begins with the disc in work and, while it is copied, when the disc comes out.
+
+### What it writes
+
+The folder `lazymkv-app` now holds `app.log`, `app.previous.log`, `app-closed-once` and `app-zoom`. The log gets a line
+when the connection changes: `connected`, `lost`, `not running`, `other version`.
 
 ## What CI runs, and what it showed
 
@@ -106,8 +141,8 @@ no picture shows a window of 1280.
 
 ### The plan's rulings
 
-The owner approved the plan with these. SP-R25 to R28 belong to 3b and will be in its notes. A dash means that no cost
-was named.
+The owner approved the plan with these. SP-R25, R26 and R28 belong to 3b and will be in its notes. A dash means that no
+cost was named.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
@@ -135,6 +170,7 @@ was named.
 | SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. | – |
 | SP-R23 | The app's zoom is remembered. | One file. |
 | SP-R24 | A new state is said once, with title and state and never the percentage. Widened by SP-E74. | – |
+| SP-R27 | "Needs you" wins over "working" on the icon, and "cannot work" over both. The tooltip then has two lines: the disc in work, and what waits. | – |
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
 | SP-R30 | A button stands only where the engine takes it. | – |
 | SP-R31 | Java never counts as a problem, since it stops nothing. | – |
@@ -253,6 +289,8 @@ SP-R26 differs too and comes with 3b.
   Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
   restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
 - "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
+- Nobody has seen the icon's new texts on a real taskbar: two lines in the tooltip, a long title, one with "&", and the
+  plain lines of the menu.
 - **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
 - The pictures come from a runner whose screen gives at most 1028 by 749 pixels.
 - Titles in letters that are written from right to left are in no picture and no test.
@@ -277,8 +315,9 @@ SP-R26 differs too and comes with 3b.
 - `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)). The
   page passes it over; Windows' message has to say it, and `docs/privacy.md` and `SECURITY.md` then name the app beside
   the webhook. The line in Help comes with Help;
-- the icon's states and tooltip, Windows' messages, and a click that leads to its job. The page can do the last part
-  already (`MainPage::lead_to`), and nothing calls it yet;
+- done: the icon's four states, its tooltip and the lines of its menu ([above](#the-icon));
+- Windows' messages, and a click that leads to its job. The page can do the last part already (`MainPage::lead_to`), and
+  nothing calls it yet;
 - the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
   the app; CI starts the shipped program, and the clean-up of `smoke.ps1` ends the app too; version information;
 - the first real start on the owner's PC (Task 15).
@@ -314,4 +353,9 @@ keep in the app, and a button for a wrong setting.
 - A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
   then. Until then the entry can ask for a disc that is in a drive already. Only a disc that could not be read goes on
   with its old job, and that entry goes at once.
+- Windows may leave the sign "&" of a title out of the tooltip: its tooltips can take it for the mark of a shortcut, and
+  Microsoft does not say what the taskbar does. It is passed on as it is, since writing it twice would show two where
+  the taskbar takes it as a letter. In the menu it is always right.
+- The icon goes on saying "Needs you" about a disc that was copied before, and can be copied again, until the next disc
+  comes into that drive. So does the page.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

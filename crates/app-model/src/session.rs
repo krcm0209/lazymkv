@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{ClientKind, StopReason};
 use lazymkv_core::VERSION;
-use lazymkv_platform::RunError;
+use lazymkv_platform::{RunError, TrayView};
 use serde_json::{json, Value};
 
 use crate::asks::{Asks, Do};
+use crate::icon::tray_view;
 use crate::incoming::Incoming;
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
 use crate::picture::Picture;
@@ -147,6 +148,11 @@ impl Session {
         let mut pending = self.asks.pending().clone();
         pending.extend(self.linker.waiting().map(Press::Link));
         status(self.linker.link(), &self.picture, &pending, clock, now_unix)
+    }
+
+    /// The icon beside the clock at that moment. Before the first event it says that the app looks for the engine.
+    pub fn tray(&self, clock: &dyn Clock, now_unix: u64) -> TrayView {
+        tray_view(self.linker.link(), &self.picture, clock, now_unix)
     }
 
     /// What there is to do after `event`, which came at `now_unix`, in this order. Nothing after [`Command::End`].
@@ -383,7 +389,7 @@ mod tests {
         Snapshot, PROTOCOL_VERSION,
     };
     use lazymkv_core::job::{FailureClass, NotifyEvent, State};
-    use lazymkv_platform::{ConnectError, TaskState};
+    use lazymkv_platform::{ConnectError, TaskState, TrayIcon};
 
     use super::*;
     use crate::link::LinkPress;
@@ -582,6 +588,27 @@ mod tests {
         // The tick reaches the connection before anything else follows from it.
         let looks = vec![Command::Link(LinkCommand::Connect), Command::TickIn(SOON)];
         assert_eq!(session.on(Event::Tick, at(19, 0)), looks);
+    }
+
+    /// The icon follows every event, also while the window is closed.
+    #[test]
+    fn the_icon_says_what_the_engine_told_last() {
+        let icon = |app: &App| {
+            let view = app.session.tray(&SampleClock, app.now);
+            (view.icon, view.tooltip)
+        };
+        let checking = (TrayIcon::Ready, "lazymkv: Checking what your discs are doing".to_string());
+        assert_eq!(icon(&App { session: Session::new(), now: 0 }), checking);
+        let mut app = App::copying();
+        assert_eq!(icon(&app), (TrayIcon::Working, "The Paper Lighthouse: 0%".into()));
+        app.job(JobSummary { title: Some(KETTLES.into()), ..lighthouse(app.now, State::Ripping) });
+        assert_eq!(icon(&app), (TrayIcon::NeedsYou, "Needs you: Seven Quiet Kettles".into()));
+        app.stops(StopReason::Stop);
+        assert_eq!(icon(&app), (TrayIcon::CannotWork, "Cannot work: open to see why".into()));
+        app.connects(all_well(), Vec::new());
+        assert_eq!(icon(&app), (TrayIcon::Ready, "Ready for a disc".into()));
+        app.stops(StopReason::Update);
+        assert_eq!(icon(&app), (TrayIcon::Ready, "lazymkv is being updated".into()));
     }
 
     #[test]

@@ -26,6 +26,14 @@ pub const CLOSE: &str = "Close";
 pub const MENU_OPEN: &str = "Open lazymkv";
 /// The icon's menu: end the app, not the engine.
 pub const MENU_CLOSE: &str = "Close this icon (discs still work)";
+/// The icon's tooltip while no disc is in a drive and nothing waits. For a disc it is [`NEW_STATE`].
+pub const ICON_READY: &str = "Ready for a disc";
+/// A row of the tooltip: what is first in "Waiting for you" and goes on only when somebody does something.
+pub const ICON_NEEDS_YOU: &str = "Needs you: {title}";
+/// The tooltip while the engine does not run or cannot be reached, and until the set-up is finished.
+pub const ICON_CANNOT_WORK: &str = "Cannot work: open to see why";
+/// A plain line in the icon's menu, below the disc that is copied.
+pub const MENU_DISC_OUT: &str = "Disc comes out at about {time}";
 /// Asked before the icon is closed.
 pub const CLOSE_QUESTION: &str =
     "Discs still work. Windows messages stop until you open lazymkv again or sign in again. Close the icon?";

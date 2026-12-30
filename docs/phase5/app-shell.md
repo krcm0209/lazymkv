@@ -316,9 +316,9 @@ So both files give our own crates the same version of every crate they name. The
   - one version constant is in `core` (`lazymkv_core::VERSION`);
   - the engine's reason for not starting is in `start-refused.json`.
 - **Pull request 3**, in two halves. The first is done, see [its notes](app-status.md): the pipe, the status page, the
-  bulbs, titles that get smaller, the page for "not running". The second takes the real text of the icon's tooltip; a
-  click on a message that leads to its job (SH-E9); the release zip with the app, the fonts' licences and the app's
-  notices. Also:
+  bulbs, titles that get smaller, the page for "not running". Of the second the icon's state, tooltip and menu are done
+  ([notes](app-status.md#the-icon)). It also takes a click on a message that leads to its job (SH-E9); the release zip
+  with the app, the fonts' licences and the app's notices. Also:
   - `release.yml` leaves out changes of `crates/ui` and `crates/app-model` as long as the zip holds nothing of the app.
     These two exceptions go;
   - CI starts the shipped program once. Until now it starts only the trial program;

@@ -309,7 +309,55 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     let verdict = if problem { Verdict::Problem } else { Verdict::Ok };
     let checked = Checked { times: picture.checks_ended(), verdict };
     let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _ } = front;
-    Status { sign, digits, bulbs, note, cards, running, said, about, checked }
+    Status { sign, digits, bulbs, note, cards, running, said: said.in_words(), about, checked }
+}
+
+/// A title, and what there is to say of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Told {
+    pub(crate) title: String,
+    pub(crate) state: String,
+}
+
+impl Told {
+    pub(crate) fn of(title: &str, state: &str) -> Told {
+        Told { title: title.into(), state: state.into() }
+    }
+
+    fn in_words(&self) -> String {
+        words::filled(words::NEW_STATE, &[("title", &self.title), ("state", &self.state)])
+    }
+}
+
+/// The page in one look, for the icon beside the clock ([`crate::icon`]).
+pub(crate) struct Glance {
+    /// The first disc in work. It is left out where it is the one that needs somebody.
+    pub(crate) work: Option<Told>,
+    /// When the disc of `work` comes out.
+    pub(crate) disc_out: Option<String>,
+    /// The title of the first thing in "Waiting for you" that a person has to act on.
+    pub(crate) needs_you: Option<String>,
+    /// What the sign tells of while no disc is in work; None without a disc.
+    pub(crate) sign: Option<Told>,
+    /// The set-up is not finished, so no disc starts.
+    pub(crate) set_up_open: bool,
+}
+
+/// What the icon has to know of the page of a connected app; None until the engine has told what it has.
+pub(crate) fn glance(picture: &Picture, clock: &dyn Clock, now_unix: u64) -> Option<Glance> {
+    // The icon has no button.
+    let pending = BTreeSet::new();
+    let clock = Now { clock, unix: now_unix };
+    let view = View { picture, overview: picture.overview()?, pending: Pending(&pending), clock };
+    let (needs_you, calls) = waiting::needs_you(&view).unzip();
+    let mut work = view.in_work();
+    work.retain(|work| match (work, calls.flatten()) {
+        (Work::Disc(job) | Work::Copy(job), Some(calls)) => job.summary.id != calls.summary.id,
+        _ => true,
+    });
+    let (work, disc_out) = sign::of_work(&view, &work).unzip();
+    let sign = sign::of_no_work(&view).filter(|_| work.is_none());
+    Some(Glance { work, disc_out: disc_out.flatten(), needs_you, sign, set_up_open: view.set_up_open() })
 }
 
 /// What a question before a press says about its disc.
