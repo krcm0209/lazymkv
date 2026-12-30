@@ -1,9 +1,9 @@
 # lazymkv's own folders: refuse what ordinary programs can change
 
 Date: 2026-12-30.
-Status: written for the owner's approval. A fresh reviewer checked it against the code, and the findings are worked in. The designer's own calls are FS-1 to FS-7.
+Status: approved by the owner on 2026-12-30, with all four recommended answers. A fresh reviewer had checked it against the code. The designer's own calls are FS-1 to FS-7. The plan is `docs/superpowers/plans/2026-12-30-folder-safety.md`.
 
-**This document stays on the PC until the fix is ready. It is published in the same pull request as the fix.**
+**This document is published in the same pull request as the fix.**
 
 "The folders" are the engine's data folder (`C:\ProgramData\lazymkv`, or the one `--data` names) and the app's `C:\ProgramData\lazymkv-app`. An "ordinary program" is one without administrator rights.
 
@@ -24,7 +24,7 @@ For the folder and everything below it, at any depth, after the checks of today 
 
 **FS-1. The list is read, not tried out.** `descriptor_writable` with `filtered_token` asks what the user's ordinary programs may do. It answers for one user only, and not for what new files get. The rule covers both, and misses nothing that `descriptor_writable` would find here. So `hold_folder`, which `setup undo` uses, takes the rule and its sentence too, and `folder_changeable` goes away. `descriptor_writable` stays for tools, programs and Task Scheduler.
 
-**FS-2. The order.** A folder is judged before what is in it is listed, as the walk does today. Once it has passed, no ordinary program can newly open anything in it for a change. For each entry the owner and the list are read first and the look for a link comes after, so that what was judged is what is there. The reasons keep their order: a link, then the owner, then the list.
+**FS-2. The order.** A folder is judged before what is in it is listed, as the walk does today. Once it has passed, no ordinary program can newly open anything in it for a change. Each entry is opened once, without following a link, and that one open file says whether it is a link, who owns it and what its list is, so that what was judged is what is there. (Amended while it was built: the design first had two reads by the path, and one of them would have followed a link.) The reasons keep their order: a link, then the owner, then the list.
 
 ## 3. When it is checked
 
@@ -53,7 +53,7 @@ What to do stands behind it in two places, for every reason to refuse the data f
 
 When the app's own folder is refused, the app says so and goes on without a log, as today.
 
-**FS-4. The app has to learn the reason.** Today an engine that refuses its data folder says why only on its error output, which nobody sees when a task started it. It can't leave `start-refused.json` in a folder it does not trust. So the app looks for itself: a new function in `win/client.rs` first calls `look_at_data_folder`. A refusal is the reason, with the time of the look and the app's own version, and the file is not read. Otherwise it gives what `last_refusal` gives. The app asks once after a failed start or a lost engine. When it opens and finds no engine, the reason comes after "Start". `lazymkvctl` stays as it is: its Setup commands ask every half second, and `lazymkvctl setup check` gives the reason to whoever wants it.
+**FS-4. The app has to learn the reason.** Today an engine that refuses its data folder says why only on its error output, which nobody sees when a task started it. It can't leave `start-refused.json` in a folder it does not trust. So the app looks for itself: a new function in `win/client.rs`, `why_no_engine`, first calls `look_at_data_folder`. A refusal is the reason, with the time of the look and the app's own version, and the file is not read. Otherwise it gives what `last_refusal` gives. The app asks once after a failed start or a lost engine. When it opens and finds no engine, the reason comes after "Start". `lazymkvctl` stays as it is: its Setup commands ask every half second, and `lazymkvctl setup check` gives the reason to whoever wants it.
 
 To keep the contents of a folder made by hand, an administrator renames it, starts lazymkv once, stops it and **copies** the files in. A copy gets the new folder's rights, a moved file keeps its old ones. The notes say so, and to do it only with files one knows.
 
@@ -73,7 +73,7 @@ One difference: a file that an administrator **moved** into the folder keeps the
 
 ## 6. Cost at each start
 
-The walk is there today, and asks Windows once for each entry who owns it. The same call can give the list too (FS-5), so nothing more is opened. A test on Windows makes 5,000 small files and prints how long the look takes, and the notes compare it with the old code. It is no limit in CI, since runners differ. If it is more than a quarter slower, the owner is told before the merge.
+The walk is there today, and opens each entry twice, to look at it and for its owner. Now one open gives both and the list too (FS-5). A test on Windows makes 5,000 small files and prints how long the look takes, and the notes compare it with the old code. It is no limit in CI, since runners differ. If it is more than a quarter slower, the owner is told before the merge.
 
 ## 7. Tests
 
@@ -97,11 +97,11 @@ One pull request: about 150 lines of code, 250 of tests and 60 of documents.
 | File | What |
 |---|---|
 | `crates/platform/src/security.rs` | The rule, right **after** `owner_allowed` |
-| `crates/platform/src/win/token.rs`, `win/mod.rs` | The reader of a list, which only tests have today. It must give errors instead of a panic, and tell "no list" from an empty one |
+| `crates/platform/src/win/token.rs`, `win/mod.rs` | The reader of a list, which only tests have today. It gives errors instead of a panic, and tells "no list" from an empty one |
 | `crates/platform/src/win/folder.rs`, `win/host.rs` | Owner and list in one read, the refusals, `hold_folder`; `folder_changeable` goes |
 | `crates/platform/src/win/client.rs`, `crates/ui/src/release.rs`, `crates/ctl/src/setup/check.rs` | FS-4 and the call to it; what to do in Setup's sentence |
 | `crates/engine/src/testkit.rs`, `backup.rs` | The look after each native test, and the test of a backup |
-| `docs/phase5/small-protections.md`, part 3.5 of the phase 2 design, `docs/phase2/engine.md:2276`, TS-E14 in `docs/phase5/tasks-and-setup.md`, this file | The notes and the changed rule |
+| `docs/phase5/small-protections.md`, `docs/phase5/app-engine.md`, part 3.5 of the phase 2 design, `docs/phase2/engine.md:2276`, TS-E14 in `docs/phase5/tasks-and-setup.md`, this file | The notes and the changed rule |
 
 | Overlap | What it means |
 |---|---|

@@ -58,6 +58,10 @@ the reason to `start-refused.json` there. The next start that succeeds removes t
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
 
+An engine that refuses the data folder itself leaves nothing in it. So the desktop app, after a start that failed or
+when the engine is gone, first looks at the default data folder as the engine does. If the engine would refuse it, the
+page shows that reason and what to do, and the file is not read (2026-12-30, `small-protections.md`).
+
 ## The checks
 
 Everything here can be seen in `lazymkvctl`. A client that ignores the new keys works as before.

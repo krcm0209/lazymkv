@@ -1,15 +1,16 @@
 //! The engine's data folder (design part 3.5, MISS-ARCH-18; Rulings W6, T3-3-a to T3-3-c): created, when absent,
 //! owned by Administrators with the protected access list from its first moment; then, created or found, refused if it
-//! is a link, a junction, a file or a folder of another owner, or if any entry below it, at any depth and without
-//! following links, is a link or a junction or is owned by any account but Administrators or SYSTEM (review round 1 of
-//! pull request 3 (V3)); and otherwise given the protected access list. Setting the list replaces only the inherited
-//! entries below: each entry keeps its owner, its explicit entries and any protected list as they were, which is why
-//! every entry is checked before any change. Its default place comes from the registry, not the environment (Ruling
-//! W1, amended after the whole-branch review (F2)), as does an account's profile folder, where MakeMKV writes its debug
-//! log (review round 1 of pull request 3 (V14)). It also sets the process's own variables for the Windows folder from
-//! Windows itself (design part 3.5). For Setup the same checks can be made without a change, also while the engine
-//! writes in the folder (the installer's tasks, task 5; TS-R17), and on a folder that is held for a deletion in it
-//! (TS-E14).
+//! is a link, a junction, a file or a folder of another owner, or one that any account but Administrators and SYSTEM
+//! may change (`security::list_fault`, the folder safety design), or if any entry below it, at any depth and without
+//! following links, is a link or a junction or has such an owner or such a list (review round 1 of pull request 3
+//! (V3)); and otherwise given the protected access list. Setting the list replaces only the inherited entries below:
+//! each entry keeps its owner, its explicit entries and any protected list as they were, which is why every entry is
+//! checked before any change. Nothing is repaired (FS-3). Its default place comes from the registry, not the
+//! environment (Ruling W1, amended after the whole-branch review (F2)), as does an account's profile folder, where
+//! MakeMKV writes its debug log (review round 1 of pull request 3 (V14)). It also sets the process's own variables for
+//! the Windows folder from Windows itself (design part 3.5). For Setup the same checks can be made without a change,
+//! also while the engine writes in the folder (the installer's tasks, task 5; TS-R17), and on a folder that is held for
+//! a deletion in it (TS-E14).
 
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -30,22 +31,20 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
     UNICODE_STRING,
 };
-use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    PSID,
-};
+use windows_sys::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_READ,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, READ_CONTROL,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
-use super::host::{folder_changeable, owned};
-use super::{registry_text, sid_string, wide, Descriptor, LocalMemory};
-use crate::security::{folder_sddl, owner_allowed};
+use super::host::owned;
+use super::token::owner_and_list;
+use super::{registry_text, wide, Descriptor};
+use crate::security::{folder_sddl, list_fault, owner_allowed, AclEntry};
 use crate::setup::HeldFolder;
 
 /// The key below `HKEY_LOCAL_MACHINE` whose value `ProgramData` names the machine's ProgramData folder, as
@@ -63,6 +62,38 @@ const LOOKS: u32 = 20;
 const LOOK_PAUSE: Duration = Duration::from_millis(50);
 /// The file that is in a folder for as long as it is held. One that a PC without power left there is taken again.
 const HOLDS: &str = "lazymkv-removal";
+
+/// What is at a path, read through one open handle that follows no link, so that all of it is about the same file or
+/// folder (FS-2, FS-5). Def: the folder safety design.
+struct Seen {
+    metadata: Metadata,
+    /// The owner's SID.
+    owner: String,
+    /// The access list; None when there is none at all.
+    list: Option<Vec<AclEntry>>,
+}
+
+impl Seen {
+    /// What is at `path`. The open asks for no right that another program's sharing can refuse.
+    fn at(path: &Path) -> io::Result<Seen> {
+        let mut options = OpenOptions::new();
+        options.access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES);
+        let file = options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        let (owner, list) = owner_and_list(file.as_raw_handle())?;
+        if owner.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no owner"));
+        }
+        Ok(Seen { metadata: file.metadata()?, owner, list })
+    }
+
+    /// Why lazymkv can't trust it, by its owner and then by its list, as the words that follow its path.
+    fn fault(&self) -> Option<String> {
+        if !owner_allowed(&self.owner) {
+            return Some(format!("is owned by {}, neither Administrators nor SYSTEM", self.owner));
+        }
+        list_fault(self.list.as_deref())
+    }
+}
 
 /// What it means that a file or folder is gone, or can't be read for a moment, after its name was read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,12 +121,13 @@ impl Gone {
 }
 
 /// Makes `path` the engine's data folder (design part 3.5, MISS-ARCH-18; Rulings W6, T3-3-a to T3-3-c). An absent
-/// folder is created owned by Administrators. A link, a junction, a file, or a folder owned by any account but
-/// Administrators or SYSTEM is refused. So is a folder holding, at any depth below it, an entry that is a link or a
-/// junction or that is owned by any account but Administrators or SYSTEM, found without following links and named in
-/// the refusal (review round 1 of pull request 3 (V3)). Every refusal comes before any change. Then the protected
-/// access list `folder_sddl(reader_sid)` is set, and the entries below inherit it: the set replaces only their
-/// inherited entries and leaves each entry's owner, its explicit entries and any protected list as they were.
+/// folder is created owned by Administrators. A link, a junction, a file, or a folder that any account but
+/// Administrators or SYSTEM owns or may change is refused. So is a folder holding, at any depth below it, an entry that
+/// is a link or a junction or that such an account owns or may change, found without following links and named in the
+/// refusal (review round 1 of pull request 3 (V3); the folder safety design). Every refusal comes before any change,
+/// and nothing is repaired: a list set now does not show whether something was changed before (FS-3). Then the
+/// protected access list `folder_sddl(reader_sid)` is set, and the entries below inherit it: the set replaces only
+/// their inherited entries and leaves each entry's owner, its explicit entries and any protected list as they were.
 /// `reader_sid` is the owner's account, the engine's own token user. Err is a sentence for standard error, with SIDs,
 /// never account names. Def: T3-3. Use: T3-23.
 pub fn protect_data_folder(path: &Path, reader_sid: &str) -> Result<(), String> {
@@ -123,8 +155,8 @@ pub fn look_at_app_folder(path: &Path) -> Result<(), String> {
 }
 
 /// Holds the data folder `path` for a deletion in it, once it has passed every check of `look_at_data_folder`, here
-/// also without anything that goes meanwhile, and nobody without raised rights can change it. None when nothing is
-/// there. The checks go by the path, which can lead nowhere else by then (`hold`).
+/// also without anything that goes meanwhile. None when nothing is there. The checks go by the path, which can lead
+/// nowhere else by then (`hold`).
 /// Def: the installer's tasks, the final review (TS-E14). Use: `win::ThisPc`.
 pub fn hold_data_folder(path: &Path) -> Result<Option<HeldFolder>, String> {
     hold_folder(path, "the engine")
@@ -138,12 +170,9 @@ pub fn hold_app_folder(path: &Path) -> Result<Option<HeldFolder>, String> {
 /// Both of them. `whose` is as in `protect_folder`.
 fn hold_folder(path: &Path, whose: &str) -> Result<Option<HeldFolder>, String> {
     let Some(held) = hold(path, whose)? else { return Ok(None) };
-    check_owners(path, whose, Gone::IsRefused)?;
-    match folder_changeable(path) {
-        Ok(false) => Ok(Some(held)),
-        Ok(true) => Err(format!("a program without administrator rights could change {}", path.display())),
-        Err(error) => Err(format!("{}'s access list could not be read: {error}", path.display())),
-    }
+    let seen = Seen::at(path).map_err(|error| unreadable(path, error))?;
+    check_folder(path, &seen, whose, Gone::IsRefused)?;
+    Ok(Some(held))
 }
 
 /// Holds whatever folder is at `path`, and refuses a link, a junction or a file. None when nothing is there.
@@ -222,8 +251,8 @@ fn file_in(folder: &File) -> io::Result<File> {
 
 /// Both looks. `whose` is as in `protect_folder`.
 fn look_at_folder(path: &Path, whose: &str) -> Result<(), String> {
-    match Gone::IsFine.read(|| fs::symlink_metadata(path)) {
-        Ok(Some(metadata)) => check_folder(path, &metadata, whose, Gone::IsFine),
+    match Gone::IsFine.read(|| Seen::at(path)) {
+        Ok(Some(seen)) => check_folder(path, &seen, whose, Gone::IsFine),
         Ok(None) => Ok(()),
         Err(error) => Err(unreadable(path, error)),
     }
@@ -231,22 +260,22 @@ fn look_at_folder(path: &Path, whose: &str) -> Result<(), String> {
 
 /// Both of them. `whose` is the program that the folder is for, as the refusals name it.
 fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), String> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let seen = match Seen::at(path) {
+        Ok(seen) => seen,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Ruling T3-3-a. The path is read again whether it was made here or, error 183, by another process
             // meanwhile, and goes on as an existing folder: a volume that keeps no access lists ignores the creation's
-            // descriptor without an error, so only the owner check and the list set below confirm the protection.
+            // descriptor without an error, so only the check and the list set below confirm the protection.
             if let Err(error) = create(path, reader_sid) {
                 if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
                     return Err(format!("{} could not be created: {error}", path.display()));
                 }
             }
-            fs::symlink_metadata(path).map_err(|error| unreadable(path, error))?
+            Seen::at(path).map_err(|error| unreadable(path, error))?
         }
         Err(error) => return Err(unreadable(path, error)),
     };
-    check_folder(path, &metadata, whose, Gone::IsRefused)?;
+    check_folder(path, &seen, whose, Gone::IsRefused)?;
     set_list(path, reader_sid).map_err(|error| format!("{}'s access list could not be set: {error}", path.display()))
 }
 
@@ -255,13 +284,21 @@ fn unreadable(path: &Path, error: io::Error) -> String {
     format!("{} could not be read: {error}", path.display())
 }
 
-/// Every reason to refuse the data folder `path`, whose `metadata` was read without following a link. It changes
-/// nothing. `gone` says what an entry that is gone means.
-fn check_folder(path: &Path, metadata: &Metadata, whose: &str, gone: Gone) -> Result<(), String> {
+/// Every reason to refuse the data folder `path`, at which `seen` was. It changes nothing. `gone` says what an entry
+/// that is gone means. A folder is judged before what is in it is listed (FS-2): once it has passed, no program without
+/// raised rights can newly open anything in it for a change.
+fn check_folder(path: &Path, seen: &Seen, whose: &str, gone: Gone) -> Result<(), String> {
     // Ruling T3-3-b: SetNamedSecurityInfoW follows a link, so a link, a junction or a file is refused before any
     // change.
-    refuse_link(path, metadata, whose)?;
-    check_owners(path, whose, gone)
+    refuse_link(path, &seen.metadata, whose)?;
+    // Ruling T3-3-c: the owner is checked before the list is set, so a refused folder keeps its list.
+    if let Some(fault) = seen.fault() {
+        return Err(format!("{} {fault}; {whose} will not use it (design part 3.5)", path.display()));
+    }
+    // Rulings T3-3-b and T3-3-c, widened to every entry below (review round 1 of pull request 3 (V3)): the set would
+    // follow a link below, and an entry another account owns could change its own list after the set, so either is
+    // refused here, before any change.
+    check_below(path, whose, gone)
 }
 
 /// The refusal of a data folder `path` that is none, by its `metadata`, read without following a link.
@@ -275,27 +312,6 @@ fn refuse_link(path: &Path, metadata: &Metadata, whose: &str) -> Result<(), Stri
     ))
 }
 
-/// The other reasons of `check_folder`, for a `path` that is a real folder.
-fn check_owners(path: &Path, whose: &str, gone: Gone) -> Result<(), String> {
-    // Ruling T3-3-c: the owner is checked before the list is set, so a refused folder keeps its list.
-    let Some(owner) = owner_unless_gone(path, gone)? else { return Ok(()) };
-    if !owner_allowed(&owner) {
-        return Err(format!(
-            "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use it (design part 3.5)",
-            path.display()
-        ));
-    }
-    // Rulings T3-3-b and T3-3-c, widened to every entry below (review round 1 of pull request 3 (V3)): the set would
-    // follow a link below, and an entry another account owns could change its own list after the set, so either is
-    // refused here, before any change.
-    check_below(path, whose, gone)
-}
-
-/// `owner_of` for `gone`: None when `path` is gone and that is fine.
-fn owner_unless_gone(path: &Path, gone: Gone) -> Result<Option<String>, String> {
-    gone.read(|| owner_of(path)).map_err(|error| format!("{}'s owner could not be read: {error}", path.display()))
-}
-
 /// Whether `metadata`, read without following a link, is a reparse point: a symbolic link, a junction or any other.
 fn is_link(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -307,36 +323,28 @@ pub(super) fn is_real_folder(metadata: &Metadata) -> bool {
     !is_link(metadata) && metadata.is_dir()
 }
 
-/// Refuses the data folder `folder` when any entry below it, at any depth, is a link or a junction, or is owned by any
-/// account but Administrators or SYSTEM (design part 3.5; review round 1 of pull request 3 (V3)). The walk reads each
-/// entry with `symlink_metadata`, so it never follows a link and never descends into one. An entry or a folder that
-/// cannot be read, or whose owner cannot be read, refuses the folder too, so an entry whose list excludes
-/// Administrators is refused; one that is gone does so unless `gone` says that this is fine. Err is a sentence for
-/// standard error naming the entry and `whose` folder it is, with SIDs only.
+/// Refuses the data folder `folder` when any entry below it, at any depth, is a link or a junction, or is one that any
+/// account but Administrators or SYSTEM owns or may change (design part 3.5; review round 1 of pull request 3 (V3); the
+/// folder safety design). The walk reads each entry with `Seen::at`, so it never follows a link and never descends into
+/// one. An entry or a folder that cannot be read refuses the folder too, so an entry whose list excludes Administrators
+/// is refused; one that is gone does so unless `gone` says that this is fine. Err is a sentence for standard error
+/// naming the entry and `whose` folder it is, with SIDs only.
 fn check_below(folder: &Path, whose: &str, gone: Gone) -> Result<(), String> {
     let mut folders = vec![folder.to_path_buf()];
     while let Some(listed) = folders.pop() {
         let names = || fs::read_dir(&listed)?.map(|entry| Ok(entry?.path())).collect::<io::Result<Vec<PathBuf>>>();
         for entry in gone.read(names).map_err(|error| unreadable(&listed, error))?.unwrap_or_default() {
-            let metadata = gone.read(|| fs::symlink_metadata(&entry)).map_err(|error| unreadable(&entry, error))?;
-            let Some(metadata) = metadata else { continue };
-            if is_link(&metadata) {
+            let seen = gone.read(|| Seen::at(&entry)).map_err(|error| unreadable(&entry, error))?;
+            let Some(seen) = seen else { continue };
+            let is_link = is_link(&seen.metadata).then(|| "is a link or a junction".to_string());
+            if let Some(fault) = is_link.or_else(|| seen.fault()) {
                 return Err(format!(
-                    "{} is a link or a junction; {whose} will not use the data folder {} (design part 3.5)",
+                    "{} {fault}; {whose} will not use the data folder {} (design part 3.5)",
                     entry.display(),
                     folder.display()
                 ));
             }
-            let Some(owner) = owner_unless_gone(&entry, gone)? else { continue };
-            if !owner_allowed(&owner) {
-                return Err(format!(
-                    "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use the data \
-                     folder {} (design part 3.5)",
-                    entry.display(),
-                    folder.display()
-                ));
-            }
-            if metadata.is_dir() {
+            if seen.metadata.is_dir() {
                 folders.push(entry);
             }
         }
@@ -447,48 +455,10 @@ fn create(path: &Path, reader_sid: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The security identifier (SID) of the owner of the file or folder `path`, in its string form.
-fn owner_of(path: &Path) -> io::Result<String> {
-    let name = wide(path);
-    let (mut owner, mut descriptor): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
-    // SAFETY: `name` is NUL-terminated and outlives the call; the group and list pointers may be null; the call writes
-    // the owner, which points into the descriptor it allocates with LocalAlloc.
-    let status = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    // The descriptor in a binding whose address is never taken, checked before it is owned. GetNamedSecurityInfoW
-    // allocated it with LocalAlloc; `_descriptor` frees it once, as it drops at the end of this function, after the
-    // last read of `owner`, which points into it.
-    let descriptor = descriptor;
-    if descriptor.is_null() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no security descriptor"));
-    }
-    let _descriptor = LocalMemory(descriptor);
-    // The owner in a binding whose address is never taken, so that the code scanner sees the null check cover its use.
-    let owner = owner;
-    if owner.is_null() {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no owner"))
-    } else {
-        sid_string(owner)
-    }
-}
-
 /// Sets `folder_sddl(reader_sid)` on `path` as a protected list, which Windows propagates to everything below. The
 /// propagation replaces only each entry's inherited entries and leaves its owner, its explicit entries and any
-/// protected list as they were, so `check_below` must first have found every entry below neither a link nor a junction
-/// and owned by Administrators or SYSTEM (review round 1 of pull request 3 (V3)).
+/// protected list as they were, so `check_below` must first have passed every entry below (review round 1 of pull
+/// request 3 (V3)).
 fn set_list(path: &Path, reader_sid: &str) -> io::Result<()> {
     let descriptor = Descriptor::from_sddl(&folder_sddl(reader_sid))?;
     let dacl = descriptor.dacl();
@@ -522,20 +492,31 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Instant;
 
+    use lazymkv_core::data_folder::APP_FILES;
     use lazymkv_core::testsupport::Scratch;
     use windows_sys::Win32::Foundation::{LocalFree, ERROR_DIR_NOT_EMPTY};
-    use windows_sys::Win32::Security::Authorization::{ConvertStringSidToSidW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSidToSidW, GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_ATTRIBUTES};
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
     use super::*;
-    use crate::security::{folder_sddl, ADMINISTRATORS_SID};
+    use crate::security::{folder_sddl, AclEntry, ADMINISTRATORS_SID};
     use crate::testutil::reg_query;
-    use crate::win::{own_token, read_descriptor, read_path, wide, AclEntry, Descriptor};
+    use crate::win::{own_token, read_descriptor, read_path, sid_string, wide, Descriptor, LocalMemory, ReadBack};
+
+    /// Not lazymkv's own list, but one it accepts: Everyone may read and run.
+    const EVERYONE_READS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;WD)";
+    /// SDDL's `WD`, Everyone.
+    const EVERYONE: &str = "S-1-1-0";
+    /// SDDL's `BU`, the Users group.
+    const USERS: &str = "S-1-5-32-545";
 
     /// The entries `folder_sddl(sid)` holds, read with the reader the folder is read with.
     fn folder_entries(sid: &str) -> Vec<AclEntry> {
@@ -566,6 +547,16 @@ mod tests {
     /// Replaces `path`'s list with `sddl`'s, not protected, as an earlier tool might have left it.
     fn set_open_list(path: &Path, sddl: &str) {
         replace_list(path, sddl, UNPROTECTED_DACL_SECURITY_INFORMATION);
+    }
+
+    /// Replaces `path`'s list with `sddl`'s, protected from its parent's.
+    fn set_own_list(path: &Path, sddl: &str) {
+        replace_list(path, sddl, PROTECTED_DACL_SECURITY_INFORMATION);
+    }
+
+    /// Adds `entry` to the list of `path`, which goes on inheriting.
+    fn add_entry(path: &Path, entry: &str) {
+        replace_list(path, &format!("D:AI{entry}"), UNPROTECTED_DACL_SECURITY_INFORMATION);
     }
 
     /// Replaces `path`'s list with `sddl`'s. `protection` says whether it still inherits.
@@ -640,7 +631,7 @@ mod tests {
         let path = dir.0.join("data");
         fs::create_dir(&path).unwrap();
         set_owner(&path, ADMINISTRATORS_SID);
-        set_open_list(&path, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
+        set_own_list(&path, EVERYONE_READS);
         fs::write(path.join("settings.json"), "{}").unwrap();
         // An administrator's file, as the folder's: review round 1 of pull request 3 (V3) refuses any other owner.
         set_owner(&path.join("settings.json"), ADMINISTRATORS_SID);
@@ -760,7 +751,7 @@ mod tests {
         let path = dir.0.join("data");
         fs::create_dir(&path).unwrap();
         set_owner(&path, ADMINISTRATORS_SID);
-        set_open_list(&path, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
+        set_own_list(&path, EVERYONE_READS);
         let settings = path.join("settings.json");
         fs::write(&settings, "{}").unwrap();
         set_owner(&settings, &own.user_sid);
@@ -776,6 +767,7 @@ mod tests {
         let own = own_token().unwrap();
         let dir = Scratch::new("folder-deep-owner");
         let path = dir.0.join("data");
+        protect_data_folder(&path, &own.user_sid).unwrap();
         let job = path.join("jobs").join("abc-1");
         fs::create_dir_all(&job).unwrap();
         for folder in [&path, &path.join("jobs"), &job] {
@@ -797,8 +789,9 @@ mod tests {
         for folder in [&path, &target] {
             fs::create_dir(folder).unwrap();
             set_owner(folder, ADMINISTRATORS_SID);
-            set_open_list(folder, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
         }
+        set_own_list(&path, EVERYONE_READS);
+        set_open_list(&target, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
         let link = path.join("inner");
         let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&link).arg(&target)
             .output().unwrap();
@@ -843,38 +836,231 @@ mod tests {
         assert!(!dir.0.join("absent").exists());
     }
 
+    /// One path for each reason to refuse a folder, in `dir`, each with the words its refusal begins with. But for the
+    /// one thing that is wrong, each is as the engine leaves it.
+    fn refused(dir: &Path, own: &str) -> Vec<(PathBuf, String)> {
+        let folder = |name: &str| {
+            let path = dir.join(name);
+            protect_data_folder(&path, own).unwrap();
+            path
+        };
+        let with_file = |name: &str| {
+            let path = folder(name);
+            fs::write(path.join("settings.json"), "{}").unwrap();
+            path
+        };
+        let at = |path: &Path, fault: &str| format!("{} {fault}; ", path.display());
+        let their_own = format!("is owned by {own}, neither Administrators nor SYSTEM");
+        let changed_by = |sid: &str| format!("can be changed by {sid}, which is neither Administrators nor SYSTEM");
+        let (no_list, no_verdict) =
+            ("has no access list, so every program can change it", "has an access list that can't be judged");
+        let mut all = Vec::new();
+        let mut refuse = |path: PathBuf, begins: String| all.push((path, begins));
+
+        let target = folder("target");
+        let link = dir.join("link");
+        junction(&link, &target);
+        let no_folder = "is a link, a junction or a file, not a folder";
+        refuse(link.clone(), at(&link, no_folder));
+        let file = dir.join("file");
+        fs::write(&file, "").unwrap();
+        refuse(file.clone(), at(&file, no_folder));
+        let link_below = folder("link-below");
+        junction(&link_below.join("inner"), &target);
+        refuse(link_below.clone(), at(&link_below.join("inner"), "is a link or a junction"));
+        // It leads nowhere.
+        let gone_below = folder("gone-below");
+        junction(&gone_below.join("inner"), &dir.join("nothing"));
+        refuse(gone_below.clone(), at(&gone_below.join("inner"), "is a link or a junction"));
+
+        // The owner is named also where the list is wrong too.
+        let users = folder("users");
+        set_own_list(&users, "D:P(A;OICI;FA;;;WD)");
+        set_owner(&users, own);
+        refuse(users.clone(), at(&users, &their_own));
+        let users_below = with_file("users-below");
+        set_owner(&users_below.join("settings.json"), own);
+        refuse(users_below.clone(), at(&users_below.join("settings.json"), &their_own));
+
+        let open = folder("open");
+        set_own_list(&open, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FA;;;WD)");
+        refuse(open.clone(), at(&open, &changed_by(EVERYONE)));
+        let open_below = with_file("open-below");
+        add_entry(&open_below.join("settings.json"), "(A;;FA;;;BU)");
+        refuse(open_below.clone(), at(&open_below.join("settings.json"), &changed_by(USERS)));
+        let no_list_there = folder("no-list");
+        set_own_list(&no_list_there, "D:NO_ACCESS_CONTROL");
+        refuse(no_list_there.clone(), at(&no_list_there, no_list));
+        let no_list_below = with_file("no-list-below");
+        set_own_list(&no_list_below.join("settings.json"), "D:NO_ACCESS_CONTROL");
+        refuse(no_list_below.clone(), at(&no_list_below.join("settings.json"), no_list));
+        // An entry with a condition.
+        let unknown = folder("unknown");
+        set_own_list(&unknown, r#"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(XA;;FR;;;WD;(@User.Title=="x"))"#);
+        refuse(unknown.clone(), at(&unknown, no_verdict));
+        all
+    }
+
     /// The look refuses each folder in the words in which `protect_data_folder` does, which is compared here.
     #[test]
     fn the_look_refuses_what_the_engine_refuses() {
         let own = own_token().unwrap().user_sid;
         let dir = Scratch::new("folder-look");
-        let folder = |name: &str| {
-            let path = dir.0.join(name);
-            fs::create_dir(&path).unwrap();
-            set_owner(&path, ADMINISTRATORS_SID);
-            path
-        };
-        let target = folder("target");
-        let link = dir.0.join("link");
-        junction(&link, &target);
-        let file = dir.0.join("file");
-        fs::write(&file, "").unwrap();
-        let users = folder("users");
-        set_owner(&users, &own);
-        let link_below = folder("link-below");
-        junction(&link_below.join("inner"), &target);
-        let users_below = folder("users-below");
-        fs::write(users_below.join("settings.json"), "{}").unwrap();
-        set_owner(&users_below.join("settings.json"), &own);
-        for path in [&link, &file, &users, &link_below, &users_below] {
+        for (path, begins) in refused(&dir.0, &own) {
             for (look, protect) in [
-                (look_at_data_folder(path), protect_data_folder(path, &own)),
-                (look_at_app_folder(path), protect_app_folder(path, &own)),
+                (look_at_data_folder(&path), protect_data_folder(&path, &own)),
+                (look_at_app_folder(&path), protect_app_folder(&path, &own)),
             ] {
-                assert!(look.is_err(), "{}", path.display());
+                let reason = look.clone().unwrap_err();
+                assert!(reason.starts_with(&begins), "{reason}\nnot: {begins}");
                 assert_eq!(look, protect);
             }
         }
+    }
+
+    /// Every account but the two, and every right but those to read and to run (the folder safety design, part 2).
+    #[test]
+    fn a_folder_that_others_can_change_is_refused_and_keeps_its_list() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-open");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        let safe = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        // To do all; to add a file; to change the attributes; to delete the folder; to change its list. The last two
+        // are only for what is made in it.
+        for (entry, sid) in [
+            (format!("(A;OICI;FA;;;{own})"), own.as_str()),
+            ("(A;;0x2;;;WD)".to_string(), EVERYONE),
+            ("(A;;0x100;;;BU)".to_string(), USERS),
+            ("(A;;SD;;;BU)".to_string(), USERS),
+            ("(A;;WD;;;BU)".to_string(), USERS),
+            ("(A;OICIIO;GA;;;CO)".to_string(), "S-1-3-0"),
+            ("(A;OICIIO;GW;;;BU)".to_string(), USERS),
+        ] {
+            set_own_list(&path, &format!("{safe}{entry}"));
+            let before = read_path(&path).unwrap();
+            let reason = |whose: &str| {
+                Err(format!(
+                    "{} can be changed by {sid}, which is neither Administrators nor SYSTEM; {whose} will not use it \
+                     (design part 3.5)",
+                    path.display()
+                ))
+            };
+            assert_eq!(protect_data_folder(&path, &own), reason("the engine"), "{entry}");
+            assert_eq!(protect_app_folder(&path, &own), reason("the app"), "{entry}");
+            assert_eq!(hold_data_folder(&path).map(drop), reason("the engine"), "{entry}");
+            assert!(read_path(&path).unwrap() == before, "{entry}: a refused folder keeps its owner and list");
+        }
+        for harmless in ["(A;OICI;FRFX;;;WD)", "(A;OICIIO;GRGX;;;CO)", "(D;;FA;;;BG)"] {
+            set_own_list(&path, &format!("{safe}{harmless}"));
+            assert_eq!(look_at_data_folder(&path), Ok(()), "{harmless}");
+            assert!(hold_data_folder(&path).unwrap().is_some(), "{harmless}");
+            assert_eq!(protect_data_folder(&path, &own), Ok(()), "{harmless}");
+        }
+    }
+
+    #[test]
+    fn an_entry_that_others_can_change_is_refused_at_any_depth() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-open-below");
+        for (n, below) in ["settings.json", "jobs", "jobs/abc-1/state.json"].iter().enumerate() {
+            let path = dir.0.join(format!("data-{n}"));
+            protect_data_folder(&path, &own).unwrap();
+            let job = path.join("jobs").join("abc-1");
+            fs::create_dir_all(&job).unwrap();
+            for file in [path.join("settings.json"), job.join("state.json")] {
+                fs::write(file, "{}").unwrap();
+            }
+            let entry = below.split('/').fold(path.clone(), |path, name| path.join(name));
+            add_entry(&entry, "(A;;0x2;;;BU)");
+            let lists = || -> Vec<ReadBack> {
+                [&path, &path.join("settings.json"), &path.join("jobs"), &job, &job.join("state.json")]
+                    .map(|path| read_path(path).unwrap())
+                    .into()
+            };
+            let before = lists();
+            let reason = format!(
+                "{} can be changed by {USERS}, which is neither Administrators nor SYSTEM; the engine will not use \
+                 the data folder {} (design part 3.5)",
+                entry.display(),
+                path.display()
+            );
+            assert_eq!(protect_data_folder(&path, &own), Err(reason));
+            assert!(lists() == before, "{below}: every entry keeps its owner and list");
+        }
+    }
+
+    /// What the desktop app writes in its folder must not refuse the folder to it at its next start.
+    #[test]
+    fn an_app_folder_with_the_apps_files_passes_again() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-app-again");
+        let path = dir.0.join("app");
+        protect_app_folder(&path, &own).unwrap();
+        for file in APP_FILES {
+            fs::write(path.join(file), "").unwrap();
+        }
+        assert_eq!(look_at_app_folder(&path), Ok(()));
+        assert_eq!(protect_app_folder(&path, &own), Ok(()));
+    }
+
+    /// No limit, since runners differ: the notes have the numbers (the folder safety design, part 6). Beside it stand
+    /// the two calls that each entry took before the access list was read, a look at it and one for its owner.
+    #[test]
+    fn the_look_is_timed_over_5000_files() {
+        fn owner_by_path(path: &Path) -> String {
+            let name = wide(path);
+            let (mut owner, mut descriptor): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+            // SAFETY: `name` is NUL-terminated and outlives the call, which writes the owner; it points into the
+            // descriptor that the call allocates with LocalAlloc and `_descriptor` frees.
+            let status = unsafe {
+                GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner,
+                    null_mut(), null_mut(), null_mut(), &mut descriptor)
+            };
+            assert_eq!(status, ERROR_SUCCESS);
+            let _descriptor = LocalMemory(descriptor);
+            sid_string(owner).unwrap()
+        }
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-timed");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        for n in 0..50 {
+            let job = path.join(format!("job-{n}"));
+            fs::create_dir(&job).unwrap();
+            for n in 0..100 {
+                fs::write(job.join(format!("{n}.json")), "{}").unwrap();
+            }
+        }
+        let before = || {
+            let mut folders = vec![path.clone()];
+            while let Some(listed) = folders.pop() {
+                for entry in fs::read_dir(&listed).unwrap() {
+                    let entry = entry.unwrap().path();
+                    let metadata = fs::symlink_metadata(&entry).unwrap();
+                    assert!(owner_allowed(&owner_by_path(&entry)));
+                    if metadata.is_dir() {
+                        folders.push(entry);
+                    }
+                }
+            }
+        };
+        let (mut least_before, mut least_now) = (Duration::MAX, Duration::MAX);
+        // In turn, and the least of three each, so that one slow moment of the PC counts for neither.
+        for _ in 0..3 {
+            let begun = Instant::now();
+            before();
+            least_before = least_before.min(begun.elapsed());
+            let begun = Instant::now();
+            assert_eq!(look_at_data_folder(&path), Ok(()));
+            least_now = least_now.min(begun.elapsed());
+        }
+        let line = format!(
+            "the look at 5,000 files: {} ms; the calls before the access list was read: {} ms\n",
+            least_now.as_millis(),
+            least_before.as_millis()
+        );
+        io::Write::write_all(&mut io::stderr(), line.as_bytes()).unwrap(); // past the test harness's own capture
     }
 
     #[test]
@@ -887,7 +1073,7 @@ mod tests {
         assert!(!path.exists(), "the look made the folder");
         fs::create_dir(&path).unwrap();
         set_owner(&path, ADMINISTRATORS_SID);
-        set_open_list(&path, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
+        set_own_list(&path, EVERYONE_READS);
         let before = read_path(&path).unwrap();
         assert_eq!(look_at_data_folder(&path), Ok(()));
         assert!(read_path(&path).unwrap() == before, "the look changed the folder's owner or list");
@@ -1003,56 +1189,26 @@ mod tests {
         assert_eq!(names(&path), [""; 0]);
     }
 
-    /// In the words of the look. Each of them has the list that the engine sets, so that only one thing is wrong.
+    /// In the words of the look.
     #[test]
     fn what_the_look_refuses_is_not_held() {
         let own = own_token().unwrap().user_sid;
         let dir = Scratch::new("folder-held-look");
-        let folder = |name: &str| {
-            let path = dir.0.join(name);
-            protect_data_folder(&path, &own).unwrap();
-            path
-        };
-        let target = folder("target");
-        let link = dir.0.join("link");
-        junction(&link, &target);
-        let file = dir.0.join("file");
-        fs::write(&file, "").unwrap();
-        let users = folder("users");
-        set_owner(&users, &own);
-        let link_below = folder("link-below");
-        junction(&link_below.join("inner"), &target);
-        let users_below = folder("users-below");
-        fs::write(users_below.join("settings.json"), "{}").unwrap();
-        set_owner(&users_below.join("settings.json"), &own);
-        for path in [&link, &file, &users, &link_below, &users_below] {
+        for (path, _) in refused(&dir.0, &own) {
             for (held, look) in [
-                (hold_data_folder(path), look_at_data_folder(path)),
-                (hold_app_folder(path), look_at_app_folder(path)),
+                (hold_data_folder(&path), look_at_data_folder(&path)),
+                (hold_app_folder(&path), look_at_app_folder(&path)),
             ] {
                 assert!(look.is_err(), "{}", path.display());
                 assert_eq!(held.map(drop), look);
             }
         }
-        assert_eq!((names(&target), names(&users)), (Vec::new(), Vec::new()), "a refusal left something");
-        assert_eq!((names(&link_below), names(&users_below)), (vec!["inner".into()], vec!["settings.json".into()]));
-    }
-
-    #[test]
-    fn a_folder_that_ordinary_rights_can_change_is_not_held() {
-        let dir = Scratch::new("folder-held-rights");
-        // To do everything, to add a file, and to change the attributes; then to read.
-        for (rights, changeable) in [("FA", true), ("0x2", true), ("0x100", true), ("FRFX", false)] {
-            let path = dir.0.join(rights);
-            fs::create_dir(&path).unwrap();
-            set_owner(&path, ADMINISTRATORS_SID);
-            // WD is Everyone.
-            let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;{rights};;;WD)");
-            replace_list(&path, &sddl, PROTECTED_DACL_SECURITY_INFORMATION);
-            assert_eq!(look_at_data_folder(&path), Ok(()), "{rights}: something else is wrong with it");
-            let held = hold_data_folder(&path).map(|held| held.is_some());
-            let refusal = format!("a program without administrator rights could change {}", path.display());
-            assert_eq!(held, if changeable { Err(refusal) } else { Ok(true) }, "{rights}");
+        let left = |name: &str| names(&dir.0.join(name));
+        for empty in ["target", "users", "open", "no-list", "unknown"] {
+            assert_eq!(left(empty), [""; 0], "a refusal left something in {empty}");
+        }
+        for (name, inside) in [("link-below", "inner"), ("users-below", "settings.json")] {
+            assert_eq!(left(name), [inside], "{name}");
         }
     }
 
@@ -1081,10 +1237,8 @@ mod tests {
         let (path, target) = (dir.0.join("data"), dir.0.join("target"));
         fs::create_dir(&target).unwrap();
         fs::write(target.join("settings.json"), "theirs").unwrap();
-        fs::create_dir(&path).unwrap();
-        set_owner(&path, ADMINISTRATORS_SID);
-        let theirs = open_for(&path, FILE_WRITE_ATTRIBUTES).unwrap();
         protect_data_folder(&path, &own).unwrap();
+        let theirs = open_for(&path, FILE_WRITE_ATTRIBUTES).unwrap();
         let held = hold_data_folder(&path).unwrap().expect("the folder is there");
         let refused = turn_into_junction(&theirs, &target).unwrap_err();
         assert_eq!(refused.raw_os_error(), Some(ERROR_DIR_NOT_EMPTY as i32), "{refused}");
