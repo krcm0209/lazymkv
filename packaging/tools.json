@@ -13,7 +13,11 @@
             "make=4.3-4.1build2"],
     "built": { "ffmpeg_exe_sha256": "a55c1cc373f14d979c4ec522237309476f0fd191c86062e4caeda50e085fbf82",
                "ffprobe_exe_sha256": "b8112c6e9da277fe85018179f6b1240d290d12f8c5d526817e84889a4be5957a",
-               "verified": null }
+               "verified": {
+                 "date": "2026-12-30",
+                 "inputs_sha256": "ed2a18d9aee0a9b730d5226d339a5d3ad7a0eb23a8c115103f0ff94c8e038a49",
+                 "ffmpeg_exe_sha256": "a55c1cc373f14d979c4ec522237309476f0fd191c86062e4caeda50e085fbf82",
+                 "ffprobe_exe_sha256": "b8112c6e9da277fe85018179f6b1240d290d12f8c5d526817e84889a4be5957a" } }
   },
   "menu_runtime": {
     "libbluray": { "version": "1.5.0",
