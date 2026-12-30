@@ -15,7 +15,8 @@ use crate::settings::Settings;
 
 /// A title's difference from TMDb's running time (T44-R6): `minutes` is the title's length less TMDb's, rounded to the
 /// nearest whole minute and signed; `tmdb_minutes` is TMDb's. Def: phase 4 pull request 4, Task 1. Use: the title
-/// item's `tmdb_diff` and core's render of its row (`diff_words`); `lazymkvctl` reads neither.
+/// item's `tmdb_diff`, core's render of its row (`diff_words`), and which title of a disc that was copied whole is
+/// likely the movie (`review_flow`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TmdbDiff {
     pub minutes: i64,

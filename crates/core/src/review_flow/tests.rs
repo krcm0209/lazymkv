@@ -12,6 +12,7 @@ use crate::keep::Key;
 use crate::lookup::tmdb::TmdbRecord;
 use crate::lookup::Kind;
 use crate::naming::NamedPath;
+use crate::plan::tv::Episode;
 use crate::plan::PlannedRole;
 use crate::record::JobRecord;
 use crate::remembered::{
@@ -154,6 +155,17 @@ fn episodes_sheet(suggested: bool, with: ReviewWith) -> ReviewDoc {
     build(&DocInputs { collisions: &collisions, tmdb: Some(&tmdb), with, ..inputs }).unwrap()
 }
 
+/// Three episodes that have their numbers, the last one as a special and the others in season 3.
+fn two_seasons() -> ReviewDoc {
+    let (disc, mut record) = show::three();
+    let plan = record.plan.as_mut().unwrap();
+    plan.reviews = vec![];
+    plan.identity.review = None;
+    plan.titles.iter_mut().for_each(|planned| planned.suggested = false);
+    plan.titles[2].role = PlannedRole::Episode(Episode { season: Some(0), episodes: vec![5], name: None });
+    show::sheet(&record, &disc, &show::Given { all: true, ..show::Given::default() })
+}
+
 /// Three episodes with the same two subtitle tracks, which one question is about.
 fn a_group() -> ReviewDoc {
     group_of(&[&[2, 3], &[2, 3], &[2, 3]], show::Given::default())
@@ -254,11 +266,16 @@ fn two_sounds() -> ReviewDoc {
 
 /// A show's sheet of a disc that was planned as a movie: episodes of it were not copied.
 fn copied_as_a_movie() -> ReviewDoc {
+    copied_as_a_movie_for(None)
+}
+
+/// The same for this season.
+fn copied_as_a_movie_for(season: Option<u32>) -> ReviewDoc {
     let disc = show::copied_disc(&show::COPIED);
     let mut held = movie::record(&disc_with_the_film(&disc));
     held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityAmbiguous];
-    let with = ReviewWith { identity: Some(show::show_identity()), ..ReviewWith::default() };
-    let tmdb = show::show_record(1);
+    let with = ReviewWith { identity: Some(show::show_identity()), season, first: None };
+    let tmdb = show::show_record(season.unwrap_or(1));
     let both = disc_with_the_film(&disc);
     build(&DocInputs { with, tmdb: Some(&tmdb), ..folders::inputs_of(&held, &both) }).unwrap()
 }
@@ -332,6 +349,7 @@ fn documents() -> Vec<(&'static str, ReviewDoc)> {
         ("three episodes, extras kept", show::sheet(&with_extras, &extra_disc, &keeping())),
         ("after eleven", show::after_eleven().1),
         ("mapped episodes", show::mapped().1),
+        ("episodes of two seasons", two_seasons()),
         ("the first is asked", show::sheet(&first, &first_disc, &first_given)),
         ("counted from the pilot", show::sheet(&pilot, &pilot_disc, &pilot_given)),
         ("a group", a_group()),
@@ -1294,6 +1312,42 @@ fn answers_that_still_fit_stay_after_a_new_document() {
     assert_eq!(proposed(&flow, SECOND_ID).as_deref(), Some("feature"));
 }
 
+/// The answer about what was not copied is given for one movie or show: that one would be remembered for the disc.
+#[test]
+fn what_becomes_of_the_copy_is_answered_for_one_movie_or_show() {
+    let of = |id: i64| Some(TmdbIdentity { kind: TmdbKind::Movie, id });
+    for word in [GO_ON, DELETE_AND_REMEMBER] {
+        let doc = too_short_and_left_behind();
+        let mut flow = Flow::new(doc.clone());
+        click(&mut flow, COPIED_ID, word);
+        assert_eq!(flow.renew(doc.clone()).dropped, Vec::<String>::new(), "{word}");
+        // The job has another movie now, of the same length.
+        let mut other = doc;
+        (other.identity.tmdb, other.built_for.as_mut().unwrap().identity) = (of(2), of(2));
+        let renewed = flow.renew(other);
+        assert_eq!((renewed.dropped, renewed.new), (vec![COPIED_ID.to_string()], vec![QuestionId::Identity]), "{word}");
+        assert_eq!((flow.identity(), flow.deletes()), (of(2), false), "{word}");
+    }
+}
+
+/// The picked movie or show comes to a new sheet before the answers that are about it.
+#[test]
+fn what_becomes_of_the_copy_stays_with_a_picked_show() {
+    let unknown = |season: Option<u32>| {
+        let mut doc = copied_as_a_movie_for(season);
+        doc.identity.tmdb = None;
+        doc
+    };
+    let mut flow = Flow::new(unknown(None));
+    click(&mut flow, IDENTITY_ID, &identity_word(show::show_identity()));
+    click(&mut flow, COPIED_ID, GO_ON);
+    click(&mut flow, SEASON_ID, "2");
+    assert_eq!(flow.wants().unwrap().season, Some(2));
+    let renewed = flow.renew(unknown(Some(2)));
+    assert_eq!((renewed.kept, renewed.dropped), (3, vec![]));
+    assert!(!renewed.new.contains(&QuestionId::Identity), "{:?}", renewed.new);
+}
+
 #[test]
 fn a_folder_is_kept_by_its_name() {
     let names = [folders::BY_HAND, folders::A_YEAR_OFF];
@@ -1622,6 +1676,11 @@ fn what_is_missing_is_named() {
     assert_eq!(missing(mapped(), &[(SEASON_ID, "3")]), []);
     assert_eq!(missing(mapped(), &[(SEASON_ID, "5")]), [Missing::Episodes(keys.clone())]);
     assert_eq!(missing(mapped(), &[(SEASON_ID, "5"), (ids[0].as_str(), "1")]), []);
+    // A title that is answered as it stands in that season is not in the request, so the others are not either.
+    let special = vec![Missing::Episodes(vec![keys[2].clone()])];
+    assert_eq!(missing(two_seasons(), &[(SEASON_ID, "3"), (ids[0].as_str(), "1")]), special);
+    assert_eq!(missing(two_seasons(), &[(SEASON_ID, "3"), (ids[0].as_str(), "7")]), []);
+    assert_eq!(missing(two_seasons(), &[(SEASON_ID, "3"), (ids[2].as_str(), "s0e5")]), []);
 
     // Two titles that stand as the movie have one path, and two versions of one name would.
     let both = || vec![KEY.to_string(), RIVAL.to_string()];

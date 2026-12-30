@@ -371,12 +371,14 @@ impl Flow {
         if self.season().is_none() && !waiting.is_empty() {
             missing.push(Missing::Season);
         }
-        // A season alone does not move a number that stands in another one (T43-E56), and is refused beside it.
-        let is_named = |(_, row, _): &(&DocTitle, &Item, Option<TitleRole>)| {
-            self.given.get(&row.id).is_some_and(|given| !self.is_unwritten(row, given))
+        // A season alone does not move a number that stands in another one (T43-E56), and is refused beside it. It is
+        // alone too beside a title that is answered as it stands, since the request does not name that one.
+        let names_no_title = || {
+            let words = self.words();
+            let answers = answers_given(&self.doc, &words.given, &words.by_enter);
+            answers.is_ok_and(|answers| answers.overrides.titles.is_empty())
         };
-        let alone = !roles.iter().any(is_named) && !self.keeps_an_old_one();
-        let answered = self.number(SEASON_ID).filter(|_| alone);
+        let answered = self.number(SEASON_ID).filter(|_| names_no_title());
         let in_another = |(title, row, _): &&(&DocTitle, &Item, Option<TitleRole>)| {
             let stands = review_tv::standing_episodes(title, row);
             matches!(stands, Some(TitleRole::Episodes { season, .. }) if answered.is_some_and(|given| given != season))

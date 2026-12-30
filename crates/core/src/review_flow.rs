@@ -210,7 +210,8 @@ impl Flow {
 
     /// What the engine has to be asked for before the questions go on: a sheet for this movie or show, this season and
     /// this first episode (each None as the job has it). None while the sheet in hand fits. The new one goes to
-    /// `renew`.
+    /// `renew`. An engine that does not make what it is asked for leaves the same wish, so a program that asks in a
+    /// loop stops there; else the loop has no end.
     pub fn wants(&self) -> Option<ReviewWith> {
         let (built, season, first) = self.built();
         let identity = self.identity();

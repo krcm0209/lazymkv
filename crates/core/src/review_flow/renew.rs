@@ -80,7 +80,10 @@ impl Flow {
     fn moved_to(&self, next: &mut Flow) -> Vec<String> {
         let mut dropped = Vec::new();
         let is_no_track = |(field, _): &(&String, &Given)| !self.item(field).is_some_and(|(_, item)| is_track(item));
-        for (field, given) in self.given.iter().filter(is_no_track) {
+        // The movie or show comes first: what was not copied is asked about once it is known.
+        let mut fields: Vec<(&String, &Given)> = self.given.iter().filter(is_no_track).collect();
+        fields.sort_by_key(|(field, _)| *field != IDENTITY_ID);
+        for (field, given) in fields {
             match self.moved(field, given, next) {
                 Some(given) => {
                     next.given.insert(field.clone(), given);
@@ -137,7 +140,9 @@ impl Flow {
             FOLDER_ID => self.moved_folder(given, next).filter(|_| same_work),
             COPIED_ID | WHOLE_ID => {
                 let (old, new) = (self.facts_of(field), next.facts_of(field));
-                same(old.is_some() && old == new)
+                // The answer about what was not copied is given for the movie or show that would be remembered.
+                let is_of_this_one = field != COPIED_ID || self.identity() == next.identity();
+                same(is_of_this_one && old.is_some() && old == new)
             }
             // What it was given for goes with it, so that it is known which damage is another one.
             DAMAGE_ID => {
