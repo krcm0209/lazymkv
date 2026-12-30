@@ -9,7 +9,7 @@ fn answered(extras: KeepOrLeave) -> Settings {
     Settings { keep: Some(Keep { extras: Some(extras), ..todays_answers() }), ..library_folders() }
 }
 
-fn keeping() -> Settings {
+pub(super) fn keeping() -> Settings {
     answered(KeepOrLeave::Keep)
 }
 
@@ -19,7 +19,7 @@ fn key_of(number: u32) -> String {
 }
 
 /// `film_disc`'s film, title 2, and after it one title for each of `lengths`, from title 3 on.
-fn disc_with(lengths: &[&str]) -> Disc {
+pub(super) fn disc_with(lengths: &[&str]) -> Disc {
     let film: &[(u32, &[(u32, &str)])] = &[
         (0, UHD_VIDEO),
         (1, ENG_TRUEHD_ATMOS),
@@ -70,7 +70,7 @@ fn job(disc: &Disc) -> JobRecord {
 }
 
 /// The whole sheet of `record` for a job with these settings, each title staged.
-fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc {
+pub(super) fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc {
     sheet_beside(record, disc, settings, None)
 }
 
@@ -370,7 +370,7 @@ fn the_count_holds_every_extra_that_has_no_row_on_the_sheet() {
 }
 
 /// `disc`'s job copied whole and held after its copy, with every title in the copy.
-fn held_after_its_copy(disc: &Disc) -> JobRecord {
+pub(super) fn held_after_its_copy(disc: &Disc) -> JobRecord {
     let mut held = job(disc);
     held.state = State::NeedsReview { held: Held::AfterCopy };
     held.plan.as_mut().unwrap().mode = Mode::Copy;
@@ -491,7 +491,7 @@ fn without_extras_every_sheet_is_as_before() {
         let doc = sheet_with(&held, &disc, &settings);
         assert!(!doc.extras_kept && doc.extras.is_empty());
         let written = serde_json::to_string(&doc).unwrap();
-        assert!(!written.contains("extra") && !written.contains("left_out"), "{written}");
+        assert!(!written.contains("extra") && !written.contains("\"left_out\""), "{written}");
         assert_eq!(item(&doc, "t00-00801 title").answers, ["feature", "cut", "not_wanted"]);
         let refused = "\"extra\" is not an answer for t00-00801 title (feature, cut, not_wanted)";
         assert_eq!(answers_of(&doc, &words(&[("t00-00801 title", "extra")])), Err(refused.to_string()));

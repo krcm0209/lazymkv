@@ -73,6 +73,7 @@ fn point(kind: PointKind, reason: ReviewReason, sentence: &str, answerable: bool
         answerable,
         items: items.iter().map(|each| each.id.clone()).collect(),
         group: Vec::new(),
+        facts: Vec::new(),
     }
 }
 
@@ -113,6 +114,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
             role: "feature".to_string(),
             items,
             episode: None,
+            tracks: Vec::new(),
         }],
         cannot_refile: None,
         tv: false,
@@ -126,6 +128,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         stamp: None,
         built_for: None,
         disc_name: None,
+        not_changeable: None,
     }
 }
 
@@ -1258,6 +1261,7 @@ fn titles_point(items: &[&Item]) -> Point {
         answerable: true,
         items: items.iter().map(|each| each.id.clone()).collect(),
         group: Vec::new(),
+        facts: Vec::new(),
     }
 }
 
@@ -1521,6 +1525,7 @@ fn identity_point() -> Point {
         answerable: true,
         items: vec!["identity".to_string()],
         group: Vec::new(),
+        facts: Vec::new(),
     }
 }
 
@@ -2605,6 +2610,7 @@ fn show_title(show: &lazymkv_core::review_doc::DocShow, (key, scan, seconds, epi
         role: "episode".to_string(),
         items: vec![episode],
         episode: Some(line),
+        tracks: Vec::new(),
     }
 }
 
@@ -2641,6 +2647,7 @@ fn show_doc() -> ReviewDoc {
         answerable: true,
         items: SHOWN.iter().map(|(key, ..)| format!("{key} episode")).collect(),
         group: Vec::new(),
+        facts: Vec::new(),
     };
     doc.points = vec![identity, episodes];
     doc.show = Some(show);
@@ -2829,6 +2836,7 @@ fn special_sound_doc() -> ReviewDoc {
         answerable: true,
         items: tracks.iter().map(|track| track.id.clone()).collect(),
         group: doc.titles.iter().map(|title| title.key.clone()).collect(),
+        facts: Vec::new(),
     });
     doc
 }
@@ -3005,6 +3013,7 @@ fn grouped(mut doc: ReviewDoc, order: [usize; 3]) -> ReviewDoc {
         answerable: true,
         items: tracks.iter().map(|track| track.id.clone()).collect(),
         group: order.iter().map(|at| doc.titles[*at].key.clone()).collect(),
+        facts: Vec::new(),
     });
     doc
 }
@@ -4217,6 +4226,7 @@ fn with_folders(mut doc: ReviewDoc, found: &[&str], open: bool, using: Option<&s
         answerable: true,
         items: vec!["folder".to_string()],
         group: Vec::new(),
+        facts: Vec::new(),
     };
     let at = doc.points.iter().filter(|point| point.kind == PointKind::Identity).count();
     doc.points.insert(at, point);

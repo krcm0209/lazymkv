@@ -26,7 +26,7 @@ fn film(id: i64) -> TmdbIdentity {
 }
 
 /// The fixture's job as Synthetic Movie, held for the folder alone.
-fn held_for_the_folder(disc: &Disc) -> JobRecord {
+pub(super) fn held_for_the_folder(disc: &Disc) -> JobRecord {
     let mut held = record(disc);
     let identity = &mut held.plan.as_mut().unwrap().identity;
     identity.tmdb = Some(film(900001));
@@ -51,7 +51,7 @@ fn filed_job(disc: &Disc) -> JobRecord {
 }
 
 /// A job's folder.json with its question open, and these folders in its list.
-fn asked_with(found: &[&str]) -> WorkFolder {
+pub(super) fn asked_with(found: &[&str]) -> WorkFolder {
     WorkFolder {
         format: WORK_FOLDER_FORMAT.to_string(),
         identity: film(900001),
@@ -71,7 +71,7 @@ fn answered(using: Option<&str>, found: &[&str]) -> WorkFolder {
 }
 
 /// One that was picked and is gone, with its question open.
-fn gone(name: &str, found: &[&str]) -> WorkFolder {
+pub(super) fn gone(name: &str, found: &[&str]) -> WorkFolder {
     WorkFolder { gone: Some(name.to_string()), ..asked_with(found) }
 }
 
@@ -88,7 +88,7 @@ fn path_of(folder: Option<&str>, edition: Option<&str>, settings: &Settings) -> 
 }
 
 /// What a sheet of `record` is built from, with nothing read and no folder.
-fn inputs_of<'a>(record: &'a JobRecord, disc: &'a Disc) -> DocInputs<'a> {
+pub(super) fn inputs_of<'a>(record: &'a JobRecord, disc: &'a Disc) -> DocInputs<'a> {
     static NO_FILES: BTreeMap<String, String> = BTreeMap::new();
     static NO_LINES: BTreeMap<(String, u32), Vec<String>> = BTreeMap::new();
     static NONE_UNREAD: BTreeMap<(String, u32), String> = BTreeMap::new();
@@ -743,7 +743,7 @@ fn no_sentence_says_that_approving_files_a_job_that_is_asked_for_the_folder() {
 }
 
 /// The document of `record` with nothing at its final path.
-fn nothing_at_the_path_of(record: &JobRecord, disc: &Disc) -> ReviewDoc {
+pub(super) fn nothing_at_the_path_of(record: &JobRecord, disc: &Disc) -> ReviewDoc {
     let decision = record.titles[0].decision.as_ref().unwrap();
     let nothing_at = BTreeSet::from([decision.path.as_ref().unwrap().path.clone()]);
     build(&DocInputs { nothing_at: &nothing_at, ..inputs_of(record, disc) }).unwrap()

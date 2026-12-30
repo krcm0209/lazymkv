@@ -31,6 +31,7 @@ pub mod report;
 pub mod review;
 pub mod review_cuts;
 pub mod review_doc;
+pub mod review_facts;
 pub mod review_stamp;
 pub mod review_tv;
 pub mod score;

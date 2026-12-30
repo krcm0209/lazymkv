@@ -28,6 +28,7 @@ use crate::review_doc::{
     DocInputs, DocNaming, DocShow, DocTitle, EpisodeLine, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind,
     ReviewDoc, ReviewWith, SeasonFrom, IDENTITY_ID, NOT_IN_COPY, SEASON_ID,
 };
+use crate::review_facts::Fact;
 use crate::settings::{configured_root, Settings};
 
 /// Sentence 16 (Z4-35, T43-R23): on a film's sheet of a TV plan whose scan lists a title of film length that was
@@ -861,23 +862,36 @@ pub(crate) fn episodes_sentence(titles: &[DocTitle], more: &[String]) -> String 
     std::iter::once(first).chain(more.iter().cloned()).collect::<Vec<String>>().join(" ")
 }
 
-/// What the episodes point says after the unlisted lines: sentence 15 on a film plan whose scan lists `not_ripped`
-/// titles of episode length (Z4-9), and `no_folder`, `no_library_folder`'s sentence.
-pub(crate) fn episodes_more(plan: &Plan, not_ripped: u32, no_folder: Option<&'static str>) -> Vec<String> {
-    let mut more = Vec::new();
-    if plan.kind == Kind::Movie && not_ripped > 0 {
-        let titles = match not_ripped {
-            1 => "1 more title long enough to be an episode. It was".to_string(),
-            n => format!("{n} more titles long enough to be episodes. They were"),
-        };
-        more.push(format!(
-            "The scan lists {titles} not ripped, because the disc was planned as a film. You can file what was \
-             ripped, or discard the job and remember the show: the disc is then planned as TV when you put it in \
-             again."
-        ));
+/// What the episodes point says after the unlisted lines on a film plan whose scan lists `not_ripped` titles of episode
+/// length: sentence 15 (Z4-9), and its fact.
+pub(crate) fn episodes_not_ripped(plan: &Plan, not_ripped: u32) -> Option<(String, Fact)> {
+    if plan.kind != Kind::Movie || not_ripped == 0 {
+        return None;
     }
-    more.extend(no_folder.map(str::to_string));
-    more
+    let titles = match not_ripped {
+        1 => "1 more title long enough to be an episode. It was".to_string(),
+        n => format!("{n} more titles long enough to be episodes. They were"),
+    };
+    let sentence = format!(
+        "The scan lists {titles} not ripped, because the disc was planned as a film. You can file what was ripped, \
+         or discard the job and remember the show: the disc is then planned as TV when you put it in again."
+    );
+    Some((sentence, Fact::NotCopied { count: not_ripped, kind: Kind::Movie }))
+}
+
+/// The titles that a show's sheet suggests as not wanted, which it counts above their rows (`show_rows`): the ones that
+/// look like special features, and the play-alls. None when it suggests none. Def: the review page's answers, task 4.
+pub(crate) fn left_out(titles: &[DocTitle]) -> Option<Fact> {
+    let (mut special, mut plays_all) = (Vec::new(), Vec::new());
+    for title in titles {
+        let line = title.episode.as_ref().filter(|line| !line.extra);
+        match line.and_then(|line| line.left_out) {
+            None => {}
+            Some(tv::LeftOut::PlayAll) => plays_all.push(title.key.clone()),
+            Some(tv::LeftOut::Picture | tv::LeftOut::Rate | tv::LeftOut::Lengths) => special.push(title.key.clone()),
+        }
+    }
+    (!special.is_empty() || !plays_all.is_empty()).then_some(Fact::LeftOut { titles: special, plays_all })
 }
 
 /// What a held job's titles point says while `settings` name no library folder for `kind`, so that no title can be
@@ -1177,9 +1191,9 @@ fn covered(titles: &[&DocTitle]) -> String {
 /// T43-R19: the audio and subtitle points of a show's sheet folded into groups. Not called when `all`. The titles of
 /// one group have equal `Likeness`; a group of two or more becomes one point that keeps its first title's
 /// `title_key`, `items`, reasons and evidence, lists every title's key in `group` (first title first, in
-/// `line_order`'s order, then the titles with no line by key), and says sentence 19. A group of one title keeps
-/// its point as it was, and every other point is kept as it is. The points are returned unsorted. Def: phase 4 pull
-/// request 3, Task 6. Use: `review_doc::build`.
+/// `line_order`'s order, then the titles with no line by key), has the facts of each, and says sentence 19. A group of
+/// one title keeps its point as it was, and every other point is kept as it is. The points are returned unsorted. Def:
+/// phase 4 pull request 3, Task 6. Use: `review_doc::build`.
 pub fn group_tracks(points: Vec<Point>, titles: &[DocTitle], disc: &Disc) -> Vec<Point> {
     let mut order: Vec<&DocTitle> = line_order(titles);
     let lined = |title: &&DocTitle| order.iter().any(|in_order| in_order.key == title.key);
@@ -1205,8 +1219,9 @@ pub fn group_tracks(points: Vec<Point>, titles: &[DocTitle], disc: &Disc) -> Vec
     for (_, members) in groups {
         let mut members = members.into_iter();
         let Some(mut first) = members.next() else { continue };
-        let others: Vec<Point> = members.collect();
+        let mut others: Vec<Point> = members.collect();
         if !others.is_empty() {
+            first.facts.extend(others.iter_mut().flat_map(|point| std::mem::take(&mut point.facts)));
             first.group = std::iter::once(&first).chain(&others).filter_map(|point| point.title_key.clone()).collect();
             let shown: Vec<&DocTitle> =
                 first.group.iter().filter_map(|key| titles.iter().find(|title| &title.key == key)).collect();
@@ -1662,6 +1677,7 @@ mod tests {
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::refusal::assert_refusals;
     use crate::review::ReviewReason;
+    use crate::review_facts::Fact;
     use crate::remembered::{Overrides, Remembered, TitleOverrideEntry, TitleRole};
     use crate::review_doc::{
         self, build, group_question, letter_word, naming_every_title, question, render, Answers, DocInputs,
@@ -2850,6 +2866,60 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(lines(&doc), vec![vec![], vec![1], vec![2], vec![3], vec![4]]);
         let line = doc.titles[0].episode.clone().unwrap();
         assert_eq!(line.left_out, Some(tv::LeftOut::PlayAll));
+    }
+
+    // ---- The facts beside the sentences (the review page's answers, task 4) ----
+
+    /// The facts of the episodes point that are no reason.
+    fn exact_facts(doc: &ReviewDoc) -> Vec<Fact> {
+        let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).expect("the titles point");
+        point.facts.iter().filter(|fact| !matches!(fact, Fact::Reason { .. })).cloned().collect()
+    }
+
+    /// Titles that were not copied, with the kind the disc was copied as.
+    #[test]
+    fn titles_that_were_not_copied_are_counted_with_the_kind_of_the_plan() {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &Given { with, tmdb: None, ..Given::default() });
+        assert_eq!(exact_facts(&doc), [Fact::NotCopied { count: 1, kind: Kind::Tv }]);
+
+        let disc = bluray(&[(0, "1:28:00", 1), (1, "0:44:00", 2), (2, "0:44:00", 3), (3, "0:44:00", 4)]);
+        let feature = PlannedRole::Feature { edition: None, theatrical: true };
+        let record = held(&disc, plan(&disc, Kind::Movie, &[(0, feature, false)], None));
+        let with = ReviewWith { identity: Some(show_identity()), season: Some(1), ..ReviewWith::default() };
+        let doc = sheet(&record, &disc, &Given { with, ..Given::default() });
+        assert_eq!(exact_facts(&doc), [Fact::NotCopied { count: 3, kind: Kind::Movie }]);
+    }
+
+    /// The titles that the sheet counts above its rows, as special features and as play-alls.
+    #[test]
+    fn the_titles_a_sheet_would_leave_out_are_named() {
+        let (disc, record, given) = held_pictured(&feature_and_three_episodes());
+        let doc = sheet(&record, &disc, &given);
+        let special = doc.titles.iter().find(|title| title.scan_title == 7).unwrap().key.clone();
+        assert_eq!(exact_facts(&doc), [Fact::LeftOut { titles: vec![special], plays_all: vec![] }]);
+        // While extras are kept it is suggested as one, so it is not left out.
+        assert_eq!(exact_facts(&sheet(&record, &disc, &keeping_extras(given))), []);
+        let doc = play_all_filed_as_a_film("1:28:00", "0:22:00");
+        let plays_all = vec![doc.titles[0].key.clone()];
+        let not_copied = Fact::NotCopied { count: 4, kind: Kind::Movie };
+        assert_eq!(exact_facts(&doc), [not_copied, Fact::LeftOut { titles: vec![], plays_all }]);
+    }
+
+    /// A misnumbered title with what TheDiscDB and TMDb say of it, and which of the numbers proposed are taken.
+    #[test]
+    fn a_misnumbered_title_is_named_with_the_numbers_that_are_taken() {
+        let (disc, record, given) =
+            wrongly_numbered(&[(&[1], "Seven Quiet Kettles", Some(&[11])), (&[12], "Marmalade Station", None)]);
+        let held = record.titles[0].decision.as_ref().unwrap().misnumbered.clone().unwrap();
+        let title = record.titles[0].key.clone();
+        let free = Fact::Misnumbered { title: title.clone(), held: held.clone(), taken: vec![] };
+        assert_eq!(exact_facts(&sheet(&record, &disc, &given)), [free]);
+        let taken = Given { sessions: vec![session(1, OTHER, 11..=12)], ..given };
+        let fact = Fact::Misnumbered { title, held, taken: vec![11] };
+        assert_eq!(exact_facts(&sheet(&record, &disc, &taken)), [fact]);
     }
 
     /// PU-16: a play-all longer than an episode can be has an empty line, and no reason.
