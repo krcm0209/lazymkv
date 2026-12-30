@@ -173,14 +173,14 @@ fn users_folder<'a>(removal: &'a Removal) -> Result<&'a Path, (i32, String)> {
 }
 
 /// `menu-remove --runs`: deletes the runs' folders, and nothing through a link, in their own place or in that of
-/// lazymkv's folder. Nothing there is fine.
+/// lazymkv's folder. Nothing there is fine, also behind such a link.
 fn remove_runs(removal: &Removal) -> Result<String, (i32, String)> {
     let local = users_folder(removal)?;
     let user_dir = local.join(USER_DIR);
     let runs = user_dir.join(RUNS_DIR);
     let gone = |path: &Path| fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-    let linked = !gone(&user_dir) && !is_folder(&user_dir);
-    if linked || (!gone(&runs) && (!is_folder(&runs) || fs::remove_dir_all(&runs).is_err())) {
+    let deleted = || is_folder(&user_dir) && is_folder(&runs) && fs::remove_dir_all(&runs).is_ok();
+    if !gone(&runs) && !deleted() {
         return Err((RUNS_LEFT, format!("the folder {} could not be deleted", runs.display())));
     }
     drop_if_empty(local);
@@ -529,6 +529,20 @@ mod tests {
         let said = format!("lazymkvctl: the folder {} could not be deleted\n", runs.display());
         assert_eq!((ran.code, ran.err, ran.out), (RUNS_LEFT, said, String::new()));
         assert!(fs::symlink_metadata(machine.user_dir()).is_ok() && elsewhere.join("menu-agent/kept.txt").is_file());
+    }
+
+    /// Behind such a link there may be no runs at all, or nothing.
+    #[test]
+    fn a_link_without_runs_behind_it_leaves_nothing_to_delete() {
+        let machine = Machine::new("ctl-menu-remove-runs-user-link-alone");
+        machine.scratch.write("elsewhere/kept.txt", "x");
+        let elsewhere = machine.top.join("elsewhere");
+        link(&elsewhere, &machine.user_dir());
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(fs::symlink_metadata(machine.user_dir()).is_ok() && elsewhere.join("kept.txt").is_file());
+        fs::remove_dir_all(&elsewhere).unwrap();
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(fs::symlink_metadata(machine.user_dir()).is_ok());
     }
 
     #[test]
