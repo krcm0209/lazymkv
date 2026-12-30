@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::{App, Global, Hsla, KeyBinding, Rems, Rgba, Window, actions, rems};
+use gpui_kit::{App, Global, Hsla, KeyBinding, Pixels, Rems, Rgba, Window, actions, px, rems};
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::scale::{self, Zoom};
 
@@ -18,11 +18,14 @@ actions!(
     ]
 );
 
-/// The font of all text but the sign's.
+/// The font of all text but the sign's and that of the digits.
 pub(crate) const TEXT_FONT: &str = "Barlow";
 
 /// The font of the sign.
 pub(crate) const SIGN_FONT: &str = "Anton";
+
+/// The font of the digits beside the sign.
+pub(crate) const DIGITS_FONT: &str = "Jersey 10";
 
 /// The app's fonts. Letters they lack, such as Japanese ones, come from Windows' own fonts: DirectWrite finds them as
 /// long as no list of fallbacks is set.
@@ -42,6 +45,8 @@ pub struct Skin {
     pub look: Look,
     text_percent: u32,
     zoom: Zoom,
+    /// How many pixels of the screen one of GPUI's is in the window that is drawn.
+    scale: f32,
     /// Whether the mouse is in the window that is drawn. In the global value only a test sets it.
     pub(crate) mouse_here: bool,
 }
@@ -51,7 +56,7 @@ impl Global for Skin {}
 impl Skin {
     /// This look at Windows' text size in percent, with the app's own zoom at 100%.
     pub fn new(look: Look, text_percent: u32) -> Skin {
-        Skin { look, text_percent, zoom: Zoom::default(), mouse_here: false }
+        Skin { look, text_percent, zoom: Zoom::default(), scale: 1.0, mouse_here: false }
     }
 
     /// What a view draws with. When the mouse leaves the window GPUI keeps its last place, so what was under it there
@@ -59,7 +64,8 @@ impl Skin {
     /// takes the way from the page to the bar for leaving too; `win::complete_top_bar` keeps that from it.
     pub fn now(window: &Window, cx: &App) -> Skin {
         let skin = *cx.global::<Skin>();
-        Skin { mouse_here: skin.mouse_here || window.is_window_hovered(), ..skin }
+        let mouse_here = skin.mouse_here || window.is_window_hovered();
+        Skin { scale: window.scale_factor(), mouse_here, ..skin }
     }
 
     /// This skin in a window that has the mouse, for tests: GPUI's test window always says that the mouse is not there.
@@ -74,9 +80,25 @@ impl Skin {
         scale::factor(self.text_percent, self.zoom)
     }
 
+    /// A size in pixels at 100%, rounded to whole pixels of the screen as GPUI does it. GPUI rounds each length of an
+    /// element for itself, so where one has to take back others exactly, all of them are made from this.
+    pub(crate) fn whole(&self, pixels: f32) -> Pixels {
+        px((pixels * self.factor() * self.scale - 0.5).ceil() / self.scale)
+    }
+
     /// Takes over Windows' text size in percent, and keeps the app's own zoom.
     pub fn set_text_percent(&mut self, text_percent: u32) {
         self.text_percent = text_percent;
+    }
+
+    /// The app's own zoom.
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Sets the app's own zoom, and keeps Windows' text size.
+    pub fn set_zoom(&mut self, zoom: Zoom) {
+        self.zoom = zoom;
     }
 }
 
@@ -104,7 +126,7 @@ pub fn register(cx: &mut App) -> gpui_kit::Result<()> {
 
 fn change_zoom(cx: &mut App, step: fn(Zoom) -> Zoom) {
     let skin = cx.global_mut::<Skin>();
-    skin.zoom = step(skin.zoom);
+    skin.set_zoom(step(skin.zoom()));
 }
 
 /// A size in pixels at 100%, as a length that grows with the text: the page makes one rem 16 px times the factor.
@@ -126,11 +148,22 @@ mod tests {
     fn text_size_and_zoom_change_without_losing_each_other() {
         let mut skin = Skin::new(look(None), 150);
         assert_eq!(skin.factor(), 1.5);
-        skin.zoom = skin.zoom.larger().larger();
+        skin.set_zoom(skin.zoom().larger().larger());
         assert_eq!(skin.factor(), 1.875); // 150% times 125%
         skin.set_text_percent(100);
         assert_eq!(skin.factor(), 1.25);
-        skin.zoom = Zoom::default();
+        skin.set_zoom(Zoom::default());
         assert_eq!(skin.factor(), 1.0);
+    }
+
+    #[test]
+    fn a_whole_size_ends_on_a_pixel_of_the_screen() {
+        for (scale, text_percent, expected) in
+            [(1.0, 100, 3.0), (1.0, 125, 4.0), (2.0, 125, 3.5), (1.5, 100, 4.0 / 1.5), (1.25, 200, 5.6)]
+        {
+            let skin = Skin { scale, ..Skin::new(look(None), text_percent) };
+            let whole = f32::from(skin.whole(3.0));
+            assert!((whole - expected).abs() < 0.001, "{text_percent}% on a screen of {scale}: {whole}");
+        }
     }
 }

@@ -106,9 +106,9 @@ pub struct Limits {
     /// How long a rip's progress may stand still before the staging share is asked and the drive is marked
     /// struggling (`stall_timeout_s`; T35-R6, T35-E5).
     pub stall: Duration,
-    /// How long a scan, a drive listing or an `mkvmerge` run without a progress line may print no line
-    /// (`stall_timeout_s`; T35-R9, T35-R10, T35-E5). The makemkvcon drivers and `mkvmerge`'s `--gui-mode` calls read
-    /// it.
+    /// How long a scan or a drive listing may print no line, and a run of `run_while_moving` none that says its work
+    /// moved on (`stall_timeout_s`; T35-R9, T35-R10, T35-E5; FM-R13). The makemkvcon drivers and `run_while_moving`
+    /// read it.
     pub no_line: Duration,
     /// How many read errors a rip may report within 60 s before its drive is marked struggling (`read_error_rate`;
     /// T35-R8).
@@ -177,7 +177,8 @@ impl Drop for StopWatcher<'_> {
 /// Runs `body` with a copy of `ctx` whose cancel token is an inner one, which a watcher thread raises the first time
 /// `verdict` says so; `verdict` is asked every `WATCH_EVERY` until the inner token is raised or `body` has returned,
 /// and is given the flag that says `body` has returned. `verdict` copies `ctx.cancel` itself when it should, and keeps
-/// its own reason for the kill. The drivers of makemkvcon and mkvmerge watch their runs with it (T35-R5 to T35-R10).
+/// its own reason for the kill. The drivers of makemkvcon and `run_while_moving` watch their runs with it (T35-R5 to
+/// T35-R10).
 pub(crate) fn run_watched<R>(
     ctx: &ToolCtx,
     mut verdict: impl FnMut(&AtomicBool) -> bool + Send,
@@ -240,7 +241,7 @@ pub struct RunResult {
     pub timed_out: bool,
     /// Whether the run was killed because the cancel flag was raised.
     pub cancelled: bool,
-    /// Every byte the tool wrote to standard output.
+    /// Every byte the tool wrote to standard output; empty with `Keep::ErrorsOnly`.
     pub stdout: Vec<u8>,
 }
 
@@ -328,11 +329,35 @@ pub fn run_recorded(
 
 /// Runs `spawn` under `ctx.guard` exactly as `run_recorded` runs its program: the same four run files, the same
 /// limit, cancel and line actions, the same errors (design parts 5.3, 7.2), with the caller's whole `Spawn`, its
-/// `env` and `below_normal` included (T5-R37). Def: T5-9. Use: T5-9, T5-13.
+/// `env` and `below_normal` included (T5-R37). It is `run_kept` with `Keep::All`. Def: T5-9. Use: T5-9, T5-13.
 pub fn run_recorded_in(
     ctx: &ToolCtx,
     spawn: &Spawn,
     out: &Path,
+    limit: Option<Duration>,
+    on_line: &mut dyn FnMut(&str) -> LineAction,
+) -> io::Result<RunResult> {
+    run_kept(ctx, spawn, out, Keep::All, limit, on_line)
+}
+
+/// What `run_kept` keeps of a run. Def: FM-3. Use: FM-3, FM-4, FM-5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    /// Everything: the four run files, `RunResult::stdout`, and each line to `ctx.on_output`.
+    All,
+    /// Nothing of standard output, for a listing too long to store: no `<out>`, no `<out>.timing.jsonl`, an empty
+    /// `RunResult::stdout`, and no line of it to `ctx.on_output`. Each line still goes to `on_line` and is counted, so
+    /// the run needs no more memory for more lines. Standard error and the exit file are kept as with `All`.
+    ErrorsOnly,
+}
+
+/// Runs `spawn` as `run_recorded_in` does, and keeps of its output what `keep` says. The limit, the cancel, the line
+/// actions, the errors and a panic work the same with either. Def: FM-3. Use: FM-3, FM-4, FM-5.
+pub fn run_kept(
+    ctx: &ToolCtx,
+    spawn: &Spawn,
+    out: &Path,
+    keep: Keep,
     limit: Option<Duration>,
     on_line: &mut dyn FnMut(&str) -> LineAction,
 ) -> io::Result<RunResult> {
@@ -346,12 +371,14 @@ pub fn run_recorded_in(
     let mut child = ctx.guard.spawn(spawn)?;
     let killer = child.killer();
 
-    let files = (|| -> io::Result<(File, File, File)> {
-        Ok((
-            File::create(out)?,
-            File::create(with_suffix(out, ".timing.jsonl"))?,
-            File::create(with_suffix(out, ".stderr"))?,
-        ))
+    let files = (|| -> io::Result<(Box<dyn Write>, Box<dyn Write>, File)> {
+        let (out_file, timing): (Box<dyn Write>, Box<dyn Write>) = match keep {
+            Keep::All => {
+                (Box::new(File::create(out)?), Box::new(File::create(with_suffix(out, ".timing.jsonl"))?))
+            }
+            Keep::ErrorsOnly => (Box::new(io::sink()), Box::new(io::sink())),
+        };
+        Ok((out_file, timing, File::create(with_suffix(out, ".stderr"))?))
     })();
     let (mut out_file, mut timing, mut stderr_file) = match files {
         Ok(files) => files,
@@ -447,10 +474,12 @@ pub fn run_recorded_in(
             armed: true,
         };
 
-        let tee = tee_each(&mut stdout_reader, &mut out_file, &mut timing, &clock, &mut |line| {
-            stdout.extend_from_slice(line);
+        let tee = tee_each(&mut stdout_reader, &mut *out_file, &mut *timing, &clock, &mut |line| {
             let text = line_text(line);
-            (ctx.on_output)(OutputStream::Stdout, &text);
+            if keep == Keep::All {
+                stdout.extend_from_slice(line);
+                (ctx.on_output)(OutputStream::Stdout, &text);
+            }
             if on_line(&text) == LineAction::Kill {
                 stop.store(true, Ordering::SeqCst);
                 let _ = killer.kill();

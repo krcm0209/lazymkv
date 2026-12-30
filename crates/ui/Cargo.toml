@@ -19,8 +19,8 @@ path = "src/main.rs"
 test = false
 
 [features]
-# The trial's buttons, names and arguments; never in a release.
-demo = []
+# The trial's buttons, names and arguments, and the made-up states of the status page; never in a release.
+demo = ["lazymkv-app-model/samples"]
 
 [dependencies]
 lazymkv-app-model = { path = "../app-model" }
@@ -30,6 +30,7 @@ gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre
 async-channel = "=2.5.0"
 
 [dev-dependencies]
+lazymkv-app-model = { path = "../app-model", features = ["samples"] }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }
 
 [build-dependencies]

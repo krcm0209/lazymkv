@@ -21,6 +21,16 @@ impl Zoom {
     /// The last step.
     pub const MAX: Zoom = Zoom(STEPS[STEPS.len() - 1]);
 
+    /// The step of `percent`; None when there is no such one.
+    pub fn from_percent(percent: u16) -> Option<Zoom> {
+        STEPS.contains(&percent).then_some(Zoom(percent))
+    }
+
+    /// The same number again.
+    pub fn percent(self) -> u16 {
+        self.0
+    }
+
     /// The next step up, or this one when it is the last.
     pub fn larger(self) -> Zoom {
         STEPS.into_iter().find(|&step| step > self.0).map_or(self, Zoom)

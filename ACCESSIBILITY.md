@@ -47,21 +47,25 @@ needs a window that does not.
 
 ### The desktop app
 
-The app is being built and is in no release. So far it is a window with two short pages, Status and Help, and an icon
-beside the clock. What is said here is about that window. Later pages have to meet the same aims.
+The app is being built and is in no release. So far it is a window with a status page and a Help page that holds one
+sentence, and an icon beside the clock. What is said here is about that window. Later pages have to meet the same aims.
+The tests of the status page use made-up states of it.
 
 | | Tested by CI | Tried by hand | Not tried |
 |---|---|---|---|
-| **Keyboard** | Tab reaches both pages' buttons in reading order, Enter and Space press them, the focus has a ring, and keys scroll the page | Moving and snapping the window with Windows' own keys | Going through the pages by keyboard. The icon beside the clock |
-| **Screen reader** | Each part has a role and a name, and decoration is left out | Narrator named the buttons of the window's top bar rightly. The PC had no speaker, so its words were read on the screen | The rest of the window with Narrator. NVDA and JAWS at all |
-| **Text size** | No line of the Status page is cut off at the side, up to 225% and in windows from 640 pixels of width, measured with stand-in letters | Windows' text size at 150% and back, without a restart, in an earlier build | The newest build. The Help page at large sizes |
-| **Contrast** | Every pair of colors reaches 4.5 to 1 for text, and 3 to 1 for frames and the focus ring | One of Windows' contrast themes and back, in an earlier build; everything could be read | The newest build. The other themes |
+| **Keyboard** | In every state Tab reaches every button that can be pressed, in reading order, also in the smallest window at 200%, and Enter and Space press it. The focus has a ring and is not lost when the page changes or the app's zoom does. The keys scroll | Moving and snapping the window with Windows' own keys | Going through the pages by keyboard. The icon beside the clock |
+| **Screen reader** | In every state each part has a role and a name and comes in reading order, buttons with the same word are told apart by the disc's title, and decoration is left out. A new state of the sign is said once, and so are anything new that comes to wait for you and the end of a check you asked for. The percentage is never said by itself | Narrator named the buttons of the window's top bar rightly. The PC had no speaker, so its words were read on the screen | The status page with Narrator. NVDA and JAWS at all |
+| **Text size** | In every state no text leaves its card or the window and no two buttons overlap, at 100% in widths from 639 to 1280 pixels and at 200% in one of 640. One state is tested up to 225%. All is measured with stand-in letters | Windows' text size at 150% and back, without a restart, in an earlier build | The status page. The Help page at large sizes |
+| **Contrast** | Every pair of colors reaches 4.5 to 1 for text, and 3 to 1 for frames and the focus ring | One of Windows' contrast themes and back, in an earlier build; everything could be read | The status page. The other themes |
 
-- The earlier build did not yet have the top bar that the app now draws itself.
+- The earlier build had neither the status page nor the top bar that the app now draws itself.
 - The app follows Windows' text size. Ctrl and plus, or Ctrl and minus, make everything larger or smaller, from 100%
-  to 200%. Both together go up to 225%.
+  to 200%, and the app remembers this. Both together go up to 225%.
+- A page longer than the window has a scrollbar, 24 pixels wide to press on.
+- Each step of a disc and each line of the last check says its state in a word, beside its mark.
 - In a contrast theme it uses the theme's colors, without glow and decoration.
 - Nothing in it moves or blinks.
+- The questions before a copy is stopped or deleted are Windows' own message boxes.
 
 The app is built with [GPUI](https://gpui.rs/) 0.3.0. It passes the names and roles on to screen readers through
 Windows' interface for them. We found nothing from its makers on which screen readers they have tested.
@@ -93,8 +97,8 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
 ## Known barriers
 
 - **`status`, `watch`, `history`, `sessions` and `settings get` print JSON only.** That is long and hard to follow by
-  ear, and `watch` prints a new line at each change. The desktop app's status page is meant to say in words what the
-  first two hold. Until then the [notifications](#notifications) are the easiest way to follow a disc.
+  ear, and `watch` prints a new line at each change. The desktop app's status page says much of this in words, but the
+  app is in no release yet. Until then the [notifications](#notifications) are the easiest way to follow a disc.
 - **Some commands say nothing when they worked,** such as `settings set`, `secret set`, `retry`, `cancel` and `stop`.
   Only the exit code tells you. `share-login` shows no sign for the letters of a password while you type it.
 - **The number of a job is long.** It has to be typed or pasted into `review`, `retry` and others.
@@ -105,9 +109,7 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
   The app's set-up and an installer are planned to replace it.
 - **The app's own look is dark only.** If you read dark letters on a light ground better, choose a light contrast
   theme in Windows. The app follows it.
-- **The app forgets its own zoom** when it ends. Windows' text size is kept.
-- **The app shows no scrollbar yet.** The mouse wheel, touch and the keys scroll.
-- **After a zoom the focused button can be out of view** until you press Tab again.
+- **"Answer" in the app opens a console window.** The questions there are those of the command line.
 - **The large sign on the app's status page is written in capitals.** A screen reader gets the usual spelling.
 - **MakeMKV is a program of another maker.** You install and register it yourself. We have not tried its window with a
   screen reader and cannot change it.

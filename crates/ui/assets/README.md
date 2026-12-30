@@ -24,8 +24,8 @@ The pictures belong to lazymkv and are under its MIT licence. The outlines of th
 Neon (SIL Open Font License 1.1), which puts no condition on documents and pictures made with it. The font itself is
 not part of lazymkv.
 
-The app draws `name.svg` and `carpet.svg` with GPUI, which reads SVG with usvg. So they use no text, fonts, style
-sheets, scripts, filters or files outside themselves.
+The app draws `name.svg`, `name-off.svg` and `carpet.svg` with GPUI, which reads SVG with usvg. So they use no text,
+fonts, style sheets, scripts, filters or files outside themselves.
 
 ### `name.svg`
 
@@ -44,6 +44,11 @@ Many faint strokes laid over each other would be rounded at every step in 8-bit 
 
 The glow is 0.2 at the letters and fades to nothing 16 px away. Unlike a blur it does not add up between letters, so
 there and inside the "a" it is fainter than in the drawings. The letters keep a contrast of at least 5 against it.
+
+### `name-off.svg`
+
+The same outlines in the grey of a tube that is off, without a glow, for as long as lazymkv does not run. The size
+and the room around the letters are those of `name.svg`, so nothing moves when one takes the place of the other.
 
 ### `carpet.svg`
 

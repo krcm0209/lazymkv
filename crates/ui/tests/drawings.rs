@@ -10,6 +10,7 @@ use lazymkv_app_model::colors::{NEON, Rgb, contrast};
 mod bmp;
 
 const NAME: &[u8] = include_bytes!("../assets/name.svg");
+const NAME_OFF: &[u8] = include_bytes!("../assets/name-off.svg");
 const CARPET: &[u8] = include_bytes!("../assets/carpet.svg");
 
 /// A drawing at one size, and the size of its file in the file's own units.
@@ -83,6 +84,21 @@ fn the_name_has_pink_letters_in_a_faint_glow() {
         for corner in [0, last_column, last_line, last_line + last_column] {
             assert_eq!(name.pixels[corner][3], 0, "{at}, pixel {corner}");
         }
+    }
+}
+
+#[test]
+fn the_name_that_is_off_has_grey_letters_in_the_same_place() {
+    let (width, height) = (337, 135);
+    let [lit, off] = [NAME, NAME_OFF].map(|svg| draw(svg, (444.0, 177.0), width, height));
+    off.keep("name-off", NEON.black);
+    assert!(is(off.at(53.5, 80.0), NEON.tube_off), "{:?}", off.at(53.5, 80.0));
+    assert!(contrast(NEON.tube_off, NEON.black) >= 4.5);
+    assert_eq!(off.at(44.0, 80.0)[3], 0, "nothing glows beside a letter");
+    // Where it is all grey or all empty, the lit one is all pink or not.
+    for (at, (lit, off)) in lit.pixels.iter().zip(&off.pixels).enumerate() {
+        let edge = !matches!(off[3], 0 | 255);
+        assert!(edge || is(*lit, NEON.pink) == (off[3] == 255), "pixel {at}: {lit:?} and {off:?}");
     }
 }
 

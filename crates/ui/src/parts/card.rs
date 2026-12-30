@@ -1,18 +1,21 @@
-//! A card: a heading and what it is about.
+//! A card: a heading, and below it what the page puts there.
 
 use gpui_kit::base::TestTextExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
+    Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Text, div, relative, text,
 };
 
+use super::small_glow;
 use crate::skin::{Skin, color, rem};
 
-/// A card with this heading, of this level, and one paragraph.
-pub fn card(id: &'static str, level: usize, heading: &str, paragraph: &str, skin: &Skin) -> Stateful<Div> {
+/// A card with this heading, of this level. What is in it is added as its children. One that `calls` for the user has a
+/// pink frame that shines; its heading says the same in words.
+pub fn card(id: impl Into<ElementId>, level: usize, heading: &str, calls: bool, skin: &Skin) -> Stateful<Div> {
     let palette = &skin.look.palette;
     let heading = SharedString::from(heading);
-    let paragraph = SharedString::from(paragraph);
+    let frame = if calls { palette.pink } else { palette.tube_off };
     div()
         .id(id)
         .flex()
@@ -23,9 +26,10 @@ pub fn card(id: &'static str, level: usize, heading: &str, paragraph: &str, skin
         .pb(rem(22.0))
         .rounded(rem(12.0))
         .border(rem(2.0))
-        .border_color(color(palette.tube_off))
+        .border_color(color(frame))
         .bg(color(palette.card))
         .text_color(color(palette.text))
+        .when(calls && skin.look.decorated, |card| card.shadow(small_glow(frame, 0.35, skin)))
         .child(
             div()
                 .id("heading")
@@ -37,5 +41,34 @@ pub fn card(id: &'static str, level: usize, heading: &str, paragraph: &str, skin
                 .font_weight(FontWeight::BOLD)
                 .child(Text::new_inaccessible(heading.clone()).test_text(heading)),
         )
-        .child(text!(id = "paragraph", paragraph.clone()).test_text(paragraph))
+}
+
+/// A paragraph of a card.
+pub fn paragraph(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    text!(id = id, text.clone()).test_text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Hsla;
+    use lazymkv_app_model::colors::{Look, look};
+
+    use super::*;
+
+    /// The color of a card's frame, and whether the card shines.
+    fn frame(calls: bool, look: Look) -> (Option<Hsla>, bool) {
+        let mut card = card("card", 2, "heading", calls, &Skin::new(look, 100));
+        let style = card.style();
+        (style.border_color, style.box_shadow.as_ref().is_some_and(|shadows| !shadows.is_empty()))
+    }
+
+    #[test]
+    fn only_a_card_that_calls_is_pink_and_shines() {
+        let neon = look(None);
+        assert_eq!(frame(true, neon), (Some(color(neon.palette.pink)), true));
+        assert_eq!(frame(false, neon), (Some(color(neon.palette.tube_off)), false));
+        // As in a contrast theme, where nothing shines.
+        assert_eq!(frame(true, Look { decorated: false, ..neon }), (Some(color(neon.palette.pink)), false));
+    }
 }

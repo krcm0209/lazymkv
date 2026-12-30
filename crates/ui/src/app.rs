@@ -1,29 +1,36 @@
-//! The running app (its design, parts 6 and 7.1): the icon beside the clock, the window, and what goes between them.
-//! What is to be done is decided in `Shell`; this only carries it out.
+//! The running app (its design, parts 6 and 7): the icon beside the clock, the window, the connection to the engine,
+//! and what goes between them. What is to be done is decided in `Shell`, for the icon and the window, and in `Session`,
+//! for the engine and the page; this only carries it out.
 //!
-//! Everything that happens goes through one channel into one task on GPUI's thread: what the icon and Windows tell on
-//! threads of their own, a second start, a window that opened or closed, and the answers of message boxes. The other
-//! threads only put something into the channel, which never waits, so this one can end them at any time.
+//! Everything that happens goes through one channel into one task on GPUI's thread: what the icon, Windows and the
+//! engine's pipe tell on threads of their own, a second start, a window that opened or closed, a press on the page, a
+//! timer that is over, and what comes of the work in `threads`. The other threads only put something into the channel,
+//! which never waits, so this one can end them at any time.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, Task, WindowingRequest};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, Task, WeakEntity, WindowingRequest};
+use lazymkv_app_model::asks::Do;
 use lazymkv_app_model::colors::look;
+use lazymkv_app_model::link::LinkCommand;
 use lazymkv_app_model::log::{AppLog, crash, window_failed};
 use lazymkv_app_model::shell::{Command, Event, Shell};
-use lazymkv_app_model::{kept, words};
+use lazymkv_app_model::status::Status;
+use lazymkv_app_model::{kept, session, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
 use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords, within};
 
-use crate::build::{self, Probe};
+use crate::build::{self, Connection, Probe};
 use crate::skin::Skin;
-use crate::start::{cannot_start, data_folder, refuse};
+use crate::start::{data_folder, refuse};
+use crate::{MainPage, threads};
 
 /// How long a second start waits for the app that has the names. It can have them and not listen yet.
 const SECOND_START: Duration = Duration::from_secs(2);
@@ -40,19 +47,21 @@ const ICONS: TrayIcons = TrayIcons {
 };
 
 /// What reaches the task that runs the app.
-enum Happened {
+pub(crate) enum Happened {
     /// Something at the icon, or a change of Windows' look, which the icon's window hears of.
     Icon(TrayEvent),
     /// Windows' text size has changed.
     TextSize,
     /// The program was started once more and asks for the window.
     SecondStart,
-    /// The window that was asked for is there, or GPUI's reason why it is not.
-    Opened(Result<AnyWindowHandle, String>),
+    /// The window that was asked for is there, with its page, or GPUI's reason why it is not.
+    Opened(Result<(AnyWindowHandle, WeakEntity<MainPage>), String>),
     /// The window was closed.
     Closed,
-    /// What the user did with a message box.
-    Answered(Event),
+    /// What the user did with a box of the shell's.
+    Shell(Event),
+    /// Something of the page or of the connection to the engine.
+    Session(session::Event),
     /// Time to look whether the taskbar has the icon by now.
     #[cfg(feature = "demo")]
     LookForIcon,
@@ -65,45 +74,60 @@ enum Happened {
 /// process has raised rights. `quiet` opens no window.
 pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
     let (sender, happened) = async_channel::unbounded();
-    let names = build::names();
-    let instance = match AppInstance::take(&names, Box::new(telling(&sender, || Happened::SecondStart))) {
+    let instance = match take_names(&sender).map_err(why_not) {
         Ok(instance) => instance,
-        Err(InstanceRefusal::Running) => {
+        Err(Some(sentence)) => return refuse(&sentence),
+        Err(None) => {
             if !quiet {
-                win::signal_app(&names, SECOND_START);
+                win::signal_app(&build::names(), SECOND_START);
             }
             return ExitCode::SUCCESS;
         }
-        Err(InstanceRefusal::NameTaken) => return refuse(words::NAME_TAKEN),
-        Err(InstanceRefusal::Os(error)) => return cannot_start(&error.to_string()),
     };
     let (records, no_log) = Records::open(user_sid, probe);
-    // The app runs without a log too, so the box is on a thread of its own and nothing waits for it.
+    // The app runs without a log too, so nothing waits for the box.
     if let Some(reason) = no_log.filter(|_| !quiet) {
-        say(words::with_detail(words::NO_LOG, &reason), None);
+        threads::say(words::with_detail(words::NO_LOG, &reason));
     }
     let Ok(application) = std::panic::catch_unwind(gpui_kit::application) else {
         records.could_not_start();
         drop(instance);
         return refuse(words::CANNOT_START);
     };
-    // Why the app could not start, when it could not.
-    let refusal = Rc::new(RefCell::new(None));
+    // Why the app could not start or go on, when it could not.
+    let refusal = Refusal::default();
     let refused = refusal.clone();
     application.with_quit_mode(QuitMode::Explicit).with_windowing(WindowingRequest::Headless).run(move |cx| {
         gpui_kit::init(cx);
-        match Running::start(quiet, instance, records, sender, cx) {
+        match Running::start(quiet, instance, records, sender, refused.clone(), cx) {
             Ok(running) => running.listen(happened, cx),
             Err(detail) => {
-                *refused.borrow_mut() = Some(detail);
+                *refused.borrow_mut() = Some(words::with_detail(words::CANNOT_START, &detail));
                 cx.quit();
             }
         }
     });
     // GPUI is done, so a box can come up on this thread again.
     match refusal.take() {
-        Some(detail) => cannot_start(&detail),
+        Some(sentence) => refuse(&sentence),
         None => ExitCode::SUCCESS,
+    }
+}
+
+/// The sentence that is said after GPUI has ended, None for an end that the user knows of.
+type Refusal = Rc<RefCell<Option<String>>>;
+
+/// Takes the names that let one app run at a time. From then on a second start puts itself into the channel.
+fn take_names(sender: &Sender<Happened>) -> Result<AppInstance, InstanceRefusal> {
+    AppInstance::take(&build::names(), Box::new(telling(sender, || Happened::SecondStart)))
+}
+
+/// Why this app cannot run without the names. None when another one has them, which runs in its place.
+fn why_not(refusal: InstanceRefusal) -> Option<String> {
+    match refusal {
+        InstanceRefusal::Running => None,
+        InstanceRefusal::NameTaken => Some(words::NAME_TAKEN.into()),
+        InstanceRefusal::Os(error) => Some(words::with_detail(words::CANNOT_START, &error.to_string())),
     }
 }
 
@@ -117,7 +141,7 @@ where
 }
 
 /// Puts `happened` into the channel. It has no limit, so this fails only once nobody listens any more.
-fn put(sender: &Sender<Happened>, happened: Happened) {
+pub(crate) fn put(sender: &Sender<Happened>, happened: Happened) {
     let _ = sender.try_send(happened);
 }
 
@@ -128,14 +152,16 @@ fn now() -> String {
 }
 
 /// What the app writes down, all of it in the folder it has of its own. It writes only while it holds the names, so
-/// that two apps of one sign-in never write there at once. The names are for one sign-in and the folder is for the PC:
-/// when two administrators are signed in, each has an app, and both write into the same log.
+/// that two apps of one sign-in never write there at once (SP-E61). The names are for one sign-in and the folder is for
+/// the PC: when two administrators are signed in, each has an app, and both write into the same log.
 #[derive(Clone)]
 struct Records {
     /// The folder, or None when it was refused. Then nothing at all is written (Ruling SH-R9).
     folder: Option<PathBuf>,
     log: Option<AppLog>,
     probe: Probe,
+    /// Whether the app holds its names. A crash on another thread asks too.
+    names_held: Arc<AtomicBool>,
     /// Whether the end is written down.
     ended: Rc<Cell<bool>>,
 }
@@ -152,20 +178,40 @@ impl Records {
             Err(reason) => (None, Some(reason)),
         };
         let log = folder.as_deref().map(|folder| AppLog::start(folder, &now()));
+        let names_held = Arc::new(AtomicBool::new(true));
         if let Some(log) = log.clone() {
+            let names_held = Arc::clone(&names_held);
             std::panic::set_hook(Box::new(move |panic| {
-                let place = panic.location().map(|place| (place.file(), place.line()));
-                log.line(&now(), &crash(place));
+                if names_held.load(Ordering::SeqCst) {
+                    let place = panic.location().map(|place| (place.file(), place.line()));
+                    log.line(&now(), &crash(place));
+                }
             }));
         }
         let probe = if folder.is_some() { probe } else { Probe::default() };
-        (Records { folder, log, probe, ended: Rc::default() }, refusal)
+        (Records { folder, log, probe, names_held, ended: Rc::default() }, refusal)
+    }
+
+    fn may_write(&self) -> bool {
+        self.names_held.load(Ordering::SeqCst)
+    }
+
+    /// The folder for what the app keeps; None while nothing may be written there.
+    fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref().filter(|_| self.may_write())
     }
 
     /// Adds a line to the log. No path, no title and no name of a user may be in it.
     fn line(&self, text: &str) {
-        if let Some(log) = &self.log {
+        if let Some(log) = self.log.as_ref().filter(|_| self.may_write()) {
             log.line(&now(), text);
+        }
+    }
+
+    /// Adds a line to the probe file, which only the trial program has.
+    fn happened(&self, what: &str) {
+        if self.may_write() {
+            self.probe.line(what);
         }
     }
 
@@ -178,7 +224,7 @@ impl Records {
     fn ended(&self) {
         if !self.ended.replace(true) {
             self.line("ended");
-            self.probe.line("ended");
+            self.happened("ended");
         }
     }
 }
@@ -186,27 +232,34 @@ impl Records {
 /// The app while it runs. All of it is on GPUI's thread.
 struct Running {
     shell: Shell,
+    connection: Connection,
     sender: Sender<Happened>,
     records: Records,
-    /// The window that opened last. `Shell` knows whether it is still there.
-    window: Option<AnyWindowHandle>,
+    /// The window that opened last, with its page. `Shell` knows whether it is still there.
+    window: Option<(AnyWindowHandle, WeakEntity<MainPage>)>,
     tray: WinTray,
     /// None when Windows refuses the watch: a new text size then shows after the next start.
     text_size: Option<TextSizeWatch>,
-    instance: AppInstance,
+    /// None while a new app is started in place of this one, which needs the names.
+    instance: Option<AppInstance>,
+    refusal: Refusal,
+    /// The one timer of the session. A new one takes its place, and ends it by that.
+    timer: Option<Task<()>>,
     /// The icon's state, which "Next icon" changes.
     #[cfg(feature = "demo")]
     icon: TrayIcon,
 }
 
 impl Running {
-    /// Gives GPUI the fonts and Windows' look, adds the icon and, unless `quiet`, asks for the window. The Err is a
-    /// technical detail; it is in the log that the app could not start before `instance` lets the names go.
+    /// Gives GPUI the fonts and Windows' look, adds the icon, looks for the engine and, unless `quiet`, asks for the
+    /// window. The Err is a technical detail; it is in the log that the app could not start before `instance` lets the
+    /// names go.
     fn start(
         quiet: bool,
         instance: AppInstance,
         records: Records,
         sender: Sender<Happened>,
+        refusal: Refusal,
         cx: &mut App,
     ) -> Result<Running, String> {
         crate::register(cx).map_err(|error| {
@@ -226,6 +279,10 @@ impl Running {
             records.line("changes of the text size are not told");
         }
         take_look(cx);
+        if let Some(zoom) = records.folder().and_then(kept::zoom) {
+            cx.global_mut::<Skin>().set_zoom(zoom);
+        }
+        keep_zoom(records.clone(), cx);
         let closed = telling(&sender, || Happened::Closed);
         cx.on_window_closed(move |_, _| closed()).detach();
         // When the user signs out, GPUI calls this and then ends the process, and nothing after it runs.
@@ -235,22 +292,30 @@ impl Running {
             std::future::ready(())
         })
         .detach();
-        let shell = Shell::new(records.folder.as_deref().is_some_and(kept::closed_once));
-        records.probe.line("started");
+        let shell = Shell::new(records.folder().is_some_and(kept::closed_once));
+        records.happened("started");
+        let pipe_tells = sender.clone();
+        let connection = Connection::new(move |event| {
+            put(&pipe_tells, Happened::Session(session::Event::Pipe(event)));
+        });
         let mut running = Running {
             shell,
+            connection,
             sender,
             records,
             window: None,
             tray,
             text_size,
-            instance,
+            instance: Some(instance),
+            refusal,
+            timer: None,
             #[cfg(feature = "demo")]
             icon: TrayIcon::Ready,
         };
         #[cfg(feature = "demo")]
         running.start_trial(cx);
-        // Nothing here ends the app: `begin` asks for the window at most.
+        // Neither of these ends the app: the first look for the engine and, at most, a window.
+        running.tell_session(session::Event::Tick, cx);
         let begin = running.shell.begin(quiet);
         running.carry_out(begin, cx);
         Ok(running)
@@ -260,7 +325,12 @@ impl Running {
     fn listen(mut self, happened: Receiver<Happened>, cx: &mut App) {
         cx.spawn(async move |cx| {
             while let Ok(happened) = happened.recv().await {
-                if !cx.update(|cx| self.take(happened, cx)) {
+                let goes_on = cx.update(|cx| {
+                    let goes_on = self.take(happened, cx);
+                    self.show(cx);
+                    goes_on
+                });
+                if !goes_on {
                     break;
                 }
             }
@@ -276,7 +346,7 @@ impl Running {
             Happened::Icon(event) => {
                 match &event {
                     TrayEvent::LookChanged => take_look(cx),
-                    TrayEvent::MessageClicked(_) => self.records.probe.line("message clicked"),
+                    TrayEvent::MessageClicked(_) => self.records.happened("message clicked"),
                     TrayEvent::Open | TrayEvent::CloseAsked => {}
                 }
                 match Event::of_icon(&event) {
@@ -294,21 +364,22 @@ impl Running {
                 if !win::complete_top_bar() {
                     self.records.line("the window's top bar is left as GPUI has it");
                 }
-                self.records.probe.line("window open");
+                self.records.happened("window open");
                 Event::WindowOpened
             }
             Happened::Opened(Err(error)) => {
                 let_graphics_go(cx);
                 self.records.line(&window_failed(&error));
-                self.records.probe.line("window failed");
+                self.records.happened("window failed");
                 Event::OpenFailed
             }
             Happened::Closed => {
                 let_graphics_go(cx);
-                self.records.probe.line("window closed");
+                self.records.happened("window closed");
                 Event::WindowClosed
             }
-            Happened::Answered(event) => event,
+            Happened::Shell(event) => event,
+            Happened::Session(event) => return self.tell_session(event, cx),
             #[cfg(feature = "demo")]
             Happened::LookForIcon => {
                 self.look_for_icon(cx);
@@ -318,7 +389,14 @@ impl Running {
             Happened::Wish(wish) => return self.grant(wish),
         };
         let commands = self.shell.on(event);
-        self.carry_out(commands, cx)
+        self.carry_out(commands, cx) && self.tell_session(session::Event::Window(self.shell.is_open()), cx)
+    }
+
+    /// Has the page show what the session makes of it now. An equal page draws nothing.
+    fn show(&self, cx: &mut App) {
+        if let Some((_, page)) = self.window.as_ref().filter(|_| self.shell.is_open()) {
+            self.connection.show(page, cx);
+        }
     }
 
     /// Carries out the shell's commands. False once the app is to end.
@@ -327,23 +405,88 @@ impl Running {
             match command {
                 Command::OpenWindow => self.open_window(cx),
                 Command::FrontWindow => {
-                    if let Some(window) = self.window {
+                    if let Some((window, _)) = &self.window {
                         // An error means that it was closed in this moment, which the channel tells of next.
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 }
-                Command::AskClose => ask_close(Answer::no(&self.sender)),
-                Command::Quit => return false,
-                Command::Tell(sentence) => say(sentence.into(), Some(Answer::told(&self.sender))),
+                Command::AskClose => threads::ask_close(&self.sender),
+                // The shell does nothing more from here on, also while the engine is told.
+                Command::Quit => return self.tell_session(session::Event::Close, cx),
+                Command::Tell(sentence) => threads::say_for_shell(sentence, &self.sender),
                 Command::Message(text) => self.message(text),
                 Command::RememberClosed => {
-                    if let Some(folder) = &self.records.folder {
+                    if let Some(folder) = self.records.folder() {
                         kept::remember_closed(folder);
                     }
                 }
             }
         }
         true
+    }
+
+    /// Tells the session what happened, and carries out what it wants. False once the app is to end.
+    fn tell_session(&mut self, event: session::Event, cx: &mut App) -> bool {
+        for command in self.connection.on(event) {
+            match command {
+                session::Command::Link(command) => {
+                    if command == LinkCommand::RunApp {
+                        // The user's press gave this app the right to the front, and the app that the task starts has
+                        // none: its window could open behind the others (SP-E71).
+                        win::pass_front_on();
+                        self.let_names_go();
+                    }
+                    threads::work_for_link(command, &self.sender);
+                }
+                session::Command::Do(Do::Ask { question, about, .. }) => {
+                    threads::ask_about(about, question, &self.sender);
+                }
+                session::Command::Do(Do::Open(arguments)) => threads::open_sheet(arguments),
+                session::Command::Do(Do::Tell(text)) => threads::say(text),
+                // The pipe has carried out the first, and the session keeps the others.
+                session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_) | Do::Checked) => {}
+                session::Command::TakeNamesBack => {
+                    if !self.take_names_back() {
+                        return false;
+                    }
+                }
+                session::Command::TickIn(wait) => self.set_timer(wait, session::Event::Tick, cx),
+                session::Command::TimeUpIn(wait) => self.set_timer(wait, session::Event::TimeUp, cx),
+                session::Command::Log(state) => self.records.line(state),
+                session::Command::End => return false,
+            }
+        }
+        true
+    }
+
+    /// Tells the session `event` after `wait`, unless another timer is set before that.
+    fn set_timer(&mut self, wait: Duration, event: session::Event, cx: &App) {
+        let sender = self.sender.clone();
+        self.timer = Some(cx.spawn(async move |cx| {
+            cx.background_executor().timer(wait).await;
+            put(&sender, Happened::Session(event));
+        }));
+    }
+
+    /// Makes room for a new app. The log is that app's as soon as it has the names, so nothing is written from here on.
+    fn let_names_go(&mut self) {
+        self.records.names_held.store(false, Ordering::SeqCst);
+        self.instance = None;
+    }
+
+    /// Takes the names again. False when they are not to be had: this app then ends, in silence when another one runs.
+    fn take_names_back(&mut self) -> bool {
+        match take_names(&self.sender) {
+            Ok(instance) => {
+                self.instance = Some(instance);
+                self.records.names_held.store(true, Ordering::SeqCst);
+                true
+            }
+            Err(refusal) => {
+                *self.refusal.borrow_mut() = why_not(refusal);
+                false
+            }
+        }
     }
 
     /// Shows `text` as a message from the icon.
@@ -360,8 +503,9 @@ impl Running {
             .is_none()
             .then(|| cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect())));
         let sender = self.sender.clone();
+        let status = self.connection.status();
         cx.spawn(async move |cx| {
-            let opened = opened(graphics, cx).await.map_err(|error| format!("{error:#}"));
+            let opened = opened(graphics, status, sender.clone(), cx).await.map_err(|error| format!("{error:#}"));
             put(&sender, Happened::Opened(opened));
         })
         .detach();
@@ -372,7 +516,9 @@ impl Running {
         let Running { instance, tray, text_size, records, .. } = self;
         // While the names are held: after that the log can be the next app's.
         records.ended();
-        // Before all that takes time, so that a new start does not signal an app that ends, but becomes the app itself.
+        // They were kept while the engine was told of the end, so a start in that time only signals this app and brings
+        // no window: an engine that reads `ui_quit` after the hello of a new app would not watch that one (SP-E66).
+        // From here on a start becomes the app itself, so they go before all that takes time.
         drop(instance);
         // On a thread of its own, since a drop joins the icon's thread. When it takes too long the program ends all the
         // same, and Explorer removes the icon by itself later.
@@ -380,13 +526,20 @@ impl Running {
     }
 }
 
-/// The window, once the graphics that were asked for are there.
-async fn opened(graphics: Option<Task<gpui_kit::Result<()>>>, cx: &mut AsyncApp) -> gpui_kit::Result<AnyWindowHandle> {
+/// The window with its page, once the graphics that were asked for are there. It shows `status` first, and what is
+/// pressed in it goes to `sender`.
+async fn opened(
+    graphics: Option<Task<gpui_kit::Result<()>>>,
+    status: Status,
+    sender: Sender<Happened>,
+    cx: &mut AsyncApp,
+) -> gpui_kit::Result<(AnyWindowHandle, WeakEntity<MainPage>)> {
     if let Some(graphics) = graphics {
         graphics.await?;
     }
-    let (window, _) = cx.update(crate::open_window).await?;
-    Ok(window)
+    let pressed = move |press| put(&sender, Happened::Session(session::Event::Pressed(press)));
+    let (window, page) = cx.update(|cx| crate::open_window(status, pressed, cx)).await?;
+    Ok((window, page.downgrade()))
 }
 
 /// Lets go of the graphics while there is no window (Ruling SH-R8), also after a window that could not be opened, so
@@ -406,55 +559,23 @@ fn take_look(cx: &mut App) {
     skin.set_text_percent(system.text_percent);
 }
 
+/// Writes the app's own zoom down each time it changes, for the next run (SP-R23, SP-E63).
+fn keep_zoom(records: Records, cx: &mut App) {
+    let mut kept = cx.global::<Skin>().zoom();
+    let keep = move |cx: &mut App| {
+        // The colors and the text size change the skin too.
+        let zoom = cx.global::<Skin>().zoom();
+        if let Some(folder) = records.folder().filter(|_| zoom != kept) {
+            kept::remember_zoom(folder, zoom);
+            kept = zoom;
+        }
+    };
+    cx.observe_global::<Skin>(keep).detach();
+}
+
 /// What the icon shows: `icon`, and the program's name when the mouse is over it.
 fn view(icon: TrayIcon) -> TrayView {
     TrayView { icon, tooltip: words::NAME.into(), lines: Vec::new() }
-}
-
-/// Shows `text` in a box of Windows' on a thread of its own: on GPUI's, the box would call back into GPUI. Without a
-/// thread there is no box, and nothing else would come up either. `answer` is sent when the box is gone.
-fn say(text: String, answer: Option<Answer>) {
-    let say = move || {
-        let _sent_at_the_end = answer;
-        win::tell(words::NAME, &text);
-    };
-    let _ = thread::Builder::new().name("lazymkv-box".into()).spawn(say);
-}
-
-/// Asks whether to close the icon, on a thread of its own as `say` does.
-fn ask_close(answer: Answer) {
-    let ask = move || {
-        // The whole value moves in here. A closure that only sets its field would leave the rest of it behind, and that
-        // would answer at once.
-        let mut answer = answer;
-        answer.event = Event::CloseAnswered(win::ask(words::NAME, words::CLOSE_QUESTION));
-    };
-    let _ = thread::Builder::new().name("lazymkv-question".into()).spawn(ask);
-}
-
-/// What the shell is told once a message box is gone. It is sent when this value is dropped, so it comes in every case,
-/// also when the thread could not be started or its box failed.
-struct Answer {
-    event: Event,
-    sender: Sender<Happened>,
-}
-
-impl Answer {
-    /// To the question whether to close the icon: a No, until the user has said something else.
-    fn no(sender: &Sender<Happened>) -> Answer {
-        Answer { event: Event::CloseAnswered(false), sender: sender.clone() }
-    }
-
-    /// To a sentence that asks nothing.
-    fn told(sender: &Sender<Happened>) -> Answer {
-        Answer { event: Event::Told, sender: sender.clone() }
-    }
-}
-
-impl Drop for Answer {
-    fn drop(&mut self) {
-        put(&self.sender, Happened::Answered(self.event));
-    }
 }
 
 /// What the trial's card asks for, and the icon's line in the probe file.
@@ -470,7 +591,7 @@ impl Running {
     /// Writes down that the taskbar has the icon, or looks again in a second.
     fn look_for_icon(&self, cx: &mut App) {
         if self.tray.in_taskbar() {
-            return self.records.probe.line("icon added");
+            return self.records.happened("icon added");
         }
         let sender = self.sender.clone();
         cx.spawn(async move |cx| {
@@ -499,7 +620,7 @@ impl Running {
                         win::tell(words::NAME, &words::with_detail(words::LINK_NOT_OPENED, trial::PAGE));
                     }
                 };
-                let _ = thread::Builder::new().name("lazymkv-link".into()).spawn(open);
+                let _ = std::thread::Builder::new().name("lazymkv-link".into()).spawn(open);
             }
             Wish::End => return false,
         }
@@ -509,29 +630,73 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use gpui_kit::TestAppContext;
+    use lazymkv_app_model::scale::Zoom;
+
     use super::*;
 
-    /// As when the thread for a box cannot be started, or its box fails.
-    #[test]
-    fn an_answer_comes_also_when_there_was_no_box() {
-        let (sender, happened) = async_channel::unbounded();
-        drop(Answer::no(&sender));
-        assert!(matches!(happened.try_recv(), Ok(Happened::Answered(Event::CloseAnswered(false)))));
-        drop(Answer::told(&sender));
-        assert!(matches!(happened.try_recv(), Ok(Happened::Answered(Event::Told))));
-        assert!(happened.is_empty());
+    /// Records in an empty folder of the test's own.
+    fn records(test: &str) -> (PathBuf, Records) {
+        let folder = std::env::temp_dir().join(format!("lazymkv-ui-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let log = Some(AppLog::start(&folder, "now"));
+        let names_held = Arc::new(AtomicBool::new(true));
+        let records =
+            Records { folder: Some(folder.clone()), log, probe: Probe::default(), names_held, ended: Rc::default() };
+        (folder, records)
     }
 
     #[test]
     fn the_end_is_written_down_once() {
-        let folder = std::env::temp_dir().join(format!("lazymkv-ui-ended-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let log = Some(AppLog::start(&folder, "now"));
-        let records = Records { folder: None, log, probe: Probe::default(), ended: Rc::default() };
+        let (folder, records) = records("ended");
         records.ended();
         records.clone().ended();
-        let written = std::fs::read_to_string(folder.join("app.log")).unwrap();
+        let written = fs::read_to_string(folder.join("app.log")).unwrap();
         assert_eq!(written.lines().filter(|line| line.ends_with(" ended")).count(), 1, "{written}");
-        std::fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// SP-E61: the log is that of the app that has the names.
+    #[test]
+    fn nothing_is_written_without_the_names() {
+        let (folder, records) = records("names");
+        let written = || fs::read_to_string(folder.join("app.log")).unwrap();
+        let before = written();
+        records.names_held.store(false, Ordering::SeqCst);
+        records.line("lost");
+        records.clone().ended();
+        assert_eq!((written(), records.folder()), (before, None));
+        records.names_held.store(true, Ordering::SeqCst);
+        records.line("lost");
+        assert!(written().ends_with(" lost\n") && records.folder() == Some(&folder));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn only_a_new_zoom_is_written_down(cx: &mut TestAppContext) {
+        let (folder, records) = records("zoom");
+        cx.update(|cx| {
+            cx.set_global(Skin::new(look(None), 100));
+            keep_zoom(records.clone(), cx);
+        });
+        cx.update(|cx| cx.global_mut::<Skin>().set_text_percent(150));
+        assert_eq!(kept::zoom(&folder), None);
+        cx.update(|cx| cx.global_mut::<Skin>().set_zoom(Zoom::MAX));
+        assert_eq!(kept::zoom(&folder), Some(Zoom::MAX));
+        cx.update(|cx| cx.global_mut::<Skin>().set_zoom(Zoom::default()));
+        assert_eq!(kept::zoom(&folder), Some(Zoom::default()));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Another app that has the names is no failure, so nothing is said.
+    #[test]
+    fn only_a_failure_to_take_the_names_is_said() {
+        assert_eq!(why_not(InstanceRefusal::Running), None);
+        assert_eq!(why_not(InstanceRefusal::NameTaken).as_deref(), Some(words::NAME_TAKEN));
+        let refused = why_not(InstanceRefusal::Os(std::io::Error::other("a reason"))).expect("a sentence");
+        assert_eq!(refused, words::with_detail(words::CANNOT_START, "a reason"));
     }
 }
