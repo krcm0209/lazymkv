@@ -41,10 +41,8 @@ pub(crate) const PIPE_BUFFER: u32 = 65536;
 /// way; the first with `FILE_FLAG_FIRST_PIPE_INSTANCE`. A client's token is checked, and the next instance created,
 /// before its stream is handed out. Def: T3-11. Use: T3-12, T3-23.
 pub struct PipeServer {
-    /// The name as `CreateNamedPipeW` takes it: `wide(name)`.
-    name: Vec<u16>,
-    /// The name as given, for texts.
-    shown: String,
+    /// The pipe's name.
+    name: String,
     /// `Descriptor::from_sddl(&pipe_sddl(<own user SID>))`, made once in `bind_with`, for every instance.
     descriptor: Descriptor,
     /// The security identifier (SID) `token_verdict` compares a client with.
@@ -87,8 +85,7 @@ impl PipeServer {
     fn bind_with(name: &str, own_user_sid: String, instances: u32) -> io::Result<PipeServer> {
         let descriptor = Descriptor::from_sddl(&pipe_sddl(&own_token()?.user_sid))?;
         let server = PipeServer {
-            name: wide(name),
-            shown: name.to_string(),
+            name: name.to_string(),
             descriptor,
             own_user_sid,
             stop: manual_event()?,
@@ -104,32 +101,13 @@ impl PipeServer {
     /// One more instance of the pipe, overlapped and under the server's descriptor; with `first`, the instance that
     /// claims the name, `ERROR_ACCESS_DENIED` being `AddrInUse` (design part 3.3).
     fn create_instance(&self, first: bool) -> io::Result<OwnedHandle> {
-        let attributes = self.descriptor.attributes();
-        let claim = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        // SAFETY: the name is NUL-terminated and lives in `self`; the attributes point at `self.descriptor`, which
-        // outlives the call.
-        let raw = unsafe {
-            CreateNamedPipeW(
-                self.name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | claim,
-                PIPE_MODE,
-                self.instances,
-                PIPE_BUFFER,
-                PIPE_BUFFER,
-                0,
-                &attributes,
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-            let error = io::Error::last_os_error();
+        pipe_instance(&self.name, &self.descriptor, first, self.instances).map_err(|error| {
             if first && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                let text = format!("another process holds the pipe {}", self.shown);
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, text));
+                let text = format!("another process holds the pipe {}", self.name);
+                return io::Error::new(io::ErrorKind::AddrInUse, text);
             }
-            return Err(error);
-        }
-        // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
-        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+            error
+        })
     }
 
     /// Waits for a client to connect to `instance` (step 3 of `accept`): Ok(None) on a connection, Ok(Some(code)) on
@@ -138,7 +116,7 @@ impl PipeServer {
     pub(super) fn connect(
         instance: &OwnedHandle,
         event: &OwnedHandle,
-        stop: HANDLE,
+        stop: &OwnedHandle,
         limit: u32,
     ) -> Result<Option<u32>, Closed> {
         let handle = raw(instance);
@@ -153,7 +131,7 @@ impl PipeServer {
         match last_error() {
             ERROR_PIPE_CONNECTED => Ok(None),
             ERROR_IO_PENDING => {
-                let woke = wait_any_for(&[raw(event), stop], limit);
+                let woke = wait_any_for(&[raw(event), raw(stop)], limit);
                 if woke == WAIT_OBJECT_0 {
                     return Ok(result_of(handle, &overlapped, false).err());
                 }
@@ -208,7 +186,7 @@ impl PipeServer {
             return Err(closed_error());
         }
         // 3. The connect; a failure is kept until the next instance exists.
-        let failed = match PipeServer::connect(&instance, &event, raw(&self.stop), INFINITE) {
+        let failed = match PipeServer::connect(&instance, &event, &self.stop, INFINITE) {
             Ok(failed) => failed,
             Err(Closed) => return Err(closed_error()),
         };
@@ -238,6 +216,37 @@ impl PipeServer {
         // 7. The stream.
         pipe_stream(instance)
     }
+}
+
+/// A new instance of the pipe `name` under `descriptor`, overlapped, with `PIPE_MODE` and `PIPE_BUFFER` each way, of
+/// at most `instances` at once. With `first` it is refused with `ERROR_ACCESS_DENIED` when the name is taken.
+pub(super) fn pipe_instance(
+    name: &str,
+    descriptor: &Descriptor,
+    first: bool,
+    instances: u32,
+) -> io::Result<OwnedHandle> {
+    let name = wide(name);
+    let attributes = descriptor.attributes();
+    let claim = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    // SAFETY: `name` is NUL-terminated and `attributes` points at `descriptor`; both outlive the call.
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | claim,
+            PIPE_MODE,
+            instances,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            &attributes,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
 /// The wait for a client was ended. In `accept` that is `close`, and it returns `BrokenPipe`.

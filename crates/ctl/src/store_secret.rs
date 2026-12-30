@@ -3,16 +3,18 @@
 //! and the engine's raised ones. The app starts it with PIPE and gives it the value there. Without PIPE a person has
 //! typed the command, and it asks for the value.
 
-use lazymkv_core::ipc::{is_secret_name, SECRET_NAMES};
+use lazymkv_core::ipc::{is_secret_name, share_credential, SECRET_NAMES};
 use lazymkv_platform::SecretStore;
 
-use crate::share_login::{ask_hidden, ask_login};
+use crate::share_login::{ask_hidden, ask_login, say_where_to_run};
 use crate::{argument_error, Env, Vault};
 
 /// The message of exit 4 when this build has no Credential Manager, as on Linux and macOS.
 const NO_VAULT: &str = "lazymkvctl store-secret: no Credential Manager exists in this build";
 /// The argument error of a word too many. It does not say the word, which can be the value.
 const NO_VALUE_WORD: &str = "it takes one NAME, and never the value as a word";
+/// Why an empty value is not stored, wherever it comes from.
+const NO_VALUE: &str = "no value was given";
 /// Why a value counts as not stored when the store took it and has it no more.
 const NOT_KEPT: &str = "Credential Manager took the entry but does not give it back; try once more";
 
@@ -41,6 +43,7 @@ pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
     };
     if let Err(reason) = stored {
         let _ = writeln!(env.err, "This could not be stored: {reason}");
+        say_where_to_run(command, &reason, env.err);
         return 1;
     }
     if pipe.is_none() {
@@ -49,16 +52,35 @@ pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
     0
 }
 
-/// Asks for the value of the secret `name`: a share's as `share-login` asks for it, any other in one hidden line.
-fn ask(name: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String> {
-    match name.strip_prefix("share:") {
-        Some(share) => ask_login(share, env, echo),
-        None => ask_hidden(name, "no value was given", env, echo),
-    }
+/// The share whose login the secret `name` is, or None for any other secret.
+fn share_in(name: &str) -> Option<&str> {
+    name.strip_prefix("share:")
 }
 
-/// Stores `value` and reads it back: under Administrator protection Windows says yes and keeps nothing (SU-R8).
+/// Asks for the value of the secret `name`: a share's as `share-login` asks for it, any other in one hidden line, under
+/// the name that its field has in the app.
+fn ask(name: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String> {
+    if let Some(share) = share_in(name) {
+        return ask_login(share, env, echo);
+    }
+    let what = match name {
+        "tmdb_token" => "Your TMDb key",
+        "ha_webhook_url" => "Address of the webhook in Home Assistant",
+        "webhook_url" => "Web address",
+        _ => name,
+    };
+    ask_hidden(what, NO_VALUE, env, echo)
+}
+
+/// Stores `value` and reads it back: under Administrator protection Windows says yes and keeps nothing (SU-R8). An
+/// empty value, and for a share one that is no login, is refused before that. No reason holds the value.
 fn keep(secrets: &dyn SecretStore, name: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(NO_VALUE.to_string());
+    }
+    if share_in(name).is_some() {
+        share_credential(value)?;
+    }
     secrets.set(name, value)?;
     match secrets.get(name) {
         Some(kept) if kept == value => Ok(()),
@@ -70,6 +92,7 @@ fn keep(secrets: &dyn SecretStore, name: &str, value: &str) -> Result<(), String
 mod tests {
     use std::cell::RefCell;
 
+    use lazymkv_core::ipc::SHARE_VALUE_SHAPE;
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::MemorySecrets;
@@ -91,12 +114,17 @@ mod tests {
 
     /// `lazymkvctl store-secret <words>` with `typed` as standard input. The app gives `VALUE` at `PIPE`.
     fn store(words: &[&str], typed: &str, secrets: &dyn SecretStore) -> Ran {
+        store_given(words, typed, VALUE, secrets)
+    }
+
+    /// `store`, but the app gives `given`.
+    fn store_given(words: &[&str], typed: &str, given: &str, secrets: &dyn SecretStore) -> Ran {
         let scratch = Scratch::new("ctl-store-secret");
         let ctx = Ctx::for_test(&scratch.0);
         let calls = RefCell::new(Vec::new());
         let echo = |on: bool| calls.borrow_mut().push(on);
         let take_over = |pipe: &str, store: &mut dyn FnMut(&str) -> Result<(), String>| match pipe {
-            PIPE => store(VALUE),
+            PIPE => store(given),
             _ => Err("no such pipe".to_string()),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -133,20 +161,21 @@ mod tests {
 
     #[test]
     fn store_secret_stores_what_it_is_given() {
-        for name in ["tmdb_token", SHARE] {
+        for (name, value) in [("tmdb_token", VALUE), (SHARE, "user-sentinel\npass sentinel")] {
             let secrets = MemorySecrets::new();
-            let ran = store(&[name, PIPE], "", &secrets);
+            let ran = store_given(&[name, PIPE], "", value, &secrets);
             assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (0, "", ""));
-            assert_eq!(secrets.get(name).as_deref(), Some(VALUE));
+            assert_eq!(secrets.get(name).as_deref(), Some(value));
             assert!(ran.echo.is_empty());
         }
     }
 
     #[test]
     fn store_secret_reads_back() {
-        for (words, typed, asked) in
-            [(&["tmdb_token", PIPE][..], "", ""), (&["tmdb_token"], "typed sentinel\n", "tmdb_token (not shown): \n")]
-        {
+        for (words, typed, asked) in [
+            (&["tmdb_token", PIPE][..], "", ""),
+            (&["tmdb_token"], "typed sentinel\n", "Your TMDb key (not shown): \n"),
+        ] {
             let ran = store(words, typed, &Forgetful);
             let why = "Credential Manager took the entry but does not give it back; try once more";
             assert_eq!((ran.code, ran.out.as_str()), (1, ""));
@@ -164,12 +193,59 @@ mod tests {
         assert_eq!((ran.code, ran.err.as_str()), (1, "This could not be stored: Windows' error 5\n"));
     }
 
+    /// The same help as `share-login` gives for a window with raised rights, under this command's name.
+    #[test]
+    fn store_secret_says_where_to_run_it_when_the_store_refuses_with_1312() {
+        let secrets = MemorySecrets::new();
+        let why = "Credential Manager refused the entry: no logon session (os error 1312)";
+        secrets.refuse_sets(why);
+        let ran = store(&["tmdb_token"], "typed sentinel\n", &secrets);
+        let help = "lazymkvctl store-secret: this prompt cannot store a login; run lazymkvctl store-secret in a \
+                    Command Prompt that is not elevated";
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert_eq!(ran.err, format!("Your TMDb key (not shown): \nThis could not be stored: {why}\n{help}\n"));
+    }
+
+    #[test]
+    fn store_secret_refuses_an_empty_value_from_the_app() {
+        for name in ["tmdb_token", SHARE] {
+            let secrets = MemorySecrets::new();
+            let ran = store_given(&[name, PIPE], "", "", &secrets);
+            assert_eq!((ran.code, ran.err.as_str()), (1, "This could not be stored: no value was given\n"), "{name}");
+            assert_eq!(secrets.get(name), None);
+        }
+    }
+
+    /// A share's login has to be a user name and a password on two lines, as the engine reads it.
+    #[test]
+    fn store_secret_refuses_a_login_of_another_shape_from_the_app() {
+        for value in ["user-sentinel", "user-sentinel\n", "\npass sentinel", "user-sentinel\npass\nsentinel"] {
+            let secrets = MemorySecrets::new();
+            let ran = store_given(&[SHARE, PIPE], "", value, &secrets);
+            assert_eq!((ran.code, ran.err), (1, format!("This could not be stored: {SHARE_VALUE_SHAPE}\n")));
+            assert_eq!(secrets.get(SHARE), None);
+        }
+    }
+
+    /// Each value has the name that the app's own field has.
+    #[test]
+    fn store_secret_asks_in_the_apps_words() {
+        for (name, words) in [
+            ("tmdb_token", "Your TMDb key"),
+            ("ha_webhook_url", "Address of the webhook in Home Assistant"),
+            ("webhook_url", "Web address"),
+        ] {
+            let ran = store(&[name], "typed sentinel\n", &MemorySecrets::new());
+            assert_eq!((ran.code, ran.err), (0, format!("{words} (not shown): \n")));
+        }
+    }
+
     #[test]
     fn store_secret_asks_in_the_console() {
         let secrets = MemorySecrets::new();
         let ran = store(&["tmdb_token"], " typed sentinel \r\n", &secrets);
         assert_eq!((ran.code, ran.out.as_str()), (0, "Stored. Go back to lazymkv and choose Check again.\n"));
-        assert_eq!(ran.err, "tmdb_token (not shown): \n");
+        assert_eq!(ran.err, "Your TMDb key (not shown): \n");
         assert_eq!(ran.echo, [false, true]);
         assert_eq!(secrets.get("tmdb_token").as_deref(), Some(" typed sentinel "));
 

@@ -1,5 +1,5 @@
 //! A secret's way from the desktop app to a helper with the user's ordinary rights (the app's design, part 9.9). On
-//! many PCs Windows stores nothing for a program with raised rights. So the app makes a pipe for the one value, starts
+//! some PCs Windows stores nothing for a program with raised rights. So the app makes a pipe for the one value, starts
 //! the helper, waits for a client, and sends the value only if that client is the program it started. What the two say
 //! to each other is in `crate::hand_over`.
 //!
@@ -7,24 +7,20 @@
 //! the user's other programs, which can also read Credential Manager's entries themselves.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
-};
-use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId};
+use windows_sys::Win32::System::Pipes::{DisconnectNamedPipe, GetNamedPipeClientProcessId};
 use windows_sys::Win32::System::Threading::{GetProcessId, TerminateProcess};
 
-use super::pipe::{manual_event, pipe_stream, PIPE_BUFFER, PIPE_MODE};
+use super::pipe::{manual_event, pipe_instance, pipe_stream};
 use super::user_start::start_lowered;
-use super::{own_token, wide, Descriptor, PipeConnector, PipeServer};
+use super::{own_token, Descriptor, PipeConnector, PipeServer};
 use crate::hand_over::{give, is_pipe_name, pipe_name, take};
 use crate::security::secret_pipe_sddl;
 use crate::{IpcStream, UserSpawn, UserStartError};
@@ -47,7 +43,7 @@ pub enum NotHandedOver {
 
 /// Has `helper`, the full path of lazymkvctl.exe, store `value` as the secret `name`. It is started with the user's
 /// ordinary rights and gets the value over a pipe of its own, never on its command line. This waits for the answer, at
-/// most `LONGEST`, and the helper has ended after it. Def: the app's set-up, task 3. Use: the same, task 15.
+/// most `LONGEST`, and the helper is ended after it. Def: the app's set-up, task 3. Use: the same, task 15.
 pub fn hand_over(helper: &Path, name: &str, value: &str) -> Result<(), NotHandedOver> {
     let start = |pipe: &str| {
         let spawn = UserSpawn {
@@ -74,7 +70,7 @@ fn hand_over_to(
     let helper = Helper(start(&pipe.name).map_err(NotHandedOver::NotStarted)?);
     // A helper that has ended ends the wait too.
     let left = until.saturating_duration_since(Instant::now()).as_millis() as u32;
-    match PipeServer::connect(&pipe.handle, &pipe.event, helper.0.as_raw_handle(), left) {
+    match PipeServer::connect(&pipe.handle, &pipe.event, &helper.0, left) {
         Ok(None) => {}
         Ok(Some(_)) | Err(_) => return Err(NotHandedOver::NoAnswer),
     }
@@ -135,26 +131,7 @@ impl SecretPipe {
         // `real_user_sid()` goes here once krcm0209/lazymkv#163 has brought it.
         let user = own_token()?.user_sid;
         let descriptor = Descriptor::from_sddl(&secret_pipe_sddl(&user))?;
-        let attributes = descriptor.attributes();
-        let named = wide(&name);
-        // SAFETY: `named` is NUL-terminated and `attributes` points at `descriptor`; both outlive the call.
-        let raw = unsafe {
-            CreateNamedPipeW(
-                named.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_MODE,
-                1,
-                PIPE_BUFFER,
-                PIPE_BUFFER,
-                0,
-                &attributes,
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `raw` is the open pipe that CreateNamedPipeW just returned, which nothing else owns.
-        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let handle = pipe_instance(&name, &descriptor, true, 1)?;
         let stream = pipe_stream(handle.try_clone()?)?;
         Ok(SecretPipe { name, handle, event: manual_event()?, stream })
     }
@@ -179,7 +156,8 @@ fn random() -> io::Result<[u8; 16]> {
 struct Helper(OwnedHandle);
 
 impl Helper {
-    /// Whether this process, and no other, opened the client's end of `pipe`.
+    /// Whether the client's end of `pipe` was opened by a process with this one's number. Not covered: a program that
+    /// connected before the helper existed, passed its end on and ended, and whose number Windows then gave the helper.
     fn is_at(&self, pipe: &OwnedHandle) -> bool {
         let mut client = 0;
         // SAFETY: `pipe` is the open server end of a pipe; the call writes the client's process number to `client`.
@@ -227,12 +205,14 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
 
     use super::*;
-    use crate::testutil::within;
+    use crate::testutil::{ci_factor, within};
     use crate::win::pipe::tests::{as_medium_integrity, file_mapped, labels_of};
     use crate::win::read_handle;
 
     /// How long something may take that comes at once. A hang is what it catches.
     const SOON: Duration = Duration::from_secs(10);
+    /// Windows may end a wait up to one step of its clock early, 15.6 ms.
+    const STEP: Duration = Duration::from_millis(20);
     const VALUE: &str = "made-up \"value\"\r\nü";
     /// The arguments that make this test program run only `helper_child`.
     const HELPER_ARGS: [&str; 4] = ["--exact", "win::hand_over::tests::helper_child", "--ignored", "--nocapture"];
@@ -297,20 +277,22 @@ mod tests {
         wrote: Option<String>,
     }
 
-    /// Hands `VALUE` over to `helper_child` as `mode`.
-    fn handed_over(mode: &str, limit: Duration) -> Ran {
+    /// Hands `VALUE` over to `helper_child` as `mode`. The test fails when that goes on long after `limit`.
+    fn handed_over(mode: &'static str, limit: Duration) -> Ran {
         let scratch = Scratch::new("hand-over");
         let file = scratch.0.join("stored");
-        let mut started = None;
-        let begun = Instant::now();
-        let start = |pipe: &str| {
-            let (child, process) = helper(mode, pipe, &file);
-            started = Some(child);
-            Ok(process)
-        };
-        let result = hand_over_to(start, VALUE, limit);
-        let took = begun.elapsed();
-        Ran { result, took, helper: started.unwrap(), wrote: fs::read_to_string(&file).ok() }
+        within(limit + SOON, move || {
+            let mut started = None;
+            let begun = Instant::now();
+            let start = |pipe: &str| {
+                let (child, process) = helper(mode, pipe, &file);
+                started = Some(child);
+                Ok(process)
+            };
+            let result = hand_over_to(start, VALUE, limit);
+            let took = begun.elapsed();
+            Ran { result, took, helper: started.unwrap(), wrote: fs::read_to_string(&file).ok() }
+        })
     }
 
     /// Whether `helper` was ended with `Helper::end`'s code. By itself a test program ends with 0 or 101.
@@ -335,23 +317,26 @@ mod tests {
     /// The other program is this one, which is at the pipe before the helper has started.
     #[test]
     fn another_program_gets_nothing() {
-        let (mut stranger, mut started) = (None, None);
-        let start = |pipe: &str| {
-            stranger = Some(PipeConnector::new(pipe).open().unwrap());
-            let (child, process) = helper("stay-away", pipe, Path::new(""));
-            started = Some(child);
-            Ok(process)
-        };
-        let result = hand_over_to(start, VALUE, LONGEST);
+        let (result, stranger, started) = within(LONGEST + SOON, || {
+            let (mut stranger, mut started) = (None, None);
+            let start = |pipe: &str| {
+                stranger = Some(PipeConnector::new(pipe).open().unwrap());
+                let (child, process) = helper("stay-away", pipe, Path::new(""));
+                started = Some(child);
+                Ok(process)
+            };
+            let result = hand_over_to(start, VALUE, LONGEST);
+            (result, stranger.unwrap(), started.unwrap())
+        });
         assert!(matches!(result, Err(NotHandedOver::AnotherProgram)), "{result:?}");
-        let mut stream = pipe_stream(stranger.unwrap()).unwrap();
+        let mut stream = pipe_stream(stranger).unwrap();
         let got = within(SOON, move || {
             let mut got = Vec::new();
             stream.reader.read_to_end(&mut got).unwrap();
             got.len()
         });
         assert_eq!(got, 0);
-        assert!(was_ended(started.unwrap()));
+        assert!(was_ended(started));
     }
 
     #[test]
@@ -359,7 +344,7 @@ mod tests {
         let limit = Duration::from_secs(1);
         let ran = handed_over("stay-away", limit);
         assert!(matches!(ran.result, Err(NotHandedOver::NoAnswer)), "{:?}", ran.result);
-        assert!(ran.took < limit + SOON, "{:?}", ran.took);
+        assert!(ran.took + STEP >= limit, "{:?}", ran.took);
         assert!(was_ended(ran.helper));
     }
 
@@ -372,11 +357,10 @@ mod tests {
 
     #[test]
     fn a_helper_that_comes_and_says_nothing() {
-        let limit = Duration::from_secs(5);
+        let limit = Duration::from_secs(5) * ci_factor();
         let ran = handed_over("say-nothing", limit);
         assert!(matches!(ran.result, Err(NotHandedOver::NoAnswer)), "{:?}", ran.result);
         assert_eq!(ran.wrote.as_deref(), Some(VALUE), "it did not come within the limit");
-        assert!(ran.took < limit + SOON, "{:?}", ran.took);
         assert!(was_ended(ran.helper));
     }
 
@@ -385,11 +369,13 @@ mod tests {
     fn the_limit_holds_while_the_other_end_stays_open() {
         let mut pipe = SecretPipe::new().unwrap();
         let _open = PipeConnector::new(&pipe.name).open().unwrap();
-        let given = within(SOON, move || {
+        let (given, waited) = within(SOON, move || {
             let until = Instant::now() + Duration::from_millis(300);
-            give_until(until, &mut pipe.stream, VALUE, || disconnect(&pipe.handle))
+            let given = give_until(until, &mut pipe.stream, VALUE, || disconnect(&pipe.handle));
+            (given, Instant::now() >= until)
         });
         assert_eq!(given, Err(String::new()));
+        assert!(waited, "it ended before the limit");
     }
 
     /// The label is the medium one, so a program with ordinary rights gets in, as the helper has to.
