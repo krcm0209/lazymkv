@@ -25,19 +25,22 @@ name: Menu runtime
 #
 # A pull request or a branch that changes none of the build's inputs takes main's finished build of them from the cache
 # in place of building twice; its files are held to SHA256SUMS and to the manifest all the same, and the smoke job runs
-# as ever. A run for a tag always builds, so what is released never comes from a cache (docs/ci.md).
+# as ever. A run for a tag always builds, so no released program comes from a cache; the sources may, held to their
+# SHA-256 (docs/ci.md).
 #
 # It runs on a push to main that changes the manifest, packaging/menu-runtime, the release gate, its self-test and
-# fixtures, or this file (the workflow is part of what builds and checks the bytes), which saves the build for the runs
-# after it; by hand; and when another workflow calls it (workflow_call): release.yml does so for a pull request that
-# changes one of these files. The push trigger names a branch because GitHub does not apply a path filter to a tag
-# push, so without it every tag would also start a standalone run (the review of pull request #21 (X4)).
+# fixtures, the action that hands the build its sources, or this file (the workflow is part of what builds and checks
+# the bytes), which saves the build for the runs after it; by hand; and when another workflow calls it (workflow_call):
+# release.yml does so for a pull request that changes one of these files. The push trigger names a branch because GitHub
+# does not apply a path filter to a tag push, so without it every tag would also start a standalone run (the review of
+# pull request #21 (X4)).
 
 on:
   push:
     branches: [main]
     paths: ['packaging/tools.json', 'packaging/menu-runtime/**', 'packaging/release/gate.sh',
-            'packaging/release/gate-selftest.sh', 'packaging/release/fixtures/**', '.github/workflows/menu-runtime.yml']
+            'packaging/release/gate-selftest.sh', 'packaging/release/fixtures/**', '.github/workflows/menu-runtime.yml',
+            '.github/actions/kept-downloads/**']
   workflow_dispatch:
   workflow_call:
 
@@ -75,7 +78,9 @@ jobs:
       - name: The build's key
         id: key
         env:
-          FILES: ${{ hashFiles('packaging/menu-runtime/**', '.github/workflows/menu-runtime.yml') }}
+          FILES: >-
+            ${{ hashFiles('packaging/menu-runtime/**', '.github/workflows/menu-runtime.yml',
+            '.github/actions/kept-downloads/**') }}
         run: |
           set -euo pipefail
           digest="$(bash packaging/menu-runtime/inputs-digest.sh)"
@@ -98,13 +103,23 @@ jobs:
           cd "$RUNNER_TEMP/out1"
           sha256sum --check --strict SHA256SUMS
 
+      # The script takes a source from main's kept copies when a good one is there, by the curl put in front of the real
+      # one, and checks its SHA-256 as ever. So a server that is down stops neither a pull request nor a release.
+      - name: Use main's kept downloads
+        if: steps.finished.outputs.cache-hit != 'true'
+        uses: ./.github/actions/kept-downloads
+
       - name: First build
         if: steps.finished.outputs.cache-hit != 'true'
-        run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out1"
+        run: |
+          export PATH="$PWD/.github/actions/kept-downloads/bin:$PATH"
+          bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out1"
 
       - name: Second build, from clean
         if: steps.finished.outputs.cache-hit != 'true'
-        run: bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out2"
+        run: |
+          export PATH="$PWD/.github/actions/kept-downloads/bin:$PATH"
+          bash packaging/menu-runtime/build.sh "$RUNNER_TEMP/out2"
 
       # K4: the two builds of the same inputs must give the same bytes, every file of them, or nothing is kept. Every
       # difference is named before the step fails, so one run shows all of them.
