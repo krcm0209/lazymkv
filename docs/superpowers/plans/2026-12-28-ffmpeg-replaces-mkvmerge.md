@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-28 on the owner's "Yes, plan it"; approved the same day ("Approve, subagents"): questions 2 to 5 as recommended, a fresh subagent for each task and a review after each. On 2026-12-29 the owner chose the quick check ("Quick check") in place of the full comparison of question 1; the plan was changed to that before Task 4 began.
+**Status:** written on 2026-12-28 on the owner's "Yes, plan it"; approved the same day ("Approve, subagents"): questions 2 to 5 as recommended, a fresh subagent for each task and a review after each. On 2026-12-29 the owner chose the quick check ("Quick check") in place of the full comparison of question 1; the plan was changed to that before Task 4 began. Pull request 1 was merged on 2026-12-30 (krcm0209/lazymkv#130). The same day Tasks 8 to 16 were read against main e29f7cb9 and changed where main had moved on, above all for the extras of krcm0209/lazymkv#151; rulings FM-R25 to FM-R31 come from that.
 
 **Goal:** lazymkv makes, reads and checks its `.mkv` files with the FFmpeg it ships, checks every finished file against the rip before it is filed, and no longer ships or needs MKVToolNix.
 
@@ -31,7 +31,7 @@ Later, by name: the build's proof on the mini PC and three finished files for yo
 ## Global Constraints
 
 - Nothing about which tracks are kept, their order, names, languages or marks changes. The only new outcome for a user is a file that is *not* filed because it differs from the rip.
-- The core of the copy's arguments is the report's, letter for letter: `-fflags +noparse` before `-i`; `-copyts -avoid_negative_ts disabled -default_mode passthrough`; `-bsf:v setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\,PTS-500\,max(PREV_OUTDTS+1\,PTS-500))`, but for VC-1 (FM-R12). Three are new since the trial, `-xerror`, `-copyinkf` and `-fflags -autobsf` for the output (FM-R9, FM-R10); Task 7 tries them on real rips.
+- The core of the copy's arguments is the report's, letter for letter: `-fflags +noparse` before `-i`; `-copyts -avoid_negative_ts disabled -default_mode passthrough`; `-bsf:v setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\,PTS-500\,max(PREV_OUTDTS+1\,PTS-500))`, but for VC-1 (FM-R12); from Task 12b on the filter is given to each picture track by itself (FM-R26). Three are new since the trial, `-xerror`, `-copyinkf` and `-fflags -autobsf` for the output (FM-R9, FM-R10); Task 7 tries them on real rips.
 - FFmpeg and ffprobe must end with exit code 0, and that alone proves nothing (FM-R9). `mkvmerge`'s "1 is a warning" goes with it.
 - A job begun by an older engine goes on: its `mkvmerge.json`, its settings file and its journal still read.
 - Nothing private in the repository: no disc titles, job IDs, hosts, paths or user names; made-up names only. Test files are made during the test.
@@ -41,7 +41,8 @@ Later, by name: the build's proof on the mini PC and three finished files for yo
 - A push cancels the CI run before it. `ci.yml` finishes on Windows before the next push. A macOS job that GitHub cancels for lack of a runner is no failure and is not run again.
 - Lines at most 120 columns; doc comments as each crate has them (`Def:`, `Use:`).
 - Commits: signed, the owner's identity, no agent lines, none in the pull requests' texts. No push, pull request, merge or work on the mini PC without the owner's word for it.
-- Subagents get a model by name: Sonnet for Tasks 1, 10, 15, 17 and 18, Opus for the others and for every review.
+- Subagents get a model by name: Sonnet for Tasks 1, 8, 9, 10a, 10b, 14, 15, 17 and 18, Opus for the others and for every review.
+- No commit between Task 11 and Task 13b is installed anywhere: the rip's chapters are then counted by `ffprobe` and the finished file's by `mkvmerge`, so a film with a repeated chapter mark would fail.
 - krcm0209/lazymkv#127 (`job.rs`, message texts) and krcm0209/lazymkv#128 (`selftest.rs`, `steps.rs`, `check_text.rs`) change the same files. The second pull request starts from a main that has both, or is rebased onto it. Names, not line numbers, are given below; they were read at main ad6e9682 and checked against 583b2c8a.
 
 ## Review Focus
@@ -52,7 +53,7 @@ Later, by name: the build's proof on the mini PC and three finished files for yo
 4. An old `settings.json` with `"mkvmerge": null` or a path, and journal lines that name `mkvmerge`. The engine starts and reads them all. (Task 14)
 5. A good film with something rare in it: two chapter marks at one time, one short forced subtitle track in a very large film, subtitles in unusual blocks, an empty subtitle track. It is filed. (Tasks 4, 5, 8, 12)
 
-## This plan's rulings (FM-R1 to FM-R24)
+## This plan's rulings (FM-R1 to FM-R31)
 
 Rulings made while building are FM-E1 onwards, in the notes (`docs/phase2/ffmpeg-replaces-mkvmerge.md`).
 
@@ -91,6 +92,16 @@ Rulings made while building are FM-E1 onwards, in the notes (`docs/phase2/ffmpeg
 - **FM-R22. `tool_paths.mkvmerge` is read and dropped,** never written again.
 - **FM-R23. The self-test does not look for `setts`,** and the lowest version stays 7.0 (Linux CI runs layer 2 with 7.1). A user's own FFmpeg has the filter unless it was built without; then the copy fails with FFmpeg's own error. *Cost if wrong:* such a user learns it at the first copy, not at the self-test.
 - **FM-R24. MKVToolNix's environment variables are still taken away from tools,** and `mkvmerge.json` stays a known name in the problem report: old jobs hold it.
+
+**Made on 2026-12-30, against main e29f7cb9**
+
+- **FM-R25. A disc's extras get the same copy and the same check as the film,** through the same functions. A difference, a missing tool or a layout that cannot be copied leaves the extra out with its sentence; the film is filed already and stays. *Cost if wrong:* a few seconds for each extra.
+- **FM-R26. The `setts` filter is given to each picture track by itself** (`-bsf:v:<n>`), to all but VC-1 tracks, and a layout without a picture track is copied without it. An extra is kept whole, so it may hold two kinds of picture or sound alone; today such an extra is filed. This takes the place of FM-E9. *Cost if wrong:* the copy fails and the extra is left out.
+- **FM-R27. A file in the library that `ffprobe` cannot read, or did not read.** For `mkvmerge` a code above 1 meant the first. `ffprobe` gives 1 for it, and a run that Windows killed has 1 as well. So the driver says which it was: `Unreadable` when `ffprobe` ended by itself with a code other than 0 and wrote an error line, else `NotRead`. An unreadable file makes the extra take the next name, as today; one that was not read leaves the extra out. *Cost if wrong:* a second file beside an extra, or one extra less.
+- **FM-R28. An old job's rip is read again before anything is compared with it:** `header.json` is written, when it is not there, before the film's first copy and before an extra's layout is made. `mkvmerge` and `ffprobe` name five of 649 tracks differently (FM-R3), and an extra without a name of its own is known in the library by its tracks alone. *Cost if wrong:* one file with "(2)" in its name.
+- **FM-R29. The stand-ins get a second answer file.** Beside `<tool>.json` a stand-in reads `<tool>-files.json` when it is there, and looks there first. The answers about headers, copies and packets stand in it, so a scenario that lays its own `ffmpeg.json` or `ffprobe.json` over another keeps them. *Cost if wrong:* test code only.
+- **FM-R30. The copy's speeds that lazymkv has learned stay.** They come from `mkvmerge`; FFmpeg takes about 1.2 times as long, so the time shown is too short until ten copies were measured. The check's time (10 to 53 s for a film) is in no estimate.
+- **FM-R31. A stop that waits still lets the check end** (krcm0209/lazymkv#146), since a restart would copy the film again. A forced stop or a cancel ends it; the cancel is looked for after each header, copy and piece, before that step's error is judged. A restart deletes the partial file and copies again, as today.
 
 ## Files
 
@@ -340,44 +351,58 @@ A new branch from a main that holds pull request 1. The tree compiles and the en
 
 **Files:** Modify `crates/core/src/verify.rs`, `crates/engine/src/steps.rs` (`verify_staged` writes each sentence of `unchecked` into job.log; today nothing reads them); test `crates/fake-tools/tests/engine_disc_phase.rs`.
 
-- [ ] **Step 1: Failing tests** for `verify_rip`: scan 22 and file 21 give `chapters_ok`, `ok`, no mismatch, and in `unchecked` the sentence `chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is left out`; scan 22 and file 0, and scan 22 and file 23, stay mismatches; scan 1 and file 0 stays fine without a sentence. Change the tests that expect 21 of 22 to fail. `verify_final` is unchanged: the finished file must hold as many as the rip. In `engine_disc_phase.rs`, `a_repeated_chapter_mark_is_ripped_once`: scan 12, file 11: one rip, the sentence in job.log.
+- [ ] **Step 1: Failing tests** for `verify_rip`: scan 22 and file 21 give `chapters_ok`, `ok`, no mismatch, and in `unchecked` the sentence `chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is left out`; scan 22 and file 0, and scan 22 and file 23, stay mismatches; scan 1 and file 0 stays fine without a sentence. `the_chapter_count_is_read_from_the_first_edition` expects 21 of 22 to fail and changes; `only_a_count_of_one_is_met_by_no_chapter_list` stays. `verify_final` is unchanged: the finished file must hold as many as the rip. In `engine_disc_phase.rs`, `a_repeated_chapter_mark_is_ripped_once`: scan 12, file 11: one rip, the sentence in job.log once. Only `verify_staged` writes the sentences of `unchecked`; `staged_report`, which runs again for each later step, writes none. The older sentence about a codec that the table does not know comes into job.log with it.
 - [ ] **Step 2:** Run `CARGO test -p lazymkv-core verify`. Expected: FAIL. Change `rip_chapters_match` into a function with three answers. Run: PASS. Commit `feat(core): a repeated chapter mark is no reason to rip again`.
 
 ### Task 9: Every reader takes either header
 
-**Files:** Modify `crates/core/src/recording/files.rs` (`rip_label`), `core/src/audio/dataset.rs`, `core/src/subtitle/labels/row14.rs`; `crates/engine/src/{steps,file_phase,step10}.rs`; `crates/dev/src/cmd/{decide,golden,sheet,exp11,reconcile,report,levels_args}.rs`, `crates/dev/src/lib.rs`; their tests, and `crates/fake-tools/tests/report.rs`, which expects the words `<key>/mkvmerge.json is not here`.
+**Files:** Modify `crates/core/src/recording/files.rs` (`rip_label`), `core/src/audio/dataset.rs`, `core/src/subtitle/labels/row14.rs`; `crates/engine/src/{steps,file_phase,step10}.rs`; `crates/dev/src/cmd/{decide,golden,sheet,exp11,reconcile,report,levels_args}.rs`, `crates/dev/src/cmd/passes/recorded.rs`, `crates/dev/src/{lib,stale}.rs`; their tests, and `crates/fake-tools/tests/report.rs`, which expects the words `<key>/mkvmerge.json is not here`.
 
-**Consumes:** `header_in`. **Produces:** `fn staged_header(&self, key: &str) -> Result<MkvmergeIdent, String>` in `steps.rs` in place of `staged_ident`.
+**Consumes:** `header_in`. **Produces:** `fn staged_header(&self, key: &str) -> Result<MkvmergeIdent, String>` in `steps.rs` in place of `staged_ident` (three callers, `extra_layout` among them).
 
 Nothing writes `header.json` yet, so nothing changes for a job. This comes first because three of these readers are the engine's own: `read_back_inputs` after a restart before Decide (through `decide.rs`), `engine_decide_inputs` in `file_phase.rs`, and the review sheet's samples (`sheet.rs`).
 
+- `passes/recorded.rs` finds a title's folder by its header: either file will do.
 - `rip_label` accepts a folder that holds either file; a sentence that says a file is missing names `header.json` first and `mkvmerge.json` second.
 - `report.rs`'s "cannot be decided again" looks for either.
 - `step10.rs`'s two sentences about `mkvmerge.json` say `the header of <key>`.
 - `reconcile`'s argument `<mkvmerge_json>` becomes `<header>`; a file with a `streams` key is read by `file_header`, any other as `mkvmerge`'s.
 
 - [ ] **Step 1: Failing tests,** one for each reader: its own test's folder with `header.json` in place of `mkvmerge.json` (the text made by hand to say the same) gives the same result; a folder with neither gives today's error. For `read_back_inputs` and the sheet: `engine_restart.rs` and `engine_unsure.rs`, the file swapped in the job folder while the engine is stopped.
-- [ ] **Step 2:** `grep -rn '"mkvmerge.json"\|mkvmerge.json"' crates/*/src` afterwards names only `header.rs`, the report's tables and tests, and the one place that writes it (`verify_staged`). Run `CARGO test -p lazymkv-core`, `CARGO test -p lazymkv-dev`: PASS. Commit `feat: a rip's header may come from either program`.
+- [ ] **Step 2:** `grep -rn '"mkvmerge.json"\|mkvmerge.json"' crates/*/src` afterwards names, outside of tests, only `header.rs`, the report's tables, the one place that writes it (`verify_staged`) and the constants for the finished file's and a found file's header. Run `CARGO test -p lazymkv-core`, `CARGO test -p lazymkv-dev`: PASS. Commit `feat: a rip's header may come from either program`.
 
-### Task 10: The stand-ins answer as FFmpeg too
+### Task 10a: The stand-ins know headers in FFmpeg's form
 
-**Files:** Modify `corpus/scenarios/**` (data only), `crates/fake-tools/tests/common/mod.rs`; test `crates/fake-tools/tests/copy_scenarios.rs`.
+**Files:** Modify `crates/fake-tools/src/{main,scenario}.rs`, `corpus/scenarios/**` (data only), `crates/fake-tools/tests/common/mod.rs`, `engine_review.rs`, `engine_menu_map.rs`; test `crates/fake-tools/tests/copy_scenarios.rs`.
 
-Scenario folders are laid over one another file by file: a later folder's `ffprobe.json` or `ffmpeg.json` replaces the earlier one whole. So each one written here repeats the answers its scenario already has (`-version`, `-layouts`, the filter pass, `streamhash`, the subtitle packets, Probe's `-show_streams`), and adds:
+**Produces:** `<tool>-files.json` (FM-R29), the form of `<tool>.json`; `header-raw.json` (or `header-NN.json`), `header-partial.json`, and a header for each file that a scenario puts into the library.
 
-- `ffprobe.json`: `["stream_disposition", "title_tNN.mkv"]` gives `header-raw.json` (or `header-NN.json`); `["stream_disposition", ".partial"]` gives `header-partial.json`; `["-show_data_hash"]` gives `packets.csv`: for the length in that scenario's header, two pictures and a sound packet in the compared range of each of the three pieces. One list serves all pieces, since what lies outside a piece's range is not compared but at the film's two ends.
-- `ffmpeg.json`: `["-progress", ".partial"]` gives `copy-progress.txt`, on standard error `copy-report.txt` with FFmpeg's report lines for the scenario's tracks, and creates the partial file (`"arg_after": "matroska"` finds it, since the arguments end in `-f matroska <file>`); `["-progress", ".mks"]` the same for the subtitle file.
+- The stand-in looks for an answer in `<tool>-files.json` first, then in `<tool>.json`; the runs of each file are counted apart. A scenario folder may hold either file or both.
+- 30 scenarios hold a `mkvmerge.json`, and 56 files are headers in `mkvmerge`'s form (`*ident*.json`), eight of them laid over another scenario's without an answer file. Each header gets its twin under a name of the same pattern, so that the laying over still works.
+- `ffprobe-files.json` answers `["stream_disposition", "title_tNN.mkv"]`, `["stream_disposition", ".partial"]`, and in `movie-extras`, `movie-extras-copy` and `tv-extras` also `["stream_disposition", "<the library file's name>"]` for each file that `found_at` reads. `-ident-error` and `-partial-ident-error` answer with code 1 and an error line on standard error. `movie-direct-rerip` gives two answers in turn on purpose.
 
-They are due in the 25 scenarios with a `mkvmerge.json`, in each that lays a header file over another's, and in the six that have an `ffmpeg.json` or `ffprobe.json` of their own and no `mkvmerge.json`: `movie-direct-clip`, `-clip-twice`, `-ffmpeg-error`, `-ffmpeg-silent`, `-no-audio`, `-probe-error`. The scenarios for errors, hangs and warnings say the same thing with FFmpeg's exit codes: 2 becomes 1. The one in which exit 1 was a warning becomes an error (`two-subs-extract-warn` is renamed `two-subs-extract-exit-1`). Two answers that fit one run are handed out in turn, so that may happen only where the old file does it on purpose (a first bad header, then a good one).
+- [ ] **Step 1: Failing test** in `scenario.rs`: an answer in the second file wins, one that is only in the first is found, a missing second file changes nothing. See it fail, write it, PASS.
+- [ ] **Step 2:** The headers are changed over by a throwaway Python script in the scratch folder, by Task 2's table read backwards; it stops at a name or key it does not know and prints how many files it wrote.
+- [ ] **Step 3:** `both_answers_say_the_same`: for each scenario with both header files, `file_header` of the new one equals the old one parsed, flags that the old one lacks taken as false. It names 56 pairs. Run `CARGO test -p fake-tools --test copy_scenarios`: PASS.
+- [ ] **Step 4:** Helpers that write both forms: in `common/mod.rs` `ident_with`, `file_with_one_subtitle`, `file_with_both_subtitles`, `rivals_mkvmerge` (renamed `rivals`); in `engine_review.rs` `harness_with_two_sounds`; in `engine_menu_map.rs` the test that edits the text of the answers. One stand-in header gets the statistics tags as `ffprobe` names them (`BPS-eng`, `_STATISTICS_TAGS-eng` and so on) and the two empty lists that real answers hold, `programs` and `stream_groups`.
+- [ ] **Step 5:** The engine tests are unchanged and pass in CI. Commit `test: the stand-ins give headers as ffprobe does`.
 
-- [ ] **Step 1:** The headers are changed over by a throwaway Python script in the scratch folder, by Task 2's table read backwards; it stops at a name or key it does not know. It prints how many files it wrote.
-- [ ] **Step 2: A test for the script's work,** `both_answers_say_the_same`: for each scenario with both header files, `file_header` of the new one equals the old one parsed, flags that the old one lacks taken as false; and `no_run_fits_two_answers`: for each scenario laid over its base, the argument lists of `header_args`, `probe_args`, `packets_args`, `piece_args`, `final_args` and `evidence_args` each fit one answer, or as many as the old file gives in turn for that run. Run `CARGO test -p fake-tools --test copy_scenarios`. Expected: PASS, and it names the number of pairs, above 25.
-- [ ] **Step 3:** Helpers that write both forms: in `common/mod.rs` `ident_with`, `file_with_one_subtitle`, `file_with_both_subtitles`, `rivals_mkvmerge` (renamed `rivals`); in `engine_review.rs` `harness_with_two_sounds`, which writes `ident-raw.json` by hand. One stand-in header gets the statistics tags as `ffprobe` names them (`BPS-eng`, `_STATISTICS_TAGS-eng` and so on) and the two empty lists that real answers hold, `programs` and `stream_groups`.
-- [ ] **Step 4:** The engine tests are unchanged and pass in CI. Commit `test: the stand-ins answer as FFmpeg and ffprobe`.
+### Task 10b: The stand-ins copy as FFmpeg does
+
+**Files:** Modify `corpus/scenarios/**` (data only), `crates/fake-tools/tests/common/mod.rs`; test `copy_scenarios.rs`.
+
+- `ffmpeg-files.json`: `["pipe:1", ".partial"]` gives `copy-progress.txt`, on standard error `copy-report.txt` with FFmpeg's report, and creates the partial file (`"arg_after": "matroska"` finds it, since the arguments end in `-f matroska <file>`); `["pipe:1", ".mks"]` the same for the subtitle file. With several titles the title's key is a needle too. Never `-progress`: the sound-level pass has it as well, with a file named `.partial`, and would get the copy's answer.
+- `ffprobe-files.json`: `["-show_data_hash"]` gives `packets.csv`.
+- **One packet list serves all scenarios:** tracks 0 to 5, the same packet for each at 0 ms and at 8,000,000 ms, which lies after the longest stand-in film. So the first piece, the last and the whole of a short film hold a packet of every track, whatever the test keeps and in which order. The middle holds none; `layer2.rs` and the unit tests cover that.
+- **One report serves all scenarios:** tracks 0 to 5, read and written equal. The four whose headers hold MakeMKV's numbers (`-marked-first`, `-three-audio`, `-two-audio`, `-two-audio-alike`) get a report of their own with these numbers.
+- The scenarios for errors and hangs say the same thing with FFmpeg's exit codes: 2 becomes 1. `-remux-hang` and `-two-subs-extract-hang` create the file, print no growing `total_size` and hang. `movie-direct-two-subs-extract-warn` answers 1 from here on in the new form; its folder is renamed in Task 12a, together with the test that names it.
+
+- [ ] **Step 1: Failing test** `no_run_fits_two_answers`: for each scenario laid over its base as the tests lay it, the argument lists of `header_args`, `probe_args`, `packets_args`, `piece_args`, `final_args`, `evidence_args`, the filter pass, `streamhash_args`, `proxy_check_args` and `version_args` each fit one answer, or as many as the old file gives in turn for that run. A scenario that holds a rip has an answer for each of them that its jobs reach.
+- [ ] **Step 2:** Write the answers. Run `CARGO test -p fake-tools --test copy_scenarios`: PASS. The engine tests are unchanged and pass in CI. Commit `test: the stand-ins copy as FFmpeg does`.
 
 ### Task 11: The rip is checked with `ffprobe`
 
-**Files:** Modify `crates/engine/src/steps.rs` (`verify_staged`, and the `usable(Tool::Mkvmerge)` of RunScan, RipTitle and ExtractTitle), `selftest.rs` (`needed_tools`), `crates/core/src/job.rs` (`tool_missing`); tests `engine_disc_phase.rs`, `engine_file_phase.rs`, `engine_copy.rs`, `engine_unread.rs`, `engine_failures.rs`, `engine_ipc.rs`, `engine_review.rs`, `whole_job.rs`, `report.rs`; `crates/core/src/report/{full,tables,look,small}.rs`; `corpus/scenarios/movie-direct-old-tools/`.
+**Files:** Modify `crates/engine/src/steps.rs` (`verify_staged`, and the `usable(Tool::Mkvmerge)` of RunScan, RipTitle and ExtractTitle), `selftest.rs` (`needed_tools`), `crates/core/src/job.rs` (`tool_missing`); tests `engine_disc_phase.rs`, `engine_file_phase.rs`, `engine_copy.rs`, `engine_unread.rs`, `engine_failures.rs`, `engine_ipc.rs`, `engine_review.rs`, `engine_extras.rs`, `engine_checks.rs`, `engine_menu_map.rs`, `ctl_engine.rs`, `whole_job.rs`, `report.rs`, the unit tests of `job.rs`, `selftest.rs` and `verify.rs`; `crates/core/src/report/{full,tables,look,small}.rs`; `corpus/scenarios/movie-direct-old-tools/`.
 
 **Consumes:** `header`, `staged_header`.
 
@@ -385,49 +410,89 @@ They are due in the 25 scenarios with a `mkvmerge.json`, in each that lays a hea
 - `tool_missing`: `Ffprobe` waits in the disc phase and the file phase (today it returns the state unchanged in the disc phase, and a step that needs it would hang); `Ffmpeg` as today.
 - `needed_tools`: the disc phase and Extracting need `makemkvcon` and `ffprobe`; the others are unchanged until Tasks 12 and 13.
 - The whole-disc copy looks for `makemkvcon` only, as today; RunScan has looked for the other before it.
-- `movie-direct-old-tools` holds its job before the scan because its `mkvmerge` is too old. Now its `ffprobe` must be: version 6.1. The case of a version that cannot be judged (`N-121000-…`, in `engine_ipc.rs`) moves to a file that the test writes itself.
+- `movie-direct-old-tools` holds its job before the scan because its `mkvmerge` is too old. Now its `ffprobe` must be: version 6.1. The case of a version that cannot be judged (`N-121000-…`, that scenario's `ffprobe-version.txt`, read by two tests in `engine_ipc.rs`) moves to a file that the test writes itself.
+- Tests that say the opposite today become `ffmpeg`'s, for which the rule stays: `no_ffprobe_lets_the_disc_phase_finish_and_waits_in_awaiting_tool`, `an_old_ffprobe_lets_the_disc_phase_finish_and_holds_the_file_phase`, `a_missing_ffprobe_or_ffmpeg_lets_the_disc_phase_run_on`. `a_makemkv_check_holds_the_disc_phase_token_until_its_listing_ends` and `a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit` take `ffprobe` away and wait for a scan; they would now wait for ever, and take `ffmpeg` away instead, or `mkvmerge` where only the count of rows matters.
+- DTS-ES needs no code: `ffprobe` gives "DTS-ES" with 7 channels when the rear channel is there and "DTS" with 6 when not, and `verify_rip` takes both. The comments at `dts_es_rear_channel` name both readers; a unit test holds both cases. This rests on FFmpeg's published source, no rip here shows 7 channels.
+- In the report, the track names in `header.json` are names of the disc for `look.rs`, as those in `mkvmerge.json` are, and `small.rs` names the call.
 - The problem report gets `<t>/header.json` whole in this task, or no stand-in job can be decided again from its report. Its table has the fields of `ffprobe-streams.json`'s, the seven `disposition` fields read (`attached_pic` too), `/format/duration` and `/chapters/*/id` as numbers. The statistics tags keep their names with empty values, as in `mkvmerge.json`'s table: `decide.json` holds the names, and a replay compares them. Language and name go as they do for `mkvmerge.json`; all else is out, `programs` and `stream_groups` by `UNREAD`.
 
 - [ ] **Step 1: Failing tests:** `a_rip_is_checked_with_ffprobe` (a direct movie: `header.json` is there after Ripping, no `mkvmerge` run before the remux); `no_ffprobe_starts_no_disc`, `ffprobe_lost_before_the_rip_waits_without_ripping` and `a_job_waiting_for_ffprobe_scans_once_a_retry_finds_it` (today's three `mkvmerge` tests, for `ffprobe`). In `report.rs`, the tests that decide a job again from its report pass with `header.json` alone; in `values.rs` a header with a film's name in a chapter title and in `format.tags` loses both. In the changed tests the sentences read `ffprobe exited with code 1` and `the rip's header read failed` as before.
 - [ ] **Step 2:** See them fail: `CARGO test -p fake-tools --test engine_disc_phase no_ffprobe`. Write the code. Run the named tests: PASS.
 - [ ] **Step 3:** Push; the whole suite is green on Windows. Commit `feat(engine): ffprobe checks the rip`.
 
-### Task 12: The copy
+### Task 12a: The subtitle copy
 
-**Files:** Modify `steps.rs` (`remux`, ExtractSubtitleEvidence), `step10.rs` (`extract`, `extract_into`), `selftest.rs` (`needed_tools`); tests `engine_file_phase.rs`, `engine_failures.rs`, `engine_restart.rs`, `engine_refile.rs`, `engine_unsure.rs`, `engine_copy.rs`, `engine_app.rs`, `engine_tv.rs`, `engine_tv_sheet.rs`, `engine_score.rs`, `whole_job.rs`, `report.rs`, `common/mod.rs`; the report's rows for the two records.
+**Files:** Modify `step10.rs` (`extract`, `extract_into`), `steps.rs` (ExtractSubtitleEvidence), `passes.rs` (`Runs::need`), `selftest.rs` (`needed_tools`); tests `engine_file_phase.rs`, `engine_failures.rs`, `engine_unsure.rs`, `engine_score.rs`, `engine_tv.rs`, `report.rs`, `common/mod.rs`, the unit tests of `passes.rs`; the report's row for the record.
 
-**Consumes:** `final_args`, `evidence_args`, `copy_final`, `copy_subtitles`, `COPY_STALLED`, `copy_counts`.
+**Consumes:** `evidence_args`, `copy_subtitles`, `copy_counts`.
 
-What changes: the records are `<key>/remux-ffmpeg.txt` and `<key>/evidence-ffmpeg.txt`; `step10::extract` takes `ffmpeg: &Path` where it took `mkvmerge`, gives its `ceiling` to the copy, and its sentences say `ffmpeg wrote no …`; each listing `sub-<n>.packets.json` must hold as many packets as `copy_counts` of the copy's report says were written for track `n` (FM-R9), else `subtitle stream s:<n>: ffprobe listed <a> packets, ffmpeg wrote <b>`, and a report that does not name the track is a failure as well; a missing `ffmpeg` gives `ToolMissing { Ffmpeg }`; `needed_tools` for Inspecting and Ejected is `ffprobe` and `ffmpeg`, for Remuxing and Decided `mkvmerge`, `ffprobe` and `ffmpeg`. Before the first copy of a title without `header.json`, the rip's header is read into it, so rip and finished file are counted by the same reader. The space check stays: the finished file may be up to 32 MB larger than `mkvmerge`'s, and `write_bytes_needed` adds a margin to the rip's size.
+- The record is `<key>/evidence-ffmpeg.txt`, and `EVIDENCE_OUTPUT` names it, in the sentence too. `extract` takes `ffmpeg: &Path` where it took `mkvmerge` and gives its `ceiling` to the copy; its sentences say `ffmpeg wrote no …`.
+- Each listing `sub-<n>.packets.json` must hold as many packets as `copy_counts` of the copy's report says were written for track `n` (FM-R9), else `subtitle stream s:<n>: ffprobe listed <a> packets, ffmpeg wrote <b>`; a report that does not name the track is a failure as well.
+- `Runs::need(Ffmpeg)` is true for the subtitle pass too. Today it is true for sound alone, and a job with only that pass due would start a program without a name. `need(Mkvmerge)` goes.
+- `needed_tools` for Inspecting and Ejected: `ffprobe` and `ffmpeg`. A missing `ffmpeg` gives `ToolMissing { Ffmpeg }`.
+- Tests that find the extraction by its `.mks` file look for `ffmpeg` with `pipe:1`. `engine_score.rs` and `engine_tv.rs` copy a good answer over a hanging one: `ffmpeg-files.json` in place of `mkvmerge.json`. `-extract-warn` is renamed `-extract-exit-1`, with `mkvmerge_exit_1_is_accepted_and_exit_2_fails_the_decision`, which becomes a failure for 1.
 
-Tests that find or hold a remux by `--gui-mode` or `--track-order` (`ident_follows_the_next_remux`, `remux_subtitle_tracks`, `remuxes_of`, and by hand in the last three engine files) use `-progress` with `.partial`; those that find the subtitle extraction by its `.mks` file look for `ffmpeg`. `engine_score.rs` and `engine_tv.rs` copy a good answer over a hanging one: `ffmpeg.json` in place of `mkvmerge.json`. A test that asserts that *no* remux ran (`engine_unsure.rs`; look for others in `engine_copy.rs` and `engine_refile.rs`) must ask for `ffmpeg`, or it passes without checking anything.
+- [ ] **Step 1: Failing tests:** `only_the_subtitle_pass_finds_ffmpeg`; `exit_1_fails_the_subtitle_copy`; `subtitles_cut_short_decide_nothing` (the copy ends with 0 and `Read error`: DecisionFailed, or the wait for the share while staging does not answer; no reading of the half file); `a_listing_shorter_than_the_copy_decides_nothing` (`ffprobe` ends with 0, says nothing and lists one packet less than FFmpeg wrote: DecisionFailed).
+- [ ] **Step 2:** See them fail, write the code, run the named tests: PASS. Push; green. Commit `feat(engine): FFmpeg copies the subtitles out`.
 
-- [ ] **Step 1: Failing tests:** `the_remux_is_ffmpegs` (the run's arguments equal `final_args`, `-y` among them); `a_held_job_of_an_older_engine_is_filed` (held with `mkvmerge.json` only, whose chapter count is one above `ffprobe`'s; approved; Filed, no second rip); `exit_1_fails_the_copy` for both copies; `subtitles_cut_short_decide_nothing` (the subtitle copy ends with 0 and `Read error`: DecisionFailed, or the wait for the share while staging does not answer; no reading of the half file); `a_listing_shorter_than_the_copy_decides_nothing` (`ffprobe` ends with 0, says nothing and lists one packet less than FFmpeg wrote: DecisionFailed); `a_copy_that_stands_still_waits_for_the_share` (progress blocks without growth, the library root not answering: the wait, and the sentence after `COPY_STALLED`).
-- [ ] **Step 2:** See them fail, write the code, run the named files: PASS. Push; green. Commit `feat(engine): FFmpeg makes the final file and the subtitle file`.
+### Task 12b: The final copy, for films and extras
 
-### Task 13: Nothing is filed that differs from the rip
+Needs the answer on VC-1 (Task 7, Step 3).
 
-**Files:** Modify `steps.rs` (`verify_partial`), `selftest.rs` (`needed_tools`: Remuxing and Decided need `ffprobe` and `ffmpeg`); create `corpus/scenarios/movie-direct-copy-differs/`; tests `engine_file_phase.rs`, `engine_failures.rs`, `engine_restart.rs`, `engine_review.rs`, `whole_job.rs`, `report.rs`, `copy_scenarios.rs`, `common/mod.rs`; the report's rows for `partial-header.json` (the table of `header.json`), `copy-check.json` (goes in), `<t>/piece-*` (never there themselves, but their exit files need the row).
+**Files:** Modify `crates/tools/src/track_copy.rs` (FM-R26), `steps.rs` (`remux`, `run_remux`, `remux_extra`, `mkvmerge_for_extras`, `file_extra`, `ExtrasWork`), `selftest.rs` (`needed_tools`); tests `layer2.rs`, `engine_file_phase.rs`, `engine_failures.rs`, `engine_restart.rs`, `engine_refile.rs`, `engine_unsure.rs`, `engine_copy.rs`, `engine_app.rs`, `engine_extras.rs`, `engine_pace.rs`, `engine_review.rs`, `engine_tv.rs`, `engine_tv_sheet.rs`, `whole_job.rs`, `report.rs`, `common/mod.rs`; the report's row for the record.
 
-**Consumes:** `header`, `copy_counts`, `count_differences`, `picture_seconds`, `pieces`, `read_piece`, `piece_differences`. A sentence about a failed read of the rip says "the rip", not its file name, which may hold the disc's name.
+**Consumes:** `final_args`, `copy_final`, `COPY_STALLED`, `staged_header`. **Produces:** `fn read_header(&self, key: &str)`, which reads the rip's header into `<key>/header.json` when it is not there; `fn tool_for_extras(work, tool)` in place of `mkvmerge_for_extras`, one cell for each tool, with the sentence `<tool> was not found`.
 
-For each wanted title: the header into `<key>/partial-header.json` and `verify_final` as today; then the counts, from `<key>/remux-ffmpeg.txt.stderr`; then the pieces, each read from the rip and from the finished file, one after the other (`<key>/piece-<n>-rip` and `<key>/piece-<n>-file`, of which only `.stderr` and `.exit.json` exist); then `<key>/copy-check.json`: `{"tracks":[{"rip":0,"file":0,"packets":4,"bytes":4000}],"pieces":3,"differences":[]}`. The first step that finds a difference ends the check. The pairs come from the layout and the staged report. Progress goes on under the title's key, a sixth for each read. A failed read of the rip is classed by the staging root, of the finished file by the library root, a difference by both (`share_or_unknown`). A difference gives `FileVerifyFailed { Unknown }` with `the finished file differs from the rip: ` and the sentences joined by `; `. A header without MakeMKV's numbers gives a line in job.log (FM-R16). A restart or a lost share returns to Remuxing, which deletes the partial file and copies again, as today.
+- The record is `<key>/remux-ffmpeg.txt`, for an extra as for the film: `run_remux` serves both.
+- FM-R26 in `final_args`: `-bsf:v:<n>` for each picture track that is not VC-1; no picture track, no filter. An `Err` still when the header does not name a picture track of the layout. `layer2.rs` copies a made-up title with two picture tracks and one with sound alone.
+- FM-R28: `remux` calls `read_header` before `staged_report`, `file_extra` before `extra_layout`. A header that cannot be read is classed as the copy's failure is (`share_or_unknown`; for an extra `extra_failed`).
+- FM-R31: `check_cancel` (in the extras `not_stopped`) after the header read and after the copy, before the error is judged.
+- `needed_tools` for Remuxing and Decided: `mkvmerge`, `ffprobe` and `ffmpeg`. Verified needs none, as today: a tool that the extras miss leaves them out and holds nothing.
+- The space check stays: the finished file may be up to 32 MB larger than `mkvmerge`'s, and `write_bytes_needed` adds 5 % to the rip's size. A small extra on a nearly full disk can fail in the copy and is then left out; the notes say so.
 
-Tests that find today's check by `-J` and `.partial` use `stream_disposition` and `.partial`. In `movie-direct-copy-differs`, `["-show_data_hash", ".partial"]` stands before `["-show_data_hash"]`: the first piece read from the finished file gets the differing list and ends the check, every one after Retry the equal one, the rip always the equal one. `no_run_fits_two_answers` names this scenario as its one exception.
+Tests that find, hold or count a remux by `--gui-mode` or `--track-order` (`ident_follows_the_next_remux`, `remux_subtitle_tracks`, `remuxes_of`, in `engine_extras.rs` `first_remux` and `hang_the_first_remux`, by hand in others, `engine_pace.rs`' file name) use `pipe:1` with `.partial`. A test that asserts that *no* remux ran must ask for `ffmpeg`, or it passes without checking anything. The job `no-remux` in `report.rs` lacks another tool's version now.
 
-- [ ] **Step 1: Failing tests:** `no_mkvmerge_runs_in_a_whole_job`; `a_file_that_differs_is_not_filed` (a packet of the `.partial` listing has another hash: Failed, the sentence, no file in the library, the rip there; after Retry with an equal listing: Filed); `a_copy_with_a_packet_too_few_is_not_filed` (the report says one packet fewer than MakeMKV's number); `a_copy_without_a_report_is_not_filed`; `a_hole_in_a_rip_without_makemkvs_numbers_is_a_failed_read`; `an_empty_listing_is_no_pass`; `a_listing_cut_short_waits_for_the_share` (once for each root: exit 0, `Read error`, the root not answering; and while it answers: Failed with the read's sentence, not a difference's); `a_restart_in_the_check_copies_again`; `a_cancel_ends_the_check`; `the_check_keeps_no_listing` (no `piece-1-rip` file, and no line of it in what a connected client gets). `whole_job.rs`: the new files are in the list of a finished job.
+- [ ] **Step 1: Failing tests:** `the_remux_is_ffmpegs` (the run's arguments equal `final_args`, `-y` among them); `an_extra_is_copied_by_ffmpeg`; `a_held_job_of_an_older_engine_is_filed` (held with `mkvmerge.json` only, whose chapter count is one above `ffprobe`'s; approved; Filed, no second rip); `an_old_job_s_extra_is_not_filed_twice` (its `mkvmerge.json` says "AC-3 Dolby Surround EX", its twin is in the library); `exit_1_fails_the_copy`; `an_extra_whose_copy_fails_is_left_out`; `a_copy_that_stands_still_waits_for_the_share` (progress blocks without growth, the library root not answering: the wait, and the sentence after `COPY_STALLED`); in `track_copy.rs` two kinds of picture, VC-1 beside H.264, and no picture.
+- [ ] **Step 2:** See them fail, write the code, run the named files: PASS. Push; green. Commit `feat(engine): FFmpeg makes the finished files`.
+
+### Task 13a: No film is filed that differs from the rip
+
+**Files:** Modify `steps.rs` (`verify_partial`), `selftest.rs` (`needed_tools`: Remuxing and Decided need `ffprobe` and `ffmpeg`); create `corpus/scenarios/movie-direct-copy-differs/`; tests `engine_file_phase.rs`, `engine_failures.rs`, `engine_restart.rs`, `engine_review.rs`, `engine_library_folders.rs`, `whole_job.rs`, `report.rs`, `copy_scenarios.rs`, `common/mod.rs`; the report's rows for `<t>/partial-header.json` (the table of `header.json`), `<t>/copy-check.json` (goes in), and `<t>/piece-<n>-rip`, `<t>/piece-<n>-file` (never there themselves, but their exit files need the row; a row with `*` in its name lets no exit file in).
+
+**Consumes:** `header`, `copy_counts`, `count_differences`, `picture_seconds`, `pieces`, `read_piece`, `piece_differences`. **Produces:** `fn check_copy(…)` in `steps.rs`, for one copied title: the counts, the pieces and `copy-check.json`. It answers with a difference, a failed read and the root it belongs to, or a cancel; its caller makes a failure or a left-out extra of it. A sentence about a failed read of the rip says "the rip", not its file name, which may hold the disc's name.
+
+For each main title (`plan.main_titles()`): the header into `<key>/partial-header.json` and `verify_final` as today; then the counts, from `<key>/remux-ffmpeg.txt.stderr`; then the pieces, each read from the rip and from the finished file, one after the other (`<key>/piece-<n>-rip` and `<key>/piece-<n>-file`, of which only `.stderr` and `.exit.json` exist); then `<key>/copy-check.json`: `{"tracks":[{"rip":0,"file":0,"packets":4,"bytes":4000}],"pieces":3,"differences":[]}`. The first step that finds a difference ends the check. The pairs come from the layout and the staged report. Progress goes on under the title's key, a sixth for each read. The rip is read here for the first time in this step, so a missing rip and the staging root are among its failures: a failed read of the rip is classed by the staging root, of the finished file by the library root, a difference by both (`share_or_unknown`). A difference gives `FileVerifyFailed { Unknown }` with `the finished file differs from the rip: ` and the sentences joined by `; `. A header without MakeMKV's numbers gives a line in job.log (FM-R16). A restart or a lost share returns to Remuxing, which deletes the partial file and copies again, as today. Stops and cancels: FM-R31.
+
+Tests that find today's check by `-J` and `.partial` use `stream_disposition` and `.partial`; one that is missed hangs or passes without checking anything. In `movie-direct-copy-differs`, `["-show_data_hash", ".partial"]` stands before `["-show_data_hash"]`: the first piece read from the finished file gets the differing list and ends the check, every one after Retry the equal one, the rip always the equal one. `no_run_fits_two_answers` names this scenario as its one exception.
+
+- [ ] **Step 1: Failing tests:** `no_mkvmerge_runs_in_a_whole_job` (a job without extras); `a_file_that_differs_is_not_filed` (a packet of the `.partial` listing has another hash: Failed, the sentence, no file in the library, the rip there; after Retry with an equal listing: Filed); `a_copy_with_a_packet_too_few_is_not_filed` (the report says one packet fewer than MakeMKV's number); `a_copy_without_a_report_is_not_filed`; `a_hole_in_a_rip_without_makemkvs_numbers_is_a_failed_read`; `an_empty_listing_is_no_pass`; `a_listing_cut_short_waits_for_the_share` (once for each root: exit 0, `Read error`, the root not answering; and while it answers: Failed with the read's sentence, not a difference's); `a_restart_in_the_check_copies_again`; `a_forced_stop_in_the_check_copies_again`; `a_cancel_ends_the_check`; `the_check_keeps_no_listing` (no `piece-1-rip` file, and no line of it in what a connected client gets). `whole_job.rs`: the new files are in the list of a finished job.
 - [ ] **Step 2:** See them fail, write the code, run: PASS.
-- [ ] **Step 3:** Push; green. Commit `feat(engine): every finished file is checked against its rip`.
+- [ ] **Step 3:** Push; green. Commit `feat(engine): every film is checked against its rip before it is filed`.
+
+### Task 13b: Nor an extra
+
+**Files:** Modify `steps.rs` (`remux_extra`, `found_at`, `run_ident`, `ended_by_itself`), `crates/tools/src/ffprobe.rs` (`header`); tests `engine_extras.rs`, `engine_library_folders.rs`, `mkvmerge_ffprobe_driver.rs`, `whole_job.rs`, `report.rs`; the report's row for `<t>/found-header.json` (out, as `found-mkvmerge.json`).
+
+**Consumes:** `check_copy`. **Produces:** FM-R27 in `ffprobe::header`: `enum HeaderError { Unreadable(String), NotRead(String) }`.
+
+- `remux_extra` reads the partial file's header with `ffprobe` into `<key>/partial-header.json` and calls `check_copy`. A difference leaves the extra out with its sentence, never `FileVerifyFailed`; a lost root is `Lost`; `not_stopped` stands after the header and each piece.
+- `found_at` reads a library file into `<key>/found-header.json`. `Unreadable`: the extra takes the next name. `NotRead`: it is left out, with a sentence. `ended_by_itself` and `run_ident` go.
+
+- [ ] **Step 1: Failing tests:** `an_extra_that_differs_is_left_out_and_the_film_stays`; `a_cancel_in_an_extra_s_check_leaves_it_out`; `no_mkvmerge_runs_in_a_job_with_extras`; in the driver's tests: code 1 with an error line is `Unreadable`; code 1 without one, a run ended at its limit, a cancel and code 0 with `Read error` are `NotRead`. Changed: `an_extra_never_replaces_a_file_it_finds` and the test beside it on a file that was not read in time, and the count of looks into the library.
+- [ ] **Step 2:** See them fail, write the code, run: PASS. Push; green. Commit `feat(engine): every extra is checked against its rip`.
 
 ### Task 14: `mkvmerge` leaves the engine
 
-**Files:** Delete `crates/tools/src/mkvmerge.rs`; modify `core/src/{job,settings,toolver}.rs`, `tools/src/{lib,lookup}.rs`, `engine/src/{selftest,steps,step10}.rs`, `platform/src/win/host.rs`, `core/src/check_text.rs` (from krcm0209/lazymkv#128), `packaging/release/smoke.ps1` (the self-test's expected rows, or the release's dry run fails on this pull request), `layer2.rs`, the tests that still name it, the old answers under `corpus/scenarios/`.
+**Files:** Delete `crates/tools/src/mkvmerge.rs`; modify `core/src/{job,settings,toolver}.rs`, `tools/src/{lib,lookup}.rs`, `engine/src/{selftest,steps,step10}.rs`, `platform/src/win/host.rs`, `core/src/check_text.rs` (from krcm0209/lazymkv#128), `packaging/release/smoke.ps1` (the self-test's expected rows, or the release's dry run fails on this pull request), `crates/app-model/src/checks.rs` and `status/tests.rs`, `engine/src/pace.rs`, `platform/src/{fakes,win/job}.rs`, `core/src/report/small.rs`, `docs/privacy.md` (what it says lazymkv runs), `layer2.rs`, the tests that still name it, the old answers under `corpus/scenarios/`.
 
 - `Tool::ALL` has four; `#[serde(alias = "mkvmerge")]` stands on `Ffprobe`, and `from_str` does not know the old word.
 - `ToolPaths` is read through a struct with the old field (`#[serde(from = "…")]`, `default` and `deny_unknown_fields` on that struct), so a wrong key is still refused.
 - `tool_found` gives `ToolFound { Ffprobe }` for a file-phase return.
 - The self-test's list is `makemkvcon, ffprobe, ffmpeg, java`, then the folders.
-- `layer2.rs` loses its three `mkvmerge` tests; `ffmpeg.yml` expects 11. `both_answers_say_the_same` goes with the old answers.
+- `CHECK_ROWS` in `check_text.rs` has 17 rows.
+- `layer2.rs` loses its three `mkvmerge` tests; `ffmpeg.yml` expects three fewer than before this task. `both_answers_say_the_same` goes with the old answers.
+- The stand-in's own tests use `mkvmerge` as their example (`replay.rs`, `ocr_driver.rs`, `tools_record.rs`, `ffmpeg_driver.rs`); they take another tool. `mkvmerge_ffprobe_driver.rs` becomes `ffprobe_driver.rs`.
+- The small report's version key `mkvmerge` stays for old jobs; its setting goes.
 
 - [ ] **Step 1: Failing tests:** `an_old_settings_file_with_mkvmerge_loads_and_is_written_without_it` (null, and a path); `a_journal_line_that_names_mkvmerge_reads_as_ffprobe`; in `engine_ipc.rs` the self-test's names; in `engine_failures.rs` each tool's version run, now two tools.
 - [ ] **Step 2:** See them fail, write the code. `grep -rni mkvmerge crates corpus/scenarios` afterwards gives only: `MkvmergeIdent` and `mkvmerge_names`, the reading of old jobs, the alias and the old settings field, the environment variables of `security.rs`, the report's rows for old jobs, `lazymkv-dev`'s recorded evidence, and phase 0's names in doc comments. Every other hit is changed or explained in the notes.
@@ -440,7 +505,7 @@ Tests that find today's check by `-J` and `.partial` use `stream_disposition` an
 
 The files' own rows came with Tasks 11 to 13. This task sets what FFmpeg says when a copy fails:
 
-- `<t>/remux-ffmpeg.txt.stderr` is the failed remux's part, kept when the exit file beside it says anything but 0; `<t>/remux-ffmpeg.txt` stays out as "how far a copy got"; `<t>/evidence-ffmpeg.txt*` stays out with the subtitles; `<t>/piece-*.stderr` stays out.
+- `<t>/remux-ffmpeg.txt.stderr` is the failed remux's part, kept when `<t>/remux-ffmpeg.txt.exit.json` holds a code other than 0 or none. Its row stands before `*.stderr`, since the first row that fits counts. For `mkvmerge`'s file 1 stays a good code. Of the file go in the last 20 lines marked as errors or warnings, not the last 20 lines, which can be FFmpeg's report alone. `<t>/remux-ffmpeg.txt` stays out as "how far a copy got"; `<t>/evidence-ffmpeg.txt*` stays out with the subtitles; `<t>/piece-*.stderr` stays out.
 - A line of FFmpeg's goes in only in its own form, `[error] …`, `[warning] …`, `[fatal] …`, with or without `[<part> @ 0x…] ` before it, through `sentence`. `[info] …` and `[verbose] …` lines are left out and not counted as unknown, but for the report's lines of FM-R16, which hold numbers only and go in.
 - The rows for `mkvmerge`'s files stay.
 
@@ -457,7 +522,7 @@ A new branch from a main that holds pull request 2.
 **Files:** Modify `.github/workflows/{ci,ffmpeg}.yml`, `CONTRIBUTING.md`, `docs/ci.md`.
 
 - [ ] **Step 0:** `copied_bytes`, `cut_short` and `run_kept` are public for tests alone by then: make them narrower.
-- [ ] **Step 1:** Take out the three installs of MKVToolNix, `LAZYMKV_TEST_MKVMERGE`, the step "Fetch mkvmerge …" and `archive.ps1` from the paths that start `ffmpeg.yml`. `grep -rni "mkvtoolnix\|mkvmerge" .github` gives nothing. Push: green on both systems, layer 2 with 11 passed. Commit `ci: no MKVToolNix`.
+- [ ] **Step 1:** Take out the three installs of MKVToolNix, `LAZYMKV_TEST_MKVMERGE`, the step "Fetch mkvmerge …" and `archive.ps1` from the paths that start `ffmpeg.yml`. `grep -rni "mkvtoolnix\|mkvmerge" .github` gives nothing. Push: green on both systems, layer 2 with as many passed as after Task 14. Commit `ci: no MKVToolNix`.
 
 ### Task 17: The package
 
@@ -469,7 +534,7 @@ A new branch from a main that holds pull request 2.
 
 ### Task 18: The documents
 
-**Files:** Modify `README.md`, `CONTRIBUTING.md`, `docs/privacy.md`, `docs/phase2/engine.md`, `docs/phase5/what-to-keep.md`, the two design specs (`2026-10-04-lazymkv-design.md`, `2026-10-21-phase-2-engine-design.md` parts 5.3, 5.7, 5.11, 11.1 to 11.5, 12.1), the report, the notes.
+**Files:** Modify `README.md`, `CONTRIBUTING.md`, `docs/privacy.md`, `docs/phase2/engine.md`, `docs/phase5/what-to-keep.md`, `docs/phase5/app-engine.md`, the two design specs (`2026-10-04-lazymkv-design.md`, `2026-10-21-phase-2-engine-design.md` parts 5.3, 5.7, 5.11, 11.1 to 11.5, 12.1), the report, the notes.
 
 - [ ] **Step 1:** Each place that says what lazymkv does *now* says FFmpeg. In the specs an amendment is marked as such with its date; the owner's answer of 2026-12-27 on the libraries' sources gets the line that it is no longer needed. Rulings and notes of finished work keep their words. `CHANGELOG.md` is left alone: only the pull request that raises the version writes it.
 - [ ] **Step 2:** `grep -rni "mkvmerge\|mkvtoolnix" README.md CONTRIBUTING.md docs/privacy.md` gives only what is said about old jobs. Commit `docs: FFmpeg does mkvmerge's work`.
@@ -486,10 +551,10 @@ Needs the owner's yes by name: the package on the mini PC, one disc, and the eng
 
 | Condition | Where |
 |---|---|
-| 1. The same packets and times for every kind lazymkv meets | Tasks 6, 7; for kinds never seen, the check of Task 13 on every file; VC-1 is question 5 |
+| 1. The same packets and times for every kind lazymkv meets | Tasks 6, 7; for kinds never seen, the check of Tasks 13a and 13b on every file; VC-1 is question 5 |
 | 2. Nothing that matters missing from the header | Tasks 2, 6; FM-R2 adds the language form |
 | 3. The files play in the owner's players | Task 7, Step 5; Task 19 |
-| 4. Every finished file compared before it is filed | Tasks 5, 13: the quick check, by the owner's choice of 2026-12-29 |
+| 4. Every finished file compared before it is filed | Tasks 5, 13a, 13b: the quick check, by the owner's choice of 2026-12-29 |
 | 5. Our own FFmpeg does what the trial's did | Tasks 1, 6, 7 |
 
 ## Not in this plan
