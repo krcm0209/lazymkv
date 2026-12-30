@@ -12,8 +12,8 @@ use lazymkv_core::settings::SettingsProblem;
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
 use super::{
-    copied_before, job_of, title_with_episodes, was_stopped, waits_for, Body, Card, Entry, NoTime, Now, PageButton,
-    Pending, Press, View,
+    copied_before, job_of, title_with_episodes, visible, was_stopped, waits_for, Body, Card, Entry, NoTime, Now,
+    PageButton, Pending, Press, View,
 };
 use crate::checks::title_of_problem;
 use crate::picture::{needs_disc, Aside, AsideKind, KnownJob, Picture};
@@ -72,6 +72,7 @@ fn told_apart(told: Vec<(Entry, Option<&KnownJob>)>) -> Vec<Entry> {
 fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
     let id = &job.summary.id;
     let button = |label, press: Press, main| view.pending.button(label, press, main);
+    let (told, details) = told_by_engine(job);
     let (own_words, buttons) = match &job.summary.state {
         State::NeedsReview { .. } => {
             let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
@@ -79,7 +80,7 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
         }
         State::Failed { class, .. } => {
             let own_words = if was_stopped(job) { words::LINE_STOPPED } else { words::LINE_NOT_COPIED };
-            let mut said = said_by_engine(job).unwrap_or_else(|| own_words.into());
+            let mut said = told.unwrap_or(own_words).to_string();
             let capable = *class != FailureClass::DriveIncapable;
             let disc_missing = needs_disc(&job.summary.state) && !view.picture.disc_in(job);
             if capable && disc_missing && !has_a_younger_job(view, job) {
@@ -95,7 +96,7 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             let delete = button(words::BUTTON_DELETE_COPY, Press::DeleteCopy(id.clone()), false);
             let can_try = capable && !disc_missing && !waits_its_turn;
             let buttons = can_try.then_some(again).into_iter().chain([delete]).collect();
-            return Some(entry(id.clone(), view.title(job), said, buttons));
+            return Some(Entry { details, ..entry(id.clone(), view.title(job), said, buttons) });
         }
         // The engine refuses every press on a disc that is not there.
         state if state.is_disc_phase() && !view.picture.disc_in(job) => {
@@ -106,7 +107,8 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<Entry> {
             (own_words, vec![button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true)])
         }
     };
-    Some(entry(id.clone(), view.title(job), said_by_engine(job).unwrap_or(own_words), buttons))
+    let said = told.map_or(own_words, str::to_string);
+    Some(Entry { details, ..entry(id.clone(), view.title(job), said, buttons) })
 }
 
 /// Whether the disc of `job` has a younger job. The engine makes a new one when a disc comes back whose copy was
@@ -118,9 +120,13 @@ fn has_a_younger_job(view: &View, job: &KnownJob) -> bool {
     !fingerprint.is_empty() && younger.any(|other| other.summary.fingerprint == *fingerprint)
 }
 
-/// The engine's sentence on `job`.
-fn said_by_engine(job: &KnownJob) -> Option<String> {
-    job.summary.sentence.clone().filter(|sentence| !sentence.trim().is_empty())
+/// What the engine says of `job`, and the technical details. The whole text, which has a command to type and the
+/// details in it, is taken only from an engine that is older than the message in parts.
+fn told_by_engine(job: &KnownJob) -> (Option<&str>, Option<String>) {
+    match &job.summary.plain {
+        Some(plain) => (visible(Some(&plain.said)), visible(plain.details.as_deref()).map(str::to_string)),
+        None => (visible(job.summary.sentence.as_deref()), None),
+    }
 }
 
 /// Two sentences in a row. The engine's own does not always end with a full stop.
@@ -141,7 +147,7 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
         AsideKind::NotCopied => words::LINE_NOT_TAKEN,
         AsideKind::ByHand => words::LINE_BY_HAND,
     };
-    let said = if aside.said.trim().is_empty() { own_words } else { &aside.said };
+    let said = visible(Some(&aside.said)).unwrap_or(own_words);
     let said = if aside.copy_again_asked { words::WAITING_FOR_COPY } else { said };
     let job = aside.job.as_ref().filter(|_| aside.kind == AsideKind::CopiedBefore && !aside.copy_again_asked);
     // The engine tells of its last jobs only. One that is not among them was filed long ago: a deleted one has taken
@@ -152,7 +158,8 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Entry {
     };
     let again = |id: &String| view.pending.button(words::BUTTON_COPY_AGAIN, Press::CopyAgain(id.clone()), false);
     let buttons = job.filter(can_again).map(again).into_iter().collect();
-    entry(key_of_aside(&aside.drive), view.title_of_aside(aside), said.into(), buttons)
+    let details = visible(aside.details.as_deref()).map(str::to_string);
+    Entry { details, ..entry(key_of_aside(&aside.drive), view.title_of_aside(aside), said.into(), buttons) }
 }
 
 /// The key of the entry about a disc in `drive` that no job's state tells of.

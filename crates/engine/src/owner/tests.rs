@@ -390,7 +390,7 @@ fn an_unreadable_volume_sends_failed_with_a_null_job_id() {
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::Unknown });
     assert_eq!((sent[0].job_id.clone(), sent[0].fingerprint.clone()), (None, None));
     assert_eq!(sent[0].drive.as_deref(), Some("tok0"));
-    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD film disc, so I leave it alone.");
+    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD movie disc, so I leave it alone.");
     assert!(h.engine_log().contains(
         "tok0: the disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
@@ -1964,6 +1964,43 @@ fn the_walk_that_settings_set_starts_leaves_the_drive_at_disc() {
     let refused = "tok0: no job starts: staging_root is unset";
     h.wait("the second walk", |h| h.engine_log().matches(refused).count() == 2);
     assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
+}
+
+/// The desktop app shows the parts of a waiting or failed job on its page, and those of the notice as Windows' message.
+/// Both are made from the same record, so they say the same, and a new client reads them too.
+#[test]
+fn the_notice_and_the_summary_have_the_same_parts() {
+    let scan = |class| {
+        let event = Some(Event::ScanFailed { failure: failure(class) });
+        ("RunScan", StepScript::Result(StepResult { event, message: Some("made-up sentence".to_string()) }))
+    };
+    let h = Harness::new_scripted(vec![scan(FailureClass::ToolMissing), scan(FailureClass::Unknown)], json!({}));
+    let mut peer = Peer::open(&h);
+    for (disc, event, said) in [
+        ("disc-a", "waiting", "A program I need is missing or too old. I go on by myself once it is there."),
+        ("disc-b", "failed", "Something went wrong, and this disc is not filed. Before you try again, put the disc in \
+            the drive."),
+    ] {
+        let id = id_of(&h, disc);
+        h.insert("tok0", disc);
+        h.deliver();
+        let notice = peer.until(|line| line["type"] == json!("notice") && line["payload"]["job_id"] == json!(id));
+        let notice = &notice["payload"];
+        assert_eq!(notice["event"], json!(event));
+        let update = peer.until(|line| {
+            line["type"] == json!("job_update") && line["payload"]["id"] == json!(id)
+                && !line["payload"]["sentence"].is_null()
+        });
+        let update = &update["payload"];
+        assert_eq!(update["sentence"], notice["message"]);
+        let name = disc.to_uppercase();
+        let parts = json!({"about": format!("The disc \"{name}\""), "said": said, "details": "made-up sentence"});
+        assert_eq!((&notice["plain"], &update["plain"]), (&parts, &parts), "{disc}");
+        let jobs = Peer::open(&h).overview(|overview| !overview["jobs"].is_null())["jobs"].take();
+        let shown = jobs.as_array().unwrap().iter().find(|job| job["id"] == json!(id)).unwrap();
+        assert_eq!(shown["plain"], parts, "{disc}");
+        h.remove("tok0");
+    }
 }
 
 /// The failure is reported as every failed walk is, but the drive shows what is in it now.

@@ -2331,7 +2331,7 @@ fn a_sheet_asked_again_without_the_length_says_nothing_and_goes_on() {
 fn a_sheet_printed_again_whole_says_the_picked_film_is_too_long_once() {
     let doc = proposed_with_identity();
     let (again, _) = too_long_for(&doc);
-    let line = "of a film that runs 2 h 59 min.";
+    let line = "of a movie that runs 2 h 59 min.";
     let (code, out, err, requests) =
         review(&["review", JOB], &doc, vec![Say::Ok(value_of(&again))], "1\n\nExtended Cut\n\nn\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");

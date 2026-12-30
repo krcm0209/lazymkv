@@ -546,6 +546,7 @@ mod tests {
             drive: Some(E.into()),
             message: "This disc was copied before, so it comes out again.".into(),
             time: at(19, 1),
+            plain: None,
         }))
     }
 

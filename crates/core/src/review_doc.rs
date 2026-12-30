@@ -7483,9 +7483,9 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     /// 1 h 46 min of a film TMDb says runs 2 h 59 min.
     const HALF: ShortFilm = ShortFilm { seconds: 6360, runtime_min: 179 };
     /// What the sheet says of `HALF`.
-    const HALF_LINE: &str = "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs.";
+    const HALF_LINE: &str = "This disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two discs.";
     /// The same for `film_disc`'s and `rival_disc`'s longest title, 1:58:42.
-    const DISC_LINE: &str = "This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs.";
+    const DISC_LINE: &str = "This disc holds 1 h 59 min of a movie that runs 2 h 59 min. It may be one of two discs.";
 
     /// `record` with every decided title holding film_too_short for `HALF`.
     fn held_as_short(mut record: JobRecord) -> JobRecord {
@@ -7520,7 +7520,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(point.reasons, vec![ReviewReason::FilmTooShort]);
         assert_eq!(
             point.sentence,
-            "Titles: this disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs. Approving \
+            "Titles: this disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two discs. Approving \
              files it as it stands."
         );
         assert!(point.answerable);
@@ -7538,8 +7538,8 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     /// What the sheet says of `HALF` when a title of the scan that is not filed as the film is long enough to be it.
-    const OTHER_LINE: &str = "The title filed as the film runs 1 h 46 min, and the film runs 2 h 59 min. Another title \
-                              on this disc is long enough to be the film.";
+    const OTHER_LINE: &str = "The title filed as the movie runs 1 h 46 min, and the movie runs 2 h 59 min. Another \
+                              title on this disc is long enough to be the movie.";
     /// Sentence 16 (Z4-35).
     const REMEMBER: &str = "If the film is a title that was not ripped, discard the job and remember the film: the \
                             disc is then planned as a film when you put it in again.";

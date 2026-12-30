@@ -2653,7 +2653,7 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
     let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
     let news = News::ExtrasByEverything.text();
     h.settle();
-    assert_eq!(told(&h), [news]);
+    assert_eq!(told(&h), [news.as_str()]);
     let mut c = Client::open(&h);
     assert_eq!(c.snapshot()["keep_news"], news);
     drop(c);
@@ -2662,7 +2662,7 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
     assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
     h.restart();
     h.settle();
-    assert_eq!(told(&h), [news]);
+    assert_eq!(told(&h), [news.as_str()]);
 }
 
 /// settings.json can become one from before the question while the engine runs, as when an old copy of it is put back.

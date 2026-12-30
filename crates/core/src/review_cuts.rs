@@ -163,7 +163,7 @@ pub fn hours_and_minutes(minutes: u32) -> String {
 pub fn short_film_line(short: &ShortFilm) -> String {
     let held = hours_and_minutes(short.seconds.saturating_add(30) / 60);
     let whole = hours_and_minutes(short.runtime_min);
-    format!("This disc holds {held} of a film that runs {whole}. It may be one of two discs.")
+    format!("This disc holds {held} of a movie that runs {whole}. It may be one of two discs.")
 }
 
 /// What the sheet says in place of `short_film_line` when the scan has a title long enough to be the film
@@ -173,8 +173,8 @@ pub(crate) fn longer_title_line(short: &ShortFilm) -> String {
     let filed = hours_and_minutes(short.seconds.saturating_add(30) / 60);
     let whole = hours_and_minutes(short.runtime_min);
     format!(
-        "The title filed as the film runs {filed}, and the film runs {whole}. Another title on this disc is long \
-         enough to be the film."
+        "The title filed as the movie runs {filed}, and the movie runs {whole}. Another title on this disc is long \
+         enough to be the movie."
     )
 }
 
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn the_short_films_line_is_the_specs() {
         let line = |seconds| short_film_line(&ShortFilm { seconds, runtime_min: 179 });
-        let said = "This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs.";
+        let said = "This disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two discs.";
         assert_eq!(line(6360), said);
         // To the nearest minute.
         assert_eq!((line(6330).as_str(), line(6389).as_str()), (said, said));
@@ -464,11 +464,11 @@ mod tests {
         let line = |runtime_min| {
             held_short_line(&plan, &typed, &settings, ShortFilm { seconds: 3600, runtime_min })
         };
-        assert_eq!(line(179), "This disc holds 1 h of a film that runs 2 h 59 min. It may be one of two discs.");
+        assert_eq!(line(179), "This disc holds 1 h of a movie that runs 2 h 59 min. It may be one of two discs.");
         assert_eq!(
             line(119),
-            "The title filed as the film runs 1 h, and the film runs 1 h 59 min. Another title on this disc is long \
-             enough to be the film."
+            "The title filed as the movie runs 1 h, and the movie runs 1 h 59 min. Another title on this disc is long \
+             enough to be the movie."
         );
     }
 

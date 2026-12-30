@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use lazymkv_core::ipc::{DriveState, DriveSummary, JobSummary, JobUpdate, Notification, Overview, Progress, Snapshot};
+use lazymkv_core::ipc::{
+    DriveState, DriveSummary, JobSummary, JobUpdate, Notification, Overview, Plain, Progress, Snapshot,
+};
 use lazymkv_core::job::{waiting_return, NotifyEvent, State};
 use lazymkv_core::review::ReviewReason;
 
@@ -95,8 +97,12 @@ pub struct Aside {
     pub job: Option<String>,
     /// That job's title.
     pub title: Option<String>,
-    /// The engine's words.
+    /// What the engine calls the disc in its message. None from an engine that sends no parts.
+    pub about: Option<String>,
+    /// The engine's words, without the command where it sends them in parts.
     pub said: String,
+    /// The technical sentence, where the engine sends it apart.
+    pub details: Option<String>,
     /// When the engine said it, in Unix seconds.
     pub at: u64,
     /// The user chose "Copy it again", so the disc has to be put in once more (SP-E3).
@@ -360,13 +366,19 @@ impl Picture {
         if kind == AsideKind::NotCopied && has_a_job {
             return;
         }
+        let (about, said, details) = match notice.plain {
+            Some(Plain { about, said, details }) => (Some(about), said, details),
+            None => (None, notice.message, None),
+        };
         self.aside.retain(|aside| aside.drive != drive);
         self.aside.push(Aside {
             drive,
             kind,
             job: notice.job_id,
             title: notice.title,
-            said: notice.message,
+            about,
+            said,
+            details,
             at: notice.time,
             copy_again_asked: false,
         });
@@ -507,6 +519,7 @@ mod tests {
             expected_disc_out_unix: None,
             expected_in_library_unix: None,
             expected: None,
+            plain: None,
         }
     }
 
@@ -545,6 +558,7 @@ mod tests {
             drive: Some(E.into()),
             message: "What the engine says.".into(),
             time,
+            plain: None,
         }))
     }
 
@@ -717,7 +731,9 @@ mod tests {
             kind: AsideKind::CopiedBefore,
             job: Some("a".into()),
             title: Some(LIGHTHOUSE.into()),
+            about: None,
             said: "What the engine says.".into(),
+            details: None,
             at: 60,
             copy_again_asked: false,
         };
@@ -729,6 +745,21 @@ mod tests {
         }
         picture.take(drive(Reading), 90);
         assert_eq!(picture.aside(), []);
+    }
+
+    /// SP-R25. An engine that is older than the parts sends the whole text, as in the other tests here.
+    #[test]
+    fn a_notice_in_parts_is_kept_in_its_parts() {
+        let mut picture = picture(Reading, Vec::new());
+        let Incoming::Notice(told) = notice(failed_event(), None, 60) else { panic!("no notice") };
+        let plain = Plain {
+            about: "The disc in drive E".into(),
+            said: "What the engine says to a program.".into(),
+            details: Some("A technical sentence.".into()),
+        };
+        picture.take(Incoming::Notice(Box::new(Notification { plain: Some(plain.clone()), ..*told })), 60);
+        let Aside { about, said, details, .. } = picture.aside()[0].clone();
+        assert_eq!((about, said, details), (Some(plain.about), plain.said, plain.details));
     }
 
     /// SP-E3: nothing of the engine tells it.

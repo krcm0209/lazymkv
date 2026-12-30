@@ -16,9 +16,9 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | What | What it holds now |
 |---|---|
 | `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
-| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state |
+| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state. Since 2026-12-30 `plain` beside it: the same message in its parts, left out in every other state ([below](#a-message-in-its-parts)) |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
-| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Only `engine_restarted`, and `new_version` while the app is not connected, go to the desktop app alone, after its `hello` |
+| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Since 2026-12-30 with `plain`, the message in its parts ([below](#a-message-in-its-parts)). Only `engine_restarted`, and `new_version` while the app is not connected, go to the desktop app alone, after its `hello` |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
 | `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it. Since 2026-12-29 also an optional `wait`, which `lazymkvctl stop --wait` sets: the engine stops once no step runs ([notes](stopping-and-coming-back.md)) |
@@ -57,6 +57,24 @@ looks at once and then as follows:
 the reason to `start-refused.json` there. The next start that succeeds removes the file. When no engine answers,
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
+
+### A message in its parts
+
+Added 2026-12-30 with the desktop app's status page. The text of a message has a command to type and technical details
+in it. Beside a button both are in the way, so `notice`, the webhooks and a job's summary have the same message once
+more, in `plain`:
+
+| Key | What it holds | Example |
+|---|---|---|
+| `about` | the title. Without a sure one the disc's own name, or its drive. `lazymkv` in a message about no disc | `The Paper Lighthouse`, `The disc "PAPER LIGHTHOUSE"`, `The disc in drive E` |
+| `said` | the sentence without `about`, a command or the details. Its first letter is large, but for the name lazymkv | `Something went wrong, and this disc is not filed.` |
+| `details` | the technical text after "Details:". Left out when there is none | the text of the tool that failed |
+
+- `message` and `sentence` keep the whole text, letter for letter, but for one word: "movie" stands where "film" stood.
+- Of `folders_closed`, `engine_restarted`, `new_version`, `new_question` and `test`, `said` is all of the text but its
+  command and its details.
+- An engine from before this change sends no `plain`. A client then shows the whole text.
+- [All sentences without their command](app-status-words.md#what-lazymkv-says-about-a-disc) are listed for the app.
 
 ## The checks
 
@@ -367,7 +385,7 @@ Windows' Task Scheduler:
 | EP-E30 | Closed is what does not open or takes no file. Little room and `session_login` are not closed. | The user hears of a login that is gone only after the next restart. |
 | EP-E31 | The second look asks only the folders that were closed, with the settings of its own time, and counts only a folder that the settings still have at its end. | A folder that closes between the two looks is not in the message. |
 | EP-E32 | A stop does not wait for a folder. The row in work and those after it are `cancelled`; those that are done keep their word. | One more thread for each check. |
-| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. | In these three cases the page and the message say it differently. |
+| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. `plain` comes from the same call and differs in the same cases. | In these three cases the page and the message say it differently. |
 | EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Five more sentences to keep in step with the form's. |
 | EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
 | EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |
@@ -384,7 +402,7 @@ From the plan:
 - `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
 - The first real start of the app by the engine is looked at on the owner's PC.
 - A test of Windows' own message. The plain sentence for a disc that waits, is held or failed is in its job's summary
-  (`sentence`), and `test_message` tests the webhooks.
+  (`plain`), and `test_message` tests the webhooks.
 
 And what the app has to know:
 
@@ -402,7 +420,7 @@ And what the app has to know:
 - For a disc that waits and is already in the drive when the engine starts, the message goes out before the engine
   accepts a program. The app never gets that `notice`; it sees the disc only in `discs_waiting` of the snapshot.
 - The message about a disc that waits for the answers ends with `Answer with: lazymkvctl keep ask`. The app
-  gets that text as `notice`.
+  gets that text as `notice`, and without the command in the `plain` of it.
 - An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
   start is to be timed.
 - After a folder was changed while a check looked at it, the self-test holds the old folder's row until that row is

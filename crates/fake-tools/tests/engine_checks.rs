@@ -704,12 +704,11 @@ fn a_folder_that_stays_closed_gives_one_message() {
     // A client that comes only now hears nothing of a message sent before.
     let (mut late, _) = opened(&h);
     h.fire_timers();
+    let told = "lazymkv can't use the folders for movies and TV shows. This folder asks for a name and a password.";
     assert_eq!(late.next_notice(), json!({
         "event": "folders_closed", "folders": ["movies_root", "tv_root"],
-        "job_id": null, "fingerprint": null, "title": null, "drive": null,
-        "message": "lazymkv can't use the folders for movies and TV shows. \
-                    This folder asks for a name and a password.",
-        "time": 1_792_900_000,
+        "job_id": null, "fingerprint": null, "title": null, "drive": null, "message": told,
+        "time": 1_792_900_000, "plain": {"about": "lazymkv", "said": told},
     }));
     after_the_look(&mut c);
     assert_eq!(h.timers().pending(), [0; 0], "a third look is due");
@@ -979,13 +978,15 @@ fn sentence_of(jobs: &Value, id: &str) -> Value {
 }
 
 /// Asserts that the sentence of the job in `update`, the `job_update` of the state it stopped in, is the message of the
-/// last notification the job sent, and that a new client finds it in the snapshot. Returns the notification.
+/// last notification the job sent, and its parts the notification's, and that a new client finds the sentence in the
+/// snapshot. Returns the notification.
 fn says_its_message(h: &Harness, update: &Value) -> Notification {
     let id = update["id"].as_str().unwrap();
     h.settle();
     let sent = h.notifications().into_iter().rfind(|sent| sent.job_id.as_deref() == Some(id));
     let sent = sent.unwrap_or_else(|| panic!("{id} sent nothing"));
     assert_eq!(update["sentence"], json!(sent.message), "job_update: {:?}", sent.event);
+    assert_eq!(update["plain"], json!(sent.plain.as_ref().expect("the parts of the message")), "{:?}", sent.event);
     let jobs = Client::open(h).snapshot()["jobs"].clone();
     assert_eq!(sentence_of(&jobs, id), json!(sent.message), "snapshot: {:?}", sent.event);
     sent

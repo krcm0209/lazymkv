@@ -694,7 +694,8 @@ fn a_new_version_is_told_once_and_stays_in_the_overview() {
     look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
     let notice = c.next_notice();
     assert_eq!(notice, json!({"event": "new_version", "version": "0.2.0", "job_id": null, "fingerprint": null,
-        "title": null, "drive": null, "message": IS_OUT, "time": START}));
+        "title": null, "drive": null, "message": IS_OUT, "time": START,
+        "plain": {"about": "lazymkv", "said": IS_OUT}}));
     c.until_overview(|overview| overview["new_version"] == "0.2.0");
     let file = json!({"format": "lazymkv version check v1", "asked_unix": START, "newest": "0.2.0", "told": "0.2.0"});
     assert_eq!(kept(&h), Some(file));

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::DriveState::{Disc, Empty, Reading};
-use lazymkv_core::ipc::{DiscWaiting, JobSummary, CANCELLED};
+use lazymkv_core::ipc::{DiscWaiting, JobSummary, Plain, CANCELLED};
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent};
 use lazymkv_core::keep::Key;
 use lazymkv_core::plan::Mode;
@@ -854,6 +854,90 @@ fn an_entry_without_the_engines_sentence_is_not_empty() {
     assert_eq!(said(failure(), Some(CANCELLED)), "You stopped this copy");
 }
 
+/// A message of the engine in its parts.
+fn parts(about: &str, said: &str, details: Option<&str>) -> Plain {
+    Plain { about: about.into(), said: said.into(), details: details.map(str::to_string) }
+}
+
+/// SP-R25: beside a button the command in the whole text would be wrong. An older engine sends only that text.
+#[test]
+fn an_entry_says_the_engines_message_in_parts() {
+    let entry = |state: State, plain: Option<Plain>| {
+        let told = |job: &mut JobSummary| (job.sentence, job.plain) = (Some("The whole text.".into()), plain);
+        let Entry { title, said, details, .. } = entries(&in_state(state, false, told).page())[0].clone();
+        (title, said, details)
+    };
+    let held = || State::NeedsReview { held: Held::DispositionGate };
+    let shown = |said: &str, details: Option<&str>| (LIGHTHOUSE.into(), said.into(), details.map(str::to_string));
+    let full = parts(LIGHTHOUSE, "One question.", Some("A detail."));
+    assert_eq!(entry(held(), Some(full.clone())), shown("One question.", Some("A detail.")));
+    assert_eq!(entry(held(), Some(parts(LIGHTHOUSE, "One question.", None))), shown("One question.", None));
+    assert_eq!(entry(held(), None), shown("The whole text.", None));
+    // Empty parts leave no hole.
+    assert_eq!(entry(held(), Some(parts(LIGHTHOUSE, " ", Some(" ")))), shown("Waiting for your answers", None));
+    // What the app adds itself stands after the sentence, not after the details.
+    let failure = failed(FailureClass::MediaReadError, State::Ripping);
+    assert_eq!(entry(failure, Some(full)), shown("One question. Put the disc in again.", Some("A detail.")));
+}
+
+/// In the place of a title the engine names the disc, or its drive, also once the disc is out and the app no longer
+/// knows its name.
+#[test]
+fn a_disc_without_a_sure_title_is_called_as_the_engine_calls_it() {
+    let called = |from: State, title: Option<&str>, reasons: Vec<ReviewReason>, about: Option<&str>| {
+        let page = in_state(State::AwaitingShare { return_to: boxed(from) }, true, |job| {
+            (job.title, job.review_reasons) = (title.map(str::to_string), reasons);
+            job.plain = about.map(|about| parts(about, "Said.", None));
+        });
+        let page = page.page();
+        assert_eq!(page.sign.title, entries(&page)[0].title);
+        page.sign.title
+    };
+    let named = "The disc \"PAPER LIGHTHOUSE\"";
+    // Without the engine's name for it: the disc is in its drive, or it is out.
+    for (from, without) in [(State::Ripping, LABEL), (State::Inspecting, "Your disc")] {
+        let from = || from.clone();
+        assert_eq!(called(from(), None, vec![], Some(named)), named);
+        assert_eq!(called(from(), Some(LIGHTHOUSE), vec![ReviewReason::IdentityAmbiguous], Some(named)), named);
+        assert_eq!(called(from(), Some(LIGHTHOUSE), vec![ReviewReason::MultipleFeatures], Some(named)), LIGHTHOUSE);
+        assert_eq!(called(from(), None, vec![], Some(" ")), without);
+        assert_eq!(called(from(), None, vec![], None), without);
+    }
+}
+
+/// A disc that no job's state tells of has the parts of the engine's message.
+#[test]
+fn an_entry_of_a_disc_without_a_job_has_the_messages_parts() {
+    let of = |event: NotifyEvent, job: Option<&JobSummary>, plain: Plain, label: Option<&str>| {
+        let story = quiet().drive(at(20, 6), E, Reading, None).notice_in_parts(at(20, 7), E, event, job, plain);
+        let page = story.drive(at(20, 7), E, Disc, label).page();
+        let Entry { title, said, details, .. } = entries(&page)[0].clone();
+        assert_eq!(page.sign.title, title);
+        (title, said, details)
+    };
+    let shown = |title: &str, said: &str, details: Option<&str>| {
+        (title.to_string(), said.to_string(), details.map(str::to_string))
+    };
+    // The engine no longer lists the job, and its message has no title.
+    let untitled = job("old", None, at(16, 12), State::Filed);
+    let named = "The disc \"TIN HARBOUR\"";
+    let before = |label| of(NotifyEvent::AlreadyRipped, Some(&untitled), parts(named, "Copied before.", None), label);
+    assert_eq!(before(None), shown(named, "Copied before.", None));
+    assert_eq!(before(Some("TIN_HARBOUR")), shown(named, "Copied before.", None));
+    let titled = job("old", Some(HARBOUR), at(16, 12), State::Filed);
+    let before = of(NotifyEvent::AlreadyRipped, Some(&titled), parts(HARBOUR, "Copied before.", None), None);
+    assert_eq!(before, shown(HARBOUR, "Copied before.", None));
+
+    // One that lazymkv does not copy goes by its own name, or by none.
+    let refused = |label| {
+        let unread = parts("The disc in drive E", "The drive shows no files on it.", Some("a technical sentence"));
+        of(NotifyEvent::Failed { class: FailureClass::Unknown }, None, unread, label)
+    };
+    let said = "The drive shows no files on it.";
+    assert_eq!(refused(Some("PHOTOS")), shown("PHOTOS", said, Some("a technical sentence")));
+    assert_eq!(refused(None), shown("This disc", said, Some("a technical sentence")));
+}
+
 /// SP-R30.
 #[test]
 fn a_button_stands_only_where_the_engine_takes_it() {
@@ -1060,6 +1144,32 @@ fn a_question_about_a_disc_without_a_title() {
     let question = asks_about(&copied, Press::Stop("lighthouse".into()));
     assert_eq!(question, "Stop copying your disc? You can start it again later.");
     assert_eq!(sign(&copied.page())[1], "Your disc");
+}
+
+/// The engine's name for such a disc begins with a small letter there, as "your disc" does.
+#[test]
+fn a_question_about_a_disc_that_the_engine_names() {
+    let stopped = |about: &'static str| {
+        in_state(failed(FailureClass::Unknown, State::Ripping), false, move |job| {
+            job.title = None;
+            job.plain = Some(parts(about, "Stopped, as you asked.", None));
+        })
+    };
+    for (about, called) in [
+        ("The disc \"PAPER LIGHTHOUSE\"", "the disc \"PAPER LIGHTHOUSE\""),
+        ("The disc in drive E", "the disc in drive E"),
+        ("The disc that was in drive E", "the disc that was in drive E"),
+    ] {
+        let story = stopped(about);
+        assert_eq!(
+            asks_about(&story, Press::DeleteCopy("lighthouse".into())),
+            format!(
+                "Delete the copy of {called}? This frees 48 GB. To have the movie, you need to put the disc in again \
+                 and copy it once more."
+            )
+        );
+        assert_eq!(entries(&story.page())[0].title, about);
+    }
 }
 
 /// Otherwise nobody could tell which of two copies goes (SP-E56).
@@ -1802,7 +1912,11 @@ fn words_of_the_app() -> BTreeMap<&'static str, String> {
 #[test]
 fn every_sentence_is_on_the_owners_page() {
     let page = include_str!("../../../../docs/phase5/app-status-words.md");
-    let cells = page.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
+    // One part of the page has the engine's sentences, which are not in the app's words.rs.
+    let (before, engines) = page.split_once("\n## What lazymkv says about a disc\n").expect("the engine's part");
+    let (_, after) = engines.split_once("\n## ").expect("the part after it");
+    let lines = before.lines().chain(after.lines());
+    let cells = lines.filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
     let on_page: BTreeSet<&str> = cells.filter(|cell| *cell != "Text").collect();
     let words = words_of_the_app();
     assert!(words.len() > 100);

@@ -1,18 +1,18 @@
 //! A made-up page for every state, for the tests, the trial program and the pictures of `crates/ui`. Each is made by
 //! [`status`] from messages of the kinds and in the order in which an engine sends them, so a sample cannot show a
-//! state that the app never would. The engine's sentences in them are those planned for its messages in parts. Until it
-//! sends those, a real entry shows its whole message, which is longer: with the title once more, and with commands to
-//! type. All titles, names and times are made up.
+//! state that the app never would. The engine's sentences in them are those of its messages in parts, letter for letter
+//! as `words.rs` of the engine has them. All titles, names and times are made up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::check_text::{CheckCode, CHECK_ROWS};
 use lazymkv_core::ipc::{
-    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Progress,
+    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Plain, Progress,
     SelfTest, SelfTestCheck, Snapshot, CANCELLED,
 };
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::keep::Key;
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::TaskState;
 
@@ -136,14 +136,28 @@ impl Story {
         self
     }
 
-    /// A message about the disc in `drive`, and the job it names.
+    /// A message about the disc in `drive`, and the job it names. It has no details.
     pub(crate) fn notice(
-        mut self,
+        self,
         now: u64,
         drive: &str,
         event: NotifyEvent,
         job: Option<&JobSummary>,
         said: &str,
+    ) -> Story {
+        let title = job.and_then(|job| job.title.clone());
+        let about = title.unwrap_or_else(|| format!("The disc in drive {}", drive.trim_end_matches(':')));
+        self.notice_in_parts(now, drive, event, job, Plain { about, said: said.into(), details: None })
+    }
+
+    /// The same with all its parts.
+    pub(crate) fn notice_in_parts(
+        mut self,
+        now: u64,
+        drive: &str,
+        event: NotifyEvent,
+        job: Option<&JobSummary>,
+        plain: Plain,
     ) -> Story {
         let notice = Notification {
             event,
@@ -151,8 +165,9 @@ impl Story {
             fingerprint: None,
             title: job.and_then(|job| job.title.clone()),
             drive: Some(drive.into()),
-            message: said.into(),
+            message: whole(&plain),
             time: now,
+            plain: Some(plain),
         };
         self.picture.take(Incoming::Notice(Box::new(notice)), now);
         self
@@ -234,6 +249,7 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         expected_disc_out_unix: None,
         expected_in_library_unix: None,
         expected: None,
+        plain: None,
     }
 }
 
@@ -248,9 +264,17 @@ pub(crate) fn filed(id: &str, title: &str, episodes: Option<&str>, filed: u64) -
     JobSummary { episodes, filed_unix: Some(filed), ..job(id, Some(title), filed, State::Filed) }
 }
 
-/// The job with the engine's sentence on it.
-fn says(sentence: &str, job: JobSummary) -> JobSummary {
-    JobSummary { sentence: Some(sentence.into()), ..job }
+/// The job with the engine's message on it, which is about the job's title.
+fn says(said: &str, details: Option<&str>, job: JobSummary) -> JobSummary {
+    let about = job.title.clone().unwrap_or_default();
+    let plain = Plain { about, said: said.into(), details: details.map(str::to_string) };
+    JobSummary { sentence: Some(whole(&plain)), plain: Some(plain), ..job }
+}
+
+/// The whole text that comes with `plain`. The engine's own also has a command to type; the page shows neither.
+fn whole(Plain { about, said, details }: &Plain) -> String {
+    let details = details.as_ref().map(|details| format!(" Details: {details}"));
+    format!("{about}: {said}{}", details.unwrap_or_default())
 }
 
 pub(crate) fn failed(class: FailureClass, from: State) -> State {
@@ -271,7 +295,8 @@ fn evening() -> Story {
 /// A job that is held with a question.
 fn question() -> JobSummary {
     let held = job("kettles", Some(KETTLES), at(19, 40), State::NeedsReview { held: Held::DispositionGate });
-    says("There are two versions of this movie on the disc. Which one do you want?", held)
+    let held = JobSummary { review_reasons: vec![ReviewReason::MultipleFeatures], ..held };
+    says("More than one title on the disc could be the movie.", None, held)
 }
 
 /// When the disc that is copied comes out and is in the library.
@@ -296,21 +321,23 @@ fn disc_out() -> Story {
         .job_expected(lighthouse(at(20, 17), State::Inspecting), EXPECTED)
 }
 
-/// The copy of the lighthouse ends with `state`, and its disc stays in the drive.
-fn ended(state: State, class: FailureClass, message: Option<&str>, sentence: &str) -> Story {
-    let message = message.map(str::to_string);
-    let ended = JobSummary { class: Some(class), message, ..lighthouse(at(20, 15), state) };
-    copied_to(0.31, Times::default()).job(says(sentence, ended))
+/// The copy of the lighthouse ends in a failure of `class`, and its disc stays in the drive.
+fn ended(class: FailureClass, message: &str, said: &str, details: Option<&str>) -> Story {
+    let ended = lighthouse(at(20, 15), failed(class, State::Ripping));
+    let ended = JobSummary { class: Some(class), message: Some(message.into()), ..ended };
+    copied_to(0.31, Times::default()).job(says(said, details, ended))
 }
 
 /// The drive could not read the disc of the lighthouse.
 fn unreadable() -> Story {
+    let message = "title 0 (118 min) could not be read; the disc could not be ejected; take it out by hand, clean it \
+                   and put it in again";
     ended(
-        failed(FailureClass::MediaReadError, State::Ripping),
         FailureClass::MediaReadError,
-        Some("MSG 2003"),
+        message,
         "The drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If \
          that does not help, try the other drive.",
+        Some(message),
     )
 }
 
@@ -395,7 +422,7 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
                     E,
                     NotifyEvent::EjectFailed,
                     Some(&lighthouse(at(20, 15), failed(FailureClass::MediaReadError, State::Ripping))),
-                    "I am done with the disc, but the drive did not let it go. Take it out by hand.",
+                    "The drive did not let the disc go. Take it out by hand.",
                 )
                 .page(),
         ),
@@ -432,10 +459,10 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
         (
             "stopped",
             ended(
-                failed(FailureClass::Unknown, State::Ripping),
                 FailureClass::Unknown,
-                Some(CANCELLED),
-                "Stopped, as you asked.",
+                CANCELLED,
+                "Stopped, as you asked. To start it again, put the disc in the drive first.",
+                None,
             )
             .page(),
         ),
@@ -456,6 +483,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
     let waits = State::AwaitingSpace { return_to: Box::new(State::Remuxing) };
     let waits = says(
         "There is not enough free space. Free some, and I go on by myself.",
+        Some(r"D:\lazymkv needs 2.3 GB more room (4.3 GB needed, 2 GB free)"),
         job("kettles", Some(KETTLES), at(19, 40), waits),
     );
     let in_drive = |reason: &str| {

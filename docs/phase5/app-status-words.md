@@ -6,8 +6,9 @@ letter. The second one says where or when it shows.
 A word in braces, such as `{title}`, stands for something that changes. The titles in the examples are made up. The
 sign draws its three lines in capital letters.
 
-Two kinds of text are not here. What lazymkv says about a disc that waits or failed is written by the engine, the
-program that does the work. What it says about a failed check is the same in every part of lazymkv.
+What lazymkv says about a disc that waits or failed is written by the engine, the program that does the work. These
+sentences have [a part of their own](#what-lazymkv-says-about-a-disc). One kind of text is not here: what lazymkv says
+about a failed check is the same in every part of it.
 
 ## The status page
 
@@ -29,6 +30,7 @@ program that does the work. What it says about a failed check is the same in eve
 ### The sign, title
 
 Most of the time the title of the movie or show stands here. While a disc is read, the disc's own name stands here.
+When a disc without a sure title waits or failed, lazymkv has [a name for it](#what-it-calls-a-disc-without-a-title).
 These stand in its place:
 
 | Text | When |
@@ -43,7 +45,7 @@ These stand in its place:
 | lazymkv is being updated | a new version is being installed |
 | lazymkv was updated | the app and the engine are not of one version |
 | lazymkv | the app has just opened and looks for the engine |
-| Your disc | lazymkv is not sure of the title, and the disc has no name or is no longer in the drive |
+| Your disc | lazymkv is not sure of the title and has no name for the disc, or the disc has no name or is no longer in the drive |
 | This disc | the same, for a disc that lazymkv does not copy |
 
 ### The sign, line below the title
@@ -267,7 +269,9 @@ lazymkv asks before it stops a copy and before it deletes one. You answer with Y
 | The episodes in your library stay. | the same, for a show |
 | {count} older files that lazymkv moved aside stay for now. | you had lazymkv replace files in your library, and it still keeps the old ones; for example 2 older files that lazymkv moved aside stay for now. |
 | 1 older file that lazymkv moved aside stays for now. | the same, for one file |
-| your disc | for `{title}` in these questions, when lazymkv has no sure title for the disc; for example Stop copying your disc? |
+| your disc | for `{title}` in these questions, when lazymkv has neither a sure title nor a name for the disc; for example Stop copying your disc? |
+
+A name that lazymkv has for the disc begins with a small letter there: Delete the copy of the disc "PAPER LIGHTHOUSE"?
 
 A whole question reads: Delete the copy of The Paper Lighthouse? This frees 48 GB. To have the movie, you need to put
 the disc in again and copy it once more.
@@ -290,6 +294,135 @@ new comes to wait for you, and when a check that you asked for has ended. It nev
 | Copied | the name of the row of bulbs; its value is, for example, 62% |
 | {step}, {state} | Copy the movie, Now |
 | {button}, {title} | Try again, Seven Quiet Kettles |
+
+## What lazymkv says about a disc
+
+The engine writes these sentences. The app shows them in the card "Waiting for you", below the title and above the
+buttons. Until now lazymkv had only one text for all places, with a command to type in it. Now it has two: the text for
+your phone keeps the command, and the app gets the one in the first column. Windows' messages will use it too.
+
+The last column has the text of today where the words differ. Three things always differ and are not repeated there: on
+the phone the title and a colon stand first, the sentence after them mostly begins with a small letter, and the
+technical part follows after "Details:". In the app that part stands in a line of its own, in smaller letters. A question
+ends with "Answer with: lazymkvctl review" and the number of the disc's job on the phone.
+
+Where the text of today says "film", the phone says "movie" from now on too. All other texts for the phone stay as they
+are.
+
+### What it calls a disc without a title
+
+| Text | When |
+|---|---|
+| The disc "PAPER LIGHTHOUSE" | the disc has a name of its own |
+| The disc in drive E | it has none that says anything, and is still copied |
+| The disc that was in drive E | the same, once its copy is done |
+| lazymkv | the message is about lazymkv itself and no disc |
+
+### It waits
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| I cannot reach the network share or write to it. Check that the storage is on. I try again by myself. | the network folder does not answer | |
+| There is not enough free space. Free some, and I go on by myself. | a folder is full | |
+| MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. | MakeMKV refuses to work | |
+| MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. | MakeMKV has no key for this disc yet | |
+| TheDiscDB or TMDb gave no usable answer. I try again by myself. | the movie databases do not answer | |
+| I need a working TMDb key. I go on by myself within an hour after it is there. | TMDb has no key, or refuses it | I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself within an hour after that. |
+| A program I need is missing or too old. I go on by myself once it is there. | MakeMKV or a program that comes with lazymkv | a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself once it is there. |
+
+### It failed
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| Stopped, as you asked. | you stopped the work on a copy | stopped, as you asked. To start it again: lazymkvctl retry {job} |
+| Stopped, as you asked. To start it again, put the disc in the drive first. | you stopped the copy of the disc | stopped, as you asked. To start it again, with the disc in the drive: lazymkvctl retry {job} |
+| Something went wrong, and this disc is not filed. | the work on a copy failed | something went wrong, and this disc is not filed. To try again: lazymkvctl retry {job}. |
+| Something went wrong, and this disc is not filed. Before you try again, put the disc in the drive. | the disc is needed again | something went wrong, and this disc is not filed. To try again, with the disc in the drive: lazymkvctl retry {job}. |
+| Something went wrong. | the movie is in the library already, from an earlier filing; the sentence about the disc follows here too when it is needed | something went wrong. To try again: lazymkvctl retry {job}. |
+| The drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If that does not help, try the other drive. | the disc has a bad spot | |
+| The drive could not read the whole disc. Clean the disc and put it in again, and I try again. If that does not help, try the other drive. | the same, while the whole disc was copied at once | |
+| This drive cannot read this kind of disc. Try the other drive. | such as a 4K disc in a drive for Blu-ray | |
+| The drive is set to another region than the disc. Use a drive of the disc's region, or change this drive's region in Windows: Device Manager, the drive, Properties, DVD Region. Windows allows five changes in all, and the last one stays. Then put the disc in again. | a DVD of another region | |
+
+### It has a question
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| I could not tell which movie or show this is. | nothing knows the disc | I could not tell which film or show this is. |
+| I am not sure which movie or show this is. | several titles fit | I am not sure which film or show this is. |
+| Your library already has a folder that looks like this one. | its name is not quite the same | |
+| The folder this belongs in is not in your library any more. | you chose the folder, and it is gone | |
+| I could not tell which title on the disc is the movie. | | I could not tell which title on the disc is the film. |
+| More than one title on the disc could be the movie. | | More than one title on the disc could be the film. |
+| The disc holds another cut of the movie, and I need its name. | | The disc holds another cut of the film, and I need its name. |
+| This disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two discs. | the times are an example | This disc holds 1 h 46 min of a film that runs 2 h 59 min. It may be one of two discs. |
+| The title filed as the movie runs 1 h, and the movie runs 1 h 59 min. Another title on this disc is long enough to be the movie. | the times are an example | The title filed as the film runs 1 h, and the film runs 1 h 59 min. Another title on this disc is long enough to be the film. |
+| The disc holds far less of the movie than it should. | in the place of the two before, when the times are not known | The disc holds far less of the film than it should. |
+| I need to know which season and episodes these are. | | |
+| TMDb does not list one of the episode numbers. | | |
+| An episode's name does not fit its number. | | |
+| An episode is much shorter or longer than TMDb says. | | |
+| No sound track is in the original language. | | |
+| No sound track is in a language you want. | | |
+| I could not tell which sound track is the main one. | | |
+| The sound tracks were not compared, so I am not sure which ones to keep. | | |
+| One sound track may be a commentary. | | |
+| Two English subtitle tracks differ, and I could not tell which one is right. | | |
+| The English subtitle tracks were not compared, so I could not tell which one is right. | | |
+| The tracks are not the ones you answered for last time. | the disc was copied again | |
+| The place where a file would go is already taken. | | |
+| Parts of the disc's copy are damaged. | | |
+| The ripped file failed its checks twice. | | |
+| The drive could not read parts of the disc. | | |
+| I am not sure enough to file this by myself. | nothing else tells why | |
+
+These can stand after a question, or alone:
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| There is 1 more question. | after the first two questions | |
+| There are {number} more questions. | the same | |
+| No folder for movies is set either, so set one first. | after a question; the same for shows | No folder for films is set either, so set one first. |
+| No folder for movies is set, so I could not file it. Set one first. | there is no question; the same for shows | no folder for films is set, so I could not file it. Set one, then: lazymkvctl review {job} |
+| No folder for movies was set when this disc came in. One is set now, so I can file it. | the same, once you have set one | no folder for films was set when this disc came in. One is set now, so this files it: lazymkvctl review {job} |
+
+### Something is the matter with the disc in the drive
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| This disc was copied before, so it comes out again. | | this disc was ripped before, so it comes out again. To rip it once more: lazymkvctl rip-again {job} |
+| This is no Blu-ray or DVD movie disc, so I leave it alone. | | this is no Blu-ray or DVD film disc, so I leave it alone. |
+| The drive shows no files on it. Take it out, clean it and put it in again. | | |
+| I could not read its list of files. Take it out, clean it and put it in again. | | |
+| I am done with the disc, but the drive did not let it go. Take it out by hand. | the disc is copied | |
+| The drive did not let the disc go. Take it out by hand. | the disc was not copied | |
+
+### Only in messages
+
+The page has other words for these, or nothing yet. Windows' messages will say them.
+
+| Text | When | Today, where the words differ |
+|---|---|---|
+| Before I copy it, I need to know what to keep. | a disc waits for your answers | before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask |
+| The disc is out. You can put in the next one. | | |
+| I am going on again. | a disc no longer waits | |
+| I can go on. Put the disc in again. | the same, when the disc is out | |
+| It is in the library. | | |
+| It is in the library. The file is {file}. | with extras: It is in the library, with 1 extra. The file is {file}. | |
+| It is in the library, {number} files under {folder}. | a movie of more than one file; ", with 3 extras" can follow the folder | |
+| Season 2, episodes 1 to 4 are in the library, 4 files under {folder}. | a show; the numbers are an example | |
+| lazymkv can't use the folders for movies and TV shows. | after a start; the reasons follow, as below | |
+| {computer} asks for a name and a password. | after the line above | the same, and then: Enter them on the ripping PC, in a Command Prompt that is not opened as administrator: lazymkvctl share-login {share} |
+| {computer} did not accept the name and password that lazymkv has. | the same | the same, with that command |
+| Windows is already connected to {computer} under another name. Restart the ripping PC. | the same | |
+| {computer} knows the name that lazymkv has, but its account can't be used now. It may be locked, switched off, or in need of a new password. Look at it on that computer. | the same | |
+| {computer} knows the name that lazymkv has, but does not let it open this folder. On that computer, let the account in. | the same | |
+| lazymkv could not check this folder. | the same; any other reason is the sentence of the failed check | |
+| lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this happens often, please report it. | | |
+| lazymkv {version} is out. You have {version}. You can download it from the lazymkv page on GitHub. Nothing is installed by itself. | | |
+| lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what you want, they are left out as before. | once, after an update | the same, and then: Answer with lazymkvctl keep ask. |
+| lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, each as a file of its own. Copying a disc takes longer. | once, after an update | |
+| This is a test message from lazymkv. If you can read it, messages reach you here. | `lazymkvctl test-message` | |
 
 ## The window
 

@@ -2,7 +2,7 @@ use crate::{run, Env};
 use lazymkv_core::ipc::{
     parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
 };
-use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, Scope, INTRO};
+use lazymkv_core::keep::{questions, say_back, todays_answers, Keep, Key, News, Scope, INTRO};
 use lazymkv_core::settings::{ChangeRefused, Settings, SettingsProblem};
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_dev::evidence::Ctx;
@@ -54,7 +54,7 @@ fn settings_with(keep: Keep) -> Settings {
 /// The payload of the snapshot an engine with `settings` sends.
 fn snapshot_of(settings: Settings, problems: Vec<SettingsProblem>) -> Value {
     let keep_open = settings.keep.clone().unwrap_or_default().open();
-    let keep_news = settings.keep.as_ref().and_then(Keep::news).map(|news| news.text().to_string());
+    let keep_news = settings.keep.as_ref().and_then(Keep::news).map(News::text);
     let overview = Overview {
         settings,
         problems,
