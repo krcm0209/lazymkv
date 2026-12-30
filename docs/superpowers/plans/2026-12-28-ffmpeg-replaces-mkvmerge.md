@@ -103,6 +103,7 @@ Rulings made while building are FM-E1 onwards, in the notes (`docs/phase2/ffmpeg
 - **FM-R30. The copy's speeds that lazymkv has learned stay.** They come from `mkvmerge`; FFmpeg takes about 1.2 times as long, so the time shown is too short until ten copies were measured. The check's time (10 to 53 s for a film) is in no estimate.
 - **FM-R31. A stop that waits still lets the check end** (krcm0209/lazymkv#146), since a restart would copy the film again. A forced stop or a cancel ends it; the cancel is looked for after each header, copy and piece, before that step's error is judged. A restart deletes the partial file and copies again, as today.
 - **FM-R32. Withdrawn on 2026-12-30.** It had a piece that comes out short read once more, for a fault in `ffprobe` whose cause was not known. The cause is known now and the last piece has an end (FM-E18 in the notes), so a short piece is judged at once, as FM-R27 says.
+- **FM-R33. A title without pictures is compared whole.** FM-R26 lets an extra of sound alone be copied, but a piece of a film has to hold a picture, so the check would leave every such extra out. So `check_copy` takes `Whole` for it, whatever its length: nothing has to be found by a jump, and sound alone is small. Its listing has to hold a packet of a kept track in place of a picture, and no packet of it has to have a time, since sound packets that share a block have none. *Cost if wrong:* a long title of sound alone is read twice in full.
 
 ## Files
 
@@ -472,14 +473,15 @@ Tests that find today's check by `-J` and `.partial` use `stream_disposition` an
 
 ### Task 13b: Nor an extra
 
-**Files:** Modify `steps.rs` (`remux_extra`, `found_at`, `run_ident`, `ended_by_itself`), `crates/tools/src/ffprobe.rs` (`header`); tests `engine_extras.rs`, `engine_library_folders.rs`, `mkvmerge_ffprobe_driver.rs`, `whole_job.rs`, `report.rs`; the report's row for `<t>/found-header.json` (out, as `found-mkvmerge.json`).
+**Files:** Modify `steps.rs` (`remux_extra`, `found_at`, `run_ident`, `ended_by_itself`), `crates/tools/src/ffprobe.rs` (`header`), `crates/tools/src/copy_check/pieces.rs` (FM-R33); tests `engine_extras.rs`, `engine_library_folders.rs`, `mkvmerge_ffprobe_driver.rs`, `whole_job.rs`, `report.rs`; the report's row for `<t>/found-header.json` (out, as `found-mkvmerge.json`).
 
 **Consumes:** `check_copy`. **Produces:** FM-R27 in `ffprobe::header`: `enum HeaderError { Unreadable(String), NotRead(String) }`.
 
 - `remux_extra` reads the partial file's header with `ffprobe` into `<key>/partial-header.json` and calls `check_copy`. A difference leaves the extra out with its sentence, never `FileVerifyFailed`; a lost root is `Lost`; `not_stopped` stands after the header and each piece.
+- FM-R33: an extra without pictures is read whole, in `read_piece` and in `check_copy`.
 - `found_at` reads a library file into `<key>/found-header.json`. `Unreadable`: the extra takes the next name. `NotRead`: it is left out, with a sentence. `ended_by_itself` and `run_ident` go.
 
-- [ ] **Step 1: Failing tests:** `an_extra_that_differs_is_left_out_and_the_film_stays`; `a_cancel_in_an_extra_s_check_leaves_it_out`; `no_mkvmerge_runs_in_a_job_with_extras`; in the driver's tests: code 1 with an error line is `Unreadable`; code 1 without one, a run ended at its limit, a cancel and code 0 with `Read error` are `NotRead`. Changed: `an_extra_never_replaces_a_file_it_finds` and the test beside it on a file that was not read in time, and the count of looks into the library.
+- [ ] **Step 1: Failing tests:** `an_extra_that_differs_is_left_out_and_the_film_stays`; `a_cancel_in_an_extra_s_check_leaves_it_out`; `no_mkvmerge_runs_in_a_job_with_extras`; `an_extra_of_sound_alone_is_checked_and_filed`, and in `pieces.rs` a listing without pictures that is good, one that is empty and one whose sound differs; in the driver's tests: code 1 with an error line is `Unreadable`; code 1 without one, a run ended at its limit, a cancel and code 0 with `Read error` are `NotRead`. Changed: `an_extra_never_replaces_a_file_it_finds` and the test beside it on a file that was not read in time, and the count of looks into the library.
 - [ ] **Step 2:** See them fail, write the code, run: PASS. Push; green. Commit `feat(engine): every extra is checked against its rip`.
 
 ### Task 14: `mkvmerge` leaves the engine
