@@ -1,9 +1,9 @@
 //! This PC, as `lazymkvctl setup` sees it (the installer's design, part 5.6): `ThisPc` reads which Windows it is, whose
-//! account this program and the desktop have, lazymkv's tasks, its folders and which of its programs run. It tells the
-//! app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits for the
-//! end of a program. What decides something is read from Windows or the machine's part of the registry, never from the
-//! environment, which a program without raised rights can set for a raised one. The user's own folder alone comes from
-//! there, and nothing is done in it.
+//! account this program, its user and the desktop have, lazymkv's tasks, its folders and which of its programs run. It
+//! tells the app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits
+//! for the end of a program. What decides something is read from Windows or the machine's part of the registry, never
+//! from the environment, which a program without raised rights can set for a raised one. The user's own folder alone
+//! comes from there, and nothing is done in it.
 
 use std::fs;
 use std::io;
@@ -33,7 +33,8 @@ use super::mutex::look_up_account;
 use super::task_service::Service;
 use super::tasks::{schtasks, system_folder};
 use super::{
-    close_app, last_error, machine_registry_text, own_session, own_token, sid_string, until_nul, wide, LocalMemory,
+    close_app, last_error, machine_registry_text, own_session, own_token, real_user_sid, sid_string, until_nul, wide,
+    LocalMemory,
 };
 use crate::security::AppNames;
 use crate::setup::{running_among, AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
@@ -78,6 +79,10 @@ impl SetupPc for ThisPc {
         own_token().map(|token| token.user_sid).map_err(|error| error.to_string())
     }
 
+    fn user_sid(&self) -> Result<String, String> {
+        real_user_sid().map_err(|error| error.to_string())
+    }
+
     /// The desktop's own program is not asked, since Windows may not let another account look at it (TS-R14).
     fn signed_in_sid(&self) -> Option<String> {
         let session = own_session().ok()?;
@@ -102,9 +107,9 @@ impl SetupPc for ThisPc {
 
     fn tasks(&self) -> Result<Vec<TaskThere>, String> {
         self.tasks.there(&Service, &account_sid, &|| {
-            let own = own_token().ok()?.user_sid;
-            let name = full_name(&own)?;
-            Some((own, name))
+            let user = real_user_sid().ok()?;
+            let name = full_name(&user)?;
+            Some((user, name))
         })
     }
 
@@ -366,6 +371,8 @@ mod tests {
         let pc = ThisPc::new();
         let own = own();
         assert!(pc.own_sid().is_ok_and(|sid| sid == own) && pc.raised());
+        // AP-R1, where Administrator protection is off, as in CI.
+        assert!(pc.user_sid().is_ok_and(|sid| sid == own), "the user is another account than the process's own");
         let AccountName::Named(name) = pc.account(&own) else { panic!("this process's account has no name") };
         assert!(!name.is_empty() && !name.contains('\\'), "it is no account of this PC, or its name has the PC's");
         let AccountName::Named(system) = pc.account(SYSTEM_SID) else { panic!("Windows' own account has no name") };

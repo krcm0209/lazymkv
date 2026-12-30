@@ -82,6 +82,8 @@ pub trait SetupPc {
     fn windows(&self) -> WindowsKind;
     /// The account that this program runs as.
     fn own_sid(&self) -> Result<String, String>;
+    /// The user of this program: its own account, or with Administrator protection the one behind it.
+    fn user_sid(&self) -> Result<String, String>;
     /// The account that is signed in in this program's session of Windows. None when there is none, as over SSH, and
     /// when Windows does not say (TS-R14).
     fn signed_in_sid(&self) -> Option<String>;

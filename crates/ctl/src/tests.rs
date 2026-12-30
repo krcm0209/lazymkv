@@ -408,7 +408,7 @@ fn help_lists_licenses_and_export_models_among_the_commands_run_here() {
     let help = String::from_utf8(out).unwrap();
     assert_eq!(code, 0);
     assert!(help.contains("\ncommands run here (design parts 9.5, 9.6):\n  plan "), "{help}");
-    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)\n  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report\n  setup check|stop|start|undo      for the installer\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
+    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)\n  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report\n  setup check|who|stop|start|undo  for the installer\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
 }
 
 #[test]

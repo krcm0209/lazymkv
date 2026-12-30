@@ -161,6 +161,8 @@ fn came<T>(receiver: Receiver<T>, most: Option<Duration>) -> Result<T, Option<Re
 /// 4 off Windows.
 /// - `check [--installed VERSION]` or `check --remove`: whether lazymkv can be installed or removed. The version to
 ///   install is this program's own, since Setup runs the new lazymkvctl from its own temporary folder.
+/// - `who`: the name of the user of this program, which Setup shows. With Windows' Administrator protection it is not
+///   that of the hidden account that the program runs as. It needs no administrator rights and changes nothing.
 /// - `stop [--wait | --force] [--remove] [--watch PID]`: ends lazymkv, for an update or, with `--remove`, a removal.
 ///   Exit 3 when it works on a disc and neither `--wait` nor `--force` was given. When the program PID ends, which is
 ///   Setup, this one ends at once, so that nothing waits for the engine any more (TS-R22).
@@ -171,11 +173,12 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
     let words = argv.get(2..).unwrap_or_default();
     let command = match argv.get(1).map(String::as_str) {
         Some("check") => read_check(words).map(Command::Check).map_err(|message| ("setup check", message)),
+        Some("who") => unrecognized(words).map(|()| Command::Who).map_err(|message| ("setup who", message)),
         Some("stop") => read_stop(words).map_err(|message| ("setup stop", message)),
         Some("start") => unrecognized(words).map(|()| Command::Start).map_err(|message| ("setup start", message)),
         Some("undo") => read_undo(words).map_err(|message| ("setup undo", message)),
         Some(other) => Err(("setup", format!("unknown command {other}"))),
-        None => Err(("setup", "the following arguments are required: check, stop, start or undo".to_string())),
+        None => Err(("setup", "the following arguments are required: check, who, stop, start or undo".to_string())),
     };
     let command = match command {
         Ok(command) => command,
@@ -187,6 +190,7 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
     };
     let (code, sentence) = match command {
         Command::Check(asked) => run_check(needs.pc, asked),
+        Command::Who => run_who(needs.pc),
         Command::Stop { how, removal, watch } => run_stop(needs, how, removal, watch),
         Command::Start => run_start(needs),
         Command::Undo { all } => run_undo(needs.pc, all),
@@ -198,6 +202,7 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
 /// One command of `setup`.
 enum Command {
     Check(Check),
+    Who,
     Stop {
         how: How,
         /// Whether lazymkv is to be removed, and not to be replaced by another version.
@@ -222,6 +227,13 @@ fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
     };
     match checked {
         Ok(()) => (0, passed.to_string()),
+        Err(sentence) => (1, sentence),
+    }
+}
+
+fn run_who(pc: &dyn SetupPc) -> (i32, String) {
+    match check::who(pc) {
+        Ok(name) => (0, name),
         Err(sentence) => (1, sentence),
     }
 }
@@ -324,7 +336,7 @@ mod tests {
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::{FakePc, MemoryConnector, MemoryIpc};
-    use lazymkv_platform::setup::Running;
+    use lazymkv_platform::setup::{AccountName, Running};
     use lazymkv_platform::{ConnectError, IpcStream, IpcTransport};
     use serde_json::json;
 
@@ -604,7 +616,7 @@ mod tests {
     #[test]
     fn a_wrong_word_is_an_argument_error() {
         for (argv, error) in [
-            (&["setup"][..], "setup: error: the following arguments are required: check, stop, start or undo"),
+            (&["setup"][..], "setup: error: the following arguments are required: check, who, stop, start or undo"),
             (&["setup", "nonsense"], "setup: error: unknown command nonsense"),
             (&["setup", "check", "extra"], "setup check: error: unrecognized arguments: extra"),
             (&["setup", "check", "--installed"], "setup check: error: argument --installed: expected one argument"),
@@ -635,6 +647,7 @@ mod tests {
         for argv in [
             &["setup", "check"][..],
             &["setup", "check", "--remove"],
+            &["setup", "who"],
             &["setup", "stop"],
             &["setup", "start"],
             &["setup", "undo"],
@@ -665,6 +678,23 @@ mod tests {
         let refused = (1, "lazymkv can't use its data folder. D is a link.\n".to_string(), String::new());
         assert_eq!(ctl(&["setup", "check"], Some(&pc)), refused);
         assert_eq!(ctl(&["setup", "check", "--remove"], Some(&pc)).0, 0);
+    }
+
+    /// Setup's page takes the name from this, since Inno Setup's own function gives the hidden account's (AP-R15).
+    #[test]
+    fn who_names_the_user_and_never_the_hidden_account() {
+        let who = |pc: &FakePc| ctl(&["setup", "who"], Some(pc));
+        assert_eq!(who(&fresh().protected()), said(0, "Ada"));
+        let unknown = FakePc { user: Err("no token".into()), ..fresh() };
+        assert_eq!(who(&unknown), said(1, "Windows did not say which account this is: no token"));
+        let mut nameless = fresh();
+        nameless.accounts.remove(FakePc::ADA);
+        assert_eq!(who(&nameless), said(1, "Windows did not say which account this is: it has no name"));
+        // The number of an account that is gone is no name either.
+        nameless.accounts.insert(FakePc::ADA.to_string(), AccountName::Gone);
+        assert_eq!(who(&nameless), said(1, "Windows did not say which account this is: it has no name"));
+        let extra = "lazymkvctl setup who: error: unrecognized arguments: now\n".to_string();
+        assert_eq!(ctl(&["setup", "who", "now"], Some(&fresh())), (2, String::new(), extra));
     }
 
     fn said(code: i32, sentence: &str) -> (i32, String, String) {

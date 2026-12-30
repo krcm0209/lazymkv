@@ -1111,6 +1111,8 @@ pub struct FakePc {
     pub raised: bool,
     pub windows: WindowsKind,
     pub own: Result<String, String>,
+    /// The user of the program, whose account `own` is not with Administrator protection.
+    pub user: Result<String, String>,
     pub signed_in: Option<String>,
     /// What Windows says of each SID. One that is missing here is `Unknown`.
     pub accounts: BTreeMap<String, AccountName>,
@@ -1181,17 +1183,21 @@ impl FakePc {
     pub const ADA: &str = "S-1-5-21-1000-2000-3000-1001";
     /// The SID of the account "Jürgen".
     pub const JUERGEN: &str = "S-1-5-21-1000-2000-3000-1002";
+    /// The SID of the hidden account that Windows makes for Ada's raised programs, named "ADMIN_Ada".
+    pub const HIDDEN: &str = "S-1-5-21-1000-2000-3000-1009";
     /// The Unix time at which its clock begins.
     pub const UNIX: u64 = 1_800_000_000;
 
     /// An x64 PC with Windows 11 that never had lazymkv, with the administrator Ada at its desktop. Its accounts are
-    /// Ada and Jürgen. lazymkv's folders would be below `folder`, and neither is made.
+    /// Ada and Jürgen, and the hidden account of `protected`. lazymkv's folders would be below `folder`, and neither is
+    /// made.
     pub fn fresh(folder: &Path) -> FakePc {
-        let accounts = [(FakePc::ADA, "Ada"), (FakePc::JUERGEN, "Jürgen")];
+        let accounts = [(FakePc::ADA, "Ada"), (FakePc::JUERGEN, "Jürgen"), (FakePc::HIDDEN, "ADMIN_Ada")];
         FakePc {
             raised: true,
             windows: WindowsKind { build: Some(26_100), processor: Some("AMD64".into()) },
             own: Ok(FakePc::ADA.into()),
+            user: Ok(FakePc::ADA.into()),
             signed_in: Some(FakePc::ADA.into()),
             accounts: accounts.map(|(sid, name)| (sid.to_string(), AccountName::Named(name.into()))).into(),
             tasks: Ok(Vec::new()),
@@ -1229,6 +1235,12 @@ impl FakePc {
     pub fn real_time(running: impl Fn() -> Running + 'static) -> FakePc {
         let real = RealTime { since: Instant::now(), running: Box::new(running) };
         FakePc { real: Some(real), ..FakePc::fresh(Path::new("no-such-folder")) }
+    }
+
+    /// Windows' Administrator protection is on: the program runs as the hidden account, and its user is still `user`.
+    /// Def: Administrator protection, task 2. Use: lazymkv-ctl.
+    pub fn protected(self) -> FakePc {
+        FakePc { own: Ok(FakePc::HIDDEN.into()), ..self }
     }
 
     /// From `moment` on, `running` is what runs.
@@ -1330,6 +1342,10 @@ impl SetupPc for FakePc {
 
     fn own_sid(&self) -> Result<String, String> {
         self.own.clone()
+    }
+
+    fn user_sid(&self) -> Result<String, String> {
+        self.user.clone()
     }
 
     fn signed_in_sid(&self) -> Option<String> {
