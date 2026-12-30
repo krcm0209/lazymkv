@@ -179,11 +179,16 @@ fn told_by_engine(job: &KnownJob) -> (Option<&str>, Option<String>) {
     }
 }
 
-/// Two sentences in a row. The engine's own does not always end with a full stop.
+/// Two sentences in a row.
 pub(crate) fn followed_by(first: &str, second: &str) -> String {
-    let first = first.trim_end();
-    let stop = if first.ends_with(['.', '!', '?']) { "" } else { "." };
-    format!("{first}{stop} {second}")
+    format!("{} {second}", with_its_end(first))
+}
+
+/// `sentence` with a full stop, unless it has an end already. The engine's own does not always have one.
+fn with_its_end(sentence: &str) -> String {
+    let sentence = sentence.trim_end();
+    let stop = if sentence.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{sentence}{stop}")
 }
 
 fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> Entry {
@@ -272,13 +277,13 @@ fn settings(view: &View) -> Vec<Entry> {
     problems.iter().enumerate().filter_map(entry_of).collect()
 }
 
-/// `text` with a large first letter. The engine writes a reason as the end of a longer sentence. Its own name and that
-/// of a setting stay as they are. None for an empty one.
+/// `text` with a large first letter and a full stop. The engine writes a reason as the end of a longer sentence. Its
+/// own name and that of a setting stay as they are. None for an empty one.
 fn as_a_sentence(text: &str) -> Option<String> {
-    let text = text.trim();
     let first = text.split_whitespace().next()?;
     let a_name = first == words::NAME || first.contains('_');
-    Some(if a_name { text.into() } else { with_a_large_letter(text) })
+    let text = with_its_end(text.trim_start());
+    Some(if a_name { text } else { with_a_large_letter(&text) })
 }
 
 /// The rows of the last check that need somebody. Several that would read the same are one entry, whose button then

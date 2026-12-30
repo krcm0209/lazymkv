@@ -1358,7 +1358,7 @@ fn a_disc_that_waits_without_a_job() {
     assert_eq!(shown(&page), [
         ("KETTLES".into(), "The set-up is open.".into(), vec![Press::AnswerKeep]),
         ("Your disc".into(), "lazymkv has to know more.".into(), vec![Press::AnswerKeep]),
-        ("A setting".into(), "No folder is set".into(), vec![]),
+        ("A setting".into(), "No folder is set.".into(), vec![]),
         ("A setting".into(), "staging_root is not set.".into(), vec![]),
     ]);
     let keys = |status: &Status| entries(status).iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
@@ -1370,6 +1370,29 @@ fn a_disc_that_waits_without_a_job() {
     });
     assert_eq!(keys(&later.page()), ["setting b", "setting b 2"]);
     assert!(entries(&story(Vec::new()).page()).iter().all(|entry| entry.buttons.is_empty()));
+}
+
+/// The engine writes a reason as the end of a longer sentence, with a full stop or without one.
+#[test]
+fn a_reason_ends_like_a_sentence() {
+    for (reason, said) in [
+        ("no folder is set", "No folder is set."),
+        ("no folder is set. ", "No folder is set."),
+        ("is the drive on?", "Is the drive on?"),
+        ("the drive is off!", "The drive is off!"),
+        ("tv_root is 0: it must be at least 1", "tv_root is 0: it must be at least 1."),
+        ("movies_root is blank (spec 7, 14)", "movies_root is blank (spec 7, 14)."),
+    ] {
+        let story = quiet().then(at(20, 7), |overview| {
+            overview.discs_waiting = vec![DiscWaiting { drive: E.into(), label: None, reason: reason.into() }];
+            overview.problems = vec![SettingsProblem { key: "a".into(), problem: reason.into() }];
+        });
+        let page = story.page();
+        let all: Vec<&str> = entries(&page).iter().map(|entry| entry.said.as_str()).collect();
+        assert_eq!(all, [said, said]);
+        // Another sentence after it adds no second stop.
+        assert_eq!(followed_by(all[0], "More."), format!("{said} More."));
+    }
 }
 
 const NEW_QUESTION: &str = "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. \
