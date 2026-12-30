@@ -62,6 +62,9 @@ impl Piece {
     /// What `ffprobe` is told to read of a film of `seconds`. It jumps to a picture to start from at or before the
     /// place asked for, which may be long before it. So the end of `Middle` is a fixed one: `%+60` would count it from
     /// where the jump landed, and the read could end within the part that is compared.
+    ///
+    /// `End` has an end too, a day later. Without one (`7141%`) `ffprobe` 9.0.2 now and then lists nothing and still
+    /// ends with 0: it does not clear the memory it keeps the interval in, and then reads the end it was not given.
     fn interval(self, seconds: u64) -> Option<String> {
         match self {
             Piece::Whole => None,
@@ -70,7 +73,7 @@ impl Piece {
                 let middle = seconds / 2;
                 Some(format!("{}%{}", middle.saturating_sub(30), middle.saturating_add(30)))
             }
-            Piece::End => Some(format!("{}%", seconds.saturating_sub(60))),
+            Piece::End => Some(format!("{}%+86400", seconds.saturating_sub(60))),
         }
     }
 
@@ -579,11 +582,11 @@ mod tests {
             (Piece::Whole, 7201, None),
             (Piece::Start, 7201, Some("%+60")),
             (Piece::Middle, 7201, Some("3570%3630")),
-            (Piece::End, 7201, Some("7141%")),
+            (Piece::End, 7201, Some("7141%+86400")),
             (Piece::Middle, 240, Some("90%150")),
             // No film has these lengths with these pieces, and none makes a panic.
             (Piece::Middle, 0, Some("0%30")),
-            (Piece::End, 0, Some("0%")),
+            (Piece::End, 0, Some("0%+86400")),
         ] {
             let mut expected = vec!["-v", "error", "-fflags", "+noparse"];
             expected.extend(interval.into_iter().flat_map(|interval| ["-read_intervals", interval]));

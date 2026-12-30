@@ -31,6 +31,7 @@ Since pull request 6 (extras, 2026-12-29) a job's folder holds more:
 | the note `extra_left_out` | the word and its sentence go in | the word alone, among the notes |
 | `filing.json` | stays out: it holds names of folders in the library | stays out |
 | `<t>/found-mkvmerge.json` | stays out: the header of a file that was in the library; its `.exit.json` goes in | only a failed call, as "mkvmerge identify" with its exit code |
+| `<t>/extra-streamhash.txt` (since 2026-12-30) | stays out, as other measurements of the sound do; its `.exit.json` goes in | only a failed call, as "ffmpeg" with its exit code |
 | `told_questions` | not in a report: it is in `drives.json`, which is not in a job's folder | the same |
 
 The table of files in the plan is the table as built, with these differences: `<t>/rip-stopped-<n>.txt` and

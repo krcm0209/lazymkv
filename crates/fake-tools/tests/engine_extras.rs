@@ -2,6 +2,7 @@
 //! ripped after the film and filed after it, beside it, and nothing about an extra holds, delays or fails the film.
 
 mod common;
+mod repeats;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -807,11 +808,16 @@ fn filed_words(h: &Harness) -> String {
 
 /// Makes the first remux of `key` go as `change` says, and every later one well again.
 fn first_remux(h: &Harness, key: &str, change: impl FnOnce(&mut Value)) {
-    let path = h.tools().join("mkvmerge.json");
+    first_answer(h, "mkvmerge.json", &["--gui-mode", "-o", key], change);
+}
+
+/// Changes the first answer to `needles` in the scenario file `file`, and leaves the later ones as they are.
+fn first_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(&mut Value)) {
+    let path = h.tools().join(file);
     let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let answers = scenario["responses"].as_array_mut().unwrap();
-    let needles = json!(["--gui-mode", "-o", key]);
-    let at = answers.iter().position(|answer| answer["args_contain"] == needles).expect("the remux's answer");
+    let at = answers.iter().position(|answer| answer["args_contain"] == json!(needles));
+    let at = at.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}"));
     let mut first = answers[at].clone();
     change(&mut first);
     answers.insert(at, first);

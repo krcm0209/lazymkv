@@ -390,7 +390,7 @@ Where a reason is not raised, its note is kept, so the sheet of a job held for s
 - **A play-all title on a DVD** is recognised by its length (PU-16; the main design, 8.3 rule 3.1). For extras, a DVD title about as long as all its episodes together is one, and stays out.
 - **Where.** In the film's folder, or in the show's folder for a TV disc, under the folder names Jellyfin and Plex share: `Featurettes`, `Deleted Scenes`, `Trailers`, and `Other` for everything else, taken from TheDiscDB's type. A disc no database knows gets `Other` for all. These names come from the two servers' documentation as the designer knows it; the plan's first step tries them on the owner's Jellyfin, as experiment 9 did for cuts.
 - **Name.** TheDiscDB's name for the title. Without one: `Extra 01 (12 min)`, numbered in the disc's order. For a show: `Season 01 Disc 2 - Extra 01 (12 min)`, and without a disc number the first eight signs of the disc's fingerprint stand in its place, so that two discs never use one name. A show's named extra has the season before its name: `Season 01 - Gag Reel`. An extra that is there already, by name and length, is not filed again (the plan's questions, 2026-12-27).
-- **Tracks.** An extra keeps every track it has. No pass runs over it, and nothing about it is asked.
+- **Tracks.** An extra keeps every track it has, but for copies of a track in the same extra, and an extra that only repeats another one is filed once (since 2026-12-30: `2026-12-30-repeated-extras-design.md`). FFmpeg reads the extras in which something may repeat, once the film is filed. No other pass runs over an extra, and nothing about it is asked.
 - **It never holds the film.** An extra that cannot be read or filed is left out with a note, and the film is filed. If the job is held, its extras wait with it.
 - **The order** (KP6-R4, R5). The film is filed first, and the same step then takes each extra. No check lets the film
   wait for the room of an extra: room is asked for one extra at a time, and one that does not fit is left out.
@@ -572,7 +572,7 @@ The owner accepted all eight recommendations on 2026-12-27 ("Accept all eight").
 - **KC-13.** `original_language_missing` still holds a job when the film's own language is wanted.
 - **KC-14.** `longest` and `cinema` decide only between versions that a label or a database names.
 - **KC-15.** Kept special tracks stand last, are named, and never play first.
-- **KC-16.** An extra keeps all its tracks, is never asked about and never holds the film.
+- **KC-16.** An extra keeps all its tracks but copies (since 2026-12-30), is never asked about and never holds the film.
 - **KC-17.** A sound track without a language code is kept whatever the languages are; a subtitle track too, unless no subtitles are wanted.
 - **KC-18.** A kept kind must also be in a chosen language: a German-only user who keeps commentaries does not get an English one.
 - **KC-19.** The menu map is not made when nothing it says can change what is kept, also for a user who set an agent command. Status says so.

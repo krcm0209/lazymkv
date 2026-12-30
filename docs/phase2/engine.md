@@ -380,6 +380,8 @@ its arrival was `handled` (L1a, S3), and `drive_incapable`, the DriveIncapable f
 (what to keep's pull request 6) it can hold `told_questions`, the set of questions on what to keep whose news the engine
 has sent, left out until then. The same change adds two files to a job folder: `filing.json`, what a filing has put into
 the library by title key, and `<title key>/found-mkvmerge.json`, `mkvmerge -J` of a file that was in the library.
+Since 2026-12-30 an extra in which something may repeat also has `<title key>/extra-streamhash.txt`, FFmpeg's MD5 of each
+of its tracks.
 
 `core::pace` (`crates/core/src/pace.rs`, since 2026-12-29) holds `pace.json` in the data folder, format `lazymkv pace
 v1`: `samples`, the times of the newest ten pieces of each kind of work, from which the expected times are made. A file
