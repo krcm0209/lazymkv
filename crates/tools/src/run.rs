@@ -149,7 +149,7 @@ pub(crate) fn cut_short_in(line: &str) -> Option<&'static str> {
 }
 
 /// The text of a line of errors that is marked `[error]`, `[fatal]` or `[panic]`, or not marked; None for any other.
-fn error_in(line: &str) -> Option<&str> {
+pub(crate) fn error_in(line: &str) -> Option<&str> {
     let (mark, text) = mark_and_text(line);
     matches!(mark, None | Some("error" | "fatal" | "panic")).then_some(text)
 }

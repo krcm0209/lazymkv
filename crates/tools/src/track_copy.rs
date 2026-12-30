@@ -17,7 +17,8 @@ use crate::copy_check::TrackPair;
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{Keep, LineAction, RunResult, ToolCtx};
 use crate::run::{
-    code_text, cut_short_in, first_said, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving,
+    code_text, cut_short_in, error_in, first_said, mark_and_text, not_read_to_its_end, run_paused, run_while_moving,
+    Moving,
 };
 
 /// The message of a final file's copy killed because its size had not grown for `limits.no_line` (FM-R13). Def: FM-4.
@@ -165,8 +166,8 @@ pub fn copied_bytes(line: &str) -> Option<u64> {
 /// new file has grown, its size over `raw_bytes`, at most 1, goes to `ctx.on_progress`; none does when `raw_bytes` is
 /// 0 (FM-R11). `Err` holds, in this order: `CANCELLED`; `COPY_STALLED` when the file has not grown for
 /// `limits.no_line` (FM-R13); for any exit code but 0 `ffmpeg exited with code <c>`, and behind it ` (<text>)` when the
-/// errors name a reason, see `copied_whole`; the sentence of `not_read_to_its_end` for the rip (FM-R9); and `ffmpeg
-/// changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-12.
+/// errors name a reason, or the sentence of a full disk, see `copied_whole`; the sentence of `not_read_to_its_end` for
+/// the rip (FM-R9); and `ffmpeg changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-12.
 pub fn copy_final(
     ctx: &ToolCtx,
     program: &Path,
@@ -223,9 +224,14 @@ pub fn copy_subtitles(
 /// What both copies ask of a run that ended by itself: exit code 0, and that the rip, the argument after `-i`, was read
 /// to its end. Behind any other exit code stands the first reason in the record of errors, a read that stopped early
 /// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. That is FFmpeg's -22, and
-/// Windows shows it as -22. Without a reason, or without the record, the code stands alone.
+/// Windows shows it as -22. Without a reason, or without the record, the code stands alone. A full disk has a sentence
+/// of its own, wherever `NO_ROOM` stands among the errors.
 fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
     if run.exit_code != Some(0) {
+        let no_room = |line: &str| error_in(line).filter(|text| text.contains(NO_ROOM)).map(|_| NO_ROOM);
+        if let Ok(Some(_)) = first_said(out, no_room) {
+            return Err("there was no room left where ffmpeg was writing the new file".to_string());
+        }
         let failed = format!("ffmpeg exited with code {}", code_text(run.exit_code));
         return Err(match first_said(out, |line| cut_short_in(line).or_else(|| changed_time_in(line))) {
             Ok(Some(said)) => format!("{failed} ({said})"),
@@ -235,6 +241,9 @@ fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), Stri
     let raw = args.iter().skip_while(|arg| *arg != "-i").nth(1).map_or(Path::new(""), Path::new);
     not_read_to_its_end("ffmpeg", raw, out).map_or(Ok(()), Err)
 }
+
+/// What FFmpeg says of a full disk, in several lines of errors.
+const NO_ROOM: &str = "No space left on device";
 
 /// What FFmpeg writes when it changes a time (FM-R17), as in `Invalid DTS: 82 PTS: 42, replacing by guess` and in
 /// `Non-monotonic DTS; previous: 875, current: 873; changing to 875`. With `-xerror` the second ends the run with an
