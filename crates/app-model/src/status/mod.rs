@@ -10,7 +10,7 @@ mod news;
 mod sign;
 mod waiting;
 
-pub use news::news;
+pub use news::{news, Shown};
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -181,7 +181,7 @@ pub enum Body {
     },
     /// What waits for the user.
     Entries {
-        /// The jobs and discs, the oldest first, then the settings, then the checks. Never empty.
+        /// The jobs and discs, the oldest first, then the settings, then the checks, then a new question. Never empty.
         entries: Vec<Entry>,
         /// The line below them.
         below: Option<String>,

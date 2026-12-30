@@ -154,6 +154,8 @@ pub const LINE_NOT_COPIED: &str = "Could not be copied";
 pub const LINE_STOPPED: &str = "You stopped this copy";
 /// lazymkv could not read the disc, or does not know its kind.
 pub const LINE_NOT_TAKEN: &str = "lazymkv does not copy this disc";
+/// The disc is in a drive and waits there until the engine comes to it, and nothing else tells of it (SP-E88).
+pub const LINE_IN_LINE: &str = "This disc waits for its turn";
 /// The disc is in a drive, and nothing tells of it.
 pub const LINE_NOTHING: &str = "Nothing happens with this disc right now";
 /// The set-up is not finished.
@@ -277,6 +279,8 @@ pub const WAITING_FOR_DISC: &str = "Put the disc in again. lazymkv goes on with 
 pub const WAITING_FOR_TURN: &str = "lazymkv tries this one again when the work before it is done.";
 /// Beside a disc that was copied before, once the user chose [`BUTTON_COPY_AGAIN`].
 pub const WAITING_FOR_COPY: &str = "Put the disc in again. lazymkv then copies it once more.";
+/// The title of a new question on what to keep that came with an update; what is new stands beside it (SP-E81).
+pub const KEEP_NEWS_TITLE: &str = "What to keep";
 /// The title of a setting that is wrong; the engine's reason stands beside it.
 pub const A_SETTING: &str = "A setting";
 /// The titles of the folders in which the last check found a problem.

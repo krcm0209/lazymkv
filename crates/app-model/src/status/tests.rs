@@ -4,7 +4,7 @@ use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::DriveState::{Disc, Empty, Reading};
 use lazymkv_core::ipc::{DiscPlace, DiscWaiting, JobSummary, Plain, CANCELLED};
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent};
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{Keep, KeepOrLeave, Key, Scope};
 use lazymkv_core::plan::Mode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::settings::SettingsProblem;
@@ -15,8 +15,8 @@ use crate::asks::{Asks, Do};
 use crate::focus::{places, Place};
 use crate::pipe::Ids;
 use crate::samples::{
-    all_well, at, check, drive, failed, filed, job, lighthouse, samples, with_disc, SampleClock, Story, E, HARBOUR,
-    KETTLES, LABEL, LIGHTHOUSE, NOW, STATION, Times,
+    all_well, answered_before_the_extras, at, check, drive, failed, filed, job, lighthouse, samples, with_disc,
+    SampleClock, Story, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW, STATION, Times,
 };
 
 const F: &str = "F:";
@@ -1331,6 +1331,77 @@ fn a_disc_that_waits_without_a_job() {
     assert!(entries(&story(Vec::new()).page()).iter().all(|entry| entry.buttons.is_empty()));
 }
 
+const NEW_QUESTION: &str = "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. \
+                            Until you say what you want, they are left out as before.";
+
+/// SP-E81: no disc waits for it, so nothing else on the page changes.
+#[test]
+fn a_new_question_after_an_update_is_an_entry() {
+    let before = copied_to(0.62, EXPECTED).then(at(20, 9), |overview| {
+        overview.selftest.checks.retain(|check| check.name != "movies_root");
+        overview.selftest.checks.push(check("movies_root", CheckCode::Missing, false));
+    });
+    let updated = before.clone().keeps(at(20, 9), answered_before_the_extras());
+    assert!(updated.overview.keep_open.is_empty());
+    let page = updated.page();
+    let [folder, asks] = entries(&page) else { panic!("not two: {:?}", entries(&page)) };
+    assert_eq!(folder.title, "Folder for movies");
+    assert_eq!([&asks.key, &asks.title, &asks.said], ["keep news", "What to keep", NEW_QUESTION]);
+    assert_eq!(asks.details, None);
+    let answer = PageButton { label: "Answer", press: Press::AnswerKeep, main: true, waits: false };
+    assert_eq!(asks.buttons, [answer]);
+    assert!(page.offers(&Press::AnswerKeep));
+
+    // It is the only difference, and the engine is what says that there is news.
+    let mut without = page.clone();
+    let waiting = without.cards.iter_mut().find(|card| card.id == "waiting").expect("the card");
+    let Body::Entries { entries: left, .. } = &mut waiting.body else { panic!("no entries") };
+    left.pop();
+    assert_eq!(without, before.page());
+    assert_eq!(updated.clone().then(at(20, 10), |overview| overview.keep_news = None).page(), before.page());
+
+    // Alone it makes the card call, and says nothing of other discs.
+    let alone = quiet().keeps(at(20, 9), answered_before_the_extras()).page();
+    let waiting = card(&alone, "Waiting for you");
+    assert!(waiting.calls);
+    assert!(matches!(&waiting.body, Body::Entries { entries, below: None } if entries.len() == 1), "{waiting:?}");
+    assert_eq!(sign(&alone), sign(&quiet().page()));
+
+    // The user has answered.
+    for extras in [KeepOrLeave::Keep, KeepOrLeave::LeaveOut] {
+        let answered = Keep { extras: Some(extras), asked: Some(2), ..answered_before_the_extras() };
+        assert_eq!(entries(&quiet().keeps(at(20, 10), answered).page()), []);
+    }
+}
+
+/// SP-E81: an entry with nothing to do would stand there for good.
+#[test]
+fn news_without_a_question_is_no_entry() {
+    let everything = Keep { scope: Some(Scope::Everything), ..answered_before_the_extras() };
+    let story = quiet().keeps(at(20, 9), everything);
+    assert!(story.overview.keep_news.is_some());
+    assert_eq!(entries(&story.page()), []);
+    assert!(!card(&story.page(), "Waiting for you").calls);
+}
+
+/// Every button for the questions on what to keep opens the same sheet, with all of them.
+#[test]
+fn a_new_question_leaves_the_button_to_a_disc_that_waits() {
+    let open = |story: Story| story.then(at(20, 10), |overview| overview.keep_open = vec![Key::Cuts]);
+    let buttons = |story: &Story| -> Vec<(String, Vec<Press>)> {
+        let presses = |entry: &Entry| entry.buttons.iter().map(|button| button.press.clone()).collect();
+        entries(&story.page()).iter().map(|entry| (entry.title.clone(), presses(entry))).collect()
+    };
+    let story = open(quiet().keeps(at(20, 9), answered_before_the_extras()));
+    // Without a disc that waits nothing else has the button.
+    assert_eq!(buttons(&story), [("What to keep".into(), vec![Press::AnswerKeep])]);
+    let waits = story.then(at(20, 11), |overview| {
+        let label = Some("KETTLES".into());
+        overview.discs_waiting = vec![DiscWaiting { drive: E.into(), label, reason: "It waits.".into() }];
+    });
+    assert_eq!(buttons(&waits), [("KETTLES".into(), vec![Press::AnswerKeep]), ("What to keep".into(), vec![])]);
+}
+
 /// SP-E52.
 #[test]
 fn two_discs_of_one_show_are_told_apart() {
@@ -1440,7 +1511,7 @@ fn a_disc_in_line_asks_for_nothing() {
         // Also while the disc before it is out, and only the work on its copy keeps it waiting.
         let extracts = back.clone().job(lighthouse(at(20, 14), State::Extracting)).drive(at(20, 15), E, Reading, None);
         let page = extracts.drive(at(20, 16), E, Empty, None).page();
-        assert_eq!(sign(&page), ["Intermission", KETTLES, "Nothing happens with this disc right now", "Waits"]);
+        assert_eq!(sign(&page), ["Intermission", KETTLES, "This disc waits for its turn", "Waits"]);
         assert_eq!(entries(&page), [], "{state:?}");
 
         // It is taken out once more.
@@ -1573,13 +1644,41 @@ fn every_disc_in_a_row_has_its_place() {
     assert_eq!(first(&story), shown("TIN_HARBOUR", read, &below));
 }
 
-/// With one drive the sign tells of the disc in it.
+/// With one drive the sign tells of the disc in it. lazymkv still reads from the whole copy of the one before.
 #[test]
 fn a_disc_in_the_drive_of_the_one_in_work_is_not_next() {
     let copied = in_state(State::Extracting, false, |_| {}).drive(at(20, 12), E, Reading, None);
     let page = copied.in_line(at(20, 14), E, Some("QUIET_KETTLES")).page();
-    let nothing = ["Intermission", "QUIET_KETTLES", "Nothing happens with this disc right now", "Waits"];
-    assert_eq!((sign(&page), steps(&page).1), (nothing, &[][..]));
+    let waits = ["Intermission", "QUIET_KETTLES", "This disc waits for its turn", "Waits"];
+    assert_eq!((sign(&page), steps(&page).1), (waits, &[][..]));
+}
+
+/// SP-E88: the engine says that it waits, so "Nothing happens" would be untrue. That is left for a disc of which nobody
+/// knows anything.
+#[test]
+fn a_disc_that_waits_for_its_turn_is_called_that() {
+    let two = |first: DriveSummary, second: DriveSummary| {
+        sign(&quiet().holds(at(20, 6), first).holds(at(20, 7), second).page()).map(str::to_string)
+    };
+    let in_line = |id: &str, label: &str| DriveSummary { in_line: true, ..drive(id, Disc, Some(label)) };
+    let unknown = |id: &str| drive(id, Disc, Some("TIN_HARBOUR"));
+    let waits = ["Intermission", "QUIET_KETTLES", "This disc waits for its turn", "Waits"].map(str::to_string);
+    assert_eq!(two(unknown(E), in_line(F, "QUIET_KETTLES")), waits);
+    assert_eq!(two(in_line(E, "QUIET_KETTLES"), unknown(F)), waits);
+    let nothing = ["Intermission", "TIN_HARBOUR", "Nothing happens with this disc right now", "Waits"];
+    assert_eq!(two(unknown(E), unknown(F)), nothing);
+
+    // Of two that wait it is the one whose turn comes first.
+    let read = |story: Story, now, id| story.drive(now, id, Reading, None);
+    let both = read(read(quiet(), at(20, 6), F), at(20, 7), E);
+    let both = both.in_line(at(20, 8), E, Some("TIN_HARBOUR")).in_line(at(20, 9), F, Some("QUIET_KETTLES"));
+    assert_eq!(sign(&both.page()), waits);
+
+    // A job says so of its disc up to a second before the drive does.
+    let story = quiet().drive(at(20, 6), F, Disc, Some("QUIET_KETTLES"));
+    let story = story.job(kettles_in_line(at(20, 7), State::Ripping));
+    assert_eq!(sign(&story.page()), ["Intermission", KETTLES, "This disc waits for its turn", "Waits"]);
+    assert_eq!(story.page().said, "Seven Quiet Kettles: This disc waits for its turn");
 }
 
 #[test]
@@ -1860,6 +1959,7 @@ fn every_sign_has_a_sample() {
         ["Stopped", "You stopped this copy"],
         ["No show", "lazymkv does not copy this disc"],
         ["Intermission", "Nothing happens with this disc right now"],
+        ["Intermission", "This disc waits for its turn"],
         ["Before the first show", "No disc starts before that"],
         ["Closed", "A disc you put in now is not copied"],
         ["One moment", "This takes up to half a minute"],
@@ -1948,6 +2048,69 @@ fn all_that_comes_at_once_is_said_together() {
     let fails = work.clone().job(lighthouse(NOW, failed(FailureClass::Unknown, State::Verified)));
     let both = "Put a disc in: lazymkv does the rest. The Paper Lighthouse: Waiting for you";
     assert_eq!(heard_of(&[&work, &fails]), [said(both)]);
+}
+
+/// SP-E81: it is announced like every other entry, and once.
+#[test]
+fn a_new_question_is_said_once() {
+    let copying = copied_to(0.62, EXPECTED);
+    let asks = copying.clone().keeps(NOW, answered_before_the_extras());
+    let goes_on = asks.clone().copied(NOW, "lighthouse", 0.63);
+    assert_eq!(heard_of(&[&copying, &asks, &goes_on]), [said("What to keep: Waiting for you"), None]);
+}
+
+/// The engine can say several things before the window draws once.
+#[test]
+fn two_changes_between_two_drawings_are_both_said() {
+    let copying = copied_to(0.62, EXPECTED);
+    let mut checked = copying.clone();
+    checked.picture.check_ended();
+    let held = |story: &Story| story.clone().job(kettles(NOW, State::NeedsReview { held: Held::DispositionGate }));
+    let mut page = Shown::new(copying.page());
+    assert!(page.show(checked.page()));
+    assert!(page.show(held(&checked).page()));
+    page.draw();
+    assert_eq!(page.said(), "Seven Quiet Kettles: Waiting for you. Last check: OK");
+
+    // The other way round, with the sign as the third.
+    let mut checked = held(&copying);
+    checked.picture.check_ended();
+    let out = checked.clone().job(lighthouse(NOW, State::Inspecting));
+    let mut page = Shown::new(copying.page());
+    for story in [&held(&copying), &checked, &out] {
+        assert!(page.show(story.page()));
+    }
+    page.draw();
+    let all = "The Paper Lighthouse: Take the disc out. Seven Quiet Kettles: Waiting for you. Last check: OK";
+    assert_eq!(page.said(), all);
+}
+
+/// What came and went before the window drew was never there for anybody.
+#[test]
+fn only_what_a_drawing_changes_is_said() {
+    let (copying, goes_on) = (copied_to(0.62, EXPECTED), copied_to(0.63, EXPECTED));
+    let held = copying.clone().job(kettles(NOW, State::NeedsReview { held: Held::DispositionGate }));
+    let mut page = Shown::new(copying.page());
+    assert_eq!((page.status(), page.said()), (&copying.page(), ""));
+    assert!(!page.show(copying.page()), "an equal page needs no drawing");
+    assert_eq!((page.draw(), page.said()), (None, ""));
+
+    assert!(page.show(held.page()));
+    assert_eq!((page.status(), page.said()), (&held.page(), ""), "it is said when it is drawn");
+    assert!(page.show(goes_on.page()));
+    assert_eq!((page.draw(), page.said()), (Some(copying.page()), ""));
+
+    // The line stays until there is something new, also when the window is drawn for another reason.
+    let waits = "Seven Quiet Kettles: Waiting for you";
+    assert!(page.show(held.page()));
+    assert_eq!((page.draw(), page.said()), (Some(goes_on.page()), waits));
+    assert_eq!((page.draw(), page.said()), (None, waits));
+    // The same once more is heard only as another text.
+    for (story, expected) in [(&copying, waits), (&held, "Seven Quiet Kettles: Waiting for you ")] {
+        assert!(page.show(story.page()));
+        page.draw();
+        assert_eq!(page.said(), expected);
+    }
 }
 
 #[test]

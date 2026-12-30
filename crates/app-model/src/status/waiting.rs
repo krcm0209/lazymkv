@@ -1,12 +1,13 @@
 //! The card "Waiting for you": every job and disc that goes on only when somebody does something, the settings that are
-//! wrong, and the checks that failed (design 8.1, SP-R20, SP-R29 and SP-R30). The oldest is first, since it has waited
-//! longest. It is the only card with the pink frame.
+//! wrong, the checks that failed, and a new question that came with an update (design 8.1, SP-R20, SP-R29, SP-R30 and
+//! SP-E81). The oldest is first, since it has waited longest. It is the only card with the pink frame.
 
 use std::collections::BTreeSet;
 
 use lazymkv_core::check_text::check_text;
 use lazymkv_core::ipc::{DiscPlace, DiscWaiting, SelfTestCheck};
 use lazymkv_core::job::{reduce, wait_reason, Event, FailureClass, State};
+use lazymkv_core::keep::{Keep, News};
 use lazymkv_core::settings::SettingsProblem;
 
 use super::cards::{text, with_a_large_letter};
@@ -52,7 +53,10 @@ fn entries(view: &View) -> Vec<Entry> {
     told.sort_by_key(|(since, ..)| *since);
     let discs = view.overview.discs_waiting.iter().map(|disc| of_disc(view, disc));
     let without_a_job = discs.chain(settings(view)).chain(checks(view)).map(|entry| (entry, None));
-    told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect())
+    let mut entries = told_apart(told.into_iter().map(|(_, entry, job)| (entry, job)).chain(without_a_job).collect());
+    let question = new_question(view, &entries);
+    entries.extend(question);
+    entries
 }
 
 /// The entries, which come with the job of their disc where the engine told of one. Discs of one show have the same
@@ -173,6 +177,21 @@ fn of_disc(view: &View, disc: &DiscWaiting) -> Entry {
     let own_words = if open { words::WAITS_FOR_ANSWERS } else { words::WAITS_FOR_SETTING };
     let said = as_a_sentence(&disc.reason).unwrap_or_else(|| waiting_for(own_words));
     entry(key_of_waiting(&disc.drive), label.unwrap_or(words::YOUR_DISC), said, answer.into_iter().collect())
+}
+
+/// The new question on what to keep that came with an update, for as long as the engine tells of it and nobody has
+/// answered it (SP-E81). No disc waits for it. `others` are the entries above it.
+fn new_question(view: &View, others: &[Entry]) -> Option<Entry> {
+    view.overview.keep_news.as_ref()?;
+    let said = match view.overview.settings.keep.as_ref().and_then(Keep::news)? {
+        news @ News::Extras => news.said(),
+        // There is nothing to answer, so the entry would never go.
+        News::ExtrasByEverything => return None,
+    };
+    // One sheet has all the questions on what to keep, so one button for it is enough.
+    let has_it = others.iter().flat_map(|entry| &entry.buttons).any(|button| button.press == Press::AnswerKeep);
+    let answer = (!has_it).then(|| view.pending.button(words::BUTTON_ANSWER, Press::AnswerKeep, true));
+    Some(entry("keep news".into(), words::KEEP_NEWS_TITLE, said.into(), answer.into_iter().collect()))
 }
 
 /// The settings that are wrong. They have no button until the app has a page for them.

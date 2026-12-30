@@ -1520,6 +1520,26 @@ fn an_entry_that_comes_is_announced(cx: &mut TestAppContext) {
     assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you ");
 }
 
+/// The engine can say two things before the window draws once: that a check has ended, and that a disc has a question.
+/// GPUI draws a test's window at the end of an update that changed the page, so both come in one.
+#[gpui_kit::test]
+fn two_messages_before_a_drawing_are_both_said(cx: &mut TestAppContext) {
+    start(cx);
+    let lighthouse = ("lighthouse", "The Paper Lighthouse");
+    let before = with_entries([lighthouse]);
+    let mut checked = before.clone();
+    checked.checked.times += 1;
+    let mut asks = with_entries([lighthouse, ("kettles", "Seven Quiet Kettles")]);
+    asks.checked = checked.checked;
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, before, |_| ());
+    page.update(&mut cx, |page, cx| {
+        page.show_status(checked, cx);
+        page.show_status(asks, cx);
+    });
+    draw(&mut cx);
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you. Last check: OK");
+}
+
 /// While lazymkv does not run, the name and the line below "Status" are as grey as the tubes of the sign.
 #[gpui_kit::test]
 fn the_lights_go_out_with_the_sign(cx: &mut TestAppContext) {

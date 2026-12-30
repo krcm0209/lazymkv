@@ -65,6 +65,7 @@ These stand in its place:
 | Could not be copied | the copy of the disc failed |
 | You stopped this copy | you stopped it |
 | lazymkv does not copy this disc | the disc can't be read, or is no movie or show |
+| This disc waits for its turn | the disc is in the drive, and lazymkv begins with it by itself as soon as it can |
 | Nothing happens with this disc right now | the disc is in the drive, and lazymkv does nothing with it |
 | No disc starts before that | the set-up is not finished |
 | A disc you put in now is not copied | lazymkv is not running, or did not start |
@@ -191,6 +192,11 @@ This card stands first while no disc is in work.
 | Folder for movies | the title, when the check found a problem with this folder |
 | Folder for TV shows | the same |
 | Folder for work in progress | the same |
+| What to keep | the title, when an update brought a new question on what to keep |
+
+Below "What to keep" stands what is new, and the button "Answer" opens the questions. No disc waits for it. Today there
+is one such question, on the extras: "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted
+scenes. Until you say what you want, they are left out as before."
 
 Any other problem that the check found has the name of its line as the title, or "Drive".
 
@@ -400,7 +406,8 @@ These can stand after a question, or alone:
 
 ### Only in messages
 
-The page has other words for these, or nothing yet. Windows' messages will say them.
+The page has other words for these, or nothing yet, but for the one on the extras that it shows too. Windows' messages
+will say them.
 
 | Text | When | Today, where the words differ |
 |---|---|---|
@@ -421,7 +428,7 @@ The page has other words for these, or nothing yet. Windows' messages will say t
 | lazymkv could not check this folder. | the same; any other reason is the sentence of the failed check | |
 | lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this happens often, please report it. | | |
 | lazymkv {version} is out. You have {version}. You can download it from the lazymkv page on GitHub. Nothing is installed by itself. | | |
-| lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what you want, they are left out as before. | once, after an update | the same, and then: Answer with lazymkvctl keep ask. |
+| lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what you want, they are left out as before. | once, after an update; on the page until you have answered | the same, and then: Answer with lazymkvctl keep ask. |
 | lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, each as a file of its own. Copying a disc takes longer. | once, after an update | |
 | This is a test message from lazymkv. If you can read it, messages reach you here. | `lazymkvctl test-message` | |
 

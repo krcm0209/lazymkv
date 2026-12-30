@@ -120,7 +120,9 @@ enum Scene<'a> {
     DiscAgain(&'a KnownJob),
     /// A disc without a job waits for the user.
     DiscWaits(&'a DiscWaiting),
-    /// Nothing tells of the disc in this drive, or only that it waits in line.
+    /// The disc in this drive waits in line, and nothing else tells of it.
+    InLine(&'a DriveSummary),
+    /// Nothing tells of the disc in this drive.
     Nothing(&'a DriveSummary),
     NoDisc,
 }
@@ -137,8 +139,9 @@ impl Scene<'_> {
             Scene::Failed(job) | Scene::DiscOut(job) | Scene::Waits(job, _) | Scene::DiscAgain(job) => of_job(job),
             Scene::Aside(aside) => aside.job.iter().cloned().chain([key_of_aside(&aside.drive)]).collect(),
             Scene::DiscWaits(disc) => vec![key_of_waiting(&disc.drive)],
-            // Nothing tells of these discs yet.
-            Scene::Work(Work::Reading(_)) | Scene::Nothing(_) | Scene::SetUp | Scene::NoDisc => Vec::new(),
+            // No entry tells of these discs yet.
+            Scene::Work(Work::Reading(_)) | Scene::InLine(_) | Scene::Nothing(_) => Vec::new(),
+            Scene::SetUp | Scene::NoDisc => Vec::new(),
         }
     }
 }
@@ -177,11 +180,8 @@ fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
             let since = view.picture.drive_reading_since(&disc.drive);
             waits(view, label.unwrap_or(words::YOUR_DISC), &waiting_for(what), since)
         }
-        Scene::Nothing(drive) => {
-            let title = view.title_in_drive(&drive.drive);
-            let front = Front::of([words::SMALL_WAITS, title, words::LINE_NOTHING], words::DIGITS_WAITS);
-            with_drive_and_space(view, front)
-        }
+        Scene::InLine(drive) => only_in_its_drive(view, drive, words::LINE_IN_LINE),
+        Scene::Nothing(drive) => only_in_its_drive(view, drive, words::LINE_NOTHING),
         Scene::NoDisc => {
             let front = Front::of([words::SMALL_NEXT, words::TITLE_NO_DISC, words::LINE_NO_DISC], words::DIGITS_READY);
             with_drive_and_space(view, front)
@@ -232,6 +232,9 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
         return scene;
     }
     // Whatever else tells of a disc has won before.
+    if let Some(drive) = picture.in_line().first() {
+        return Scene::InLine(drive);
+    }
     let nothing = view.overview.drives.iter().find(|drive| drive.state != DriveState::Empty);
     nothing.map_or(Scene::NoDisc, Scene::Nothing)
 }
@@ -339,6 +342,12 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Front {
         }
     };
     front.row(words::ROW_DRIVE, view.drive(&aside.drive).map(holds))
+}
+
+/// A disc of which only its drive tells, with `line` below its title.
+fn only_in_its_drive(view: &View, drive: &DriveSummary, line: &str) -> Front {
+    let front = Front::of([words::SMALL_WAITS, view.title_in_drive(&drive.drive), line], words::DIGITS_WAITS);
+    with_drive_and_space(view, front)
 }
 
 /// Something waits, since `since` if that is known.

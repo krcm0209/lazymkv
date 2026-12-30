@@ -6,8 +6,8 @@ These are the notes of the first half (3a) of the desktop app's third pull reque
 second half (3b) has the icon's states, the messages from the icon and the app in the release zip.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with two that came first in 3b,
-SP-E80 and SP-E87.
+while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
+SP-E80 to SP-E82, SP-E87 and SP-E88.
 
 ## What this pull request delivers
 
@@ -39,7 +39,7 @@ what it is told.
 | `Pipe` | the threads that open, read and write the engine's pipe |
 | `Incoming` | reads one line of the engine |
 | `Picture` | holds what the engine told |
-| `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait. From two such pages its `news` says what a screen reader is told |
+| `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait. Its `Shown` holds the page of a window, and says from the page that was drawn last and the one that is drawn now what a screen reader is told |
 | `Asks` | what a press on a button does: a request, a question first, or a program to open |
 | `Session` | holds `Linker`, `Picture` and `Asks`, takes each event and says what `ui` has to do (SP-E46) |
 
@@ -220,12 +220,15 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E71 | The app hands on its right to come to the front before it starts its own task for "Restart lazymkv". Else the new window could open behind the others. | Nothing. Task 15 looks at it. |
 | SP-E72 | A job that failed after its copy was done never takes the sign with "Could not be copied", and is in the card only. The copy is good, and the sign would send the user to clean the disc. | Nothing. |
 | SP-E73 | "You already have this one" and "Done" show only when the disc's job is filed. For any other disc that was copied before, the line is "This one was copied before. The disc comes out." and the digits say "Out". One whose copy failed stays as in SP-E30. | One more sentence. |
-| SP-E74 | A screen reader is also told once of a new entry in "Waiting for you" and of a check of the user's that ended. Not at the first page of a connection, and not of a disc that the sign's new line names already. | Nothing. |
+| SP-E74 | A screen reader is also told once of a new entry in "Waiting for you" and of a check of the user's that ended. Not at the first page of a connection, and not of a disc that the sign's new line names already. Since 3b the page is compared with the one that was drawn last, so two changes before the window draws are said together. | Nothing. |
 | SP-E75 | While a disc is in work, "Next: {title}" names each disc in another drive that waits for its turn. The engine lets such a disc wait without a message, and it looked refused. Since SP-E80 the engine says which these are, and a disc whose job is known has its title there. | Nothing. |
 | SP-E76 | "Starting…" is gone, since the page changes at once and the word could never show. | Nothing. |
 | SP-E77 | After an update the sign's line says what the card says: "lazymkv does the rest" once the restart was asked for, "Restart the PC to finish the update." when only that helps, else "Start it again to finish". | Nothing. |
 | SP-E80 | The engine says of each job whether its disc is in a drive or waits in line there, and of each drive whether its disc waits ([notes](app-engine.md#where-a-disc-is)). It replaces SP-E14, SP-E16, SP-E19 and the guess in SP-E75. A job whose disc waits in line asks for nothing. The app still notes by itself when a drive began to read and when a disc left, since the engine sends no times. | A mistake of the engine shows on the page at once. |
+| SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it. | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
+| SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
+| SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 
 ## What differs from the design
 
@@ -265,8 +268,12 @@ SP-R26 differs too and comes with 3b.
 - done: the engine says whose disc is in a drive (SP-E80), which ends the app's guessing;
 - `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The page
   passes it over, since it is about no disc; Windows' message has to say it;
-- `new_question` and `keep_news`: what an update changed about what is kept ([notes](what-to-keep.md)). The page has no
-  place for it yet;
+- done: `keep_news`, the new question on what to keep that came with an update ([notes](what-to-keep.md)), is an entry
+  of the page (SP-E81);
+- done: a disc that waits for its turn is called that (SP-E88), and no news for a screen reader is lost between two
+  drawings (SP-E74);
+- `new_question`, the message with the same news. The page passes it over; Windows' message has to say it, also to
+  whoever keeps everything;
 - `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)). The
   page passes it over; Windows' message has to say it, and `docs/privacy.md` and `SECURITY.md` then name the app beside
   the webhook. The line in Help comes with Help;
@@ -302,13 +309,8 @@ keep in the app, and a button for a wrong setting.
 - A title with hyphens, or in Thai, can get smaller letters on the sign than it needs.
 - Whoever used the mouse on "Status" and then scrolled jumps to the top when a zoom makes the bar one row or two.
 - A refusal can show the engine's text with a job's number or a command (SP-E37).
-- When two messages of the engine come at almost the same moment, a screen reader may get only the second. A new problem
-  that a check finds is then in its entry, and only "Last check: Problem" is said. The fix is to compare with the page
-  that was drawn last.
 - A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
   engine can't write that disc's record when its turn comes.
-- A disc that is put in while lazymkv still reads from the whole copy of the one before reads "Nothing happens with this
-  disc right now" until its turn. The app knows now that such a disc waits in line, but the page has no sentence for it.
 - A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
   then. Only a disc that could not be read goes on with its old job, and that entry goes at once.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

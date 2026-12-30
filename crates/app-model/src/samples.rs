@@ -11,7 +11,9 @@ use lazymkv_core::ipc::{
     Progress, SelfTest, SelfTestCheck, Snapshot, CANCELLED,
 };
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{
+    Cuts, FirstTrack, Keep, KeepOrLeave, Key, Language, News, Scope, SoundLanguages, SoundTracks, SubtitleLanguages,
+};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::TaskState;
@@ -113,6 +115,15 @@ impl Story {
         self.then(now, |overview| {
             overview.drives.retain(|other| other.drive != drive.drive);
             overview.drives.push(drive);
+        })
+    }
+
+    /// The answers on what to keep are these, and the engine tells what is open and what is new of them.
+    pub(crate) fn keeps(self, now: u64, keep: Keep) -> Story {
+        self.then(now, |overview| {
+            overview.keep_open = keep.open();
+            overview.keep_news = keep.news().map(News::text);
+            overview.settings.keep = Some(keep);
         })
     }
 
@@ -252,6 +263,26 @@ pub(crate) fn all_well() -> Overview {
         engine: EngineInfo { version: "0.1.0".into(), started_unix: at(9, 0) },
         drives: vec![drive(E, DriveState::Empty, None)],
         new_version: None,
+    }
+}
+
+/// The answers of a user who had answered every question before the one on extras was there: movies in English, and
+/// nothing beside them.
+pub(crate) fn answered_before_the_extras() -> Keep {
+    let left_out = Some(KeepOrLeave::LeaveOut);
+    Keep {
+        scope: Some(Scope::Choose),
+        sound_languages: Some(SoundLanguages::List(vec![Language::Code("eng".into())])),
+        sound_tracks: Some(SoundTracks::First),
+        commentaries: left_out,
+        sound_for_blind: left_out,
+        music_only: left_out,
+        picture_in_picture: left_out,
+        first_track: Some(FirstTrack::Speakers),
+        subtitle_languages: Some(SubtitleLanguages::None),
+        cuts: Some(Cuts::Every),
+        asked: Some(1),
+        ..Keep::default()
     }
 }
 
@@ -507,6 +538,16 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
                 .drive(at(20, 17), E, DriveState::Disc, Some("HOLIDAY_PHOTOS"))
                 .page(),
         ),
+        (
+            // lazymkv still reads from the whole copy of the disc before.
+            "waits_for_its_turn",
+            copied_to(1.0, EXPECTED)
+                .job_expected(lighthouse(at(20, 16), State::Extracting), EXPECTED)
+                .drive(at(20, 16), E, DriveState::Empty, None)
+                .drive(at(20, 17), E, DriveState::Reading, None)
+                .in_line(NOW, E, Some("MARMALADE_S2"))
+                .page(),
+        ),
         ("nothing_happens", evening().drive(at(20, 10), E, DriveState::Disc, Some(LABEL)).page()),
     ]
 }
@@ -556,6 +597,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
                 })
                 .page(),
         ),
+        ("a_new_question_after_an_update", evening().keeps(at(20, 0), answered_before_the_extras()).page()),
         ("set_up_open", evening().then(at(20, 0), |overview| overview.settings.setup_done = Some(false)).page()),
     ]
 }
