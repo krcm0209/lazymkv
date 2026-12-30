@@ -276,7 +276,7 @@ mod tests {
     use super::{take_down, why, Removal, LAUNCHER, USER_LOCK, WORK_DIR};
     use super::{LAUNCHER_CHANGEABLE, LOCK_LEFT, NOT_TAKEN_DOWN, NO_LAUNCHER, NO_USER_FOLDER, NO_WORK_FOLDER};
     use super::{RUNS_LEFT, SESSION_RUNS, WORK_FOLDER_LEFT};
-    use crate::{run, run_with, Env};
+    use crate::{run, run_with, Env, Parts};
 
     const OK: &str = "SBRUN teardown ok\n";
 
@@ -393,7 +393,7 @@ mod tests {
             let mut input: &[u8] = b"";
             let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
             let env = Env { ctx: &ctx, connector: None, stdin: &mut input, out: &mut out, err: &mut err, interactive: false };
-            let code = run_with(&argv, env, None, Some(removal));
+            let code = run_with(&argv, env, Parts { removal: Some(removal), ..Parts::default() });
             Ran { code, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap() }
         }
 

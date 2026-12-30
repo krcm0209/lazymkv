@@ -2,7 +2,7 @@
 //! On Windows the engine commands reach the engine through the named pipe's client (design part 3.3); on Linux and
 //! macOS there is no transport, and they exit 4 with NO_TRANSPORT (S38). `share-login` stores a share's login in
 //! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere. `menu-remove` takes agent mode's set-up
-//! away on Windows (MR3-R22) and exits 4 elsewhere.
+//! away on Windows (MR3-R22) and exits 4 elsewhere. `setup` answers the Windows installer and exits 4 elsewhere.
 fn main() {
     // As lazymkv-dev's main reads them, so a non-Unicode argument cannot panic and the exit codes stay identical (P23).
     let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -50,7 +50,8 @@ fn main() {
     });
     #[cfg(not(windows))]
     let removal = None;
+    let setup = None;
     let code = lazymkv_ctl::run_with(&argv, lazymkv_ctl::Env { ctx: &ctx, connector, stdin: &mut stdin.lock(),
-        out: &mut stdout.lock(), err: &mut stderr.lock(), interactive }, vault, removal);
+        out: &mut stdout.lock(), err: &mut stderr.lock(), interactive }, lazymkv_ctl::Parts { vault, removal, setup });
     std::process::exit(code);
 }

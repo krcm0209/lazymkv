@@ -1,7 +1,7 @@
 //! In-memory fakes of the platform traits (design part 4.2), behind the `fakes` feature and in this crate's own tests:
 //! a scripted drive watcher, a recording ejector, a counting keep-awake, a recording icon beside the clock, tasks that
-//! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe and a fake host. Every
-//! engine and client test builds its `Platform` from these (Tasks 22 to 29).
+//! start nothing, a desktop app that is none, fake shares, in-memory secrets, an in-memory pipe, a fake host and a PC
+//! that Setup looks at. Every engine and client test builds its `Platform` from these (Tasks 22 to 29).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufReader, Read, Write};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
+use crate::setup::{AccountName, SetupPc, TaskThere, WindowsKind};
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
     IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
     TaskState, Tray, TrayMessage, TrayView};
@@ -1099,6 +1100,91 @@ impl Host for FakeHost {
 /// other `KillHandle` this crate's). Def: the engine step's task 7. Use: the engine's menu map step's tests.
 pub fn kill_handle(kill: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> KillHandle {
     KillHandle(Arc::new(kill))
+}
+
+/// A PC as a test describes it, for `lazymkvctl setup`. Each field is what the trait's function of a similar name
+/// answers. Def: the installer's tasks, task 5. Use: lazymkv-ctl.
+pub struct FakePc {
+    pub raised: bool,
+    pub windows: WindowsKind,
+    pub own: Result<String, String>,
+    pub signed_in: Option<String>,
+    /// What Windows says of each SID. One that is missing here is `Unknown`.
+    pub accounts: BTreeMap<String, AccountName>,
+    pub tasks: Result<Vec<TaskThere>, String>,
+    pub program_folder: Option<PathBuf>,
+    pub data_folder: Option<PathBuf>,
+    /// What an ordinary program can change.
+    pub changeable: Vec<PathBuf>,
+    /// What the look at a folder says.
+    pub data_look: Result<(), String>,
+}
+
+impl FakePc {
+    /// The SID of the account "Ada".
+    pub const ADA: &str = "S-1-5-21-1000-2000-3000-1001";
+    /// The SID of the account "Jürgen".
+    pub const JUERGEN: &str = "S-1-5-21-1000-2000-3000-1002";
+
+    /// An x64 PC with Windows 11 that never had lazymkv, with the administrator Ada at its desktop. Its accounts are
+    /// Ada and Jürgen. lazymkv's folders would be below `folder`, and neither is made.
+    pub fn fresh(folder: &Path) -> FakePc {
+        let accounts = [(FakePc::ADA, "Ada"), (FakePc::JUERGEN, "Jürgen")];
+        FakePc {
+            raised: true,
+            windows: WindowsKind { build: Some(26_100), processor: Some("AMD64".into()) },
+            own: Ok(FakePc::ADA.into()),
+            signed_in: Some(FakePc::ADA.into()),
+            accounts: accounts.map(|(sid, name)| (sid.to_string(), AccountName::Named(name.into()))).into(),
+            tasks: Ok(Vec::new()),
+            program_folder: Some(folder.join("Program Files").join("lazymkv")),
+            data_folder: Some(folder.join("ProgramData").join("lazymkv")),
+            changeable: Vec::new(),
+            data_look: Ok(()),
+        }
+    }
+}
+
+impl SetupPc for FakePc {
+    fn raised(&self) -> bool {
+        self.raised
+    }
+
+    fn windows(&self) -> WindowsKind {
+        self.windows.clone()
+    }
+
+    fn own_sid(&self) -> Result<String, String> {
+        self.own.clone()
+    }
+
+    fn signed_in_sid(&self) -> Option<String> {
+        self.signed_in.clone()
+    }
+
+    fn account(&self, sid: &str) -> AccountName {
+        self.accounts.get(sid).cloned().unwrap_or(AccountName::Unknown)
+    }
+
+    fn tasks(&self) -> Result<Vec<TaskThere>, String> {
+        self.tasks.clone()
+    }
+
+    fn program_folder(&self) -> Option<PathBuf> {
+        self.program_folder.clone()
+    }
+
+    fn data_folder(&self) -> Option<PathBuf> {
+        self.data_folder.clone()
+    }
+
+    fn ordinary_may_change(&self, path: &Path) -> bool {
+        self.changeable.iter().any(|changeable| changeable == path)
+    }
+
+    fn look_at_folder(&self, _path: &Path) -> Result<(), String> {
+        self.data_look.clone()
+    }
 }
 
 #[cfg(test)]

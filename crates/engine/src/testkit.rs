@@ -42,6 +42,7 @@ use lazymkv_core::keep::todays_answers;
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::new_version::LAST_VERSION_FILE;
 use lazymkv_core::pace::Work;
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
@@ -73,7 +74,6 @@ use lazymkv_platform::win::{own_token, protect_data_folder, PipeConnector};
 #[cfg(windows)]
 use lazymkv_platform::{ConnectError, IpcConnector};
 
-use crate::backup::LAST_VERSION_FILE;
 use crate::file_phase::RenameFn;
 #[cfg(windows)]
 use crate::native::{run_with, NativeOptions};

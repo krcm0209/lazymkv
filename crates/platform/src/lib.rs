@@ -68,6 +68,10 @@ pub mod links;
 pub mod tasks;
 pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 
+/// The PC as `lazymkvctl setup` sees it (the installer's design, part 5.6). `win::ThisPc` is the real one. Def: the
+/// installer's tasks, task 5. Use: lazymkv-ctl.
+pub mod setup;
+
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;
