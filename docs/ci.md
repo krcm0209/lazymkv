@@ -117,9 +117,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
 source archives, 60 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes to the
 address only when it has no good copy.
 
-- **The library sources and their build recipes are not among these copies.** They are too large, and have the cache
-  named above. When that is gone, `mkvmerge-libraries.yml` downloads them, and fails while one of their servers is down,
-  as Codeberg was on 2026-12-30.
+- **The library sources and their build recipes are not among these copies.** The sources are too large, and the
+  recipes come out of a git repository. Both have the cache named above. When that is gone, `mkvmerge-libraries.yml`
+  downloads them, and fails while one of their servers is down, as Codeberg was on 2026-12-30.
 - **A copy is checked like a download.** Every use compares the file with its SHA-256 in the manifest, wherever it came
   from. A copy with other bytes is not used.
 - **The two build scripts do not know of the copies.** They are inputs of the digests that the proofs on the Windows

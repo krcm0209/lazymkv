@@ -58,7 +58,7 @@
                 "sha256": "8f07b39d6cea1aad029f253e0e6e6a54c0e0f3ba91bfc3b2157915630d48a62b" },
     "recipes": { "branch": "master-20261101-a6738d9d9-qt-12-0",
                  "commit": "122c9fd6c09ed837d9b307d74ca9ed4e0d8ca490",
-                 "url": "https://codeberg.org/mbunkus/mxe",
+                 "repository": "https://codeberg.org/mbunkus/mxe",
                  "sha256": "dfd2b7ad1a72c082f329d7913be4b173b6981e92f12c033f31ecbf00c530cf39" },
     "library_sources": [
       { "name": "boost", "version": "1.92.0", "recipe": "src/boost.mk", "file": "boost_1_92_0.tar.bz2",

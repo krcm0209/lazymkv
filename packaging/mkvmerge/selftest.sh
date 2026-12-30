@@ -224,7 +224,7 @@ fill() {
     .mkvtoolnix |= (
       .portable = { url: "\($served)/made-mkvtoolnix-64-bit-9.9.7z", sha256: $portable }
       | .source = { url: "\($served)/made-mkvtoolnix-9.9.tar.xz", sha256: $source }
-      | .recipes |= (.url = $repo | .commit = $commit | .sha256 = $tar)
+      | .recipes |= (.repository = $repo | .commit = $commit | .sha256 = $tar)
       | .library_sources[0] |= (.url = "\($served)/made-a-1.0.tar.gz" | .sha256 = $a)
       | .library_sources[1] |= (.url = "\($served)/made-b-2.0.tar.gz" | .sha256 = $b))' \
     "$fixtures/tools.json" > "$1"
@@ -308,7 +308,7 @@ check "$made" "$first_tar: what git archive makes of $first_commit has SHA-256 $
   fetch "$dl"
 [ ! -e "$dl/$first_tar" ] && [ ! -e "$dl/$first_tar.part" ] || fail_case "recipes with a wrong hash were left"
 # git has three tries, with a pause between two, and the failure is said once, after the last.
-changed ".mkvtoolnix.recipes.url = \"file://$work/no-repository\""
+changed ".mkvtoolnix.recipes.repository = \"file://$work/no-repository\""
 unfetched="$first_tar: git could not fetch $first_commit from file://$work/no-repository"
 with_stand_ins 0 holds "$made" "$unfetched" 1 fetch "$dl"
 called "git fetch
@@ -502,6 +502,8 @@ broken '.mkvtoolnix.library_sources[0].sha256 = "ab"' \
   "mkvtoolnix.library_sources[0] has no sha256 of 64 lower-case hex digits"
 broken '.mkvtoolnix.library_sources = []' "mkvtoolnix.library_sources is not a list with entries"
 broken 'del(.mkvtoolnix.recipes.commit)' "mkvtoolnix.recipes has no commit of 40 lower-case hex digits"
+broken 'del(.mkvtoolnix.recipes.repository)' "mkvtoolnix.recipes has no repository"
+broken 'del(.mkvtoolnix.recipes.sha256)' "mkvtoolnix.recipes has no sha256 of 64 lower-case hex digits"
 # The version is part of the two files' names.
 broken '.mkvtoolnix.version = "9/9"' "mkvtoolnix has a version that is not a plain name"
 # What bundle writes down and reads out of the archives.

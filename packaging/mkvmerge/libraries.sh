@@ -100,21 +100,24 @@ check_manifest() {
       if (.texts | type) != "array" or .texts == [] then "\($at) has no texts"
       elif .texts | all(.[]; below) | not then "\($at) has a text that is not a path below its archive"
       else empty end;
+    def hashed($at): if (.sha256 | hex(64)) then empty else "\($at) has no sha256 of 64 lower-case hex digits" end;
     def pinned($at):
       if type != "object" then "\($at) is not an object"
       else
         lacks($at; "url"; word),
-        if (.sha256 | hex(64)) then empty else "\($at) has no sha256 of 64 lower-case hex digits" end
+        hashed($at)
       end;
     def whole($at):
       pinned($at),
       if (.url | split("/") | last // "" | plain) then empty else "\($at).url does not end in a file name" end;
+    # Its address is no url: .github/actions/kept-downloads fetches what has a url and a sha256 as one file.
     def recipes($at):
       if type != "object" then "\($at) is not an object"
       else
         lacks($at; "branch"; word),
         if (.commit | hex(40)) then empty else "\($at) has no commit of 40 lower-case hex digits" end,
-        pinned($at)
+        lacks($at; "repository"; word),
+        hashed($at)
       end;
     def library($at):
       if type != "object" then "\($at) is not an object"
@@ -274,7 +277,7 @@ fetch_recipes() {
   local path="$1/$recipes_tar" url got repository made=0
   [ ! -f "$path" ] || [ "$(file_sha256 "$path")" != "$recipes_sha" ] || return 0
   rm -f "$path" "$path.part"
-  url="$(query .mkvtoolnix.recipes.url)"
+  url="$(query .mkvtoolnix.recipes.repository)"
   repository="$(mktemp -d)" || return 1
   recipes_part "$repository" "$url" "$path" || made=1
   rm -rf "$repository"
@@ -666,7 +669,7 @@ EOF
 # write_readme <version>
 write_readme() {
   local url branch
-  url="$(query .mkvtoolnix.recipes.url)"
+  url="$(query .mkvtoolnix.recipes.repository)"
   branch="$(query .mkvtoolnix.recipes.branch)"
   cat <<EOF
 These are the sources of the libraries inside mkvmerge.exe $1, the official 64-bit Windows program of MKVToolNix,

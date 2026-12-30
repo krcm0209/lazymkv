@@ -31,9 +31,9 @@ See "What was not proven" and "The first run in CI".
 
 | Part | Where | What it is |
 |---|---|---|
-| The list | `packaging/tools.json` | `recipes`, 15 entries of `library_sources`, 11 of `not_inside`, 11 of `own_libraries` (8 with a `folder`) |
+| The list | `packaging/tools.json` | `recipes` (their address is `repository`, not `url`: the action that keeps downloads would fetch a `url` as one file), 15 entries of `library_sources`, 11 of `not_inside`, 11 of `own_libraries` (8 with a `folder`) |
 | The script | `packaging/mkvmerge/libraries.sh` | `list`, `fetch`, `check` and `bundle` |
-| Its self-test | `packaging/mkvmerge/selftest.sh`, `fixtures/` | 165 cases over made-up files, without a network |
+| Its self-test | `packaging/mkvmerge/selftest.sh`, `fixtures/` | 171 cases over made-up files, without a network |
 | Its workflow | `.github/workflows/mkvmerge-libraries.yml` | Self-test, fetch, check, write the two files, upload them |
 | The release workflow | `.github/workflows/release.yml` | Calls it, uploads two artifacts; the publish job checks the draft |
 | The assembly | `packaging/release/assemble.ps1` | A parameter `-MkvmergeLibraries`; attaches the two files |
