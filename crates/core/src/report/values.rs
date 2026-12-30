@@ -2217,7 +2217,7 @@ pub(super) mod tests {
     #[test]
     fn a_header_loses_the_films_name_and_keeps_what_a_replay_reads() {
         let (out, cuts) = cleaned("header.json", &header());
-        assert_eq!(out["chapters"], json!([{ "id": 1 }, { "id": 1_234_567_890_123_456_789_i64 }]));
+        assert_eq!(out["chapters"], json!([{}, {}]), "a chapter's number is a UID, and only the count is read");
         assert_eq!(out["format"], json!({ "duration": "7200.500000" }));
         assert_eq!((out.get("programs"), out.get("stream_groups"), cuts), (None, None, Cuts::default()));
         let marks = json!({

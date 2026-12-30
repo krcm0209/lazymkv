@@ -849,8 +849,9 @@ const HEADER: &[Row] = &[
     ("/streams/*/tags/_STATISTICS_WRITING_APP-eng", Blank),
     ("/streams/*/tags/_STATISTICS_WRITING_DATE_UTC", Blank),
     ("/streams/*/tags/_STATISTICS_WRITING_DATE_UTC-eng", Blank),
-    // Only the number of chapters is read, and an empty chapter would count as well.
-    ("/chapters/*/id", Number),
+    // Only the number of chapters is read, so each goes in empty. The number `ffprobe` gives a chapter is its UID,
+    // which tells one disc's file from another's, as in `mkvmerge.json`'s table.
+    ("/chapters/*/id", Out),
     // The length in seconds, which ffprobe writes as a text.
     ("/format/duration", Segments),
 ];
