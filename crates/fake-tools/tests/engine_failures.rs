@@ -569,18 +569,93 @@ fn subtitles_cut_short_decide_nothing() {
     nothing_is_read(&h);
 }
 
-/// T35-R14: the `mkvmerge -J` of the partial file fails while the library share stops answering, so VerifyFile in
+/// T35-R14: the read of the partial file's header fails while the library share stops answering, so VerifyFile in
 /// Remuxing waits in AwaitingShare to return to Remuxing (ruling T35-E10's scenario).
 #[test]
 fn a_partial_files_check_with_the_library_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-partial-ident-error", limits(|_| {}));
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["-J", ".partial"]);
+    let loss = lose_at_spawn(&h, &common::FILE_HEADER);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("mkvmerge -J exited with code 2; {}", unanswered(&library));
+    let message = format!("ffprobe exited with code 1; {}", unanswered(&library));
     let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+}
+
+/// FM-R9, FM-R18: `ffprobe` ends with 0 after a read error in the middle of a file. A piece that was listed so far is
+/// a failed read, never a difference. It is the rip's or the finished file's, so the staging root or the library root
+/// is asked: the job waits for that share, or fails while it answers. The rip's file name may hold the disc's name, so
+/// the sentence does not.
+#[test]
+fn a_listing_cut_short_waits_for_the_share() {
+    for (needles, file) in [(common::RIP_LISTED, "the rip"), (common::FILE_LISTED, "the finished file")] {
+        let cut_short = || {
+            let (h, c) = watched_over(&[], limits(|_| {}));
+            fs::write(h.tools().join("read-error.txt"), "[matroska,webm @ 0x1] Read error\n").unwrap();
+            // Fewer packets than the other file's: this must not count.
+            let packets = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+            let cut: Vec<&str> = packets.lines().filter(|line| !line.starts_with("1,0,")).collect();
+            fs::write(h.tools().join("cut.csv"), cut.join("\n")).unwrap();
+            let answer = json!({"args_contain": needles, "stdout": "cut.csv", "stderr": "read-error.txt"});
+            common::answer_first(&h, "ffprobe-files.json", answer);
+            (h, c)
+        };
+        let said = format!("ffprobe could not read {file} to its end (Read error)");
+
+        let (h, mut c) = cut_short();
+        insert(&h);
+        fails_as_unknown(&h, &mut c, State::Remuxing, &said);
+
+        let (h, mut c) = cut_short();
+        let lost = root(if needles == common::RIP_LISTED { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &needles);
+        insert(&h);
+        loss.lose(&h, &lost);
+        let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+        let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{said}; {}", unanswered(&lost)));
+        assert!(films_under(h.library()).is_empty());
+        h.shares().set_reach(&lost, Reach::Reachable);
+        retried_to_filed(&h, &id);
+        assert_eq!(common::remuxes_run(&h).len(), 2, "the film is copied again");
+    }
+}
+
+/// FM-R20: a difference may be the work of a share that went away, the rip's as well as the library's. So both are
+/// asked before the job fails for it.
+#[test]
+fn a_difference_while_a_share_is_lost_waits() {
+    for of_the_rip in [true, false] {
+        let (h, mut c) = watched("movie-direct-copy-differs", limits(|_| {}));
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &common::FILE_LISTED);
+        insert(&h);
+        loss.lose(&h, &lost);
+        let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+        let difference = "the finished file differs from the rip: track 2 (audio): the packets at 0:00:00 differ";
+        waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{difference}; {}", unanswered(&lost)));
+    }
+}
+
+/// FM-R16: a hole that FFmpeg met in the rip is a failed read of the rip, so the staging root is asked.
+#[test]
+fn a_hole_in_the_rip_with_staging_lost_waits_in_awaiting_share() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    let path = h.tools().join("copy-report.txt");
+    let hole = "[matroska,webm @ 0x1] [error] 0x00 at pos 9 (0x9) invalid as first byte of an EBML number";
+    fs::write(&path, format!("{hole}\n{}", fs::read_to_string(&path).unwrap())).unwrap();
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &common::FILE_HEADER);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let updates = updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"]);
+    let id = id_of(&updates[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Remuxing) });
+    let message = record.message.unwrap();
+    assert!(message.starts_with("ffmpeg could not read a part of the rip ("), "{message}");
+    assert!(message.ends_with(&unanswered(&staging)), "{message}");
 }
 
 /// T35-R14: a probe that fails while the staging share stops answering waits in AwaitingShare to return to Inspecting.
@@ -1146,8 +1221,8 @@ fn version_runs(h: &Harness) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// T35-R20: a tool file is judged once per engine run. Two jobs run every step that needs a judged tool, and the
-/// spawns hold one version run per tool.
+/// T35-R20: a tool file is judged once per engine run. Two jobs run every step of a film that needs a judged tool, and
+/// the spawns hold one version run of each. No step of a film needs `mkvmerge` (FM-13).
 #[test]
 fn a_tool_is_judged_once_per_engine_run() {
     let (h, mut c) = watched_over(&["movie-direct-two-audio"], limits(|_| {}));
@@ -1161,8 +1236,8 @@ fn a_tool_is_judged_once_per_engine_run() {
     insert(&h);
     let second = id.replace("-1", "-2");
     c.until_state(Some(&second), "Filed");
-    let once = ["mkvmerge", "ffprobe", "ffmpeg"].map(|tool| (tool.to_string(), 1)).to_vec();
-    assert_eq!(version_runs(&h), once);
+    let judged = [("mkvmerge", 0), ("ffprobe", 1), ("ffmpeg", 1)].map(|(tool, runs)| (tool.to_string(), runs));
+    assert_eq!(version_runs(&h), judged);
 }
 
 /// T35-R20: a job held for a tool below its minimum returns once a check finds the tool new enough. The tool file is

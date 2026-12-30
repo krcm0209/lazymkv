@@ -1113,7 +1113,7 @@ pub(super) mod tests {
             }
             assert_eq!(TABLES.iter().filter(|other| other.file == table.file).count(), 1, "{}", table.file);
         }
-        assert_eq!(TABLES.len(), 19);
+        assert_eq!(TABLES.len(), 20);
     }
 
     // ------------------------------------------------------------------ the made-up files, each with every field
@@ -1606,6 +1606,25 @@ pub(super) mod tests {
         })
     }
 
+    /// One of each sentence about a difference; a job has those of one step alone.
+    fn copy_check() -> Value {
+        json!({
+            "tracks": [
+                { "rip": 0, "file": 0, "packets": 171_600, "bytes": 38_000_000_000_i64 }, { "rip": 4, "file": 1 },
+            ],
+            "pieces": 2,
+            "differences": [
+                "ffmpeg's report does not name track 5 (subtitles)",
+                "track 1 (video): 171601 packets in the rip, 171600 in the file",
+                "track 1 (video): 38000000001 bytes in the rip, 38000000000 in the file",
+                "track 2 (audio): the packets at 0:59:12 differ",
+                "track 2 (audio): the times differ from 1:59:12 on",
+                "track 5 (subtitles): the lengths differ from 0:00:00 on",
+                "track 5 (subtitles): its packets were not read",
+            ],
+        })
+    }
+
     fn subs_index() -> Value {
         json!([{
             "n": 0, "track_id": 2, "language": "eng", "codec": "HDMV PGS", "track_name": "Zq's SDH", "forced": false,
@@ -1641,6 +1660,7 @@ pub(super) mod tests {
             ("rip-summary.json", rip_summary()),
             ("mkvmerge.json", mkvmerge()),
             ("header.json", header()),
+            ("copy-check.json", copy_check()),
             ("ffprobe-streams.json", ffprobe()),
             ("passes.json", passes_file()),
             ("decide.json", decide()),
@@ -1701,6 +1721,7 @@ pub(super) mod tests {
         // A replay reads by it what was measured, so nothing of it is changed.
         let _: PassesFile = still_reads("passes.json", &passes_file(), "");
         assert_eq!(cleaned("passes.json", &passes_file()), (passes_file(), Cuts::default()));
+        assert_eq!(cleaned("copy-check.json", &copy_check()), (copy_check(), Cuts::default()));
         let _: Vec<SubsIndexEntry> = serde_json::from_value(cleaned("subs/index.json", &subs_index()).0).unwrap();
         let ident: MkvmergeIdent = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
         assert_eq!((ident.tracks.len(), ident.chapters[0].num_entries), (2, 20));

@@ -86,7 +86,7 @@ fn assert_dropped_by_review(h: &Harness, id: &str, stream: u32) {
 }
 
 /// The design's ending for this pull request: from the disc's insertion to Filed, through the engine's `review` and
-/// `review_action`. The answer is built from an item of the engine's own document, and the stand-in mkvmerge is asked
+/// `review_action`. The answer is built from an item of the engine's own document, and the stand-in ffmpeg is asked
 /// to keep one subtitle track of the two.
 #[test]
 fn a_job_held_with_two_english_subtitle_tracks_is_reviewed_and_filed_with_one() {
@@ -171,7 +171,7 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     common::file_with_one_subtitle(&h, &id);
     // The file comes back once the remux has made its partial file, before the rename.
     let late = target.clone();
-    h.on_spawn(&["-J", ".partial"], move || {
+    h.on_spawn(&common::FILE_HEADER, move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"late").unwrap();
     });
@@ -316,7 +316,7 @@ fn an_answer_to_an_old_sheet_is_refused_and_nothing_is_saved() {
     fs::remove_file(&target).unwrap();
     common::file_with_both_subtitles(&h, &id);
     let late = target.clone();
-    h.on_spawn(&["-J", ".partial"], move || {
+    h.on_spawn(&common::FILE_HEADER, move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"late").unwrap();
     });

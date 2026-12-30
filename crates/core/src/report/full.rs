@@ -83,6 +83,7 @@ const BESIDE: &str = "what the tools printed beside their output";
 const SUBTITLES: &str = "the subtitles, and what was read from them";
 const MEASURED: &str = "measurements of the sound, and earlier attempts";
 const PROGRESS: &str = "how far a copy got";
+const PIECES: &str = "pieces of the film, listed to compare the file with the rip";
 const MENU: &str = "the map of the disc's menu, and what an agent program wrote";
 const FOLDERS: &str = "the names of folders in the library";
 const FOUND: &str = "the header of a file that was in the library";
@@ -135,7 +136,10 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("<t>/header.json", In(Values("header.json"))),
     // The rip's header in a job from before `ffprobe` read it.
     ("<t>/mkvmerge.json", In(Values("mkvmerge.json"))),
+    // The finished file's, and in a job from before `ffprobe` read that too.
+    ("<t>/partial-header.json", In(Values("header.json"))),
     ("<t>/partial-mkvmerge.json", In(Values("mkvmerge.json"))),
+    ("<t>/copy-check.json", In(Values("copy-check.json"))),
     ("<t>/ffprobe-streams.json", In(Values("ffprobe-streams.json"))),
     ("<t>/passes.json", In(Values("passes.json"))),
     ("<t>/decide.json", In(Values("decide.json"))),
@@ -165,6 +169,9 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     // In a job from before FFmpeg copied the subtitles out.
     ("<t>/evidence-mkvmerge.txt", Out(SUBTITLES)),
     ("<t>/remux-ffmpeg.txt", Out(PROGRESS)),
+    // They are never kept. The rows let their exit files in.
+    ("<t>/piece-<n>-rip", Out(PIECES)),
+    ("<t>/piece-<n>-file", Out(PIECES)),
     ("<t>/subs/**", Out(SUBTITLES)),
     ("<t>/subs-ocr/**", Out(SUBTITLES)),
     ("<t>/audio-levels-20ms-*/**", Out(MEASURED)),
@@ -969,6 +976,11 @@ mod tests {
             ("t00-00800/header.json", values("header.json")),
             ("t00-00800/header.json.exit.json", values("*.exit.json")),
             ("t00-00800/mkvmerge.json", values("mkvmerge.json")),
+            ("t00-00800/partial-header.json", values("header.json")),
+            ("t00-00800/partial-header.json.exit.json", values("*.exit.json")),
+            ("t00-00800/copy-check.json", values("copy-check.json")),
+            ("t00-00800/piece-1-rip.exit.json", values("*.exit.json")),
+            ("t00-00800/piece-3-file.exit.json", values("*.exit.json")),
             ("t00-00800/partial-mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/ffprobe-streams.json", values("ffprobe-streams.json")),
             ("t00-00800/passes.json", values("passes.json")),
@@ -1009,6 +1021,8 @@ mod tests {
             "t00-00800/evidence-mkvmerge.txt",
             "t00-00800/remux-ffmpeg.txt",
             "t00-00800/remux-ffmpeg.txt.stderr",
+            "t00-00800/piece-1-rip",
+            "t00-00800/piece-1-file.stderr",
             "t00-00800/subs/sub-3.sup",
             "t00-00800/subs/sub-3.packets.json.stderr",
             "t00-00800/subs-ocr/sub-3.ocr.jsonl",
@@ -1784,7 +1798,7 @@ mod tests {
             }
         }
         // What these hold is not of a kind that the look can know: a typed name, numbers, a serial number, a line of
-        // the subtitles, and the disc's own names. In passes.json there is nothing to find.
+        // the subtitles, and the disc's own names. In passes.json and copy-check.json there is nothing to find.
         assert_eq!(
             passed,
             [
@@ -1794,6 +1808,7 @@ mod tests {
                 "scan.txt.exit.json",
                 "t00-00800/rip.txt.exit.json",
                 "t00-00800/remux-mkvmerge.txt.exit.json",
+                "t00-00800/copy-check.json",
                 "t00-00800/passes.json",
                 "t00-00800/subs/index.json",
                 "t00-00800/subs/sub-1.packets.json",
@@ -1862,7 +1877,7 @@ mod tests {
             if tables_cut_it {
                 assert_eq!(made.left_out, Vec::<String>::new(), "{text}");
             } else {
-                assert!((1..=14).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
+                assert!((1..=15).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
             }
         }
     }
@@ -2004,6 +2019,9 @@ mod tests {
                 let from_disc = |line: &&str| ["CINFO:", "TINFO:", "SINFO:"].iter().any(|kind| line.starts_with(kind));
                 section.text.lines().filter(|line| !from_disc(line)).for_each(|line| text += &format!("{line}\n"));
             }
+        }
+        for (_, check) in values::tests::files().into_iter().filter(|(name, _)| *name == "copy-check.json") {
+            text += &check["differences"].to_string();
         }
         let text = text.to_lowercase();
         let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');

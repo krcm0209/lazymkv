@@ -558,6 +558,22 @@ fn scan_of(known: &str, titles: &[u32]) -> String {
     text
 }
 
+/// Writes the stand-in mkvmerge's header `ident` in ffprobe's form too, and gives that file's name.
+fn as_header(h: &Harness, ident: &str) -> String {
+    let name = format!("header-of-{ident}");
+    let header = lazymkv_core::testsupport::header_json(&fs::read_to_string(h.tools().join(ident)).unwrap());
+    put(&h.tools().join(&name), header.as_bytes());
+    name
+}
+
+/// The next new file whose name ends with `file` has the header `ident`, whichever program reads it: ffprobe a film's
+/// or an episode's, mkvmerge an extra's.
+fn new_file_is(h: &Harness, file: &str, ident: &str) {
+    let header = as_header(h, ident);
+    change_answer(h, "mkvmerge.json", &["-J", file], |answer| answer["stdout"] = json!(ident));
+    common::header_answer(h, file, |answer| answer["stdout"] = json!(header));
+}
+
 /// The disc of `movie-extras`, which no database knows, with a title 4 beside its film and its three extras: as the
 /// film, but `time` long and from another part of the disc. The scan of the disc's whole copy lists the titles
 /// `listed`. Each title can be ripped from the disc, and from the copy when it is listed there.
@@ -621,11 +637,12 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
         ident["chapters"][0]["num_entries"] = json!(12);
         put(&tool(to), ident.to_string().as_bytes());
     }
-    // The rips are read with ffprobe, the new files with mkvmerge.
-    put(&tool("header-04.json"), lazymkv_core::testsupport::header_json(&read("ident-04.json")).as_bytes());
+    // The rips and the film's new file are read with ffprobe, an extra's new file with mkvmerge.
     let mut ffprobe = of_the_disc("ffprobe-files.json");
-    let of_title_4 = json!({"args_contain": ["stream_disposition", "title_t04.mkv"], "stdout": "header-04.json"});
-    ffprobe["responses"].as_array_mut().unwrap().insert(0, of_title_4);
+    for (file, ident) in [("title_t04.mkv", "ident-04.json"), ("-00801.mkv.partial", "partial-ident-04.json")] {
+        let answer = json!({"args_contain": ["stream_disposition", file], "stdout": as_header(&h, ident)});
+        ffprobe["responses"].as_array_mut().unwrap().insert(0, answer);
+    }
     put(&tool("ffprobe-files.json"), &serde_json::to_vec(&ffprobe).unwrap());
     let mut mkvmerge = of_the_disc("mkvmerge.json");
     let answers = mkvmerge["responses"].as_array_mut().unwrap();
@@ -978,7 +995,7 @@ fn an_extra_is_copied_by_ffmpeg() {
     }
     let of_mkvmerge = h.spawns().into_iter().filter(|spawn| spawn.program.file_stem().is_some_and(|s| s == "mkvmerge"));
     let runs: Vec<String> = of_mkvmerge.map(|spawn| spawn.args[0].clone()).collect();
-    assert_eq!(runs, ["--version", "-J", "-J", "-J", "-J"]);
+    assert_eq!(runs, ["--version", "-J", "-J", "-J"]);
 }
 
 /// The copy fails with exit code 1, or gives a file that is not what the title is. The film is filed already.
@@ -1975,7 +1992,7 @@ fn an_extra_left_in_another_folder_brings_no_forgotten_folder_back() {
     assert_eq!(after, file);
 }
 
-/// What `mkvmerge -J` says of the new files once title 0 of `copied_whole` is an extra, which keeps its sound track
+/// The headers of the new files once title 0 of `copied_whole` is an extra, which keeps its sound track
 /// without a name, and title 4 is the film.
 fn the_film_and_the_long_one_change_places(h: &Harness) {
     let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join("partial-ident-01.json")).unwrap()).unwrap();
@@ -1983,9 +2000,7 @@ fn the_film_and_the_long_one_change_places(h: &Harness) {
     ident["chapters"][0]["num_entries"] = json!(12);
     put(&h.tools().join("as-an-extra.json"), ident.to_string().as_bytes());
     for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-ident-04-film.json")] {
-        change_answer(h, "mkvmerge.json", &["-J", &format!("{file}.mkv.partial")], |answer| {
-            answer["stdout"] = json!(ident);
-        });
+        new_file_is(h, &format!("{file}.mkv.partial"), ident);
     }
 }
 
@@ -2362,10 +2377,6 @@ fn an_episode_and_an_extra_change_places(h: &Harness, trouble: impl FnOnce(&Harn
         fs::write(h.tools().join(key), format!("title {key}")).unwrap();
         change_answer(h, "ffmpeg-files.json", &remux_of(key), |remux| remux["creates"][0]["copy_from"] = json!(key));
     }
-    let path = h.tools().join("mkvmerge.json");
-    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let needles = json!(["-J", "t00-00801.mkv.partial"]);
-    let answers = scenario["responses"].as_array_mut().unwrap();
     // As an extra title 0 keeps its sound track without a name; as an episode title 4 has one.
     let ident = |name: &str, seconds: u64, chapters: u32| {
         let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(name)).unwrap()).unwrap();
@@ -2375,11 +2386,8 @@ fn an_episode_and_an_extra_change_places(h: &Harness, trouble: impl FnOnce(&Harn
     };
     fs::write(h.tools().join("as-an-extra.json"), ident("partial-ident-t04.json", 2640, 5)).unwrap();
     fs::write(h.tools().join("as-an-episode.json"), ident("partial-ident-44.json", 1620, 3)).unwrap();
-    answers.iter_mut().find(|answer| answer["args_contain"] == needles).unwrap()["stdout"] = json!("as-an-extra.json");
-    let needles = json!(["-J", "t03-00810.mkv.partial"]);
-    let episode = answers.iter_mut().find(|answer| answer["args_contain"] == needles).unwrap();
-    episode["stdout"] = json!("as-an-episode.json");
-    put(&path, &serde_json::to_vec(&scenario).unwrap());
+    new_file_is(h, "t00-00801.mkv.partial", "as-an-extra.json");
+    new_file_is(h, "t03-00810.mkv.partial", "as-an-episode.json");
     let extra = |title: u32| json!({"title": title, "role": "extra"});
     let titles = json!([extra(0), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4]), episodes(4, 1, &[1]), extra(5),
                         extra(6)]);
@@ -2957,9 +2965,7 @@ fn a_long_extra_of_a_copied_disc_can_be_named_a_version_later() {
     let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
     let (id, long) = with_a_long_extra(&h);
     assert!(title(&h.record(&id), &long).decision.is_none());
-    change_answer(&h, "mkvmerge.json", &["-J", "-00801.mkv.partial"], |ident| {
-        ident["stdout"] = json!("partial-ident-04-film.json");
-    });
+    new_file_is(&h, "-00801.mkv.partial", "partial-ident-04-film.json");
     answered(&h, &id, &format!("{long} title=cut Extended Cut"), 1);
     let versions = ["Theatrical Cut", "Extended Cut"].map(|cut| format!("{FOLDER} - 1080p {cut}.mkv"));
     let files = versions.iter().map(String::as_str).chain(WITHOUT_THE_LONG_ONE);

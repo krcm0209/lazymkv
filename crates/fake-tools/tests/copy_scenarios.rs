@@ -454,6 +454,8 @@ fn stack_of(name: &str) -> Vec<&str> {
         "tv-unknown-feature-d2" => &["tv-mapped-season", "tv-unknown-season", "tv-unknown-feature"],
         "movie-direct-two-subs-cap-2s" => &["movie-direct-two-subs", "movie-direct-two-subs-cap"],
         "tv-unreadable" => &["tv-mapped-season", "tv-mapped-season-d2"],
+        // Its film is ripped from the disc.
+        "movie-direct-copy-differs" => &[],
         _ if name.starts_with("movie-direct-two-subs-") => &["movie-direct-two-subs"],
         _ if name.starts_with("movie-direct-copy") => &BASE[1..],
         _ if name.starts_with("tv-mapped-") => &["tv-mapped-season"],
@@ -573,7 +575,9 @@ fn level_pass(raw: &Path) -> Vec<String> {
 
 /// FM-R29: in every scenario, laid as the tests lay it, each run of `ffmpeg` and `ffprobe` fits one answer, or as
 /// many as the old answers give in turn. What `mkvmerge` answers, the two answer too: a header as often, a remux and
-/// a subtitle extraction by one copy each. The answers of the other runs stay as they were.
+/// a subtitle extraction by one copy each. The answers of the other runs stay as they were. One scenario is the
+/// exception on purpose: in `movie-direct-copy-differs` the first piece listed from the finished file differs from the
+/// rip's, and every later one is equal.
 #[test]
 fn no_run_fits_two_answers() {
     let mut rips = 0;
@@ -604,7 +608,9 @@ fn no_run_fits_two_answers() {
                 for piece in [Piece::Whole, Piece::Start, Piece::Middle, Piece::End] {
                     let args = piece_args(&file, piece, 7150);
                     let now = (count(&ffprobe_files, &args), count(&ffprobe, &args));
-                    assert_eq!(now, (usize::from(!old.is_empty()), 0), "{name}: {args:?}");
+                    let differs = name.ends_with("movie-direct-copy-differs") && file == files.partial(key);
+                    let fits = if differs { 2 } else { usize::from(!old.is_empty()) };
+                    assert_eq!(now, (fits, 0), "{name}: {args:?}");
                 }
             }
         }

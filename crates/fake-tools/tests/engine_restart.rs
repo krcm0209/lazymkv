@@ -850,6 +850,113 @@ fn a_cancel_before_or_in_the_remux_ends_as_cancelled() {
     }
 }
 
+/// `ffprobe` reads the finished file, so nothing is copied for hours while it is missing.
+#[test]
+fn no_film_is_copied_without_ffprobe() {
+    let h = harness(&["movie-direct"], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Remuxing");
+    let id = common::job_of(&h, DISC);
+    let ffprobe = h.tools().join(exe_name(Tool::Ffprobe));
+    fs::rename(&ffprobe, ffprobe.with_extension("aside")).unwrap();
+    h.restart();
+    h.wait("AwaitingTool", |h| h.state_of(&id) == "AwaitingTool");
+    h.settle();
+    let missing = |line: &Transition| line.event == Some(Event::ToolMissing { tool: Tool::Ffprobe });
+    assert!(h.transitions(&id).iter().any(missing));
+    assert!(common::remuxes_run(&h).is_empty());
+    fs::rename(ffprobe.with_extension("aside"), &ffprobe).unwrap();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+}
+
+/// The check of `h`'s film hangs at each listing that has `needles`, until `let_go`: the job's ID.
+fn hanging_in_the_check(h: &Harness, needles: [&str; 2]) -> String {
+    common::hold_without_watchdogs(h);
+    let answer = json!({"args_contain": needles, "stdout": "packets.csv", "hang_after_line": 1});
+    common::answer_first(h, "ffprobe-files.json", answer);
+    h.insert("tok0", DISC);
+    let id = common::job_of(h, DISC);
+    let hangs = move |spawn: &Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
+    h.wait("the hanging listing", |h| h.spawns().iter().any(hangs));
+    assert!(partial(h, &id).is_file() && !final_path(h).exists());
+    id
+}
+
+/// The next listing that has `needles` ends.
+fn let_go(h: &Harness, needles: [&str; 2]) {
+    common::change_answer(h, "ffprobe-files.json", &needles, |answer| {
+        answer.as_object_mut().unwrap().remove("hang_after_line");
+    });
+}
+
+/// The partial file of the title `KEY`.
+fn partial(h: &Harness, id: &str) -> PathBuf {
+    h.library().join(".lazymkv-partial").join(format!("{id}-{KEY}.mkv.partial"))
+}
+
+/// A stop of the engine in the check leaves the partial file. The next engine does not go on with a file that was
+/// checked in part: it copies the film again and checks all of it.
+#[test]
+fn a_restart_in_the_check_copies_again() {
+    let h = harness(&["movie-direct"], settings());
+    let id = hanging_in_the_check(&h, common::FILE_LISTED);
+    let_go(&h, common::FILE_LISTED);
+    h.restart();
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    assert_eq!((common::remuxes_run(&h).len(), common::pieces_listed(&h).len()), (2, 2 + 6));
+    assert!(final_path(&h).is_file() && !partial(&h, &id).exists());
+}
+
+/// FM-R31: a forced stop ends the check, and the job ends as cancelled. After a retry the film is copied again.
+#[test]
+fn a_forced_stop_in_the_check_copies_again() {
+    let h = harness(&["movie-direct"], settings());
+    let id = hanging_in_the_check(&h, common::FILE_LISTED);
+    h.shutdown_handle().shutdown(true);
+    assert!(h.wait_for_exit(common::WAIT * ci_factor()), "the forced shutdown never ended");
+    let record = h.record(&id);
+    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
+    assert_eq!(record.message.as_deref(), Some("cancelled by the owner"));
+    assert!(!final_path(&h).exists());
+    let_go(&h, common::FILE_LISTED);
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("retry", json!({"job": id}));
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    assert_eq!((common::remuxes_run(&h).len(), common::pieces_listed(&h).len()), (2, 2 + 6));
+}
+
+/// FM-R31: a cancel ends the check at once, whichever file is being read. No further piece is listed, nothing is said
+/// of a difference or of a read that failed, and nothing is filed.
+#[test]
+fn a_cancel_ends_the_check() {
+    for (needles, listed) in [(common::RIP_LISTED, 1), (common::FILE_LISTED, 2)] {
+        let h = harness(&["movie-direct"], settings());
+        let id = hanging_in_the_check(&h, needles);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("cancel", json!({"job": id}));
+        h.settle();
+        let record = h.record(&id);
+        assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
+        assert_eq!(record.message.as_deref(), Some("cancelled by the owner"), "{needles:?}");
+        assert_eq!(common::pieces_listed(&h).len(), listed, "{needles:?}");
+        assert!(!final_path(&h).exists() && !h.job_dir(&id).join(KEY).join("copy-check.json").exists());
+        let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+        assert!(!log.contains("differs from the rip"), "{log}");
+        let_go(&h, needles);
+        c.ok("retry", json!({"job": id}));
+        let record = wait_for_file_end(&h, &id);
+        assert_eq!(record.state, State::Filed, "{needles:?}: {:?}", record.message);
+    }
+}
+
 /// FM-9, FM-R28: the first Decide, which holds its probes, reads either header too. The files are swapped when
 /// `ffprobe` is started for the streams, after the header was recorded.
 #[test]

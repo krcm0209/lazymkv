@@ -9,7 +9,7 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_platform::{Host, SecretStore};
+use lazymkv_platform::{Host, SecretStore, Spawn};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -215,10 +215,15 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     }
     // T35-R20: each judged tool's version run, once per engine run, in the first job that needs it.
     let mut runs: Vec<String> = vec!["drive-list.txt".into(), "scan.txt".into()];
-    runs.extend(["mkvmerge-version.txt", "ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
+    runs.extend(["ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
     runs.extend(LATER_LISTINGS.iter().map(|name| name.to_string()));
-    for name in ["rip.txt", "header.json", "ffprobe-streams.json", "remux-ffmpeg.txt", "partial-mkvmerge.json"] {
+    for name in ["rip.txt", "header.json", "ffprobe-streams.json", "remux-ffmpeg.txt", "partial-header.json"] {
         runs.push(format!("{KEY}/{name}"));
+    }
+    // The check of the finished file against its rip, whose listings are not kept (FM-R20).
+    expected.insert(format!("{KEY}/copy-check.json"));
+    for piece in (1..=3).flat_map(|n| [format!("piece-{n}-rip"), format!("piece-{n}-file")]) {
+        expected.extend([".stderr", ".exit.json"].map(|suffix| format!("{KEY}/{piece}{suffix}")));
     }
     for run in &runs {
         for suffix in ["", ".stderr", ".timing.jsonl", ".exit.json"] {
@@ -283,6 +288,16 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
         read_json(&harness.data().join("drives.json")),
         json!({"format": "lazymkv drives v1", "drives": {"tok0": {"fingerprint": null, "handled": false}}, "drive_incapable": []})
     );
+}
+
+/// FM-13: from the disc to the filed film no `mkvmerge` runs, not even for its version. The job has no extras.
+#[test]
+fn no_mkvmerge_runs_in_a_whole_job() {
+    let (harness, _) = filed_job();
+    assert!(harness.library().join(FILM).join(format!("{FILM} - 1080p.mkv")).is_file());
+    let is_mkvmerge = |spawn: &Spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
+    let runs: Vec<Spawn> = harness.spawns().into_iter().filter(is_mkvmerge).collect();
+    assert!(runs.is_empty(), "{runs:?}");
 }
 
 #[test]

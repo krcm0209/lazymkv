@@ -95,8 +95,7 @@ fn a_movie_disc_reaches_ejected_with_its_recording() {
     assert!(title.rip_reviews.is_empty());
 }
 
-/// FM-11: the rip is checked with `ffprobe` alone, whose answer stays in the title's folder as `header.json`. The first
-/// run of `mkvmerge` is for the finished file.
+/// FM-11: the rip is checked with `ffprobe` alone, whose answer stays in the title's folder as `header.json`.
 #[test]
 fn a_rip_is_checked_with_ffprobe() {
     let h = harness(&[], json!({}));
@@ -112,10 +111,8 @@ fn a_rip_is_checked_with_ffprobe() {
     };
     let check = at("check of the rip", &|spawn| has(spawn, "stream_disposition") && has(spawn, "title_t00.mkv"));
     let look = at("look at the streams", &|spawn| has(spawn, "-show_streams"));
-    let mkvmerge = at("run of mkvmerge", &|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge"));
     let remux = at("remux", &|spawn| common::REMUX.iter().all(|needle| has(spawn, needle)));
-    assert!(check < look && look < mkvmerge && mkvmerge < remux, "{check} {look} {mkvmerge} {remux}: {spawns:?}");
-    assert!(!spawns.iter().any(|spawn| has(spawn, "-J") && has(spawn, "title_t00.mkv")), "{spawns:?}");
+    assert!(check < look && look < remux, "{check} {look} {remux}: {spawns:?}");
 }
 
 /// R23.7 with Ruling W16 (design parts 4.6, 7.1): `started` is the rip's recorded start in phase 0's local-time form,
@@ -1379,18 +1376,14 @@ fn no_ffprobe_starts_no_disc() {
     assert!(!h.staging().join(&id).join("rip").exists());
 }
 
-/// FM-11: the disc phase runs no mkvmerge, so without it the disc is ripped, checked and ejected. The job waits at the
-/// remux.
+/// FM-11, FM-13: a film needs no mkvmerge, from the disc to the library. Without it the job never waits.
 #[test]
-fn no_mkvmerge_lets_the_disc_phase_finish_and_waits_at_the_remux() {
+fn a_film_is_filed_without_mkvmerge() {
     let h = harness(&[], json!({"tool_paths": {"mkvmerge": null}}));
-    let id = run_to(&h, "AwaitingTool");
+    let id = run_to(&h, "Filed");
     h.settle();
-    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
     assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"));
-    assert!(h.job_dir(&id).join(KEY).join("header.json").is_file());
-    let missing = events(&h, &id).into_iter().filter(|event| matches!(event, Event::ToolMissing { .. }));
-    assert_eq!(missing.collect::<Vec<_>>(), [Event::ToolMissing { tool: Tool::Mkvmerge }]);
+    assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ToolMissing { .. })), "{:?}", events(&h, &id));
 }
 
 /// Review round 1, V8, and FM-11: ffprobe lost after the scan stops the job before RipTitle runs makemkvcon, so no rip

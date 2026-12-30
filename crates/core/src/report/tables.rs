@@ -927,9 +927,23 @@ pub const TABLES: &[Table] = &[
             ("/rip_index", Number),
         ],
     },
+    // Also for `partial-header.json`.
     Table { file: "header.json", rows: HEADER },
     // Also for `partial-mkvmerge.json`.
     Table { file: "mkvmerge.json", rows: MKVMERGE },
+    // `keep_check` of the engine's steps. The differences are the sentences of `copy_check` in the tools crate, which
+    // hold numbers and times alone.
+    Table {
+        file: "copy-check.json",
+        rows: &[
+            ("/tracks/*/rip", Number),
+            ("/tracks/*/file", Number),
+            ("/tracks/*/packets", Number),
+            ("/tracks/*/bytes", Number),
+            ("/pieces", Number),
+            ("/differences/*", Rule),
+        ],
+    },
     // `recording::files::FfprobeStreams`: only what lazymkv reads.
     Table {
         file: "ffprobe-streams.json",

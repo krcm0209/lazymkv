@@ -1104,7 +1104,7 @@ fn a_held_jobs_sentence_has_the_reasons_of_its_message() {
         }, gate, &[ReviewReason::FilmTooShort]),
         ("a file that came at the last moment", &[DISC], settings(), &|h| {
             let target = h.library().join(common::FINAL);
-            h.on_spawn(&["-J", ".partial"], move || {
+            h.on_spawn(&common::FILE_HEADER, move || {
                 fs::create_dir_all(target.parent().unwrap()).unwrap();
                 fs::write(&target, b"late").unwrap();
             });

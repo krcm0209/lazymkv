@@ -155,7 +155,8 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "decided", "decision", "decisiondone", "decisionfailed", "declared", "decrypt", "decrypted", "decryption",
     "default", "delete", "deleted", "deletedscene", "deletejobdata", "deletepartialfile", "derived", "described",
     "describes", "description", "dest", "detail", "detected", "device", "devices", "dialogue", "did", "diff",
-    "different", "digital", "digitally", "direct", "director", "directory", "disabled", "disc", "discard", "discarded",
+    "differ", "differences", "different", "digital", "digitally", "direct", "director", "directory", "disabled",
+    "disc", "discard", "discarded",
     "discdb", "dischash", "discid", "discinfo", "disclib", "discs", "discunfinished", "display", "displaysize",
     "disposition", "does", "dolby", "done", "down", "download", "downloading", "downmix", "drive", "driveincapable",
     "drives", "drop", "dropped", "dropping", "drv", "dts", "dubs", "due", "dump", "duplicate", "duration", "dvd",
@@ -179,7 +180,8 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "interrupted", "into", "invalid", "inverted", "issue", "issues", "item", "its", "jar", "java", "jellyfin", "job",
     "json", "jsonl", "judge", "judged", "karaoke", "keep", "kept", "key", "keys", "kind", "know", "known", "label",
     "labels", "lag", "lang", "language", "languagecode", "languages", "large", "largest", "last", "latest", "layout",
-    "lazymkv", "leave", "left", "length", "less", "letters", "level", "levels", "library", "libredrive", "licence",
+    "lazymkv", "leave", "left", "length", "lengths", "less", "letters", "level", "levels", "library", "libredrive",
+    "licence",
     "licencemessage", "license", "like", "limited", "line", "lines", "list", "listed", "listing", "lists", "loaded",
     "loading", "locale", "locate", "located", "location", "log", "logging", "long", "longest", "look", "looks",
     "lookup", "lookupanswered", "lookuppending", "lookups", "lookupunavailable", "lossless", "lossy", "lost", "low",
@@ -196,7 +198,8 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "outcome", "output", "over", "overlap", "overlapping", "overridden", "overrides", "overwrite", "own", "owner",
     "pack", "packet", "packets", "padding", "pairing", "pairs", "parent", "parse", "parsing", "part", "partial",
     "parts", "pass", "passes", "patch", "path", "paths", "patient", "pattern", "pcm", "peer", "pending", "period",
-    "pgs", "phrase", "picture", "place", "placed", "plain", "plan", "plandone", "planfailed", "planned", "plausible",
+    "pgs", "phrase", "picture", "piece", "pieces", "place", "placed", "plain", "plan", "plandone", "planfailed",
+    "planned", "plausible",
     "playlist", "playlists", "please", "plex", "plus", "point", "position", "posix", "possible", "preceding", "present",
     "previous", "printed", "private", "probe", "probedone", "probefailed", "problem", "process", "processed",
     "processing", "profile", "profiles", "program", "programme", "programs", "progress", "progressive", "properties",
@@ -1020,7 +1023,7 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
             take(&mut evidence["labels"].as_array().into_iter().flatten().map(|label| &label[1]));
         } else if matches!(file, "mkvmerge.json" | "partial-mkvmerge.json") {
             take(&mut part("/tracks").as_array().into_iter().flatten().map(|track| &track["properties"]["track_name"]));
-        } else if matches!(file, "header.json" | "ffprobe-streams.json") {
+        } else if matches!(file, "header.json" | "partial-header.json" | "ffprobe-streams.json") {
             take(&mut part("/streams").as_array().into_iter().flatten().map(|stream| &stream["tags"]["title"]));
         } else if name.ends_with("subs/index.json") {
             take(&mut part("").as_array().into_iter().flatten().map(|sub| &sub["track_name"]));
@@ -1625,8 +1628,9 @@ mod tests {
         }
     }
 
-    /// The rip's header names the disc's tracks, whichever program wrote it. The name of a chapter and the name in the
-    /// file's own tags are no names of the disc: they stay out of the report, and what stays out clears no other part.
+    /// The rip's header names the disc's tracks, whichever program wrote it, and so does the finished file's. The name
+    /// of a chapter and the name in the file's own tags are no names of the disc: they stay out of the report, and what
+    /// stays out clears no other part.
     #[test]
     fn a_track_name_in_ffprobes_header_is_the_discs_own_and_a_chapters_name_is_not() {
         let tmdb = json!({ "name": "Zqshow Name", "seasons": [{ "episodes": [{ "name": "Zqfirst Part" }] }] });
@@ -1635,11 +1639,13 @@ mod tests {
             "chapters": [{ "id": 1, "tags": { "title": "Zqfirst Part" } }],
             "format": { "tags": { "title": "Zqfirst Part" } },
         });
-        let files = [("tmdb.json", tmdb.to_string()), ("t00-00800/header.json", header.to_string())];
-        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
-        let private = private_values(&job(&files), &ThisPc::default());
-        assert_eq!(look("\"Zqshow Name\"", &private), None);
-        assert_eq!(look("\"Zqfirst Part\"", &private), Some(Found::TmdbText));
+        for name in ["t00-00800/header.json", "t00-00800/partial-header.json"] {
+            let files = [("tmdb.json", tmdb.to_string()), (name, header.to_string())];
+            let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+            let private = private_values(&job(&files), &ThisPc::default());
+            assert_eq!(look("\"Zqshow Name\"", &private), None, "{name}");
+            assert_eq!(look("\"Zqfirst Part\"", &private), Some(Found::TmdbText), "{name}");
+        }
     }
 
     /// Such a title stands in the fixed texts of every report. A show has hundreds of names of episodes.

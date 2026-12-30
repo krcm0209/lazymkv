@@ -376,7 +376,7 @@ fn tool(output: &str) -> &'static str {
         "scan.txt" | "copy-scan.txt" => "makemkv scan",
         "rip.txt" | "extract.txt" => "makemkv rip",
         "backup.txt" => "makemkv copy",
-        "header.json" => "ffprobe header",
+        "header.json" | "partial-header.json" => "ffprobe header",
         "mkvmerge.json" | "partial-mkvmerge.json" | "found-mkvmerge.json" => "mkvmerge identify",
         "remux-ffmpeg.txt" => "ffmpeg remux",
         "remux-mkvmerge.txt" => "mkvmerge remux",
@@ -389,6 +389,7 @@ fn tool(output: &str) -> &'static str {
         "ffmpeg-version.txt" => "ffmpeg version",
         _ if file.ends_with(".packets.json") => "ffprobe",
         _ if file == "drive-list.txt" || file.starts_with("drive-list-") => "makemkv drive list",
+        _ if file.starts_with("piece-") => "ffprobe piece",
         _ if file.starts_with("rescan-") || file.starts_with("copy-rescan-") => "makemkv scan",
         // The output of a run that the engine stopped, kept beside the last one.
         _ if file.starts_with("rip-stopped-") || file.starts_with("extract-stopped-") => "makemkv rip",
@@ -1066,7 +1067,7 @@ mod tests {
     }
 
     /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
-    const NO_CALLS: [&str; 34] = [
+    const NO_CALLS: [&str; 35] = [
         "settings.json",
         "state.json",
         "transitions.jsonl",
@@ -1080,6 +1081,7 @@ mod tests {
         "sessions.json",
         "review.json",
         "<t>/rip-summary.json",
+        "<t>/copy-check.json",
         "<t>/passes.json",
         "<t>/decide.json",
         "<t>/subs/index.json",
@@ -1141,6 +1143,9 @@ mod tests {
             ("drive-list-12.txt", "makemkv drive list"),
             ("t00-00800/header.json", "ffprobe header"),
             ("t00-00800/mkvmerge.json", "mkvmerge identify"),
+            ("t00-00800/partial-header.json", "ffprobe header"),
+            ("t00-00800/piece-1-rip", "ffprobe piece"),
+            ("t00-00800/piece-3-file", "ffprobe piece"),
             ("t00-00800/partial-mkvmerge.json", "mkvmerge identify"),
             ("t01-00901/found-mkvmerge.json", "mkvmerge identify"),
             ("t00-00800/remux-ffmpeg.txt", "ffmpeg remux"),

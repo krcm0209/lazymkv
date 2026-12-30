@@ -882,12 +882,9 @@ fn plants_of(job: &Job) -> impl Iterator<Item = Plant> {
 fn nothing_planted_comes_through() {
     let mut runs = Vec::new();
     for job in JOBS.iter() {
-        // The stand-in of this job's scenario gives no version. Else no part may be missing from a clean job's report.
-        let no_version = "mkvmerge-version.txt was left out: it gives no version that lazymkv can read.";
-        let left_out = if job.name == "no-remux" { vec![no_version] } else { Vec::new() };
         for made in [full_report(&job.files, &job.pc, VERSION), small_report(&job.files, &job.pc, VERSION)] {
             let made = made.unwrap();
-            assert_eq!(made.left_out, left_out, "{}", job.name);
+            assert_eq!(made.left_out, Vec::<String>::new(), "a clean job's report lacks a part: {}", job.name);
             let text = write(&made.report);
             assert!(!holds_zq(&text) && !text.contains("engine-harness"), "{}: {:?}", job.name, lines_with_zq(&text));
         }
@@ -1254,6 +1251,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /audio/*/candidates/*/peer/measures/error /audio/*/candidates/*/peer/measures/rev_error \
          /decision/decision/subtitles/set_aside/*/1 /passes/levels /passes/checksums /passes/subtitles",
     ),
+    ("copy-check.json", Pass::Rule, "/differences/*"),
     ("passes.json", Pass::Rule, "/levels/why /checksums/why /subtitles/why /menu_map/why"),
     (
         "passes.json",
@@ -1832,6 +1830,10 @@ fn counted() -> Job {
     let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
     common::write_header(&h, common::RAW_HEADERS, &raw);
     common::write_header(&h, common::PARTIAL_HEADERS, &made);
+    // The rip's numbers, and the finished file's in its order, where the forced subtitles come first.
+    let track = (1000, 4_000_000);
+    let report = common::copy_report(&[track, track, (1000, 1_900_000_000), (3000, 4000), (60, 900)], &[0, 1, 2, 4, 3]);
+    fs::write(h.tools().join("copy-report.txt"), report).unwrap();
     let mut scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
     for stream in [3, 4] {
         for (field, text) in [

@@ -590,6 +590,42 @@ pub fn remux_of(key: &str) -> [&str; 3] {
     [REMUX[0], REMUX[1], key]
 }
 
+/// What only the arguments of the check of a film's copy hold: `ffprobe`'s read of the finished file's header, and its
+/// listing of a piece of the rip and of the finished file (FM-R18). An extra's finished file has the needles of the
+/// film's.
+pub const FILE_HEADER: [&str; 2] = ["stream_disposition", ".partial"];
+pub const RIP_LISTED: [&str; 2] = ["-show_data_hash", "title_t00.mkv"];
+pub const FILE_LISTED: [&str; 2] = ["-show_data_hash", ".partial"];
+
+/// Each piece that was listed, of a rip or of a finished file, in order.
+pub fn pieces_listed(h: &Harness) -> Vec<Spawn> {
+    h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "-show_data_hash")).collect()
+}
+
+/// Puts `answer` before all others of the scenario `file` in the tools folder, before any program has run: the
+/// stand-in counts the runs by the place of an answer.
+pub fn answer_first(h: &Harness, file: &str, answer: Value) {
+    let path = h.tools().join(file);
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    scenario["responses"].as_array_mut().unwrap().insert(0, answer);
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// What `ffmpeg` says at the end of a copy: `tracks` are the packets and bytes of the rip's tracks, and `kept` their
+/// numbers in the order of the finished file (`copy-report.txt`).
+pub fn copy_report(tracks: &[(u64, u64)], kept: &[usize]) -> String {
+    let line = |head: &str, place: usize, done: &str, (packets, bytes): (u64, u64)| {
+        format!("{head} stream #0:{place} (audio): {packets} packets {done} ({bytes} bytes); \n")
+    };
+    let read = tracks.iter().enumerate().map(|(place, track)| {
+        line("[in#0/matroska,webm @ 0x1] [verbose]   Input", place, "read", *track)
+    });
+    let written = kept.iter().enumerate().map(|(place, track)| {
+        line("[out#0/matroska @ 0x2] [verbose]   Output", place, "muxed", tracks[*track])
+    });
+    read.chain(written).collect()
+}
+
 /// Each remux that was started, in order (`REMUX`).
 pub fn remuxes_run(h: &Harness) -> Vec<Spawn> {
     let is_remux = |spawn: &Spawn| {

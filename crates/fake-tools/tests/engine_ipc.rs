@@ -779,8 +779,8 @@ fn a_job_waiting_for_ffprobe_scans_once_a_retry_finds_it() {
 }
 
 /// FM-11: AwaitingTool does not name the tool, so a job that an older version left waiting for mkvmerge before its scan
-/// is in the same state as one that waits for ffprobe. A retry asks for ffprobe alone: the disc is ripped and ejected
-/// without mkvmerge, and the job then waits for it at the remux.
+/// is in the same state as one that waits for ffprobe. A retry asks for ffprobe alone, and the film is filed without
+/// mkvmerge.
 #[test]
 fn a_job_that_waits_before_its_scan_goes_on_without_mkvmerge() {
     let h = stand_in(&["movie-direct"], settings());
@@ -797,12 +797,8 @@ fn a_job_that_waits_before_its_scan_goes_on_without_mkvmerge() {
     assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
     fs::rename(ffprobe.with_extension("aside"), &ffprobe).unwrap();
     c.ok("retry", json!({"job": id}));
-    c.until_state(Some(&id), "Ejected");
-    c.until_state(Some(&id), "AwaitingTool");
-    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
-    fs::rename(mkvmerge.with_extension("aside"), &mkvmerge).unwrap();
-    c.ok("retry", json!({"job": id}));
     c.until_state(Some(&id), "Filed");
+    assert!(!mkvmerge.exists());
 }
 
 /// Review round 1, V5 (RR1-8, S81): a rip waiting for the share because its title folder could not be made rips again

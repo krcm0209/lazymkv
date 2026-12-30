@@ -138,10 +138,11 @@ pub struct Failure {
 pub enum Tool {
     /// MakeMKV's command-line program: scan, rip, whole-disc copy (4.4).
     Makemkvcon,
-    /// MKVToolNix's mkvmerge: the header of a finished file, and of a library file that may be an extra already there
-    /// (4.4).
+    /// MKVToolNix's mkvmerge: the header of an extra's finished file, and of a library file that may be an extra
+    /// already there (4.4).
     Mkvmerge,
-    /// FFmpeg's ffprobe: the rip's header check, audio profiles and subtitle packet timings (4.4).
+    /// FFmpeg's ffprobe: the header check of the rip and of a film's finished file, the comparison of the two, audio
+    /// profiles and subtitle packet timings (4.4).
     Ffprobe,
     /// FFmpeg itself: the copy of the subtitles, the decode of 6.4 step 10a, and the finished file.
     Ffmpeg,
