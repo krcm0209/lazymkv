@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use lazymkv_core::data_folder::{APP_FILES, DATA_FILES, DATA_FOLDERS};
 use lazymkv_core::settings::{configured_root, is_absolute_root, own_folder, OwnFolder};
-use lazymkv_platform::setup::{Running, SetupPc};
+use lazymkv_platform::setup::{HeldFolder, Running, SetupPc};
 use lazymkv_platform::shares::{host_of, CREDENTIAL_PREFIX};
 use lazymkv_platform::TEMP_SUFFIX;
 use serde_json::{Map, Value};
@@ -95,18 +95,15 @@ fn menu_remove(pc: &dyn SetupPc, args: &[&str], user: Option<&Path>, made: &[&st
     }
 }
 
-/// Deletes the desktop app's files and its folder. Gives the line when something of it is left. A folder that is not
-/// there is left at that, here and in `data_folder`: an ordinary program can make one at any moment, also as a link to
-/// another folder, and the look at the folder passes where there is none.
+/// Deletes the desktop app's files and its folder. Gives the line when something of it is left. Nothing is deleted here
+/// or in `data_folder` but in a folder that is held (TS-E14): an ordinary program can make one that is not there at any
+/// moment, also as a link to another folder.
 fn app_folder(pc: &dyn SetupPc) -> Option<String> {
     let what = "The desktop app's own files are still there";
     let Some(folder) = whole(pc.app_folder()) else { return Some(format!("{what}: Windows did not say where.")) };
-    if is_gone(&folder) {
-        return None;
-    }
+    let held = pc.hold_app_folder(&folder).transpose()?;
     // Somebody can have started lazymkv while `menu-remove` ran.
-    let looked = nothing_runs(pc).and_then(|()| pc.look_at_app_folder(&folder));
-    let deleted = looked.and_then(|()| delete(&folder, &[], &APP_FILES, None));
+    let deleted = nothing_runs(pc).and(held).and_then(|held| delete(held, &folder, &[], &APP_FILES, None));
     deleted.err().map(|reason| format!("{what}: {reason}. You find them in {}.", folder.display()))
 }
 
@@ -117,10 +114,8 @@ fn data_folder(pc: &dyn SetupPc) -> Vec<String> {
     let what = "Your settings and lazymkv's list of discs are still there";
     let Some(folder) = whole(pc.data_folder()) else { return vec![format!("{what}: Windows did not say where.")] };
     let mut left = Vec::new();
-    if is_gone(&folder) {
-        return left;
-    }
-    let deleted = pc.look_at_folder(&folder).and_then(|()| {
+    let Some(held) = pc.hold_folder(&folder).transpose() else { return left };
+    let deleted = held.and_then(|held| {
         let (goes, stays) = by_choice(&folder)?;
         // Once more, since the places of the user's folders can have taken a while.
         nothing_runs(pc)?;
@@ -132,7 +127,7 @@ fn data_folder(pc: &dyn SetupPc) -> Vec<String> {
             )
         }));
         let kept = if stays.is_empty() { None } else { Some(SETTINGS) };
-        delete(&folder, &goes, &DATA_FILES, kept)
+        delete(held, &folder, &goes, &DATA_FILES, kept)
     });
     if let Err(reason) = deleted {
         left.push(format!("{what}: {reason}. You find them in {}.", folder.display()));
@@ -152,10 +147,16 @@ fn is_gone(path: &Path) -> bool {
 }
 
 /// Deletes `folders` with all that is in them and `files` with their half-written copies, by these names and nothing
-/// else in `folder`, and then `folder` itself when it is empty. The file `kept` stays, its half-written copy does not.
-/// The folders go first, so that a removal that was cut short still finds the settings the next time, which say what
-/// the user chose. Err names what was not deleted.
-fn delete(folder: &Path, folders: &[&str], files: &[&str], kept: Option<&str>) -> Result<(), String> {
+/// else in `folder`, which is `held`, and then `folder` itself when it is empty. The file `kept` stays, its
+/// half-written copy does not. The folders go first, so that a removal that was cut short still finds the settings the
+/// next time, which say what the user chose. Err names what was not deleted.
+fn delete(
+    held: HeldFolder,
+    folder: &Path,
+    folders: &[&str],
+    files: &[&str],
+    kept: Option<&str>,
+) -> Result<(), String> {
     let mut left = Vec::new();
     let mut note = |name: &str, deleted: io::Result<()>| {
         let failed = deleted.err().filter(|error| !is_absent(error));
@@ -168,6 +169,9 @@ fn delete(folder: &Path, folders: &[&str], files: &[&str], kept: Option<&str>) -
     for name in files.filter(|name| Some(name.as_str()) != kept) {
         note(&name, fs::remove_file(folder.join(&name)));
     }
+    // Windows deletes no folder that is held. From here on only the folder itself goes by its path, and a link in its
+    // place would go itself, not what it leads to.
+    drop(held);
     // It fails when somebody else has something in there, which is no news.
     let _ = fs::remove_dir(folder);
     if left.is_empty() {
@@ -265,13 +269,12 @@ fn is_absent(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::collections::BTreeSet;
-    use std::time::Instant;
 
     use lazymkv_core::settings::Settings;
     use lazymkv_core::testsupport::Scratch;
-    use lazymkv_platform::fakes::{FakePc, RealTime};
+    use lazymkv_platform::fakes::FakePc;
     use serde_json::json;
 
     use super::super::tests::{APP, ENGINE};
@@ -357,6 +360,12 @@ mod tests {
         }
     }
 
+    /// Takes the link at `at` away, and nothing of what it leads to.
+    fn unlink(at: &Path) {
+        let gone = if cfg!(windows) { fs::remove_dir(at) } else { fs::remove_file(at) };
+        gone.unwrap();
+    }
+
     #[test]
     fn without_all_only_agent_mode_and_the_apps_files_go() {
         let pc = installed();
@@ -400,28 +409,38 @@ mod tests {
         assert_eq!(undo(&pc, false), [""; 0]);
     }
 
-    /// An ordinary program can make a folder in `C:\ProgramData` that is not there, also as a link to another one.
+    /// An ordinary program can make a folder in `C:\ProgramData` that is not there, also as a link to another one, and
+    /// take it away again, at any moment.
     #[test]
-    fn nothing_is_deleted_in_a_folder_that_comes_meanwhile() {
-        for all in [false, true] {
-            let pc = never_used();
-            let theirs = app(&pc).with_file_name("theirs");
-            fs::create_dir_all(theirs.join("jobs")).unwrap();
-            for name in ["app.log", "settings.json"] {
-                fs::write(theirs.join(name), "{}").unwrap();
-            }
-            let (target, places, asked) = (theirs.clone(), [app(&pc), data(&pc)], Cell::new(0));
-            // `undo` asks first of all, and then again before it deletes in one of the two folders.
-            let running = move || {
-                asked.set(asked.get() + 1);
-                if asked.get() == 2 {
-                    places.iter().for_each(|place| link(&target, place));
+    fn nothing_is_deleted_behind_a_link_that_comes_and_goes() {
+        for moments in 0..8 {
+            // Whether the links are there at first, at the moment at which a folder is held, and after it.
+            let [first, held, after] = [1, 2, 4].map(|moment| moments & moment != 0);
+            for all in [false, true] {
+                let pc = never_used();
+                let theirs = app(&pc).with_file_name("theirs");
+                fs::create_dir_all(theirs.join("jobs")).unwrap();
+                for name in ["app.log", "settings.json"] {
+                    fs::write(theirs.join(name), "{}").unwrap();
                 }
-                Running::default()
-            };
-            let pc = FakePc { real: Some(RealTime { since: Instant::now(), running: Box::new(running) }), ..pc };
-            assert_eq!(undo(&pc, all), [""; 0]);
-            assert_eq!(names(&theirs), ["app.log", "jobs", "settings.json"], "--all: {all}");
+                let (target, places) = (theirs.clone(), [app(&pc), data(&pc)]);
+                let set = move |there: bool| {
+                    for place in &places {
+                        match (is_gone(place), there) {
+                            (true, true) => link(&target, place),
+                            (false, false) => unlink(place),
+                            _ => {}
+                        }
+                    }
+                };
+                set(first);
+                let around_hold = Box::new(move |before| set(if before { held } else { after }));
+                let left = undo(&FakePc { around_hold: Some(around_hold), ..pc }, all);
+                let case = format!("{first} {held} {after}, --all: {all}: {left:?}");
+                assert_eq!(names(&theirs), ["app.log", "jobs", "settings.json"], "{case}");
+                // Only what is there at that moment is refused and named.
+                assert_eq!(left.len(), if held { 1 + usize::from(all) } else { 0 }, "{case}");
+            }
         }
     }
 

@@ -8,30 +8,44 @@
 //! W1, amended after the whole-branch review (F2)), as does an account's profile folder, where MakeMKV writes its debug
 //! log (review round 1 of pull request 3 (V14)). It also sets the process's own variables for the Windows folder from
 //! Windows itself (design part 3.5). For Setup the same checks can be made without a change, also while the engine
-//! writes in the folder (the installer's tasks, task 5; TS-R17).
+//! writes in the folder (the installer's tasks, task 5; TS-R17), and on a folder that is held for a deletion in it
+//! (TS-E14).
 
 use std::ffi::OsString;
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    NtCreateFile, FILE_DELETE_ON_CLOSE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+};
+use windows_sys::Win32::Foundation::{
+    RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+};
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     PSID,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_READ,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
+use super::host::{folder_changeable, owned};
 use super::{registry_text, sid_string, wide, Descriptor, LocalMemory};
 use crate::security::{folder_sddl, owner_allowed};
+use crate::setup::HeldFolder;
 
 /// The key below `HKEY_LOCAL_MACHINE` whose value `ProgramData` names the machine's ProgramData folder, as
 /// `%SystemDrive%\ProgramData` (whole-branch review F2), and below which the key named by an account's SID holds the
@@ -46,6 +60,8 @@ pub(super) const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
 /// that was deleted until every other program has closed it, and only then is it gone.
 const LOOKS: u32 = 20;
 const LOOK_PAUSE: Duration = Duration::from_millis(50);
+/// The file that is in a folder for as long as it is held. One that a PC without power left there is taken again.
+const HOLDS: &str = "lazymkv-removal";
 
 /// What it means that a file or folder is gone, or can't be read for a moment, after its name was read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +121,103 @@ pub fn look_at_app_folder(path: &Path) -> Result<(), String> {
     look_at_folder(path, "the app")
 }
 
+/// Holds the data folder `path` for a deletion in it, once it has passed every check of `look_at_data_folder`, here
+/// also without anything that goes meanwhile, and nobody without raised rights can change it. None when nothing is
+/// there. The checks go by the path, which can lead nowhere else by then (`hold`).
+/// Def: the installer's tasks, the final review (TS-E14). Use: `win::ThisPc`.
+pub fn hold_data_folder(path: &Path) -> Result<Option<HeldFolder>, String> {
+    hold_folder(path, "the engine")
+}
+
+/// `hold_data_folder` for the folder of the desktop app. Def: the installer's tasks, the final review. Use: the same.
+pub fn hold_app_folder(path: &Path) -> Result<Option<HeldFolder>, String> {
+    hold_folder(path, "the app")
+}
+
+/// Both of them. `whose` is as in `protect_folder`.
+fn hold_folder(path: &Path, whose: &str) -> Result<Option<HeldFolder>, String> {
+    let Some(held) = hold(path, whose)? else { return Ok(None) };
+    check_owners(path, whose, Gone::IsRefused)?;
+    match folder_changeable(path) {
+        Ok(false) => Ok(Some(held)),
+        Ok(true) => Err(format!("a program without administrator rights could change {}", path.display())),
+        Err(error) => Err(format!("{}'s access list could not be read: {error}", path.display())),
+    }
+}
+
+/// Holds whatever folder is at `path`, and refuses a link, a junction or a file. None when nothing is there.
+///
+/// The open shares reading alone. So it fails when another program has the folder open with the right to delete it or
+/// to add to it, and while it lasts no program can open it with one of them. A rename needs the right to delete. The
+/// right to list is asked for since Windows notes no sharing for an open that can do less.
+///
+/// For the same reason it stays hidden when a program has the folder open for its attributes alone. That is enough to
+/// make a junction of it, but only while it is empty (MS-FSA, FSCTL_SET_REPARSE_POINT). So a file is made in it that
+/// stays as long as the folder is held. From then on `path` leads to this folder and nowhere else.
+/// Def: the installer's tasks, the final review (TS-E14). Use: `hold_folder`, `fakes::FakePc`.
+pub(crate) fn hold(path: &Path, whose: &str) -> Result<Option<HeldFolder>, String> {
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut options = OpenOptions::new();
+    options.access_mode(FILE_LIST_DIRECTORY).share_mode(FILE_SHARE_READ).custom_flags(flags);
+    let folder = match options.open(path) {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{} could not be opened: {error}", path.display())),
+    };
+    let is_real = || {
+        let metadata = folder.metadata().map_err(|error| unreadable(path, error))?;
+        refuse_link(path, &metadata, whose)
+    };
+    // Before a file is made in it, and once more when nobody can make a link of it any longer.
+    is_real()?;
+    let inside = file_in(&folder).map_err(|error| format!("{} could not be held: {error}", path.display()))?;
+    is_real()?;
+    Ok(Some(HeldFolder { _inside: Some(inside), _folder: folder }))
+}
+
+/// The file `HOLDS` in the open folder `folder`, made if it is not there. While it is open no other program can delete
+/// or rename it, and Windows deletes it when it is closed, also at the end of this process. It is found by its one
+/// name in the folder itself and not by a path, and a link of that name is itself opened, so this never reaches a file
+/// elsewhere.
+fn file_in(folder: &File) -> io::Result<File> {
+    let mut name: Vec<u16> = HOLDS.encode_utf16().collect();
+    let bytes = (name.len() * size_of::<u16>()) as u16;
+    let object = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_mut_ptr() };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: folder.as_raw_handle(),
+        ObjectName: &object,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: null(),
+        SecurityQualityOfService: null(),
+    };
+    let mut answer = IO_STATUS_BLOCK::default();
+    let mut raw: HANDLE = null_mut();
+    // SAFETY: `attributes`, the counted string it points at and that string's units outlive the call; `folder` is an
+    // open handle; no size and no extended attributes are given. The call writes the new handle to `raw` and its status
+    // to `answer`. The handle is not inherited.
+    let status = unsafe {
+        NtCreateFile(
+            &mut raw,
+            DELETE,
+            &attributes,
+            &mut answer,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_DELETE_ON_CLOSE,
+            null(),
+            0,
+        )
+    };
+    if status < 0 {
+        // SAFETY: the call maps a status code to an error code and touches nothing else.
+        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
+    }
+    Ok(File::from(owned(raw)?))
+}
+
 /// Both looks. `whose` is as in `protect_folder`.
 fn look_at_folder(path: &Path, whose: &str) -> Result<(), String> {
     match Gone::IsFine.read(|| fs::symlink_metadata(path)) {
@@ -145,12 +258,23 @@ fn unreadable(path: &Path, error: io::Error) -> String {
 fn check_folder(path: &Path, metadata: &Metadata, whose: &str, gone: Gone) -> Result<(), String> {
     // Ruling T3-3-b: SetNamedSecurityInfoW follows a link, so a link, a junction or a file is refused before any
     // change.
-    if !is_real_folder(metadata) {
-        return Err(format!(
-            "{} is a link, a junction or a file, not a folder; {whose} will not use it (design part 3.5)",
-            path.display()
-        ));
+    refuse_link(path, metadata, whose)?;
+    check_owners(path, whose, gone)
+}
+
+/// The refusal of a data folder `path` that is none, by its `metadata`, read without following a link.
+fn refuse_link(path: &Path, metadata: &Metadata, whose: &str) -> Result<(), String> {
+    if is_real_folder(metadata) {
+        return Ok(());
     }
+    Err(format!(
+        "{} is a link, a junction or a file, not a folder; {whose} will not use it (design part 3.5)",
+        path.display()
+    ))
+}
+
+/// The other reasons of `check_folder`, for a `path` that is a real folder.
+fn check_owners(path: &Path, whose: &str, gone: Gone) -> Result<(), String> {
     // Ruling T3-3-c: the owner is checked before the list is set, so a refused folder keeps its list.
     let Some(owner) = owner_unless_gone(path, gone)? else { return Ok(()) };
     if !owner_allowed(&owner) {
@@ -397,11 +521,14 @@ mod tests {
     use std::time::Instant;
 
     use lazymkv_core::testsupport::Scratch;
-    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_DIR_NOT_EMPTY};
     use windows_sys::Win32::Security::Authorization::{ConvertStringSidToSidW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_ATTRIBUTES};
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
 
     use super::*;
     use crate::security::{folder_sddl, ADMINISTRATORS_SID};
@@ -436,14 +563,60 @@ mod tests {
 
     /// Replaces `path`'s list with `sddl`'s, not protected, as an earlier tool might have left it.
     fn set_open_list(path: &Path, sddl: &str) {
+        replace_list(path, sddl, UNPROTECTED_DACL_SECURITY_INFORMATION);
+    }
+
+    /// Replaces `path`'s list with `sddl`'s. `protection` says whether it still inherits.
+    fn replace_list(path: &Path, sddl: &str, protection: u32) {
         let (descriptor, name) = (Descriptor::from_sddl(sddl).unwrap(), wide(path));
         // SAFETY: the name is NUL-terminated and the list belongs to `descriptor`, which outlives the call.
         let code = unsafe {
-            SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, std::ptr::null_mut(),
-                std::ptr::null_mut(), descriptor.dacl(), std::ptr::null())
+            SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | protection,
+                std::ptr::null_mut(), std::ptr::null_mut(), descriptor.dacl(), std::ptr::null())
         };
         assert_eq!(code, 0, "SetNamedSecurityInfoW(list): {}", std::io::Error::from_raw_os_error(code as i32));
+    }
+
+    /// A junction at `link` to the folder `target`.
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target)
+            .output().unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+    }
+
+    /// The names in the folder `path`, sorted.
+    fn names(path: &Path) -> Vec<OsString> {
+        let mut names: Vec<_> = fs::read_dir(path).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    }
+
+    /// Opens the folder `path` for `access` and shares everything.
+    fn open_for(path: &Path, access: u32) -> io::Result<File> {
+        let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+        OpenOptions::new().access_mode(access).custom_flags(flags).open(path)
+    }
+
+    /// Makes a junction to `target` of the open folder `folder`.
+    fn turn_into_junction(folder: &File, target: &Path) -> io::Result<()> {
+        let target: Vec<u16> = format!(r"\??\{}", target.display()).encode_utf16().collect();
+        let bytes = (target.len() * 2) as u16;
+        // A REPARSE_DATA_BUFFER: the tag of a junction, the length of all after the 0, and for each of two names where
+        // it begins and its length. The names follow, each with its NUL. The second one is only for show, and empty.
+        let mut data = vec![0x0003, 0xA000, bytes + 12, 0, 0, bytes, bytes + 2, 0];
+        data.extend(target);
+        data.extend([0, 0]);
+        let (size, mut written) = ((data.len() * 2) as u32, 0);
+        // SAFETY: `folder` is an open handle, and `data` holds the `size` bytes that the call reads; no answer is asked
+        // for, and the call writes its length, 0, to `written`.
+        let made = unsafe {
+            DeviceIoControl(folder.as_raw_handle(), FSCTL_SET_REPARSE_POINT, data.as_ptr().cast(), size,
+                null_mut(), 0, &mut written, null_mut())
+        };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     #[test]
@@ -679,11 +852,6 @@ mod tests {
             set_owner(&path, ADMINISTRATORS_SID);
             path
         };
-        let junction = |link: &Path, target: &Path| {
-            let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target)
-                .output().unwrap();
-            assert!(made.status.success(), "mklink /J failed");
-        };
         let target = folder("target");
         let link = dir.0.join("link");
         junction(&link, &target);
@@ -767,6 +935,170 @@ mod tests {
             done.store(true, Ordering::SeqCst);
         });
         assert_eq!(looks.iter().find(|look| look.is_err()), None);
+    }
+
+    /// No access right is in the way here, since this process has them all.
+    #[test]
+    fn a_held_folder_stays_where_it_is_until_it_is_let_go() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-held");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        let job = path.join("jobs").join("a");
+        fs::create_dir_all(&job).unwrap();
+        for file in [path.join("settings.json"), job.join("state.json")] {
+            fs::write(file, "{}").unwrap();
+        }
+        let held = hold_data_folder(&path).unwrap().expect("the folder is there");
+        for (what, done) in [
+            ("a rename", fs::rename(&path, dir.0.join("away"))),
+            ("a removal", fs::remove_dir(&path)),
+            ("an open to delete it", open_for(&path, DELETE).map(drop)),
+            ("an open to add a file", open_for(&path, FILE_ADD_FILE).map(drop)),
+            ("a removal of the file in it", fs::remove_file(path.join(HOLDS))),
+        ] {
+            // Access denied, or a sharing violation.
+            let code = done.err().and_then(|error| error.raw_os_error());
+            assert!(matches!(code, Some(5 | 32)), "{what}: {code:?}");
+        }
+        // All that a removal does in it goes on.
+        assert_eq!(look_at_data_folder(&path), Ok(()));
+        assert!(fs::canonicalize(&path).is_ok());
+        assert_eq!(fs::read_to_string(path.join("settings.json")).unwrap(), "{}");
+        fs::remove_dir_all(path.join("jobs")).unwrap();
+        fs::remove_file(path.join("settings.json")).unwrap();
+        assert_eq!(names(&path), [HOLDS]);
+        drop(held);
+        assert_eq!(names(&path), [""; 0]);
+        fs::remove_dir(&path).unwrap();
+        assert!(is_gone(&path));
+    }
+
+    /// Whether nothing is at `path`, not even a link.
+    fn is_gone(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
+    #[test]
+    fn nothing_is_held_where_nothing_is() {
+        let dir = Scratch::new("folder-held-none");
+        for path in [dir.0.join("data"), dir.0.join("absent").join("data")] {
+            assert!(hold_data_folder(&path).unwrap().is_none());
+            assert!(hold_app_folder(&path).unwrap().is_none());
+            assert!(is_gone(&path));
+        }
+    }
+
+    /// A power cut can leave the file that holds the folder.
+    #[test]
+    fn a_folder_with_the_file_of_an_earlier_time_is_held() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-held-again");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        fs::write(path.join(HOLDS), "").unwrap();
+        drop(hold_data_folder(&path).unwrap().expect("the folder is there"));
+        assert_eq!(names(&path), [""; 0]);
+    }
+
+    /// In the words of the look. Each of them has the list that the engine sets, so that only one thing is wrong.
+    #[test]
+    fn what_the_look_refuses_is_not_held() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-held-look");
+        let folder = |name: &str| {
+            let path = dir.0.join(name);
+            protect_data_folder(&path, &own).unwrap();
+            path
+        };
+        let target = folder("target");
+        let link = dir.0.join("link");
+        junction(&link, &target);
+        let file = dir.0.join("file");
+        fs::write(&file, "").unwrap();
+        let users = folder("users");
+        set_owner(&users, &own);
+        let link_below = folder("link-below");
+        junction(&link_below.join("inner"), &target);
+        let users_below = folder("users-below");
+        fs::write(users_below.join("settings.json"), "{}").unwrap();
+        set_owner(&users_below.join("settings.json"), &own);
+        for path in [&link, &file, &users, &link_below, &users_below] {
+            for (held, look) in [
+                (hold_data_folder(path), look_at_data_folder(path)),
+                (hold_app_folder(path), look_at_app_folder(path)),
+            ] {
+                assert!(look.is_err(), "{}", path.display());
+                assert_eq!(held.map(drop), look);
+            }
+        }
+        assert_eq!((names(&target), names(&users)), (Vec::new(), Vec::new()), "a refusal left something");
+        assert_eq!((names(&link_below), names(&users_below)), (vec!["inner".into()], vec!["settings.json".into()]));
+    }
+
+    #[test]
+    fn a_folder_that_ordinary_rights_can_change_is_not_held() {
+        let dir = Scratch::new("folder-held-rights");
+        // To do everything, to add a file, and to change the attributes; then to read.
+        for (rights, changeable) in [("FA", true), ("0x2", true), ("0x100", true), ("FRFX", false)] {
+            let path = dir.0.join(rights);
+            fs::create_dir(&path).unwrap();
+            set_owner(&path, ADMINISTRATORS_SID);
+            // WD is Everyone.
+            let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;{rights};;;WD)");
+            replace_list(&path, &sddl, PROTECTED_DACL_SECURITY_INFORMATION);
+            assert_eq!(look_at_data_folder(&path), Ok(()), "{rights}: something else is wrong with it");
+            let held = hold_data_folder(&path).map(|held| held.is_some());
+            let refusal = format!("a program without administrator rights could change {}", path.display());
+            assert_eq!(held, if changeable { Err(refusal) } else { Ok(true) }, "{rights}");
+        }
+    }
+
+    /// It can have opened the folder while it still had the right.
+    #[test]
+    fn a_folder_that_a_program_has_open_to_change_it_is_not_held() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-held-open");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        for access in [DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY] {
+            let theirs = open_for(&path, access).unwrap();
+            let reason = hold_data_folder(&path).unwrap_err();
+            assert!(reason.starts_with(&format!("{} could not be opened: ", path.display())), "{access}: {reason}");
+            drop(theirs);
+            assert!(hold_data_folder(&path).unwrap().is_some(), "{access}");
+        }
+    }
+
+    /// TS-E14: Windows' sharing does not show that a program has the folder open for its attributes alone, and it can
+    /// have taken its own rights away since, so that every check passes.
+    #[test]
+    fn no_junction_can_be_made_of_a_held_folder() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-held-attributes");
+        let (path, target) = (dir.0.join("data"), dir.0.join("target"));
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("settings.json"), "theirs").unwrap();
+        fs::create_dir(&path).unwrap();
+        set_owner(&path, ADMINISTRATORS_SID);
+        let theirs = open_for(&path, FILE_WRITE_ATTRIBUTES).unwrap();
+        protect_data_folder(&path, &own).unwrap();
+        let held = hold_data_folder(&path).unwrap().expect("the folder is there");
+        let refused = turn_into_junction(&theirs, &target).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(ERROR_DIR_NOT_EMPTY as i32), "{refused}");
+        assert!(is_gone(&path.join("settings.json")));
+        drop(held);
+        // Nothing else was in its way.
+        turn_into_junction(&theirs, &target).unwrap();
+        assert!(path.join("settings.json").exists(), "it leads elsewhere");
+        let link = format!("{} is a link, a junction or a file, not a folder; ", path.display());
+        let reason = hold_data_folder(&path).unwrap_err();
+        assert!(reason.starts_with(&link), "{reason}");
+        // What `setup undo` does last takes the junction away and nothing of what it leads to.
+        drop(theirs);
+        fs::remove_dir(&path).unwrap();
+        assert!(is_gone(&path));
+        assert_eq!(fs::read_to_string(target.join("settings.json")).unwrap(), "theirs");
     }
 
     /// Whole-branch review F2: the folder is the HKLM value, read here by `reg query` in a child process, with its

@@ -69,9 +69,11 @@ pub use drives::WinDrives;
 pub use eject::WinEjector;
 pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
 pub use folder::{
-    look_at_app_folder, look_at_data_folder, program_data, protect_app_folder, protect_data_folder,
-    set_windows_folder_variables,
+    hold_app_folder, hold_data_folder, look_at_app_folder, look_at_data_folder, program_data, protect_app_folder,
+    protect_data_folder, set_windows_folder_variables,
 };
+#[cfg(any(test, feature = "fakes"))]
+pub(crate) use folder::hold;
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
 pub use instance::{close_app, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};

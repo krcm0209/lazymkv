@@ -25,7 +25,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
 
 use super::creds::CredentialStore;
-use super::folder::{look_at_app_folder, look_at_data_folder, program_data, registry_folder};
+use super::folder::{
+    hold_app_folder, hold_data_folder, look_at_app_folder, look_at_data_folder, program_data, registry_folder,
+};
 use super::host::{WinHost, CURRENT_VERSION_KEY};
 use super::mutex::look_up_account;
 use super::task_service::Service;
@@ -34,7 +36,7 @@ use super::{
     close_app, last_error, machine_registry_text, own_session, own_token, sid_string, until_nul, wide, LocalMemory,
 };
 use crate::security::AppNames;
-use crate::setup::{running_among, AccountName, Running, SetupPc, TaskThere, WindowsKind};
+use crate::setup::{running_among, AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
 use crate::tasks::{run_as_user, TaskSet};
 use crate::{native_user_starter, Host, RunError, TaskKind, UserSpawn};
 
@@ -139,6 +141,14 @@ impl SetupPc for ThisPc {
 
     fn look_at_app_folder(&self, path: &Path) -> Result<(), String> {
         look_at_app_folder(path)
+    }
+
+    fn hold_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        hold_data_folder(path)
+    }
+
+    fn hold_app_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        hold_app_folder(path)
     }
 
     fn running(&self) -> Result<Running, String> {

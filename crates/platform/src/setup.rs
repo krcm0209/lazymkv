@@ -1,6 +1,7 @@
 //! What `lazymkvctl setup` asks of the PC (the installer's design, part 5.6). The decisions are lazymkv-ctl's, plain
 //! Rust over `SetupPc`, so that every system tests them.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -50,6 +51,17 @@ pub struct Running {
     pub app: bool,
 }
 
+/// A folder that is held open for a deletion in it. Until this value drops, its path leads to that one folder: nobody
+/// can rename or delete it, or put a link in its place (TS-E14). Def: the installer's tasks, the final review.
+/// Use: `SetupPc::hold_folder`.
+#[derive(Debug)]
+pub struct HeldFolder {
+    // Closed in this order.
+    /// On Windows a file that is in the folder for as long as it is held.
+    pub(crate) _inside: Option<File>,
+    pub(crate) _folder: File,
+}
+
 /// What of lazymkv runs, by the file names of all programs that run, among them this program's, `own`. Err for a list
 /// without that one, since the list is empty when Windows did not give it.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -94,6 +106,13 @@ pub trait SetupPc {
     fn look_at_folder(&self, path: &Path) -> Result<(), String>;
     /// `look_at_folder` for the desktop app's folder.
     fn look_at_app_folder(&self, path: &Path) -> Result<(), String>;
+    /// Holds the engine's data folder `path`, so that what is deleted in it by its path is in this folder and no other.
+    /// None when nothing is there. Err says why nothing may be deleted there: `look_at_folder` would refuse the folder,
+    /// something in it goes meanwhile, a program of the user without administrator rights could change it, or Windows
+    /// does not let it be held. Windows does not delete the folder itself while it is held.
+    fn hold_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String>;
+    /// `hold_folder` for the desktop app's folder.
+    fn hold_app_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String>;
     /// Which programs of lazymkv run now.
     fn running(&self) -> Result<Running, String>;
     /// Tells the desktop app to end. False when no app listens for that.

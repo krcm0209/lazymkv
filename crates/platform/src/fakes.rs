@@ -16,7 +16,7 @@ use lazymkv_core::ipc::START_REFUSED_FILE;
 use lazymkv_core::job::Tool;
 
 use crate::localtime::format_local_time;
-use crate::setup::{AccountName, Running, SetupPc, TaskThere, WindowsKind};
+use crate::setup::{AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
 use crate::{AppProgram, Autostart, ConnectError, DriveEvent, DriveWatcher, Ejector, Host, IpcConnector, IpcStream,
     IpcTransport, KeepAwake, KillHandle, NoReach, Reach, RunError, SecretStore, ShareConnector, TaskKind,
     TaskState, Tray, TrayMessage, TrayView};
@@ -1121,14 +1121,16 @@ pub struct FakePc {
     pub user_folder: Option<PathBuf>,
     /// What an ordinary program can change.
     pub changeable: Vec<PathBuf>,
-    /// What the look at a folder says.
+    /// What the look at the data folder says, also the one with which it is held.
     pub data_look: Result<(), String>,
     /// What every look but the first one says, when that is something else.
     pub later_look: Option<Result<(), String>>,
     /// How often it was looked.
     pub looks: Cell<u32>,
-    /// What the look at the app's folder says.
+    /// The same for the app's folder.
     pub app_look: Result<(), String>,
+    /// What an ordinary program does right before a folder is held, with true, and right after it, with false.
+    pub around_hold: Option<Box<dyn Fn(bool)>>,
     /// Which programs of lazymkv run.
     pub at: Vec<(Duration, Running)>,
     /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
@@ -1202,6 +1204,7 @@ impl FakePc {
             later_look: None,
             looks: Cell::default(),
             app_look: Ok(()),
+            around_hold: None,
             at: Vec::new(),
             start: Ok(Vec::new()),
             no_list: None,
@@ -1282,6 +1285,38 @@ impl FakePc {
     pub fn log(&self) -> PathBuf {
         self.data_folder.as_ref().expect("a data folder").join("engine.log")
     }
+
+    /// Holds the folder that is at `path` by then. What `look` says of it is asked only if there is one.
+    fn hold(&self, path: &Path, look: impl Fn() -> Result<(), String>) -> Result<Option<HeldFolder>, String> {
+        let others = |before| self.around_hold.iter().for_each(|act| act(before));
+        others(true);
+        let held = hold(path);
+        others(false);
+        let held = held?;
+        if held.is_some() {
+            look()?;
+        }
+        Ok(held)
+    }
+}
+
+/// Holds the folder `path` as the real PC does, whoever it belongs to.
+#[cfg(windows)]
+fn hold(path: &Path) -> Result<Option<HeldFolder>, String> {
+    crate::win::hold(path, "the stand-in")
+}
+
+/// Opens the folder `path`. Here that keeps nobody from anything, but a link is refused as on Windows.
+#[cfg(not(windows))]
+fn hold(path: &Path) -> Result<Option<HeldFolder>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(format!("{} is a link or a file, not a folder", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    let folder = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    Ok(Some(HeldFolder { _inside: None, _folder: folder }))
 }
 
 impl SetupPc for FakePc {
@@ -1340,6 +1375,15 @@ impl SetupPc for FakePc {
 
     fn look_at_app_folder(&self, _path: &Path) -> Result<(), String> {
         self.app_look.clone()
+    }
+
+    /// Its look counts as one, the first in `setup undo`.
+    fn hold_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        self.hold(path, || self.look_at_folder(path))
+    }
+
+    fn hold_app_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String> {
+        self.hold(path, || self.look_at_app_folder(path))
     }
 
     fn running(&self) -> Result<Running, String> {
