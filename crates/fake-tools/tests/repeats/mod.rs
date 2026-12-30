@@ -6,6 +6,8 @@ use super::*;
 
 /// Title 1's file when TheDiscDB names it too.
 const ANOTHER: &str = "Other/Another One.mkv";
+/// Title 1's file when the name it takes over is another file's already.
+const SECOND_MAKING: &str = "Featurettes/Making the Movie (2).mkv";
 const NOT_COMPARED: &str = "its tracks were not compared: ";
 
 /// The disc in an engine with `keep` as the user's answers on what to keep, beside those of today.
@@ -150,11 +152,49 @@ fn an_extra_that_cannot_be_compared_is_filed_whole() {
     assert_eq!(notes(&h, &id), Vec::<String>::new());
 }
 
+/// Makes the first read of `key` break off as the real FFmpeg does: exit code 0, an error line, and checksums of what
+/// it had read until then, here of nothing, so that every track seems to be a copy of the others.
+fn first_read_breaks_off(h: &Harness, key: &str) {
+    let nothing = "d41d8cd98f00b204e9800998ecf8427e";
+    let kinds = ["v", "a", "a", "a", "s", "s"].into_iter().enumerate();
+    let sums: String = kinds.map(|(id, kind)| format!("{id},{kind},MD5={nothing}\n")).collect();
+    fs::write(h.tools().join("cut-hashes.txt"), sums).unwrap();
+    let line = "[in#0/matroska,webm @ 0x7715014000] [error] Error during demuxing: Input/output error\n";
+    fs::write(h.tools().join("cut-stderr.txt"), line).unwrap();
+    first_answer(h, "ffmpeg.json", &["streamhash", &rip_of(key)], |answer| {
+        answer["stdout"] = json!("cut-hashes.txt");
+        answer["stderr"] = json!("cut-stderr.txt");
+    });
+}
+
+/// FM-R9: exit code 0 does not say that the rip was read to its end.
+#[test]
+fn a_read_that_breaks_off_is_not_believed() {
+    let h = two_names();
+    first_read_breaks_off(&h, EXTRAS[0]);
+    first_answer(&h, "mkvmerge.json", &["-J", "t01-00901.mkv.partial"], |answer| {
+        answer["stdout"] = json!("whole-ident-01.json");
+    });
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    assert_eq!(EXTRAS.map(|key| sounds(&h, key)), ["1,2,3", "1", "1"]);
+    let why = "ffmpeg did not read the rip to its end (Error during demuxing)";
+    assert_eq!(logged(&h, &id, &format!("t01-00901: {NOT_COMPARED}{why}")), 1, "{}", job_log(&h, &id));
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
+
+    // What it left in the job folder is not used later either.
+    review(&h, &id, "refinalise", another_film(&h));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(compared(&h), [EXTRAS[0], EXTRAS[1], EXTRAS[0]]);
+    assert_eq!((sounds(&h, EXTRAS[0]), tracks(&h, EXTRAS[0], "--subtitle-tracks")), ("1".into(), "4,5".into()));
+}
+
 #[test]
 fn a_share_lost_while_the_extras_are_compared_goes_on_later() {
     let h = two_names();
     let needles = ["streamhash", "title_t01.mkv"];
-    first_answer(&h, "ffmpeg.json", &needles, |answer| answer["exit_code"] = json!(1));
+    first_read_breaks_off(&h, EXTRAS[0]);
     let staging = h.staging().to_str().unwrap().to_string();
     let lost = lose_at_spawn(&h, &needles);
     h.insert("tok0", DISC);
@@ -172,6 +212,7 @@ fn a_share_lost_while_the_extras_are_compared_goes_on_later() {
     h.settle();
     assert_eq!(in_library(&h), beside(FOLDER, &[ANOTHER, MAKING, TEASER]));
     assert_eq!(remuxes(&h), [1, 1, 1, 1]);
+    assert_eq!(compared(&h), [EXTRAS[0], EXTRAS[0], EXTRAS[1]]);
     assert_eq!(EXTRAS.map(|key| sounds(&h, key)), ["1", "1", "1"]);
     assert_eq!(notes(&h, &id), Vec::<String>::new());
     assert!(!job_log(&h, &id).contains(NOT_COMPARED), "{}", job_log(&h, &id));
@@ -433,15 +474,42 @@ fn a_repeat_s_file_that_the_user_has_changed_stays() {
     review(&h, &id, "refinalise", the_film_again());
     assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
     h.settle();
-    let second = "Featurettes/Making the Movie (2).mkv";
-    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, second, TEASER]));
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, SECOND_MAKING, TEASER]));
     assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
-    recorded(&h, &id, FOLDER, [Some(second), None, Some(TEASER)]);
+    recorded(&h, &id, FOLDER, [Some(SECOND_MAKING), None, Some(TEASER)]);
     let record = h.record(&id);
     let kept: Vec<&str> =
         record.notes.iter().filter(|noted| noted.note == Note::OldFileKept).map(|noted| &*noted.detail).collect();
     let [kept] = kept[..] else { panic!("{kept:?}") };
     assert!(kept.starts_with("t02-00902: ") && kept.contains(theirs.to_str().unwrap()), "{kept}");
+
+    // And once more: the job's own file is not given up for theirs, which no title of the record has now.
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, SECOND_MAKING, TEASER]), "{}", job_log(&h, &id));
+    assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
+    recorded(&h, &id, FOLDER, [Some(SECOND_MAKING), None, Some(TEASER)]);
+}
+
+/// The user has a file of title 2's name, with title 2's subtitles. Title 1, which would take that name, has French
+/// ones that the user chose and the file lacks.
+#[test]
+fn a_file_without_the_chosen_subtitles_does_not_stand_for_an_extra() {
+    let h = answered(json!({"extras": "keep", "subtitle_languages": ["eng", "fra"]}));
+    let theirs = h.library().join(FOLDER).join(MAKING);
+    let put_there = theirs.clone();
+    h.on_spawn(&["streamhash", "title_t01.mkv"], move || {
+        fs::create_dir_all(put_there.parent().unwrap()).unwrap();
+        fs::write(&put_there, THEIRS).unwrap();
+    });
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, SECOND_MAKING, TEASER]), "{}", job_log(&h, &id));
+    assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
+    recorded(&h, &id, FOLDER, [Some(SECOND_MAKING), None, Some(TEASER)]);
+    let why = LEFT_OUT.replace("Making the Movie", "Making the Movie (2)");
+    assert_eq!(notes(&h, &id), [format!("t02-00902: {why}")]);
 }
 
 /// Title 1 was to take the name and the place of title 2's file, but its new file cannot be made.

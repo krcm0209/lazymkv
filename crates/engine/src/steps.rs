@@ -31,7 +31,7 @@ use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Dis
 use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
-use lazymkv_core::keep::repeats::{self, Choice, Rip, Sums};
+use lazymkv_core::keep::repeats::{self, Choice, Copies, Rip, Sums};
 use lazymkv_core::keep::{menu_languages, Answers, Pass, PassesFile, PASSES_FILE};
 use lazymkv_core::lang::Wanted;
 use lazymkv_core::lookup::tmdb::TmdbKind;
@@ -79,10 +79,10 @@ use lazymkv_platform::{
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
-    backup_args, copy, drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args,
-    remux, remux_args, rip, rip_args, run_ffmpeg, save_debug_log, scan, scan_args, snapshot, track_hash_args,
-    with_suffix, CancelToken, CopyOutcome, Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source,
-    StagingHealth, Struggle, ToolCtx,
+    backup_args, copy, cut_short, drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe,
+    probe_args, remux, remux_args, rip, rip_args, run_ffmpeg, save_debug_log, scan, scan_args, snapshot,
+    track_hash_args, with_suffix, CancelToken, CopyOutcome, Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult,
+    ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -1566,14 +1566,21 @@ struct Compared {
 
 impl Compared {
     /// The streams of the extra `key` that are copies of another one, and what job.log says of them.
-    fn copies(&self, key: &str) -> (BTreeSet<u32>, Option<String>) {
+    fn copies(&self, key: &str) -> (Copies, Option<String>) {
         let rip = self.rips.iter().find(|rip| rip.key == key);
         let (Some(rip), Some(sums), Some(answers)) = (rip, self.sums.get(key), &self.answers) else {
-            return (BTreeSet::new(), None);
+            return (Copies::new(), None);
         };
         let copies = repeats::copies(rip, sums, answers, &self.work);
         let words = repeats::copies_words(rip, &copies);
         (copies, words)
+    }
+
+    /// The languages of the subtitles of the extra `key` that the user chose, without `copies`.
+    fn chosen_subtitles(&self, key: &str, copies: &Copies) -> Vec<String> {
+        let rip = self.rips.iter().find(|rip| rip.key == key);
+        let (Some(rip), Some(answers)) = (rip, &self.answers) else { return Vec::new() };
+        repeats::chosen_subtitles(rip, copies, answers, &self.work)
     }
 
     /// Which extras repeat another one, when those of `there` are in the library.
@@ -1603,10 +1610,13 @@ struct OneExtra<'a> {
     /// Whether it has a name of its own.
     named: bool,
     /// The streams that are left out as copies, and what job.log says of them.
-    copies: BTreeSet<u32>,
+    copies: Copies,
     copies_words: Option<String>,
     /// The keys of the extras that repeat it. It takes the place of a file that the job had filed for one of them.
     repeats: Vec<String>,
+    /// Only for one whose name comes from an extra that repeats it: the languages of its subtitles that the user chose
+    /// (`Step::may_stand_for`).
+    borrowed: Option<Vec<String>>,
 }
 
 /// What the new file of an extra is made of (`Step::extra_layout`).
@@ -5045,7 +5055,8 @@ impl Step<'_> {
             let stays = |open: &OpenExtra<'_>| !choice.repeats.contains_key(&open.extra.key);
             let next = open.remove(open.iter().position(stays).unwrap_or(0));
             let key = next.extra.key.as_str();
-            let (kind, name) = match choice.names.get(key) {
+            let borrowed = choice.names.get(key);
+            let (kind, name) = match borrowed {
                 Some((kind, name)) => (*kind, Some(name.as_str())),
                 None => (next.kind, next.name),
             };
@@ -5056,7 +5067,15 @@ impl Step<'_> {
                 choice.repeats.get(*open).is_some_and(|repeat| repeat.of == key)
             });
             let repeats: Vec<String> = repeats.cloned().collect();
-            let one = OneExtra { extra: next.extra, path: &path, named: name.is_some(), copies, copies_words, repeats };
+            let one = OneExtra {
+                extra: next.extra,
+                path: &path,
+                named: name.is_some(),
+                borrowed: borrowed.map(|_| compared.chosen_subtitles(key, &copies)),
+                copies,
+                copies_words,
+                repeats,
+            };
             let mut made = None;
             let ended = self.file_extra(&mut work, &one, &mut made);
             let at = match &ended {
@@ -5143,7 +5162,11 @@ impl Step<'_> {
         let key = rip.key.as_str();
         let out = self.job.job_dir.join(key).join(EXTRA_HASHES);
         let tracks: Vec<i64> = rip.tracks.iter().map(|track| track.id).collect();
+        // FFmpeg ends with 0 also when it could not read the rip to its end.
         let read = || {
+            if let Some(text) = cut_short(&out) {
+                return Err(format!("ffmpeg did not read the rip to its end ({text})"));
+            }
             let text = fs::read_to_string(&out).map_err(|error| shown(&out, error))?;
             track_hashes(&text, &tracks).map_err(|error| shown(&out, error))
         };
@@ -5424,7 +5447,7 @@ impl Step<'_> {
         let layout = keep_all(title, &staged, &one.copies);
         let mut looks = vec![FileLook::remuxed(&layout, &staged, &header)];
         if !one.copies.is_empty() {
-            looks.push(FileLook::remuxed(&keep_all(title, &staged, &BTreeSet::new()), &staged, &header));
+            looks.push(FileLook::remuxed(&keep_all(title, &staged, &Copies::new()), &staged, &header));
         }
         Ok(NewExtra { layout, staged, looks })
     }
@@ -5439,14 +5462,31 @@ impl Step<'_> {
     ) -> Result<Place, NotFiled> {
         // What ends the search early counts as a free name there and is read here.
         let ended = RefCell::new(None);
-        let look = |place: &NamedPath| {
-            self.found_at(work, one, place, roots).unwrap_or_else(|why| {
+        let look = |place: &NamedPath| match self.found_at(work, one, place, roots) {
+            Ok(Found::Foreign(Some(look))) if !self.may_stand_for(one, &look) => Found::Foreign(None),
+            Ok(found) => found,
+            Err(why) => {
                 ended.replace(Some(why));
                 Found::Nothing
-            })
+            }
         };
         let place = place_of(one.path, one.named, looks, &look);
         ended.into_inner().map_or(Ok(place), Err)
+    }
+
+    /// Whether a foreign file that looks like `look` and has the name of `one` may be the same extra, for which
+    /// `place_of` then compares the rest. A name that comes from a repeat says nothing of the subtitles, so the file
+    /// has to have those that the user chose. And the job's own unchanged file of `one` does not go for such a file.
+    fn may_stand_for(&self, one: &OneExtra<'_>, look: &FileLook) -> bool {
+        let Some(chosen) = &one.borrowed else { return true };
+        let key = one.extra.key.as_str();
+        let earlier = self.title_record(key).and_then(|title| title.in_library.as_ref());
+        let in_file = |language: &String| {
+            look.tracks.iter().filter(|(kind, _, found)| kind == "subtitles" && found == language).count()
+        };
+        let needed = |language: &String| chosen.iter().filter(|other| *other == language).count();
+        earlier.is_none_or(|earlier| self.own_at(key, &earlier.path).is_none())
+            && chosen.iter().all(|language| in_file(language) >= needed(language))
     }
 
     /// What stands at `place` for the extra `one`. The header of a foreign file is kept as `<key>/found-mkvmerge.json`.

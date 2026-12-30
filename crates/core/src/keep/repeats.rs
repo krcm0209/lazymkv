@@ -136,39 +136,70 @@ fn two_names(one: Option<&(ExtraKind, String)>, two: Option<&(ExtraKind, String)
     matches!((one, two), (Some((_, one)), Some((_, two))) if one != two)
 }
 
-/// The streams of `rip` that are left out as copies of another one. Of sounds with the same packets the first in a
-/// language that the user keeps stays, else the first; of subtitles with the same packets, language and mark the first.
-pub fn copies(rip: &Rip, sums: &Sums, answers: &Answers, work: &Wanted) -> BTreeSet<u32> {
-    let mut left_out = BTreeSet::new();
+/// The streams of an extra that are left out as copies, each with the stream that stays for it.
+pub type Copies = BTreeMap<u32, u32>;
+
+/// The copies in `rip`. Of sounds with the same packets the first in a language that the user keeps stays, else the
+/// first; of subtitles with the same packets, language and mark the first.
+pub fn copies(rip: &Rip, sums: &Sums, answers: &Answers, work: &Wanted) -> Copies {
+    let mut left_out = Copies::new();
     if answers.same_track_twice == KeepOrLeave::LeaveOut {
         let kept = Languages::of_sound(answers, work);
-        let mut equal: BTreeMap<&String, Vec<&RipTrack>> = BTreeMap::new();
+        let mut equal: BTreeMap<Packets<'_>, Vec<&RipTrack>> = BTreeMap::new();
         for sound in rip.of(StreamKind::Audio) {
-            if let Some(sum) = sums.get(&sound.id) {
-                equal.entry(sum).or_default().push(sound);
+            if let Some(packets) = packets(sound, sums) {
+                equal.entry(packets).or_default().push(sound);
             }
         }
         for sounds in equal.values() {
             let wanted = |sound: &&&RipTrack| sound.language.as_deref().is_some_and(|code| kept.contains(code));
             let stays = sounds.iter().find(wanted).unwrap_or(&sounds[0]).stream;
-            left_out.extend(sounds.iter().map(|sound| sound.stream).filter(|stream| *stream != stays));
+            left_out.extend(sounds.iter().filter(|sound| sound.stream != stays).map(|sound| (sound.stream, stays)));
         }
     }
     if answers.further_subtitles == KeepOrLeave::LeaveOut {
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeMap::new();
         for track in rip.of(StreamKind::Subtitles) {
-            if words(track, sums).is_some_and(|words| !seen.insert(words)) {
-                left_out.insert(track.stream);
+            let Some(words) = words(track, sums) else { continue };
+            let stays = *seen.entry(words).or_insert(track.stream);
+            if stays != track.stream {
+                left_out.insert(track.stream, stays);
             }
         }
     }
     left_out
 }
 
-/// What tells one subtitle track from another: its packets, its language and its mark for forced parts. None without a
-/// checksum.
-fn words<'a>(track: &RipTrack, sums: &'a Sums) -> Option<(&'a String, String, bool)> {
-    Some((sums.get(&track.id)?, norm_lang(track.language.as_deref()), track.forced))
+/// What tells the packets of one track from those of another: the checksum, and the header's counts of frames and
+/// bytes. The checksums alone could be equal by a read that broke off where the tracks begin alike.
+type Packets<'a> = (&'a String, Option<u64>, Option<u64>);
+
+/// None without a checksum.
+fn packets<'a>(track: &RipTrack, sums: &'a Sums) -> Option<Packets<'a>> {
+    Some((sums.get(&track.id)?, track.counts.frames, track.counts.bytes))
+}
+
+/// What tells one subtitle track from another: its packets, its language and its mark for forced parts.
+type Words<'a> = (Packets<'a>, String, bool);
+
+/// None without a checksum.
+fn words<'a>(track: &RipTrack, sums: &'a Sums) -> Option<Words<'a>> {
+    Some((packets(track, sums)?, norm_lang(track.language.as_deref()), track.forced))
+}
+
+/// Whether the user wants subtitles in the language of `track`. A track without a language counts as one that they
+/// want, since nobody knows.
+fn is_chosen(track: &RipTrack, kept: &Languages) -> bool {
+    let code = track.language.as_deref();
+    is_no_language(code) || code.is_some_and(|code| kept.contains(code))
+}
+
+/// The language of each subtitle track of `rip` that the user wants, but for `copies`: one twice when two tracks have
+/// it.
+pub fn chosen_subtitles(rip: &Rip, copies: &Copies, answers: &Answers, work: &Wanted) -> Vec<String> {
+    let kept = Languages::of_subtitles(answers, work);
+    let stay = rip.of(StreamKind::Subtitles).filter(|track| !copies.contains_key(&track.stream));
+    stay.filter(|track| is_chosen(track, &kept)).map(|track| norm_lang(track.language.as_deref())).collect()
 }
 
 /// An extra that has the picture and the sound of the extra `of`, which has no subtitles in the languages `lacks` that
@@ -197,16 +228,14 @@ struct Stays<'a> {
 
 /// Which extras repeat another one. `read`: the rips with their checksums, in the plan's order; `there`: the keys of
 /// those that this filing has put into the library, which never go. Of two with the same picture and sound the one goes
-/// whose subtitles in the user's languages the other has too, and of two such the later one. A track without a language
-/// counts as one in the user's, since nobody knows. Where each has some that the other lacks, both stay.
+/// whose subtitles in the user's languages (`is_chosen`) the other has too, and of two such the later one. Where each
+/// has some that the other lacks, both stay.
 pub fn choose(read: &[(&Rip, &Sums)], there: &BTreeSet<String>, answers: &Answers, work: &Wanted) -> Choice {
     let kept = Languages::of_subtitles(answers, work);
     let covers = |stays: usize, goes: usize| {
         let has = subtitles(read[stays]);
         read[goes].0.of(StreamKind::Subtitles).all(|track| {
-            let code = track.language.as_deref();
-            let chosen = is_no_language(code) || code.is_some_and(|code| kept.contains(code));
-            !chosen || words(track, read[goes].1).is_some_and(|words| has.contains(&words))
+            !is_chosen(track, &kept) || words(track, read[goes].1).is_some_and(|words| has.contains(&words))
         })
     };
     let is_there = |at: usize| there.contains(&read[at].0.key);
@@ -258,7 +287,7 @@ pub fn choose(read: &[(&Rip, &Sums)], there: &BTreeSet<String>, answers: &Answer
 }
 
 /// Every subtitle track of one rip, as `words` tells them apart.
-fn subtitles<'a>((rip, sums): (&Rip, &'a Sums)) -> BTreeSet<(&'a String, String, bool)> {
+fn subtitles<'a>((rip, sums): (&Rip, &'a Sums)) -> BTreeSet<Words<'a>> {
     rip.of(StreamKind::Subtitles).filter_map(|track| words(track, sums)).collect()
 }
 
@@ -270,18 +299,19 @@ fn language_of(track: &RipTrack) -> String {
 
 /// Whether two rips show and sound the same: equal pictures in the same order, and the same sounds, however often each
 /// holds one. A track without a checksum is equal to none.
-fn same_content((one, one_sums): (&Rip, &Sums), (two, two_sums): (&Rip, &Sums)) -> bool {
-    let sums = |rip: &Rip, sums: &Sums, kind| {
-        rip.of(kind).map(|track| sums.get(&track.id).cloned()).collect::<Option<Vec<String>>>()
-    };
-    let pictures = sums(one, one_sums, StreamKind::Video).filter(|sums| !sums.is_empty());
-    let sounds = |rip, of| sums(rip, of, StreamKind::Audio).map(BTreeSet::from_iter);
-    let heard: Option<BTreeSet<String>> = sounds(one, one_sums);
-    same_length(one, two)
-        && pictures.is_some()
-        && pictures == sums(two, two_sums, StreamKind::Video)
+fn same_content(one: (&Rip, &Sums), two: (&Rip, &Sums)) -> bool {
+    let (pictures, heard) = (all_packets(one, StreamKind::Video), all_packets(one, StreamKind::Audio));
+    let once = |sounds: Option<Vec<_>>| sounds.map(BTreeSet::from_iter);
+    same_length(one.0, two.0)
+        && pictures.as_ref().is_some_and(|pictures| !pictures.is_empty())
+        && pictures == all_packets(two, StreamKind::Video)
         && heard.is_some()
-        && heard == sounds(two, two_sums)
+        && once(heard) == once(all_packets(two, StreamKind::Audio))
+}
+
+/// The packets of each track of `kind` in one rip. None when one has no checksum.
+fn all_packets<'a>((rip, sums): (&Rip, &'a Sums), kind: StreamKind) -> Option<Vec<Packets<'a>>> {
+    rip.of(kind).map(|track| packets(track, sums)).collect()
 }
 
 /// Why a repeat is left out. `name` is the file name, without its ending, of the extra that stays.
@@ -294,8 +324,8 @@ pub fn same_words(name: &str, lacks: &[String]) -> String {
 }
 
 /// The line for the job's log about the tracks of `rip` that are left out as copies; None when there are none.
-pub fn copies_words(rip: &Rip, copies: &BTreeSet<u32>) -> Option<String> {
-    let count = |kind| rip.of(kind).filter(|track| copies.contains(&track.stream)).count();
+pub fn copies_words(rip: &Rip, copies: &Copies) -> Option<String> {
+    let count = |kind| rip.of(kind).filter(|track| copies.contains_key(&track.stream)).count();
     let some = [(count(StreamKind::Audio), "sound"), (count(StreamKind::Subtitles), "subtitle")];
     let some: Vec<String> = some
         .into_iter()
@@ -398,16 +428,38 @@ mod tests {
             (Subtitles, Some("fra"), "s"),
         ]);
         let leave = answers(&["eng"]);
-        assert_eq!(copies(&extra, &sums, &leave, &work()), BTreeSet::from([1, 3, 6]));
+        assert_eq!(copies(&extra, &sums, &leave, &work()), Copies::from([(1, 2), (3, 2), (6, 5)]));
         let both_sounds = Answers { same_track_twice: KeepOrLeave::Keep, ..leave.clone() };
-        assert_eq!(copies(&extra, &sums, &both_sounds, &work()), BTreeSet::from([6]));
+        assert_eq!(copies(&extra, &sums, &both_sounds, &work()), Copies::from([(6, 5)]));
         let both_subtitles = Answers { further_subtitles: KeepOrLeave::Keep, ..leave.clone() };
-        assert_eq!(copies(&extra, &sums, &both_subtitles, &work()), BTreeSet::from([1, 3]));
+        assert_eq!(copies(&extra, &sums, &both_subtitles, &work()), Copies::from([(1, 2), (3, 2)]));
         extra.tracks[6].forced = true;
-        assert_eq!(copies(&extra, &sums, &leave, &work()), BTreeSet::from([1, 3]), "one is for forced parts only");
+        let left_out = copies(&extra, &sums, &leave, &work());
+        assert_eq!(left_out, Copies::from([(1, 2), (3, 2)]), "one is for forced parts only");
+        // The one for forced parts, and not the French one.
+        assert_eq!(chosen_subtitles(&extra, &left_out, &leave, &work()), ["eng", "eng"]);
+        assert_eq!(chosen_subtitles(&extra, &Copies::from([(6, 5)]), &leave, &work()), ["eng"]);
 
         let (dubs, sums) = rip("a", None, &[(Video, None, "p"), (Audio, Some("fra"), "x"), (Audio, Some("deu"), "x")]);
-        assert_eq!(copies(&dubs, &sums, &leave, &work()), BTreeSet::from([2]), "none is in a language of the user's");
+        let left_out = copies(&dubs, &sums, &leave, &work());
+        assert_eq!(left_out, Copies::from([(2, 1)]), "none is in a language of the user's");
+    }
+
+    /// Checksums of a read that broke off can be equal where the tracks are not. The counts of the headers then differ.
+    #[test]
+    fn equal_checksums_with_other_counts_are_no_copies() {
+        let subtitles = [(Subtitles, Some("eng"), "s"), (Subtitles, Some("eng"), "s")];
+        let sounds = [(Video, None, "p"), (Audio, Some("eng"), "x"), (Audio, Some("eng"), "x")];
+        let (mut extra, sums) = rip("a", None, &sounds.into_iter().chain(subtitles).collect::<Vec<_>>());
+        extra.tracks[2].counts.bytes = Some(1001);
+        extra.tracks[4].counts.frames = Some(101);
+        assert!(copies(&extra, &sums, &answers(&["eng"]), &work()).is_empty());
+
+        for changed in [0, 1, 3] {
+            let [one, mut two] = making();
+            two.0.tracks[changed].counts.bytes = Some(1001);
+            assert_eq!(chosen(&[one, two], &[], &answers(&["eng"])), said(&[], &[]), "track {changed}");
+        }
     }
 
     #[test]
@@ -559,7 +611,7 @@ mod tests {
 
         let (extra, _) = with("a", None, &[(Some("eng"), ""), (Some("eng"), "")]);
         let (sounds, _) = rip("a", None, &[SHOWN[1], SHOWN[1], SHOWN[1]]);
-        let line = |rip: &Rip, copies: &[u32]| copies_words(rip, &copies.iter().copied().collect());
+        let line = |rip: &Rip, copies: &[u32]| copies_words(rip, &copies.iter().map(|&stream| (stream, 0)).collect());
         assert_eq!(line(&extra, &[]), None);
         assert_eq!(line(&extra, &[1]).unwrap(), "left out 1 sound track that is a copy of another");
         assert_eq!(line(&extra, &[3]).unwrap(), "left out 1 subtitle track that is a copy of another");

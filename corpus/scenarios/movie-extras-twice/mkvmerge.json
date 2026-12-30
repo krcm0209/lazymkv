@@ -12,6 +12,7 @@
  {"args_contain":["-J","t02-00902.mkv.partial"],"stdout":"partial-ident-02.json"},
  {"args_contain":["-J","t03-00903.mkv.partial"],"stdout":"partial-ident-03.json"},
  {"args_contain":["-J","Making the Movie.mkv"],"stdout":"partial-ident-02.json"},
+ {"args_contain":["-J","Making the Movie (2).mkv"],"stdout":"partial-ident-01.json"},
  {"args_contain":["-J","Teaser.mkv"],"stdout":"partial-ident-03.json"},
  {"args_contain":["-J","Extra 01 (5 min).mkv"],"stdout":"partial-ident-01.json"},
  {"args_contain":["-J","Another One.mkv"],"stdout":"partial-ident-01.json"},

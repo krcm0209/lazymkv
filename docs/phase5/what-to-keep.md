@@ -1037,8 +1037,8 @@ Nothing ran on Windows or Linux before the pull request.
 
 ### Rulings
 
-The owner approved KP6-E30 to E35 with the plan. KP6-E36 to E38 were made while it was built, and the owner has not
-ruled on them.
+The owner approved KP6-E30 to E35 with the plan. KP6-E36 to E41 were made while it was built, E39 to E41 after the
+final review, and the owner has not ruled on them.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
@@ -1051,6 +1051,9 @@ ruled on them.
 | KP6-E36 | `job.log` says which copies are left out right before the file is made, not for every extra. | One line fewer on a second filing. |
 | KP6-E37 | The job's own earlier file is looked at only when copies are left out now. | An extra whose checksums are lost keeps its smaller file. |
 | KP6-E38 | When an extra that is made anew cannot be made, its old file stays, with a line in `job.log` and no note. | The sheet does not say that a file still holds copies. |
+| KP6-E39 | FFmpeg ends with 0 also when a read breaks off in the middle of a file, and its checksums are then those of a part. So its errors are searched, such a result is not used, now or later, and the extra is filed whole. Two tracks are the same only when the header's counts are the same too. | An extra with its copies, until the job is filed again. |
+| KP6-E40 | An extra whose name comes from its repeat takes another file of that name for the same extra only when that file has the subtitles in the chosen languages, and never while the job has a file of its own for it. Else it gets `(2)`. | Two files where one would do. |
+| KP6-E41 | When the first sound of an extra goes as a copy, the one that stays for it plays first, wherever it stands. Else a commentary between the two could play first. | Another sound plays first. |
 
 These calls were made in the design: chapters do not count; the rule holds for DVDs and for the extras of a show; the
 word `extra` on two titles does not stop it; and the number in `Extra 02 (12 min)` still counts the extras left out, so
@@ -1062,3 +1065,7 @@ there can be gaps.
 - An extra without a name that could not be compared is not recognized on a second disc when the library has it without
   its copies. It is then filed a second time.
 - Two recordings of one scene that were compressed separately are two extras. So is a cut or longer version.
+- When an extra that stays cannot be filed, one that repeats it is filed even if a third one, filed already, has the
+  same picture, sound and chosen subtitles.
+- When only the case of a letter such as `É` in an extra's name changed, the job's old file with its copies is not made
+  anew, and the note says that every name for the extra was taken.
