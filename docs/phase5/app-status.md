@@ -5,7 +5,7 @@ These are the notes of the desktop app's third pull request, which came in two h
 `docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its reviews SP-E1 to SP-E108. Both are in [tables below](#rulings).
+while it was built and after its reviews SP-E1 to SP-E112. Both are in [tables below](#rulings).
 
 ## What the two halves deliver
 
@@ -358,6 +358,10 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E106 | A disc that was copied before and that the drive does not let go gets the message `eject_failed`, like one that was just copied. The page and the icon said that it comes out. | SP-E108. |
 | SP-E107 | A folder check that failed after the engine's start stays until "Check again" or the engine's next start, also when discs are filed there meanwhile. Later work: a look after each filing is a change of the engine of its own. | The icon can say "Needs you" for a network folder that is back. |
 | SP-E108 | "Take it out by hand" stands in the place of "Copy it again" for a disc that was copied before and stays in the drive. The offer comes back when the disc goes in again. | With a drive that never lets a disc go, only `lazymkvctl rip-again` copies it again. |
+| SP-E109 | `engine-task.ps1` also counts a right that holds only for what is made in a folder, not for the folder itself. The engine asks Windows and does not. The script stays as it is, since the installer replaces it. | The script says that the engine will not start the app from a folder, and the engine starts it. |
+| SP-E110 | The percentage counts the copy alone. MakeMKV counts to the end while it looks for drives, and again while it opens the disc; the engine no longer passes that on. It knows both by MakeMKV's own numbers for them. Seen with the first real disc: 0%, 100%, 0%, 20%, 0%, and then the copy. | With a MakeMKV that uses other numbers the percentage jumps as before. |
+| SP-E111 | While the disc is opened for a later title, the engine tells what is copied already: when that title begins, and to an app that connects then. | One more message for each title. |
+| SP-E112 | An app that connects between two titles shows 0% until the disc is opened for the next one, 6 to 12 seconds in the recorded copies. | The page says for some seconds that the copy has just started. |
 
 ## What differs from the design
 
