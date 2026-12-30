@@ -36,7 +36,8 @@ To run the tests on all three systems for a branch, macOS included, start the **
 - **A few tests read more when the private evidence repository is there.** CI does not have it and skips them, so the
   list is right for CI and says nothing about a run on a developer's machine.
 - **The rules have a self-test.** The guard job runs it on every change. It also fails when a crate has no job that
-  tests it, and when the app is built from a crate that `app.yml`'s paths lack.
+  tests it, when the app is built from a crate that `app.yml`'s paths lack, and when `app-start.ps1` does not start the
+  shipped app as the engine starts it.
 
 `app.yml` keeps a list of paths, since the app is built from few of them. Its job deletes everything else first, so it
 fails when the list is too short.

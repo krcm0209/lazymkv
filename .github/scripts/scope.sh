@@ -137,7 +137,7 @@ cache_of() {
 }
 
 selftest() {
-  local failed=0 cases=0 want got path name app app_push manifest cache
+  local failed=0 cases=0 want got path name app app_push manifest cache quiet
   fail() { echo "scope self-test: $1" >&2; failed=1; }
   # The test jobs of a change of the paths $2 and on must be $1.
   expect() {
@@ -201,6 +201,16 @@ selftest() {
   esac
   [ "$cache" = "$(cache_of .github/workflows/release.yml)" ] ||
     fail "release.yml's app job does not restore app.yml's cache: its paths or its key differ"
+  # app-start.ps1 tries the shipped app as the engine starts it. The engine's arguments are in Rust, and prune deletes
+  # the script before the tests are built, so this too is here and not in a test.
+  quiet="$(sed -nE 's/^pub const QUIET_APP: .* = \["([^"]*)", "([^"]*)"\];$/\1 \2/p' crates/platform/src/lib.rs)"
+  [ -n "$quiet" ] || fail "crates/platform/src/lib.rs has no QUIET_APP that this can read"
+  for name in first further; do
+    grep -qxF -- "    \$$name = Start-Shipped '$quiet'" .github/scripts/app-start.ps1 ||
+      fail "app-start.ps1's $name start of the shipped app does not have the arguments of QUIET_APP"
+  done
+  grep -qxF -- "    Test-Shipped \$Shipped" .github/scripts/app-start.ps1 ||
+    fail "app-start.ps1 does not try the shipped app: it never calls Test-Shipped"
 
   [ "$failed" -eq 0 ] || exit 1
   echo "scope self-test: $cases cases and the tree's own files passed"
