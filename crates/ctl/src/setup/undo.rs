@@ -22,6 +22,8 @@ use crate::menu_remove::{why, RUNS_DIR, WORK_DIR};
 const MOST: Duration = Duration::from_secs(120);
 /// The user's own folder as a line names it when it is not known. Windows' Explorer understands it.
 const USER_FOLDER: &str = r"%LOCALAPPDATA%\lazymkv";
+/// The file of `DATA_FILES` that has the settings.
+const SETTINGS: &str = "settings.json";
 /// The settings that name a folder of the user's.
 const CHOSEN: [&str; 4] = ["staging_root", "movies_root", "tv_root", "tuning_root"];
 
@@ -87,12 +89,13 @@ fn app_folder(pc: &dyn SetupPc) -> Option<String> {
     let Some(folder) = whole(pc.app_folder()) else { return Some(format!("{what}: Windows did not say where.")) };
     // Somebody can have started lazymkv while `menu-remove` ran.
     let looked = nothing_runs(pc).and_then(|()| pc.look_at_app_folder(&folder));
-    let deleted = looked.and_then(|()| delete(&folder, &[], &APP_FILES));
+    let deleted = looked.and_then(|()| delete(&folder, &[], &APP_FILES, None));
     deleted.err().map(|reason| format!("{what}: {reason}. You find them in {}.", folder.display()))
 }
 
-/// Deletes the data folder but for the folders that the user chose. Gives a line for each of those, and one when
-/// something else is left.
+/// Deletes the data folder but for the folders that the user chose. While one of those stays the settings stay too, so
+/// that the next removal, also one after a new installation, still knows it. Gives a line for each of those folders,
+/// and one when something else is left.
 fn data_folder(pc: &dyn SetupPc) -> Vec<String> {
     let what = "Your settings and lazymkv's list of discs are still there";
     let Some(folder) = whole(pc.data_folder()) else { return vec![format!("{what}: Windows did not say where.")] };
@@ -104,9 +107,13 @@ fn data_folder(pc: &dyn SetupPc) -> Vec<String> {
         nothing_runs(pc)?;
         pc.look_at_folder(&folder)?;
         left.extend(stays.iter().map(|chosen| {
-            format!("The folder {chosen} is still there, because you chose it for your movies, shows or rips.")
+            format!(
+                "The folder {chosen} is still there, because you chose it for your movies, shows or rips. lazymkv's \
+                 settings stay with it, since they name it."
+            )
         }));
-        delete(&folder, &goes, &DATA_FILES)
+        let kept = if stays.is_empty() { None } else { Some(SETTINGS) };
+        delete(&folder, &goes, &DATA_FILES, kept)
     });
     if let Err(reason) = deleted {
         left.push(format!("{what}: {reason}. You find them in {}.", folder.display()));
@@ -126,9 +133,10 @@ fn is_gone(path: &Path) -> bool {
 }
 
 /// Deletes `folders` with all that is in them and `files` with their half-written copies, by these names and nothing
-/// else in `folder`, and then `folder` itself when it is empty. The folders go first, so that a removal that was cut
-/// short still finds the settings the next time, which say what the user chose. Err names what was not deleted.
-fn delete(folder: &Path, folders: &[&str], files: &[&str]) -> Result<(), String> {
+/// else in `folder`, and then `folder` itself when it is empty. The file `kept` stays, its half-written copy does not.
+/// The folders go first, so that a removal that was cut short still finds the settings the next time, which say what
+/// the user chose. Err names what was not deleted.
+fn delete(folder: &Path, folders: &[&str], files: &[&str], kept: Option<&str>) -> Result<(), String> {
     let mut left = Vec::new();
     let mut note = |name: &str, deleted: io::Result<()>| {
         let failed = deleted.err().filter(|error| !is_absent(error));
@@ -137,7 +145,8 @@ fn delete(folder: &Path, folders: &[&str], files: &[&str]) -> Result<(), String>
     for name in folders {
         note(name, fs::remove_dir_all(folder.join(name)));
     }
-    for name in files.iter().flat_map(|name| [name.to_string(), format!("{name}{TEMP_SUFFIX}")]) {
+    let files = files.iter().flat_map(|name| [name.to_string(), format!("{name}{TEMP_SUFFIX}")]);
+    for name in files.filter(|name| Some(name.as_str()) != kept) {
         note(&name, fs::remove_file(folder.join(&name)));
     }
     // It fails when somebody else has something in there, which is no news.
@@ -150,7 +159,8 @@ fn delete(folder: &Path, folders: &[&str], files: &[&str]) -> Result<(), String>
 }
 
 /// Of the lazymkv folders in the data folder `data`, the names of those that go, and the paths of the folders that the
-/// user chose in the others, as the user wrote them. None when that is not known.
+/// user chose in the others, as the user wrote them. None when that is not known. A folder that the user chose once and
+/// has changed in the settings since, or gave as a share of this same PC, is not recognised.
 fn by_choice(data: &Path) -> Option<(Vec<&'static str>, Vec<String>)> {
     let chosen = chosen(data)?;
     let (mut goes, mut stays) = (Vec::new(), Vec::new());
@@ -176,7 +186,7 @@ fn by_choice(data: &Path) -> Option<(Vec<&'static str>, Vec<String>)> {
 /// The folders that the user chose, as the settings in `data` have them, each once. Without a settings file nothing
 /// was chosen. None when the file does not say it: when it can't be read, or a folder in it is no whole path.
 fn chosen(data: &Path) -> Option<Vec<String>> {
-    let settings = match fs::read_to_string(data.join("settings.json")) {
+    let settings = match fs::read_to_string(data.join(SETTINGS)) {
         Ok(text) => serde_json::from_str::<Map<String, Value>>(&text).ok()?,
         Err(error) if is_absent(&error) => Map::new(),
         Err(_) => return None,
@@ -200,15 +210,12 @@ fn chosen(data: &Path) -> Option<Vec<String>> {
     Some(chosen)
 }
 
-/// Whether the folder `root`, which the user chose, is lazymkv's folder `own` or in it: by the names, and else by the
-/// places that both lead to. A share goes by its name alone, as in the engine's check of a new folder, so that nobody
-/// waits for a computer that is off. None when Windows does not say where a path leads.
+/// Whether the folder `root`, which the user chose, is there and is lazymkv's folder `own` or in it: by the names, and
+/// else by the places that both lead to. A share goes by its name alone, as in the engine's check of a new folder, so
+/// that nobody waits for a computer that is off. None when Windows does not say where a path leads.
 fn holds(own: &Path, root: &str) -> Option<bool> {
-    let within = |root: &str, own: &Path| {
-        matches!(own_folder(root, &[own.display().to_string()]), Some(OwnFolder::Inside(_)))
-    };
     if within(root, own) {
-        return Some(true);
+        return Some(!is_gone(Path::new(root)));
     }
     if host_of(root).is_some() {
         return Some(false);
@@ -219,6 +226,11 @@ fn holds(own: &Path, root: &str) -> Option<bool> {
         Err(error) if is_absent(&error) => Some(false),
         Err(_) => None,
     }
+}
+
+/// Whether `root` is `own` or in it, by the names alone.
+fn within(root: &str, own: &Path) -> bool {
+    matches!(own_folder(root, &[own.display().to_string()]), Some(OwnFolder::Inside(_)))
 }
 
 fn is_absent(error: &io::Error) -> bool {
@@ -300,7 +312,10 @@ mod tests {
 
     /// The line for a folder that the user chose.
     fn chosen(folder: &str) -> String {
-        format!("The folder {folder} is still there, because you chose it for your movies, shows or rips.")
+        format!(
+            "The folder {folder} is still there, because you chose it for your movies, shows or rips. lazymkv's \
+             settings stay with it, since they name it."
+        )
     }
 
     /// The line for a data folder that is whole because its settings did not say which folders the user chose.
@@ -535,7 +550,7 @@ mod tests {
                 let root = root.display().to_string();
                 fs::write(data(&pc).join("settings.json"), json!({ key: root }).to_string()).unwrap();
                 assert_eq!(undo(&pc, true), [chosen(&root)], "{key} {below}");
-                assert_eq!(names(&data(&pc)), ["mine.txt", "work"], "{key} {below}");
+                assert_eq!(names(&data(&pc)), ["mine.txt", "settings.json", "work"], "{key} {below}");
                 assert!(Path::new(&root).join("film.mkv").exists() && data(&pc).join("work/a/file.txt").exists());
                 assert_eq!(names(&app(&pc)), ["mine.txt"]);
                 assert!(pc.passwords_forgotten());
@@ -558,23 +573,62 @@ mod tests {
         let settings = json!({"staging_root": below("work/rips"), "movies_root": below("work/films"),
             "tv_root": below("jobs"), "tuning_root": below("work/films")});
         fs::write(data(&pc).join("settings.json"), settings.to_string()).unwrap();
+        for folder in ["work/rips", "work/films"] {
+            fs::create_dir(below(folder)).unwrap();
+        }
         let expected = [chosen(&below("jobs")), chosen(&below("work/rips")), chosen(&below("work/films"))];
         assert_eq!(undo(&pc, true), expected);
-        assert_eq!(names(&data(&pc)), ["jobs", "mine.txt", "work"]);
+        assert_eq!(names(&data(&pc)), ["jobs", "mine.txt", "settings.json", "work"]);
+        // One that is not there any more keeps nothing, and the others stay.
+        fs::remove_dir(below("work/rips")).unwrap();
+        assert_eq!(undo(&pc, true), [chosen(&below("jobs")), chosen(&below("work/films"))]);
+        fs::remove_dir(below("work/films")).unwrap();
+        assert_eq!(undo(&pc, true), [chosen(&below("jobs"))]);
+        assert_eq!(names(&data(&pc)), ["jobs", "mine.txt", "settings.json"]);
         // Without `--all` nothing of the data folder is asked about.
         assert_eq!(undo(&with_settings(settings.to_string()), false), [""; 0]);
     }
 
-    /// The user can have written the path of `work/films` in any of these ways.
+    /// The settings are the only thing that names the folder, so they stay for as long as it does.
+    #[test]
+    fn a_chosen_folder_is_still_known_the_next_time() {
+        for below in ["work", "work/a/rips"] {
+            let pc = installed();
+            let root = data(&pc).join(below);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("film.mkv"), "a film").unwrap();
+            let settings = json!({ "staging_root": root.display().to_string(), "cleanup": 7 }).to_string();
+            fs::write(data(&pc).join("settings.json"), &settings).unwrap();
+            for time in ["first", "second", "third"] {
+                // As after a new installation, which brings the other files again.
+                for name in ["engine.log", "settings.json.lazymkv-tmp"] {
+                    fs::write(data(&pc).join(name), "").unwrap();
+                }
+                assert_eq!(undo(&pc, true), [chosen(&root.display().to_string())], "{below}, {time} time");
+                assert_eq!(names(&data(&pc)), ["mine.txt", "settings.json", "work"], "{below}, {time} time");
+                assert_eq!(fs::read_to_string(data(&pc).join("settings.json")).unwrap(), settings);
+                assert_eq!(fs::read_to_string(root.join("film.mkv")).unwrap(), "a film");
+            }
+            // The user moves it away.
+            let away = data(&pc).with_file_name("films");
+            fs::rename(&root, &away).unwrap();
+            assert_eq!(undo(&pc, true), [""; 0], "{below}");
+            assert_eq!(names(&data(&pc)), ["mine.txt"], "{below}");
+            assert_eq!(fs::read_to_string(away.join("film.mkv")).unwrap(), "a film");
+        }
+    }
+
+    /// The user can have written the path of `work/films` in any of these ways. The ones "for Windows" lead there on
+    /// Windows only, so elsewhere only the comparison of the names is tried with them.
     #[test]
     fn a_chosen_folder_is_known_however_its_path_is_written() {
         type Written = fn(&Path) -> String;
         let ways: [(&str, Written); 8] = [
-            ("letters", |work| work.join("films").display().to_string().to_ascii_uppercase()),
+            ("letters, for Windows", |work| work.join("films").display().to_string().to_ascii_uppercase()),
             ("a slash at the end", |work| format!("{}/", work.join("films").display())),
-            ("a backslash at the end", |work| format!(r"{}\", work.join("films").display())),
+            ("a backslash at the end, for Windows", |work| format!(r"{}\", work.join("films").display())),
             ("a slash", |work| format!("{}/films", work.display())),
-            ("a backslash", |work| format!(r"{}\films", work.display())),
+            ("a backslash, for Windows", |work| format!(r"{}\films", work.display())),
             ("a way back", |work| format!("{}/films/../films", work.display())),
             // On Windows CI the temporary folder has a short name, and on a Mac it is behind a link.
             ("its real place", |work| fs::canonicalize(work.join("films")).unwrap().display().to_string()),
@@ -590,9 +644,13 @@ mod tests {
             fs::create_dir_all(work.join("films")).unwrap();
             fs::create_dir_all(work.join("a/films")).unwrap();
             let root = written(&work);
+            if way.ends_with("for Windows") && !cfg!(windows) {
+                assert!(within(&root, &work), "{way}");
+                continue;
+            }
             fs::write(data(&pc).join("settings.json"), json!({ "movies_root": root }).to_string()).unwrap();
             assert_eq!(undo(&pc, true), [chosen(&root)], "{way}");
-            assert_eq!(names(&data(&pc)), ["mine.txt", "work"], "{way}");
+            assert_eq!(names(&data(&pc)), ["mine.txt", "settings.json", "work"], "{way}");
             assert_eq!(names(&work), ["a", "films"], "{way}");
         }
     }
