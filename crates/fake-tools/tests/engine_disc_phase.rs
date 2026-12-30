@@ -864,6 +864,31 @@ fn a_second_verify_failure_goes_on_and_records_verify_failed() {
     assert_eq!(found, vec![Event::TitleVerifyFailed { second: false, last: true }, Event::TitleVerifyFailed { second: true, last: true }]);
 }
 
+/// FM-R5: a rip whose header lists one chapter fewer than the scan's 12, as ffprobe does after a repeated mark, is not
+/// ripped again. job.log says so once, though later steps make the rip's report again. The finished file holds as many
+/// as the rip.
+#[test]
+fn a_repeated_chapter_mark_is_ripped_once() {
+    let h = harness(&[], json!({}));
+    for name in ["ident-raw.json", "partial-ident.json"] {
+        let path = h.tools().join(name);
+        let header = fs::read_to_string(&path).unwrap();
+        let fewer = header.replace(r#""num_entries":12"#, r#""num_entries":11"#);
+        assert_ne!(fewer, header, "{name}");
+        fs::write(path, fewer).unwrap();
+    }
+    let id = run_to(&h, "Filed");
+    h.settle();
+    let title = &h.record(&id).titles[0];
+    assert_eq!((title.attempts, title.verify_failures, title.verified), (1, 0, true));
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one rip");
+    let log = job_log_of(&h, &id);
+    let sentence =
+        "chapters: the scan counts 12, the file lists 11; a mark at or before the time of an earlier one is left out";
+    assert_eq!(log.matches(&format!("{KEY}: {sentence}")).count(), 1, "{log}");
+    assert_eq!(log.matches(sentence).count(), 1, "{log}");
+}
+
 /// Review round 1, V9 (design part 5.3, spec 6.2 step 7): a header read that fails in Ripping is the rip's failure,
 /// classed Unknown with its sentence, never a verification failure: no silent re-rip and no eject.
 #[test]

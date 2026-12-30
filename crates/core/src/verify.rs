@@ -1,6 +1,7 @@
 //! Verification of a ripped title against the scan and of a remuxed final file against the decision's layout (design
 //! spec 6.2 step 7, 6.4 step 14, 9.4 messages 2003 and 4047; RP11). `verify_rip` checks MakeMKV's output: the duration
-//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count, and the tracks as an ordered match on type,
+//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count (fewer
+//! chapters than the scan's is a note), and the tracks as an ordered match on type,
 //! output codec (attributes 41 and 42), language and channels, with a text-converted caption track expected right
 //! after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over the selection) not expected; a codec the
 //! table does not know is not compared, and the report says so. Read errors (`MSG:2003`) are carried with their count
@@ -204,7 +205,8 @@ pub struct VerifyReport {
     /// `ident.container.properties.duration` in nanoseconds / 1e9.
     pub file_seconds: f64,
     /// The file's first chapter edition against the scan's attribute 8 (verify_rip; a scan count of 1 is also met by a
-    /// file with none, `rip_chapters_match`), or against the staged file's count when the layout keeps the chapters and
+    /// file with none, and fewer than the scan counts, but at least one, is met with a sentence in `unchecked`:
+    /// `rip_chapters`), or against the staged file's count when the layout keeps the chapters and
     /// 0 when it does not (verify_final, 8.10 "Chapters are kept").
     pub chapters_ok: bool,
     /// The scan's attribute 8 (verify_rip); the staged file's count, or 0 when the layout keeps no chapters
@@ -224,8 +226,9 @@ pub struct VerifyReport {
     /// DTS-HD Master Audio, file AC-3"), then the duration ("duration: expected 5400 s, file 5320.0 s"), then the chapters.
     pub mismatches: Vec<String>,
     /// One sentence per comparison not made, in track order: the codec of a track whose scan codec the codec table does
-    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"). They fail
-    /// nothing, so a correct rip of such a stream is neither ripped again nor held (6.2 step 7).
+    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"), then a
+    /// rip's fewer chapters (`rip_chapters`). They fail nothing, so a correct rip of such a title is neither ripped
+    /// again nor held (6.2 step 7).
     pub unchecked: Vec<String>,
     /// `read_errors` of the rip log (verify_rip); empty for a remux.
     pub read_errors: Vec<ReadError>,
@@ -369,11 +372,26 @@ fn chapter_entries(ident: &MkvmergeIdent) -> i64 {
     ident.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
-/// Whether a ripped file's `entries` chapters meet the scan's count. MakeMKV writes no chapter list into the file of a
-/// title that has one chapter (seen on one UHD under MakeMKV 2.1.0: three titles, both attempts of each), so a
-/// count of 1 is met by no entry or by one. Every other count is exact.
-fn rip_chapters_match(scan: u32, entries: i64) -> bool {
-    entries == i64::from(scan) || (scan == 1 && entries == 0)
+/// How a ripped file's chapter count stands to the scan's.
+enum RipChapters {
+    Met,
+    /// Fewer than the scan counts, but at least one.
+    Fewer,
+    Wrong,
+}
+
+/// A ripped file's `entries` chapters against the scan's count. MakeMKV writes no chapter list into the file of a title
+/// that has one chapter (seen on one UHD under MakeMKV 2.1.0: three titles, both attempts of each), so a count of 1 is
+/// met by no entry or by one. ffprobe leaves out a mark that does not lie after the ones before it, so fewer chapters
+/// than the scan's, but at least one, is no reason to rip again (FM-R5). Def: FM-8. Use: FM-8.
+fn rip_chapters(scan: u32, entries: i64) -> RipChapters {
+    if entries == i64::from(scan) || (scan == 1 && entries == 0) {
+        RipChapters::Met
+    } else if (1..i64::from(scan)).contains(&entries) {
+        RipChapters::Fewer
+    } else {
+        RipChapters::Wrong
+    }
 }
 
 /// "duration: expected <expected> s, file <file, one decimal> s".
@@ -382,7 +400,8 @@ fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
 }
 
 /// 6.2 step 7: duration_ok against the title's seconds; chapters `ident.chapters.first().map_or(0, |c| c.num_entries)`
-/// compared with `title.chapters` by rip_chapters_match; the ordered match of expected_tracks (removed from
+/// compared with `title.chapters` by rip_chapters (fewer is an `unchecked` sentence); the ordered match of
+/// expected_tracks (removed from
 /// `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of `codecs`; an `unchecked`
 /// sentence, not a difference, for a codec the table does not know), language
 /// (`norm_lang` of property `language` on both sides; not on video) and channels (property `audio_channels`);
@@ -411,10 +430,22 @@ pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_l
         mismatches.push(duration_sentence(expected_seconds, file_seconds));
     }
     let entries = chapter_entries(ident);
-    let chapters_ok = rip_chapters_match(title.chapters, entries);
-    if !chapters_ok {
-        mismatches.push(format!("chapters: expected {}, file {entries}", title.chapters));
-    }
+    let mut unchecked = matched.unchecked;
+    let chapters_ok = match rip_chapters(title.chapters, entries) {
+        RipChapters::Met => true,
+        RipChapters::Fewer => {
+            unchecked.push(format!(
+                "chapters: the scan counts {}, the file lists {entries}; a mark at or before the time of an earlier \
+                 one is left out",
+                title.chapters
+            ));
+            true
+        }
+        RipChapters::Wrong => {
+            mismatches.push(format!("chapters: expected {}, file {entries}", title.chapters));
+            false
+        }
+    };
     VerifyReport {
         duration_ok: duration_passes,
         expected_seconds,
@@ -427,7 +458,7 @@ pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_l
         extra_tracks: matched.extra_tracks,
         unknown_removed,
         mismatches,
-        unchecked: matched.unchecked,
+        unchecked,
         read_errors: rip_log.map(read_errors).unwrap_or_default(),
         ok: duration_passes && chapters_ok && tracks_ok,
     }
@@ -1449,8 +1480,7 @@ mod tests {
         };
         assert!(run(&[22]).chapters_ok);
         let short = run(&[21]);
-        assert_eq!((short.chapters_ok, short.file_chapters), (false, 21));
-        assert_eq!(short.mismatches, ["chapters: expected 22, file 21"]);
+        assert_eq!((short.chapters_ok, short.file_chapters), (true, 21));
         let none = run(&[]);
         assert_eq!(none.mismatches, ["chapters: expected 22, file 0"]);
         let two = run(&[22, 5]);
@@ -1486,6 +1516,28 @@ mod tests {
     fn only_a_count_of_one_is_met_by_no_chapter_list() {
         assert_eq!(report_of_chapters(2, &[]).mismatches, ["chapters: expected 2, file 0"]);
         assert_eq!(report_of_chapters(0, &[1]).mismatches, ["chapters: expected 0, file 1"]);
+    }
+
+    #[test]
+    fn fewer_chapters_than_the_scan_are_a_note() {
+        let fewer = report_of_chapters(22, &[21]);
+        assert!(fewer.chapters_ok && fewer.ok, "{:?}", fewer.mismatches);
+        assert!(fewer.mismatches.is_empty(), "{:?}", fewer.mismatches);
+        assert_eq!((fewer.scan_chapters, fewer.file_chapters), (22, 21));
+        assert_eq!(
+            fewer.unchecked,
+            ["chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is left \
+              out"]
+        );
+        assert_eq!(failure_reviews(&fewer, true), Vec::<ReviewReason>::new());
+        for (entries, sentence) in [(0, "chapters: expected 22, file 0"), (23, "chapters: expected 22, file 23")] {
+            let report = report_of_chapters(22, &[entries]);
+            assert!(!report.chapters_ok && !report.ok, "{entries}");
+            assert_eq!(report.mismatches, [sentence]);
+            assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+        }
+        let one = report_of_chapters(1, &[]);
+        assert!(one.ok && one.unchecked.is_empty(), "{:?}", one.unchecked);
     }
 
     #[test]

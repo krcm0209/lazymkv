@@ -2668,8 +2668,9 @@ impl Step<'_> {
 
     /// The verification of `title`'s staged file, VerifyFile's work in Ripping and in Extracting, `last` saying whether
     /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). A pass
-    /// makes the title done (`post_done`). Its failures are `unverified_event` of the job's state. Def: `verify_rip`'s
-    /// body, made its own in T36-10. Changed: PU5-T5.
+    /// makes the title done (`post_done`) and writes each sentence of the report's `unchecked` to job.log.
+    /// Its failures are `unverified_event` of the job's state. Def: `verify_rip`'s body, made its own in T36-10.
+    /// Changed: PU5-T5, FM-8.
     fn verify_staged(&self, title: &TitleRecord, last: bool) -> Outcome {
         let failed = unverified_event(&self.job.record.state);
         let key = title.key.as_str();
@@ -2739,6 +2740,10 @@ impl Step<'_> {
             title.rip_reviews = reviews;
         }) {
             return Err(cancelled());
+        }
+        // Here alone, so each sentence is said once: `staged_report` makes the report again for every later step.
+        for sentence in &report.unchecked {
+            self.log(&format!("{key}: {sentence}"));
         }
         Ok(event(Event::TitleVerified { last }))
     }
