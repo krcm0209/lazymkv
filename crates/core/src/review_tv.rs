@@ -4550,6 +4550,39 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(check(&doc, &answers.overrides), Err(refused.to_string()));
     }
 
+    /// The review page's answers, task 3 (ruling RF-E11): a special keeps its number on a sheet that names the disc's
+    /// season, so its file in the way is still asked about and answered.
+    #[test]
+    fn a_named_season_takes_no_question_from_a_title_that_keeps_its_own() {
+        let (disc, mut record) = three();
+        let planned = &mut record.plan.as_mut().unwrap().titles[2];
+        (planned.role, planned.suggested) = (suggestion(Some(2), vec![5]), false);
+        let path = "X:/decided/special.mkv";
+        let mut decision = decided(&disc, 2, path);
+        decision.reviews = vec![ReviewReason::PathCollision];
+        record.titles[2].decision = Some(decision);
+        let collision = "t02-00003 collision";
+        for season in [None, Some(3)] {
+            let with = ReviewWith { season, ..ReviewWith::default() };
+            let doc = sheet(&record, &disc, &Given { with, ..Given::default() });
+            let title = &doc.titles[2];
+            assert!(title.items.iter().any(|item| item.id == collision), "{season:?}: {:?}", title.items);
+            let point = doc.points.iter().find(|point| point.kind == PointKind::Collision).expect("its point");
+            assert_eq!(point.reasons, vec![ReviewReason::PathCollision]);
+            assert_eq!(title.final_path.as_deref(), Some(path));
+            assert_eq!(title.episode.as_ref().unwrap().file.as_deref(), Some(path));
+            let pairs = [
+                (SEASON_ID, "3"),
+                ("t00-00001 episode", "1"),
+                ("t01-00002 episode", "2"),
+                ("t02-00003 episode", "s2e5"),
+                (collision, "replace"),
+            ];
+            let answers = answers_of(&doc, &words(&pairs)).unwrap();
+            assert_eq!(check(&doc, &naming_every_title(&doc, answers.overrides)), Ok(()), "{season:?}");
+        }
+    }
+
     /// T43-R23 (Z4-9): on a TV plan's show sheet nothing counts as not ripped, so `r` is not offered.
     #[test]
     fn a_tv_plans_sheet_counts_no_unripped_episode() {

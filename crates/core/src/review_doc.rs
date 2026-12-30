@@ -223,7 +223,9 @@ pub struct BuiltFor {
     /// A show's season on this sheet; None for a movie, or when it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season: Option<u32>,
-    /// The episode the sheet takes for the disc's first; None for a movie, or when the sheet asks for it (PU-15).
+    /// Where the sheet's suggestions start (`DocShow.start`): the number the request gave, else the next free one of
+    /// the season, which may be on no line when every number stands. None for a movie, or when the sheet asks for it
+    /// (PU-15).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<u32>,
     /// Whether that is another movie or show than the job's own.
@@ -1956,13 +1958,13 @@ pub fn nothing_to_review(record: &JobRecord) -> Option<Refusal> {
 /// (`in_a_folder_that_is_gone`), but a path that two titles share there is still said, since they would be one file in
 /// any folder. A film's sheet of a TV plan whose scan lists a film-length title that was not ripped adds sentence 16; a
 /// show's sheet adds sentences 15 and 28 (`review_tv::episodes_more`). On a sheet built for another movie or show than
-/// the job's own, and for a title whose season is not the one the request names, no title takes its decision's path:
-/// no `final_path`, no collision item or point and no shared path (the review page's design, part 9). Such a sheet for
-/// another movie or show leaves path_collision out of the job's reasons on its points; `ReviewDoc.reasons` stays. Err
-/// is `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks. A title whose final path is in
-/// `nothing_at` (and holds no file) has its collision point without an item and says nothing is there (phase 3 design,
-/// part 6.7). A job held after its copy gets `after_copy`'s document. The identity's list on a filed job's sheet has no
-/// session default (Z4-7). On a held film's
+/// the job's own, and for a title that takes the season the request names (`in_another_season`), no title takes its
+/// decision's path: no `final_path`, no collision item or point and no shared path (the review page's design, part 9).
+/// Such a sheet for another movie or show leaves path_collision out of the job's reasons on its points;
+/// `ReviewDoc.reasons` stays. Err is `nothing_to_review`'s refusal first, and Err for a title or stream the scan lacks.
+/// A title whose final path is in `nothing_at` (and holds no file) has its collision point without an item and says
+/// nothing is there (phase 3 design, part 6.7). A job held after its copy gets `after_copy`'s document. The identity's
+/// list on a filed job's sheet has no session default (Z4-7). On a held film's
 /// sheet whose titles point takes answers, `inputs.tmdb`'s running time, when it is the sheet's film's, gives each
 /// unsettled title its difference and maybe a proposal, and the point its sentence (`review_cuts::propose`; phase 4
 /// design, part 9). The titles point of a film held for film_too_short says how short it is (PU-1), or that another
@@ -2401,12 +2403,13 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
     })
 }
 
-/// Whether the request names another season than the one the plan has for the title `key`; never for a title that is
-/// no episode or has no season.
+/// Whether the request names another season than the plan's for the title `key`, and the title takes the one named:
+/// its number is only suggested (`review_tv::show_block`). A number that stands keeps its season, so its path is still
+/// its own (RF-E11).
 fn in_another_season(plan: &Plan, with: &ReviewWith, key: &str) -> bool {
     let planned = plan.titles.iter().find(|planned| planned.key == key);
     let own = planned.and_then(|planned| match &planned.role {
-        PlannedRole::Episode(episode) => episode.season,
+        PlannedRole::Episode(episode) if planned.suggested || episode.episodes.is_empty() => episode.season,
         _ => None,
     });
     with.season.zip(own).is_some_and(|(asked, own)| asked != own)
@@ -3804,8 +3807,9 @@ fn named_first(body: &str) -> (&str, &str) {
 /// hold after the copy a title's row has its segment map and its file of the copy to play, and the titles point is
 /// open whatever its reasons. A show's sheet (phase 4 design, part 8.1) has sentence 1's head line, the identity's
 /// list with its marks and no line of what stands, the show block and one line per title on its episodes point
-/// (`review_tv::show_rows`), and sentence 18's `Files as:` line. A sheet for another film than the job's own shows no
-/// path, since the document's are the job's own (`files_as_another`); a show's files are named for the sheet's show.
+/// (`review_tv::show_rows`), and sentence 18's `Files as:` line. A film's sheet for another film than the job's own
+/// shows no path, since the document holds none (`files_as_another` leaves the lines out too); a show's files are named
+/// for the sheet's show.
 /// Before the paths stand the notes on titles that were left out (`is_on_the_sheet`), each as a sentence, and how many
 /// extras are filed that have no row (`extras_line`). A folder point's rows are the library's folders (`folder_rows`).
 /// Def: P3-T5. Use: P3-T9, P3-T13, P3-T14. Changed: phase 4 pull request 3, Task 4.
@@ -8024,9 +8028,12 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(sheet(&held, &disc, false).disc_name.as_deref(), Some("SEVEN_QUIET_KETTLES"));
     }
 
-    /// No final path, no file in the way, no two titles said to be one file and no point for a path.
+    /// No final path, no file in the way, no two titles said to be one file and no point for a path; nor does a show's
+    /// line name the path the job had (`FINAL`).
     fn assert_no_old_path(doc: &ReviewDoc) {
         assert!(doc.titles.iter().all(|title| title.final_path.is_none()), "{:?}", doc.titles);
+        let mut files = doc.titles.iter().filter_map(|title| title.episode.as_ref()?.file.as_deref());
+        assert!(files.all(|file| file != FINAL), "{:?}", doc.titles);
         let items = doc.titles.iter().flat_map(|title| &title.items);
         assert!(items.into_iter().all(|item| item.kind != ItemKind::Collision), "{:?}", doc.titles);
         for point in &doc.points {
@@ -8059,10 +8066,11 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let disc = film_disc();
         let mut held = mapped_tv_with_a_path(&disc);
         let episode = crate::plan::tv::Episode { season: Some(2), episodes: vec![4], name: None };
-        held.plan.as_mut().unwrap().titles[0].role = PlannedRole::Episode(episode);
+        let planned = &mut held.plan.as_mut().unwrap().titles[0];
+        (planned.role, planned.suggested) = (PlannedRole::Episode(episode), true);
         decided(&mut held).reviews = vec![ReviewReason::PathCollision];
         let season = |season| ReviewWith { season: Some(season), ..ReviewWith::default() };
-        // The title's own season, named or not, is the job's own sheet.
+        // A title whose number is only suggested takes the season that is named; its own, named or not, is the job's.
         for with in [ReviewWith::default(), season(2)] {
             let doc = built_for(&held, &disc, with, None);
             assert!(doc.titles[0].final_path.is_some());
