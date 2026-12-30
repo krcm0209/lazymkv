@@ -1585,8 +1585,8 @@ fn an_answered_disc_says_so_until_it_goes_on() {
     let question = shown(&asks);
     assert_eq!((question.said.as_str(), question.details.as_deref()), ("One question.", Some("A detail.")));
     assert_eq!(labels(&question), ["Answer"]);
-    let said = "Answered. It goes on in a moment.".to_string();
-    let expected = Entry { said, details: None, buttons: Vec::new(), ..question };
+    let answer = "Answered. It goes on in a moment.";
+    let expected = Entry { said: answer.into(), details: None, buttons: Vec::new(), answered: true, ..question };
     assert_eq!(shown(&answered), expected);
     let press = Press::Answer("kettles".into());
     assert!(asks.page().offers(&press) && !answered.page().offers(&press));
@@ -1598,13 +1598,31 @@ fn an_answered_disc_says_so_until_it_goes_on() {
     entries[1] = expected;
     assert_eq!(below.take().as_deref(), Some("Other discs go on while this one waits."));
     assert_eq!(page, other);
-    // Nobody has to hear of it either: the user has just answered.
-    assert_eq!(heard_of(&[&asks, &answered, &asks]), [None, None]);
+    // Nobody has to hear of it either: the user has just answered. When that could not be saved, the disc waits again.
+    assert_eq!(heard_of(&[&asks, &answered, &asks]), [None, said("Seven Quiet Kettles: Waiting for you")]);
 
     // The answer could not be saved, or the disc goes on.
     assert_eq!(answered.clone().job(asked).page(), asks.page());
     let goes_on = kettles(at(20, 18), State::Remuxing);
     assert_eq!(answered.job(goes_on.clone()).page(), before.job(goes_on).page());
+}
+
+/// SP-E102: pink is the frame of what needs the user. Anything else in the card keeps it, as before.
+#[test]
+fn a_card_with_answered_discs_alone_does_not_call() {
+    let calls = |story: &Story| card(&story.page(), "Waiting for you").calls;
+    let held = |id: &str, answered: bool| JobSummary {
+        answered,
+        ..job(id, Some(KETTLES), at(19, 40), State::NeedsReview { held: Held::DispositionGate })
+    };
+    let answered = quiet().job(held("one", true));
+    assert!(!calls(&answered));
+    assert!(!calls(&answered.clone().job(held("two", true))));
+    assert!(calls(&answered.clone().job(held("two", false))));
+    assert!(calls(&answered.clone().keeps(at(20, 9), answered_before_the_extras())));
+    let share = job("harbour", Some(HARBOUR), at(19, 50), State::AwaitingShare { return_to: boxed(State::Remuxing) });
+    assert!(calls(&answered.job(share.clone())));
+    assert!(calls(&quiet().job(share)));
 }
 
 /// A new answer to a filed disc waits for its turn like any other. It has a ticket and no entry.
@@ -2000,7 +2018,7 @@ fn a_question_stops_no_other_disc() {
     };
     let held = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |_| {});
     assert_eq!(below(&held).as_deref(), Some("Other discs go on while this one waits."));
-    // One that was answered is no question (SP-E85).
+    // One that was answered is no question (SP-E101).
     let answered = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |job| job.answered = true);
     assert_eq!(below(&answered), None);
     let both = answered.job(kettles(at(19, 40), State::NeedsReview { held: Held::DispositionGate }));
@@ -2179,6 +2197,23 @@ fn two_changes_between_two_drawings_are_both_said() {
     page.draw();
     let all = "The Paper Lighthouse: Take the disc out. Seven Quiet Kettles: Waiting for you. Last check: OK";
     assert_eq!(page.said(), all);
+}
+
+/// The disc is on the page, and needs nobody any more.
+#[test]
+fn a_question_that_was_answered_before_a_drawing_is_not_said() {
+    let copying = copied_to(0.62, EXPECTED);
+    let asked = kettles(NOW, State::NeedsReview { held: Held::DispositionGate });
+    let held = copying.clone().job(asked.clone());
+    let answered = held.clone().job(JobSummary { answered: true, ..asked });
+    let mut page = Shown::new(copying.page());
+    assert!(page.show(held.page()) && page.show(answered.page()));
+    page.draw();
+    assert_eq!((entries(page.status()).len(), page.said()), (1, ""));
+    // The answer could not be saved. Whoever only hears the page has not been told of the disc yet.
+    assert!(page.show(held.page()));
+    page.draw();
+    assert_eq!(page.said(), "Seven Quiet Kettles: Waiting for you");
 }
 
 /// What came and went before the window drew was never there for anybody.

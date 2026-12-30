@@ -148,7 +148,7 @@ pub struct Card {
     pub id: &'static str,
     /// The heading.
     pub heading: String,
-    /// The card needs the user, and has the pink frame.
+    /// The card has the pink frame: something in it waits, and nobody has answered it yet (SP-E102).
     pub calls: bool,
     /// What is in it.
     pub body: Body,
@@ -239,6 +239,8 @@ pub struct Entry {
     pub details: Option<String>,
     /// What the user can do.
     pub buttons: Vec<PageButton>,
+    /// The engine has the user's answer, so nobody is called to it (SP-E85). `said` tells of it.
+    pub answered: bool,
 }
 
 /// A movie or a show's episodes that lazymkv filed.

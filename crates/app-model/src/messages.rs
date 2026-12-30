@@ -4,12 +4,13 @@
 //! A message stands in a corner of the screen, for somebody who does something else. So two about one disc that come
 //! within seconds are one, and it has the engine's words without a command.
 
-use lazymkv_core::ipc::Notification;
+use lazymkv_core::ipc::{JobSummary, Notification};
 use lazymkv_core::job::NotifyEvent;
 use lazymkv_platform::tray::fit_units;
 use lazymkv_platform::TrayMessage;
 
 use crate::icon::in_one_line;
+use crate::picture::asks;
 use crate::status::followed_by;
 use crate::words;
 
@@ -100,7 +101,22 @@ impl Messages {
         self.waiting.iter().map(|waiting| waiting.due).min()
     }
 
-    /// `job` has no open question any more: it was answered, or the job goes on (SP-E85).
+    /// The app is connected again and heard nothing meanwhile. `jobs` has every job that is not finished. What a
+    /// message says of a question or a wait that is over by now is taken back.
+    pub fn compare(&mut self, jobs: &[JobSummary]) {
+        for waiting in &mut self.waiting {
+            let Some(id) = &waiting.job else { continue };
+            let job = jobs.iter().find(|job| job.id == *id);
+            waiting.said.retain(|said| match said.of {
+                Of::Wait => job.is_some_and(|job| job.state.is_waiting()),
+                Of::Question => job.is_some_and(asks),
+                Of::Fact => true,
+            });
+        }
+        self.waiting.retain(|waiting| !waiting.said.is_empty());
+    }
+
+    /// `job` has no open question any more: it was answered, or the job goes on (SP-E100).
     pub fn answered(&mut self, job: &str) {
         self.is_over(job, Of::Question);
     }
@@ -421,6 +437,16 @@ mod tests {
         assert_eq!(shown(&others), [message(LIGHTHOUSE, OUT, "a"), message(KETTLES, NO_ROOM, "b")]);
         let again = [waiting("a", LIGHTHOUSE), resumed("a", LIGHTHOUSE), waiting("a", LIGHTHOUSE)];
         assert_eq!(shown(&again), [message(LIGHTHOUSE, NO_ROOM, "a")]);
+    }
+
+    /// SP-E100.
+    #[test]
+    fn an_answer_leaves_the_question_of_another_job_alone() {
+        let mut messages = Messages::new();
+        messages.take(&needs_review("a", LIGHTHOUSE), true, false, 0);
+        messages.take(&needs_review("b", KETTLES), true, false, 0);
+        messages.answered("a");
+        assert_eq!(messages.due(WAIT_MS), [message(KETTLES, ASKED, "b")]);
     }
 
     /// Windows corrects its clock now and then, also by hours.

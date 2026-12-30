@@ -67,6 +67,7 @@ mod tests {
             said: words::LINE_NOT_COPIED.into(),
             details: None,
             buttons: Vec::new(),
+            answered: false,
         };
         let led = Rc::new(Cell::new(false));
         let (tracked, leads) = (focus.clone(), led.clone());

@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E83, SP-E85 and SP-E87 to SP-E97.
+SP-E80 to SP-E83, SP-E85, SP-E87 to SP-E97 and SP-E100 to SP-E102.
 
 ## What this pull request delivers
 
@@ -118,8 +118,9 @@ messages from them:
   equal is said once. Messages about no job are never joined (SP-E83).
 - **What takes one back:** a `resumed` within the five seconds, shown or not, takes back the text that the job waits,
   and the end of the app takes back all. An answer within that time takes back the question, as soon as the engine says
-  that it has the answer or that the job goes on (SP-E85). The other texts about the job are still shown. A lost
-  connection takes back none, since what the engine said stays true.
+  that it has the answer or that the job goes on (SP-E100). The other texts about the job are still shown. A lost
+  connection takes back none, since what the engine said stays true. When the app is connected again within that time,
+  it takes back each question and each wait that is over by then.
 
 **A click** opens the window or brings it to the front, and leads to what the page has of that job at that moment: its
 entry in "Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no
@@ -236,7 +237,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E5 | One function writes a size, for the free space and the question before deleting. | Nothing. |
 | SP-E6 | A sentence with parts has named places, so that the test over the list of words holds it. | Nothing. |
 | SP-E7 | The app reads only the engine's two times, not its sentence on why there is none. | A less exact sentence. |
-| SP-E8 | "Delete this copy". No "Answered" sentence and no "Change something"; the window has Status and Help. | – |
+| SP-E8 | "Delete this copy". No "Answered" sentence until 3b (SP-E85), and no "Change something"; the window has Status and Help. | – |
 | SP-E9 | A time that Windows gives no text for counts as unknown, so nothing on the page ends in an empty place. | Nothing. |
 | SP-E10 | The connection's choices where the plan said nothing stand. Among them: an engine that still ends does not undo a start the user just asked for, and an answer of an engine with another protocol is still read. | – |
 | SP-E11 | Once Task Scheduler took a start, a later request that fails ends nothing. Its reason is kept. | Up to 30 s more of "starting". |
@@ -310,7 +311,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it (SP-E89). | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
 | SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
 | SP-E83 | Messages without a job are never joined with another, and a click on one only opens the window. Two texts that are equal are said once. The five seconds count from the first message of the job. | Two messages in a row. |
-| SP-E85 | Done on 2026-12-30, once `main` had [the review's answers](review-answers.md) (krcm0209/lazymkv#154). From the moment in which the engine has an answer until it goes on with that disc, the disc's entry says "Answered. It goes on in a moment." and has no button and no details. The icon and Windows' messages do not call for it, and "Other discs go on while this one waits." does not stand because of it. The app only shows the engine's `answered`, which is true too of a disc that the answer on another disc's folder set free. When the answer can't be saved, the question is back. A filed disc that was answered again has only its ticket. | While a long copy runs, "in a moment" can be an hour. An answer can still be corrected in that time, but only with `lazymkvctl review`. |
+| SP-E85 | Done on 2026-12-30, once `main` had [the review's answers](review-answers.md) (krcm0209/lazymkv#154). From the moment in which the engine has an answer until it goes on with that disc, the disc's entry says "Answered. It goes on in a moment." and has no button and no details. The icon does not call for it, and a screen reader is told nothing of it. The app only shows the engine's `answered`, which is true too of a disc that the answer on another disc's folder set free. When the answer can't be saved, the question is back, and a screen reader is told that the disc waits. A filed disc that was answered again has only its ticket. | While a long copy runs, "in a moment" can be an hour. An answer can still be corrected in that time, but only with `lazymkvctl review`. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
@@ -322,6 +323,9 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E95 | `resumed` is shown in one case: the job needs its disc, and that is in no drive ("I can go on. Put the disc in again."). SP-R26 leaves it out because nobody has to do anything then, and here somebody has to. | One message more. |
 | SP-E96 | The kept messages go to the first app that says `hello` with the engine's own version. An app of another version passes over them, and after an update by hand nobody would ever see them. | They wait until the app is started afresh. |
 | SP-E97 | `lazymkvctl test-message` goes to the webhooks only, as before. The test of a message of Windows comes with the set-up (the app's pull request 4). | Nobody can try the switch without a disc. |
+| SP-E100 | A question in a message of Windows that still waits for its five seconds is taken back when the engine tells of the answer, or that the job goes on. It would be untrue by the time it is shown. | If the answer then can't be saved, no message comes. The page and the icon ask again. |
+| SP-E101 | "Other discs go on while this one waits." is left out when every held disc was answered, since the line belongs to a question. | Nothing. |
+| SP-E102 | The card "Waiting for you" has no pink frame while every entry in it is an answered disc. Pink is the frame of what needs the user. With any other entry it keeps the frame, also with one that needs nobody, such as a job that waits for the network folder. | Nothing. |
 
 ## What differs from the design
 

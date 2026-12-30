@@ -1,6 +1,6 @@
 //! The card "Waiting for you": every job and disc that goes on only when somebody does something, the settings that are
 //! wrong, the checks that failed, and a new question that came with an update (design 8.1, SP-R20, SP-R29, SP-R30 and
-//! SP-E81). The oldest is first, since it has waited longest. It is the only card with the pink frame.
+//! SP-E81). The oldest is first, since it has waited longest. No other card has the pink frame.
 
 use std::collections::BTreeSet;
 
@@ -34,7 +34,9 @@ pub(super) fn card(view: &View) -> Card {
     // "This one" has to be a disc, and the new question is the last entry above the line (SP-E89).
     let below_a_disc = entries.last().is_none_or(|entry| entry.key != KEEP_NEWS);
     let below = (is_asked && !all_stopped && below_a_disc).then(|| words::WAITING_BELOW.into());
-    Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
+    // Nothing in it needs the user while each entry is an answered disc (SP-E102).
+    let calls = entries.iter().any(|entry| !entry.answered);
+    Card { id: "waiting", heading: words::CARD_WAITING.into(), calls, body: Body::Entries { entries, below } }
 }
 
 /// What the entry with the button for `press` calls its disc, None where no entry has that button.
@@ -115,7 +117,8 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<(Entry, bool)> {
     let (own_words, buttons, needs_you) = match &job.summary.state {
         // The engine has the answer, and goes on by itself when the work before it is done (SP-E85).
         State::NeedsReview { .. } if !asks(&job.summary) => {
-            return Some((entry(id.clone(), view.title(job), words::ANSWERED.into(), Vec::new()), false));
+            let entry = entry(id.clone(), view.title(job), words::ANSWERED.into(), Vec::new());
+            return Some((Entry { answered: true, ..entry }, false));
         }
         State::NeedsReview { .. } => {
             let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
@@ -178,7 +181,7 @@ pub(crate) fn followed_by(first: &str, second: &str) -> String {
 }
 
 fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> Entry {
-    Entry { key, title: title.into(), said, details: None, buttons }
+    Entry { key, title: title.into(), said, details: None, buttons, answered: false }
 }
 
 /// The entry of a disc that no job's state tells of, and whether it needs somebody. It stays until the next disc comes

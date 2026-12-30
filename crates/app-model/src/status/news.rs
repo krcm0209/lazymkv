@@ -72,9 +72,9 @@ pub fn news(before: &Status, now: &Status, last: &str) -> Option<String> {
     }
     // The first page of a connection shows what has waited all along.
     if before.running == Running::Yes && now.running == Running::Yes {
-        let known = |entry: &Entry| waiting(before).iter().any(|other| other.key == entry.key);
+        let known = |entry: &Entry| waiting(before).any(|other| other.key == entry.key);
         let told = |entry: &Entry| new_sign && now.about.contains(&entry.key);
-        for entry in waiting(now).iter().filter(|entry| !known(entry) && !told(entry)) {
+        for entry in waiting(now).filter(|entry| !known(entry) && !told(entry)) {
             let comes = new_state(&entry.title, words::CARD_WAITING);
             // A disc that failed and did not come out has two entries.
             if !news.contains(&comes) {
@@ -89,11 +89,12 @@ pub fn news(before: &Status, now: &Status, last: &str) -> Option<String> {
     Some(if said == last { said + " " } else { said })
 }
 
-/// The entries of "Waiting for you".
-fn waiting(status: &Status) -> &[Entry] {
+/// The entries of "Waiting for you" that the user is told of. One that was answered is not among them: it waits for
+/// nobody, and is news again when the answer could not be saved (SP-E85).
+fn waiting(status: &Status) -> impl Iterator<Item = &Entry> {
     let entries = status.cards.iter().find_map(|card| match &card.body {
         Body::Entries { entries, .. } => Some(entries.as_slice()),
         _ => None,
     });
-    entries.unwrap_or_default()
+    entries.unwrap_or_default().iter().filter(|entry| !entry.answered)
 }

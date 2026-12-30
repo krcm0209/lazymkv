@@ -205,11 +205,13 @@ selftest() {
   # the script before the tests are built, so this too is here and not in a test.
   quiet="$(sed -nE 's/^pub const QUIET_APP: .* = \["([^"]*)", "([^"]*)"\];$/\1 \2/p' crates/platform/src/lib.rs)"
   [ -n "$quiet" ] || fail "crates/platform/src/lib.rs has no QUIET_APP that this can read"
+  # Its lines without what they are indented by.
+  start="$(sed -E 's/^[[:space:]]+//' .github/scripts/app-start.ps1)"
   for name in first further; do
-    grep -qxF -- "    \$$name = Start-Shipped '$quiet'" .github/scripts/app-start.ps1 ||
+    grep -qxF -- "\$$name = Start-Shipped '$quiet'" <<<"$start" ||
       fail "app-start.ps1's $name start of the shipped app does not have the arguments of QUIET_APP"
   done
-  grep -qxF -- "    Test-Shipped \$Shipped" .github/scripts/app-start.ps1 ||
+  grep -qxF -- "Test-Shipped \$Shipped" <<<"$start" ||
     fail "app-start.ps1 does not try the shipped app: it never calls Test-Shipped"
 
   [ "$failed" -eq 0 ] || exit 1

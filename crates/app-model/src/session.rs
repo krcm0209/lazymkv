@@ -270,17 +270,18 @@ impl Session {
         // The link first: a snapshot is what makes it live. The one of a connection that the link gave up does not.
         let commands = heard.map_or_else(Vec::new, |heard| self.link(LinkEvent::Came(heard), now_unix));
         if *self.linker.link() == Link::Live {
-            if let Incoming::Notice(notice) = &incoming {
-                // The snapshot, with the settings in it, is what the engine sends first. So they are known here, also
-                // for the messages it kept for the app and sends after the answer to hello.
-                let windows_on = self.picture.overview().is_some_and(|overview| overview.settings.messages.windows);
-                let misses_disc = notice.job_id.as_deref().is_some_and(|job| self.picture.misses_disc(job));
-                self.messages.take(notice, windows_on, misses_disc, in_ms(now_unix));
-            }
-            if let Incoming::Job(update) = &incoming {
-                if !asks(&update.summary) {
-                    self.messages.answered(&update.summary.id);
+            match &incoming {
+                Incoming::Notice(notice) => {
+                    // The snapshot, with the settings in it, is what the engine sends first. So they are known here,
+                    // also for the messages it kept for the app and sends after the answer to hello.
+                    let overview = self.picture.overview();
+                    let windows_on = overview.is_some_and(|overview| overview.settings.messages.windows);
+                    let misses_disc = notice.job_id.as_deref().is_some_and(|job| self.picture.misses_disc(job));
+                    self.messages.take(notice, windows_on, misses_disc, in_ms(now_unix));
                 }
+                Incoming::Job(update) if !asks(&update.summary) => self.messages.answered(&update.summary.id),
+                Incoming::Snapshot(snapshot) => self.messages.compare(&snapshot.jobs),
+                _ => {}
             }
             self.picture.take(incoming, now_unix);
         }
@@ -833,7 +834,7 @@ mod tests {
         }
     }
 
-    /// SP-E85: a message is shown some seconds after the engine asked, and would then call somebody to a question that
+    /// SP-E100: a message is shown some seconds after the engine asked, and would then call somebody to a question that
     /// has its answer.
     #[test]
     fn a_question_that_was_answered_is_not_shown_any_more() {
@@ -871,6 +872,35 @@ mod tests {
         app.job(held);
         app.now += 5;
         assert_eq!(app.on(Event::MessagesDue), [message("Which movie is it?")]);
+    }
+
+    /// The app hears nothing of the jobs until it is connected again. The snapshot then says how they are.
+    #[test]
+    fn what_is_over_when_the_app_is_connected_again_is_not_shown() {
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let answered = JobSummary { answered: true, ..held.clone() };
+        let goes_on = || lighthouse(at(18, 50), State::Remuxing);
+        let waits = lighthouse(at(18, 50), State::AwaitingSpace { return_to: Box::new(State::Remuxing) });
+        let no_room = || told(NotifyEvent::Waiting { reason: WaitReason::Space }, "There is not enough free space.");
+        let (out, question) = ("The disc is out.", "The disc is out. Which movie is it?");
+        let wait = "The disc is out. There is not enough free space.";
+        for (what, said, before, now, shown) in [
+            ("still asked", asked(), held.clone(), vec![held.clone()], question),
+            ("answered", asked(), held.clone(), vec![answered], out),
+            ("the question is over", asked(), held.clone(), vec![goes_on()], out),
+            ("its job is gone", asked(), held, vec![], out),
+            ("still waits", no_room(), waits.clone(), vec![waits.clone()], wait),
+            ("the wait is over", no_room(), waits.clone(), vec![goes_on()], out),
+            ("the job that waited is gone", no_room(), waits, vec![], out),
+        ] {
+            let mut app = App::connected(all_well(), vec![goes_on()]);
+            app.came(disc_out());
+            app.came(said);
+            app.job(before);
+            app.lost();
+            app.connects(all_well(), now);
+            assert_eq!(app.on(Event::MessagesDue), [message(shown)], "{what}");
+        }
     }
 
     /// The engine hands over what it kept for the app after the `ok` of its hello, and the snapshot is always before
