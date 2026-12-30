@@ -190,6 +190,30 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
 - A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
   Both are installed together.
 
+## Approved sentences of the page that changed
+
+The owner had approved the sentences on the left, in the design or in this work's plan. While they were built, each
+turned out to be untrue or unclear in some case (RF-E35). All sentences of the page are in
+[review-words.md](review-words.md).
+
+| Approved | Now | Why |
+|---|---|---|
+| lazymkv took this disc for a movie and copied 2 of 7 videos. | lazymkv took this disc for a movie and did not copy 5 videos that could be episodes. | lazymkv only knows how many it left on the disc |
+| This disc has a longer video that was not copied. | Another video on this disc is long enough to be the movie, but lazymkv did not copy it. | The design had two sentences for this; this one is exact |
+| Several videos look alike, or the likeliest one is much longer or shorter than the movie. | lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or shorter than the movie. | It did not say what the matter is |
+| lazymkv does not know which episodes these videos are. | Where it proposes numbers: lazymkv is not sure which episodes these videos are. On a movie: lazymkv took this disc for a show, so it does not know which video is the movie. | Untrue in these two cases; elsewhere it is as approved |
+| The disc has no sound in the movie's original language. | lazymkv found no sound in the movie's original language that is the movie's own. | A commentary in that language can be there |
+| The disc's menu points to another sound track as the main one. | The disc's menu calls some sound tracks a commentary or a track for blind viewers. So lazymkv is not sure which one is the movie's own. | The menu names no main track |
+| One track does not say its language. It is kept, since it may be the right one. | No sound track is marked with a language you want. One does not say its language. It is kept, since it may be the right one. | It did not say that no track has the language |
+| It is a commentary, music only, or a voice for blind viewers, not the movie's own sound. | One of three: It is a commentary, not the movie's own sound. It has only the music, not the movie's own sound. It is a track for blind viewers, not the movie's own sound. | lazymkv knows which one it is |
+| Two subtitle tracks do not say the same. lazymkv can't tell which one goes with the movie. | As approved where it compared two. Elsewhere: lazymkv can't tell what this subtitle track is for. (Or: one of these, some of these, each of these.) | Untrue where nothing was compared |
+| lazymkv tries again to put it there. | The file that was in the way is gone. lazymkv tries again to put the movie there. The second sentence is left out where your answers can still change the folder or the name. | "It" stood for nothing |
+| Kept until 5 January, then deleted. | As approved. Where you set lazymkv to keep nothing: deleted soon after. | There is no day to name |
+| Two videos have the same name. Give each version its own. | As approved for two versions. Where two are the movie: Only one video can be the movie. Give each other version its own name. Where one is the movie: A version called "Theatrical Cut" gets the same file name as the movie. Give it another name. | It did not fit these two cases |
+| Choose the video that is the movie. | As approved until one is chosen. Then: Say what each video is, or leave it out. | A movie was chosen already |
+| TMDb has no episode 14 in this season, so the file gets no episode name. | As approved, but only for a number that you typed. | A number from the disc list can have a name |
+| TMDb does not have that one. | TMDb has no movie or show with that address or number. | "That one" stood for nothing |
+
 ## The words of the terminal's sheet
 
 The second half says "movie" where `lazymkvctl review` said "film". No other word changed. `…` stands for a part of a
