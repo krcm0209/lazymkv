@@ -481,7 +481,9 @@ fn a_repeat_s_file_that_the_user_has_changed_stays() {
     let kept: Vec<&str> =
         record.notes.iter().filter(|noted| noted.note == Note::OldFileKept).map(|noted| &*noted.detail).collect();
     let [kept] = kept[..] else { panic!("{kept:?}") };
-    assert!(kept.starts_with("t02-00902: ") && kept.contains(theirs.to_str().unwrap()), "{kept}");
+    // As the engine writes it, with one kind of separator: `MAKING` has a `/`, on Windows too.
+    let shown = theirs.components().collect::<std::path::PathBuf>().display().to_string();
+    assert!(kept.starts_with("t02-00902: ") && kept.contains(&shown), "{kept}");
 
     // And once more: the job's own file is not given up for theirs, which no title of the record has now.
     review(&h, &id, "refinalise", the_film_again());

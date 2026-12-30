@@ -37,8 +37,8 @@ use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
     copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, extract, extract_args,
     final_args, header, ident, layouts_args, packets, packets_args, piece_args, piece_differences, pieces, probe,
-    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, CancelToken, Limits,
-    Piece, ToolCtx, TrackPair,
+    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, with_suffix,
+    CancelToken, Limits, Piece, ToolCtx, TrackPair,
 };
 use serde_json::json;
 
@@ -686,6 +686,16 @@ impl Copying {
         String::from_utf8(output.stdout).unwrap().lines().filter_map(packet).collect()
     }
 
+    /// What there is to say of a piece whose reading into `out` failed. A second read tells whether the file is at
+    /// fault or only that one read: on 2026-12-30 one of 24 runs on Windows found no picture, and nothing said why.
+    fn read_again(&self, file: &Path, piece: Piece, seconds: u64, out: &Path) -> String {
+        let errors = read(&with_suffix(out, ".stderr"));
+        let packets = self.listed(file, piece, seconds.try_into().unwrap());
+        let (bytes, pictures) = (std::fs::metadata(file).unwrap().len(), Copying::picture_times(&packets).len());
+        let all = packets.len();
+        format!("its errors: {errors:?}; read again, the {bytes} bytes give {all} packets, {pictures} of them pictures")
+    }
+
     /// The times of the pictures among `packets`, in the order they are stored in.
     fn picture_times(packets: &[Listed]) -> Vec<i64> {
         packets.iter().filter(|p| p.track == 0).map(|p| p.time.unwrap()).collect()
@@ -733,7 +743,8 @@ impl Copying {
             let list = |file: &Path, tracks: Vec<u32>| {
                 let out = self.path("piece.txt");
                 let run = |ctx: &ToolCtx| read_piece(ctx, &self.ffprobe, file, *piece, seconds, &tracks, &out);
-                self.env.run(run).unwrap().unwrap()
+                let listing = self.env.run(run).unwrap();
+                listing.unwrap_or_else(|why| panic!("{why}; {}", self.read_again(file, *piece, seconds, &out)))
             };
             let rip = list(raw, pairs.iter().map(|pair| pair.rip).collect());
             let finished = list(&self.path("film.mkv.partial"), pairs.iter().map(|pair| pair.finished).collect());
