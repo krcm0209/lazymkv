@@ -261,15 +261,19 @@ pub(crate) fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
 /// at the first call that fails.
 fn writable(path: &Path) -> io::Result<bool> {
     let descriptor = descriptor_of(path)?;
-    descriptor_writable(descriptor.0, if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS })
+    let rights = if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS };
+    descriptor_writable(descriptor.0, &filtered_token()?, rights)
 }
 
-/// Whether `descriptor` grants the user's filtered token any of `rights`; Err at the first call that fails. It is the
-/// valid descriptor of a file or a folder, or of a folder in Task Scheduler, whose rights are the same, and has an
-/// owner and a group. Def: the installer's tasks, task 1, out of `writable`. Use: the same and `win::task_service`.
-pub(super) fn descriptor_writable(descriptor: PSECURITY_DESCRIPTOR, rights: u32) -> io::Result<bool> {
-    let token = filtered_token()?;
-    Ok(granted_access(descriptor, &token)? & rights != 0)
+/// Whether `descriptor` grants `token`, which is `filtered_token`'s, any of `rights`; Err when it cannot be judged. It
+/// is the valid descriptor of a file or a folder, or of a folder in Task Scheduler, whose rights are the same, and has
+/// an owner and a group. Def: the installer's tasks, task 1, out of `writable`. Use: the same and `win::task_service`.
+pub(super) fn descriptor_writable(
+    descriptor: PSECURITY_DESCRIPTOR,
+    token: &OwnedHandle,
+    rights: u32,
+) -> io::Result<bool> {
+    Ok(granted_access(descriptor, token)? & rights != 0)
 }
 
 /// The owner, group, access list and mandatory label of `path`: `AccessCheck` needs the owner and the group, and the
@@ -309,7 +313,7 @@ fn descriptor_of(path: &Path) -> io::Result<LocalMemory> {
 /// The user's filtered token, the token a non-elevated process of the user gets (design part 3.6, Ruling W17), as an
 /// identification-level impersonation token at medium integrity: the linked token when this process's token is the
 /// elevated half of a split token, else a limited copy of this process's token.
-fn filtered_token() -> io::Result<OwnedHandle> {
+pub(super) fn filtered_token() -> io::Result<OwnedHandle> {
     let own = process_token()?;
     if elevation_type(own.as_raw_handle())? == ElevationType::Full {
         linked_token(own.as_raw_handle())

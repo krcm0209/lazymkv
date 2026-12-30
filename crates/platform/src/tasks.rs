@@ -280,7 +280,8 @@ fn tag_end(tag: &str) -> Option<usize> {
 pub(crate) struct TasksFolder {
     /// Whether Administrators or Windows own it and an ordinary program of the user may not write to it (TS-R4).
     pub(crate) ours: bool,
-    /// The names of all tasks in it, the hidden ones too, and of the folders.
+    /// The names of the tasks in it, the hidden ones too, and of the folders. A task that administrators may not read
+    /// is not among them, but Windows still refuses to remove its folder.
     pub(crate) holds: Vec<String>,
 }
 

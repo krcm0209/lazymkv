@@ -15,6 +15,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::mem::offset_of;
+use std::os::windows::io::OwnedHandle;
 use std::ptr::{null, null_mut, NonNull};
 
 use windows_sys::core::{IUnknown_Vtbl, BSTR, GUID, HRESULT};
@@ -27,7 +28,7 @@ use windows_sys::Win32::System::Variant::{
     VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR, VT_I4,
 };
 
-use super::host::{descriptor_writable, FOLDER_WRITE_RIGHTS};
+use super::host::{descriptor_writable, filtered_token, FOLDER_WRITE_RIGHTS};
 use super::tasks::LIMIT;
 use super::Descriptor;
 use crate::security::owner_allowed;
@@ -244,8 +245,10 @@ pub(super) fn folder(name: &str) -> Result<Option<TasksFolder>, String> {
     let com = Com::start()?;
     let service = connect(&com)?;
     let Some(folder) = unless_missing(open_folder(&service, &format!(r"\{name}")))? else { return Ok(None) };
-    // What cannot be judged is not ours, as for the programs' folder (W17).
-    let ours = is_ours(&descriptor_of(&folder)?).unwrap_or(false);
+    // Without the token nothing can be said of any folder, so that is an error and not an answer.
+    let token = filtered_token().map_err(|error| format!("the user's token could not be read: {error}"))?;
+    // A descriptor that cannot be judged is not ours, as for the programs' folder (W17).
+    let ours = is_ours(&descriptor_of(&folder)?, &token).unwrap_or(false);
     // SAFETY: `folder` is a live ITaskFolder. On success the call writes an IRegisteredTaskCollection, whose table
     // begins as `CollectionTable`, and leaves it to this function.
     let tasks: Object<CollectionTable> =
@@ -298,10 +301,11 @@ pub(super) fn reach() -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `sddl` is the descriptor of a folder of ours (TS-R4). Err when it cannot be read or judged.
-fn is_ours(sddl: &str) -> io::Result<bool> {
+/// Whether `sddl` is the descriptor of a folder of ours (TS-R4). `token` is `filtered_token`'s. Err when the descriptor
+/// cannot be read or judged.
+fn is_ours(sddl: &str, token: &OwnedHandle) -> io::Result<bool> {
     let descriptor = Descriptor::from_sddl(sddl)?;
-    Ok(owner_allowed(&descriptor.owner()?) && !descriptor_writable(descriptor.as_ptr(), FOLDER_WRITE_RIGHTS)?)
+    Ok(owner_allowed(&descriptor.owner()?) && !descriptor_writable(descriptor.as_ptr(), token, FOLDER_WRITE_RIGHTS)?)
 }
 
 /// Task Scheduler on this PC, with the rights of this thread. It must be dropped before `_com`.
@@ -648,10 +652,12 @@ mod tests {
     /// TS-R4: whoever wrote the text, and in whatever way.
     #[test]
     fn a_folder_is_ours_by_its_owner_and_by_what_an_ordinary_program_may_do() {
-        let user = user();
+        let (user, token) = (user(), filtered_token().unwrap());
         let (system, administrators) = ("(A;OICI;FA;;;SY)", "(A;OICI;FA;;;BA)");
+        let made = format!("{system}{administrators}(A;OICI;FRFX;;;{user})");
         let cases = [
-            ("as we make it", "BA", format!("{system}{administrators}(A;OICI;FRFX;;;{user})"), true),
+            ("as we make it", "BA", made.clone(), true),
+            ("another account owns it", "S-1-5-21-1-2-3-4", made, false),
             ("Windows owns it", "SY", format!("{administrators}{system}"), true),
             ("everybody may read", "BA", format!("{administrators}(A;;GRGX;;;WD)"), true),
             ("a right only for what is made in it", "BA", format!("{administrators}(A;OICIIO;GA;;;CO)"), true),
@@ -662,7 +668,7 @@ mod tests {
             ("everybody may change the list", "BA", format!("{administrators}(A;;WD;;;WD)"), false),
         ];
         for (what, owner, entries, ours) in cases {
-            assert_eq!(is_ours(&format!("O:{owner}G:BAD:P{entries}")).unwrap(), ours, "{what}");
+            assert_eq!(is_ours(&format!("O:{owner}G:BAD:P{entries}"), &token).unwrap(), ours, "{what}");
         }
     }
 
@@ -685,13 +691,17 @@ mod tests {
         assert_eq!(as_ordinary_user(|| create_folder(name, VARIANT::default())), Ok(()));
         let (owner, shown) = owner_of_folder(name);
         assert!(owner == user(), "proves nothing: the folder is not the user's: {shown}");
-        assert_eq!(as_ordinary_user(|| register(&theirs, &content(false), "")), Ok(()), "proves nothing");
+        let made_theirs = as_ordinary_user(|| create_folder(&theirs, VARIANT::default()));
+        assert_eq!(made_theirs, Ok(()), "proves nothing: {shown}");
         let folder = made.found();
         assert!(!folder.ours && folder.holds == ["theirs"], "{:?}: {shown}", folder.holds);
 
-        assert_eq!(Service.delete(&theirs), Ok(()));
+        assert_eq!(Service.delete_folder(&theirs), Ok(()));
         assert_eq!(Service.delete_folder(name), Ok(()));
         assert_eq!(Service.make_folder(name, &tasks_folder_sddl(&user())), Ok(()));
+        let made_theirs = as_ordinary_user(|| create_folder(&theirs, VARIANT::default()));
+        assert_eq!(made_theirs, Err("CreateFolder failed with 0x80070005".into()));
+        // This proves nothing by itself: on CI's machine it is refused in the first folder too.
         let registered = as_ordinary_user(|| register(&theirs, &content(false), ""));
         assert_eq!(registered, Err("RegisterTask failed with 0x80070005".into()));
         let deleted = as_ordinary_user(|| delete_folder(name));
@@ -699,22 +709,44 @@ mod tests {
         assert!(made.found().ours);
     }
 
-    /// TS-R8. CI says which of the two it is; the assertion then names that one (TS-E). The second task is as an
-    /// ordinary program could leave it, which cannot make Windows the owner.
+    /// For CI's log. Not through `eprintln!`, which the test harness keeps to itself when a test passes.
+    fn print(line: String) {
+        std::io::stderr().write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    /// TS-R8: a task as an ordinary program could leave it. The folder's list does not name it, and neither it nor the
+    /// folder can be removed. It stays on the machine, so only GitHub's, which is thrown away, gets one.
     #[test]
     fn a_task_that_leaves_out_administrators() {
-        for (whose, owner) in [("Windows", "SY"), ("the user", &user())] {
-            let made = Made::folder("service-alone");
-            let task = made.inside("alone");
-            let registered = Service.register(&task, &content(false), &format!("O:{owner}D:P(A;;FA;;;SY)"));
-            let (deleted, left) = (Service.delete(&task), Service.folder(&made.name).map(|found| found.unwrap().holds));
-            let folder = Service.delete_folder(&made.name);
-            let line = format!(
-                "TS-R8, a task of {whose}: RegisterTask {registered:?}, DeleteTask {deleted:?}, then in the folder \
-                 {left:?}, DeleteFolder {folder:?}\n"
-            );
-            // Not through eprintln!, which the test harness keeps to itself when a test passes.
-            std::io::stderr().write_all(line.as_bytes()).unwrap();
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
         }
+        let made = Made::folder("service-alone");
+        let task = made.inside("alone");
+        assert_eq!(Service.register(&task, &content(false), &format!("O:{}D:P(A;;FA;;;SY)", user())), Ok(()));
+        let xml = Service.xml(&task).map(|found| found.map(|_| "its XML"));
+        print(format!("TS-R8, the task without administrators: Service.xml {xml:?}"));
+        assert_eq!(Service.delete(&task), Err("DeleteTask failed with 0x80070005".into()));
+        assert!(made.found().holds.is_empty());
+        assert_eq!(Service.delete_folder(&made.name), Err("DeleteFolder failed with 0x80070091".into()));
+    }
+
+    /// The design, part 6.5, point 5: a folder as an ordinary program could leave it is made anew, or the error names
+    /// it. CI says which; the assertions then name it.
+    #[test]
+    fn a_folder_that_leaves_out_administrators() {
+        let made = Made::nothing("service-shut");
+        let (name, user) = (&made.name, user());
+        let _com = Com::start().map_err(String::from).unwrap();
+        let shut = as_ordinary_user(|| make_folder(name, &format!("O:{user}D:P(A;OICI;FA;;;{user})")));
+        let found = Service.folder(name);
+        let deleted = Service.delete_folder(name);
+        let anew = Service.make_folder(name, &tasks_folder_sddl(&user));
+        // Its owner can take it away when administrators cannot. A folder made anew goes with `made`.
+        let by_owner = deleted.is_err().then(|| as_ordinary_user(|| delete_folder(name)));
+        print(format!(
+            "TS-R8, the folder without administrators: made by the user {shut:?}, Service.folder {found:?}, \
+             Service.delete_folder {deleted:?}, Service.make_folder {anew:?}, removed by its owner {by_owner:?}"
+        ));
     }
 }
