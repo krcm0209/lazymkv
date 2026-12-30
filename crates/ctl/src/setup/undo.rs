@@ -657,6 +657,18 @@ mod tests {
         }
     }
 
+    /// A failure of the own store does not keep the user's passwords (AP-R9).
+    #[test]
+    fn the_users_passwords_go_even_when_the_own_store_fails() {
+        let gone = || Ok(Some(0));
+        let user_codes = vec![gone(), gone(), Ok(Some(1))];
+        let pc = FakePc { user_codes, passwords: Err("Windows' error 5".into()), ..installed() }.protected();
+        let line = "The stored passwords are still there (Windows' error 5). You find them in Windows' Credential \
+                    Manager. Their names begin with lazymkv:";
+        assert_eq!(undo(&pc, true), [line]);
+        assert!(pc.started().contains(&vec!["setup".to_string(), "forget".to_string()]));
+    }
+
     /// `menu-remove` can take minutes, and lazymkv's icons are still there.
     #[test]
     fn lazymkv_that_is_started_meanwhile_keeps_its_folders() {

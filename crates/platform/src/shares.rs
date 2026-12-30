@@ -85,8 +85,9 @@ pub fn removal_result(target: &str, error: &io::Error, still_stored: impl FnOnce
 }
 
 /// What `CredentialStore::set` answers when Windows took the entry: `value` was stored, `read` is what reads back.
-/// With Administrator protection, Windows may take a password that the hidden account stores without keeping it, and
-/// reading it at once kept it in the trial (AP-R8). Err never holds a value.
+/// In the trial with Administrator protection, a password that an ordinary program stored and the start task read first
+/// was gone. One that an ordinary program had read once before stayed, though one of those was gone later that day. So
+/// each password is read back at once (AP-R8). That is no promise that it stays. Err never holds a value.
 /// Def: Administrator protection, task 4. Use: `win::CredentialStore`.
 pub fn stored_result(value: &str, read: Option<&str>) -> Result<(), String> {
     if read == Some(value) {
