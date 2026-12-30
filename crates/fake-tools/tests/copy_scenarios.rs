@@ -23,7 +23,7 @@ use lazymkv_tools::ffmpeg::progress_args;
 use lazymkv_tools::{
     backup_args, copy_counts, count_differences, evidence_args, final_args, header_args, layouts_args, packets_args,
     piece_args, piece_differences, pieces, probe_args, proxy_check_args, read_piece, rip_args, scan_args,
-    streamhash_args, CancelToken, Limits, MakemkvFlags, Piece, Source, ToolCtx, TrackPair,
+    streamhash_args, track_hash_args, CancelToken, Limits, MakemkvFlags, Piece, Source, ToolCtx, TrackPair,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -357,9 +357,10 @@ const MARKS: [&str; 6] = [
 ];
 
 /// The stand-ins give each header in both forms until mkvmerge leaves the engine (FM-R29): beside `ident…` stands
-/// `header…`, beside `partial-ident…` stands `header-partial…`, and `file_header` reads from the new file what the old
-/// one says. A scenario that is laid over another replaces the two together, by their names. A mark that the old file
-/// leaves out is off, and a track without a language is `und`, as `mkvmerge` itself writes it.
+/// `header…`, beside `partial-ident…` stands `header-partial…`, beside `whole-ident…` stands `header-whole…`, and
+/// `file_header` reads from the new file what the old one says. A scenario that is laid over another replaces the two
+/// together, by their names. A mark that the old file leaves out is off, and a track without a language is `und`, as
+/// `mkvmerge` itself writes it.
 #[test]
 fn both_answers_say_the_same() {
     let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
@@ -372,11 +373,9 @@ fn both_answers_say_the_same() {
                 continue;
             }
             new_files += usize::from(name.starts_with("header"));
-            let twin = match (name.strip_prefix("partial-ident"), name.strip_prefix("ident")) {
-                (Some(rest), _) => format!("header-partial{rest}"),
-                (None, Some(rest)) => format!("header{rest}"),
-                (None, None) => continue,
-            };
+            let forms = [("partial-ident", "header-partial"), ("whole-ident", "header-whole"), ("ident", "header")];
+            let twin = forms.iter().find_map(|(old, new)| Some(format!("{new}{}", name.strip_prefix(old)?)));
+            let Some(twin) = twin else { continue };
             let shown = format!("{}/{name}", folder.file_name().unwrap().to_string_lossy());
             let mut old: MkvmergeIdent = serde_json::from_slice(&fs::read(folder.join(&name)).unwrap())
                 .unwrap_or_else(|error| panic!("{shown}: {error}"));
@@ -391,7 +390,7 @@ fn both_answers_say_the_same() {
             pairs += 1;
         }
     }
-    assert_eq!((pairs, new_files), (56, 56), "pairs, and headers in ffprobe's form");
+    assert_eq!((pairs, new_files), (64, 64), "pairs, and headers in ffprobe's form");
 }
 
 // ---- FFmpeg's copies and ffprobe's packet lists (FM-R29) ----
@@ -446,7 +445,7 @@ fn stack_of(name: &str) -> Vec<&str> {
     }
     let under: &[&str] = match name {
         "movie-direct" => return vec!["movie-direct"],
-        "movie-extras-copy" => &["movie-extras"],
+        "movie-extras-copy" | "movie-extras-twice" => &["movie-extras"],
         "movie-direct-rivals-longer" => &["movie-direct-rivals"],
         "tv-copy" | "tv-copy-dvd" => &["tv-copy-plan"],
         "tv-direct-unmapped-extra" => &["tv-direct-unmapped"],
@@ -580,7 +579,7 @@ fn level_pass(raw: &Path) -> Vec<String> {
 /// rip's, and every later one is equal.
 #[test]
 fn no_run_fits_two_answers() {
-    let mut rips = 0;
+    let (mut rips, mut compared) = (0, 0);
     for (name, scratch, tools) in laid("copy-answers") {
         let old = answers(&tools, "mkvmerge.json");
         let [ffmpeg, ffmpeg_files, ffprobe, ffprobe_files] =
@@ -613,6 +612,11 @@ fn no_run_fits_two_answers() {
                     assert_eq!(now, (fits, 0), "{name}: {args:?}");
                 }
             }
+            // The checksums that tell which extras repeat.
+            let args = track_hash_args(&files.raw(key), &[0, 1, 2, 3, 4, 5]);
+            assert_eq!(count(&ffmpeg_files, &args), 0, "{name}: ffmpeg {args:?}");
+            assert!(count(&ffmpeg, &args) <= 1, "{name}: ffmpeg {args:?}");
+            compared += count(&ffmpeg, &args);
         }
         rips += usize::from(!old.is_empty());
 
@@ -639,6 +643,7 @@ fn no_run_fits_two_answers() {
         }
     }
     assert!(rips > 30, "{rips} scenarios hold a rip");
+    assert_eq!(compared, 2, "rips whose checksums are answered: the two of `movie-extras-twice`");
 }
 
 /// Each copy ends as `mkvmerge`'s answer for the same run did, with FFmpeg's codes (2 and 1 are both 1 but for a
@@ -765,8 +770,13 @@ fn the_subtitle_copys_report_counts_the_listings_packets() {
 /// as its `header-partial.json` lists them.
 const NUMBERED: (&str, [u32; 3]) = ("movie-direct-marked-first", [0, 2, 3]);
 
+/// The one scenario whose rips hold a sound more than once. Its extras have numbers and reports of their own
+/// (`the_reports_of_extras_with_copies_agree_with_the_headers`).
+const TWICE: &str = "movie-extras-twice";
+
 /// FM-R16: the report that a copy of a scenario prints agrees with the numbers in the headers of its rips. But for
 /// `NUMBERED` its six tracks are equal, as are the numbers in the headers, so that any tracks may be kept in any order.
+/// Of `TWICE` this is the film alone.
 #[test]
 fn the_reports_agree_with_the_headers() {
     let mut copies = 0;
@@ -786,7 +796,8 @@ fn the_reports_agree_with_the_headers() {
         }
         for answer in answers(&tools, "ffprobe-files.json") {
             let needles = &answer["args_contain"];
-            let raw = needles[1].as_str().is_some_and(|needle| needle.starts_with("title_t"));
+            let rips = if name.ends_with(TWICE) { "title_t00" } else { "title_t" };
+            let raw = needles[1].as_str().is_some_and(|needle| needle.starts_with(rips));
             let Some(file) = answer["stdout"].as_str().filter(|_| raw) else { continue };
             // A header that fails holds nothing.
             let bytes = fs::read(tools.join(file)).unwrap_or_else(|error| panic!("{name}: {file}: {error}"));
@@ -799,6 +810,42 @@ fn the_reports_agree_with_the_headers() {
         }
     }
     assert!(copies > 30, "{copies} scenarios copy");
+}
+
+/// The same for the extras of `TWICE`. The report that a copy of one prints names the tracks that are left when the
+/// copies among them are not taken, as the header of its new file does, and the other report and header all of them.
+#[test]
+fn the_reports_of_extras_with_copies_agree_with_the_headers() {
+    let scratch = Scratch::new("copy-reports-twice");
+    let tools = lay(&scratch, &stack_of(TWICE));
+    let header = |name: String| file_header(&fs::read(tools.join(&name)).expect(&name)).expect(&name);
+    let agree = |report: &str, rip: &str, new_file: &str, kept: &[u32]| {
+        let counts = copy_counts(&fs::read_to_string(tools.join(report)).expect(report));
+        let written: Vec<u32> = (0..kept.len() as u32).collect();
+        assert_eq!(counts.read.keys().copied().collect::<Vec<_>>(), kept, "{report}");
+        assert_eq!(counts.written.keys().copied().collect::<Vec<_>>(), written, "{report}");
+        let pairs: Vec<TrackPair> = kept.iter().zip(&written)
+            .map(|(rip, finished)| TrackPair { rip: *rip, finished: *finished, kind: StreamKind::Audio }).collect();
+        let (rip, new_file) = (header(rip.to_string()), header(new_file.to_string()));
+        assert_eq!(count_differences(&pairs, &rip, &counts), Vec::<String>::new(), "{report}");
+        let taken: Vec<_> = kept.iter().map(|id| &rip.tracks[*id as usize]).map(|track| &track.r#type).collect();
+        assert_eq!(new_file.tracks.iter().map(|track| &track.r#type).collect::<Vec<_>>(), taken, "{report}");
+    };
+    let copies = answers(&tools, "ffmpeg-files.json");
+    let headers = answers(&tools, "ffprobe-files.json");
+    for (key, kept) in [("t01-00901", &[0, 1, 4, 5][..]), ("t02-00902", &[0, 1, 4, 5]), ("t03-00903", &[0, 1])] {
+        let files = Files::new(&scratch.0, &[]);
+        let said = |all: &[Value], args: &[String], field: &str| {
+            fitting(all, args)[0][field].as_str().unwrap_or_else(|| panic!("{key}: no {field}")).to_string()
+        };
+        let report = said(&copies, &files.copy(key), "stderr");
+        let of_file = |file: &Path| said(&headers, &header_args(file), "stdout");
+        agree(&report, &of_file(&files.raw(key)), &of_file(&files.partial(key)), kept);
+    }
+    for number in ["01", "02"] {
+        let (report, new_file) = (format!("whole-report-{number}.txt"), format!("header-whole-{number}.json"));
+        agree(&report, &format!("header-{number}.json"), &new_file, &[0, 1, 2, 3, 4, 5]);
+    }
 }
 
 /// The one packet list of the stand-ins passes the check of the pieces for every stand-in film and whatever is kept:

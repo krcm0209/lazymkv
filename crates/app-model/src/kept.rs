@@ -77,4 +77,12 @@ mod tests {
         assert_eq!(zoom(&folder), None);
         fs::remove_dir_all(&folder).unwrap();
     }
+
+    /// The uninstaller deletes the app's files by this list (TS-R27).
+    #[test]
+    fn the_uninstaller_knows_both_files() {
+        for name in [CLOSED_ONCE, ZOOM] {
+            assert!(lazymkv_core::data_folder::APP_FILES.contains(&name), "{name}");
+        }
+    }
 }

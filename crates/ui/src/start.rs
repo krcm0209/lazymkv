@@ -1,12 +1,12 @@
 //! What `lazymkv.exe` does before it is an app (its design, parts 7.1 and 7.3): it reads its arguments and its own
 //! rights, and then runs the app, hands over to one with raised rights, makes the tasks, or says why it cannot.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use lazymkv_app_model::start::{Decision, TaskWish, decide, hand_over, parse_args};
+use lazymkv_app_model::start::{Decision, Said, TaskWish, decide, hand_over, parse_args};
 use lazymkv_app_model::words;
 use lazymkv_platform::win::{self, Raise, SchTasks, WinHost};
 use lazymkv_platform::{Autostart as _, TaskKind};
@@ -18,40 +18,53 @@ use crate::{app, build};
 ///
 /// The boxes come up on this thread, since GPUI does not run on it yet.
 pub fn start(arguments: impl IntoIterator<Item = String>) -> ExitCode {
-    let (probe, arguments) = build::take_probe(arguments.into_iter().collect(), data_folder().as_deref());
+    let arguments: Vec<String> = arguments.into_iter().collect();
+    let said = Said::of(&arguments);
+    let (probe, arguments) = build::take_probe(arguments, data_folder().as_deref());
     let args = match parse_args(arguments) {
         Ok(args) => args,
         Err(refusal) => {
-            win::tell(words::NAME, &refusal);
+            tell(said, &refusal);
             return ExitCode::from(2);
         }
     };
     let token = match win::own_token() {
         Ok(token) => token,
-        Err(error) => return cannot_start(&error.to_string()),
+        Err(error) => return cannot_start(said, &error.to_string()),
     };
     match decide(&args, &token) {
         Decision::RunApp { quiet } => app::run(quiet, &token.user_sid, probe),
-        Decision::HandOver => ask_for_rights(),
-        Decision::NeedsRights => refuse(words::NEEDS_RIGHTS),
-        Decision::NotAdministrator => refuse(words::NOT_ADMINISTRATOR),
-        Decision::Tasks(wish) => change_tasks(wish),
+        Decision::HandOver => ask_for_rights(said),
+        Decision::NeedsRights => refuse(said, words::NEEDS_RIGHTS),
+        Decision::NotAdministrator => refuse(said, words::NOT_ADMINISTRATOR),
+        Decision::Tasks(wish) => change_tasks(wish, said),
     }
 }
 
 /// Says why the program ends, and gives the exit code for it.
-pub(crate) fn refuse(sentence: &str) -> ExitCode {
-    win::tell(words::NAME, sentence);
+pub(crate) fn refuse(said: Said, sentence: &str) -> ExitCode {
+    tell(said, sentence);
     ExitCode::FAILURE
 }
 
 /// `refuse`, for a reason that is only a technical detail.
-fn cannot_start(detail: &str) -> ExitCode {
-    refuse(&words::with_detail(words::CANNOT_START, detail))
+fn cannot_start(said: Said, detail: &str) -> ExitCode {
+    refuse(said, &words::with_detail(words::CANNOT_START, detail))
+}
+
+/// Shows `text` in a box, or writes it in UTF-8 with one line end after it.
+fn tell(said: Said, text: &str) {
+    match said {
+        Said::Box => win::tell(words::NAME, text),
+        Said::Written => {
+            // A program with a window may have been given no standard output. The exit code speaks for itself then.
+            let _ = io::stdout().write_all(format!("{text}\n").as_bytes());
+        }
+    }
 }
 
 /// Hands over to an app with raised rights (`hand_over`). A "No" to Windows' question is an answer, not an error.
-fn ask_for_rights() -> ExitCode {
+fn ask_for_rights(said: Said) -> ExitCode {
     // The user's double-click gave this process the right to the front, and the app that the task starts has none.
     win::pass_front_on();
     let names = build::names();
@@ -63,19 +76,19 @@ fn ask_for_rights() -> ExitCode {
     };
     match hand_over(|wait| win::signal_app(&names, wait), run_task, raise) {
         None | Some(Raise::Started | Raise::Declined) => ExitCode::SUCCESS,
-        Some(Raise::Failed(error)) => refuse(&words::with_detail(words::NEEDS_RIGHTS, &error.to_string())),
+        Some(Raise::Failed(error)) => refuse(said, &words::with_detail(words::NEEDS_RIGHTS, &error.to_string())),
     }
 }
 
-/// Makes the tasks or removes them, for the installer, which reads the exit code.
-fn change_tasks(wish: TaskWish) -> ExitCode {
+/// Makes the tasks or removes them, for the installer, which reads the exit code and what was written.
+fn change_tasks(wish: TaskWish, said: Said) -> ExitCode {
     let done = scheduler().map_err(|error| error.to_string()).and_then(|tasks| match wish {
         TaskWish::Install => tasks.install(),
         TaskWish::Remove => tasks.remove(),
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,
-        Err(detail) => refuse(&words::with_detail(wish.not_done(), &detail)),
+        Err(detail) => refuse(said, &words::with_detail(wish.not_done(), &detail)),
     }
 }
 

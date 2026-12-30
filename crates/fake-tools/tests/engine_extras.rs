@@ -2,6 +2,7 @@
 //! ripped after the film and filed after it, beside it, and nothing about an extra holds, delays or fails the film.
 
 mod common;
+mod repeats;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -830,11 +831,16 @@ fn filed_words(h: &Harness) -> String {
 
 /// Makes the first remux of `key` go as `change` says, and every later one well again.
 fn first_remux(h: &Harness, key: &str, change: impl FnOnce(&mut Value)) {
-    let path = h.tools().join("ffmpeg-files.json");
+    first_answer(h, "ffmpeg-files.json", &remux_of(key), change);
+}
+
+/// Changes the first answer to `needles` in the scenario file `file`, and leaves the later ones as they are.
+fn first_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(&mut Value)) {
+    let path = h.tools().join(file);
     let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let answers = scenario["responses"].as_array_mut().unwrap();
-    let needles = json!(remux_of(key));
-    let at = answers.iter().position(|answer| answer["args_contain"] == needles).expect("the remux's answer");
+    let at = answers.iter().position(|answer| answer["args_contain"] == json!(needles));
+    let at = at.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}"));
     let mut first = answers[at].clone();
     change(&mut first);
     answers.insert(at, first);
@@ -1703,8 +1709,8 @@ fn an_old_job_s_extra_is_not_filed_twice() {
 }
 
 /// FM-R28, FM-R31: an extra that an older engine ripped and that cannot be read now is left out as one whose copy
-/// fails, and a cancel while it is read leaves out it and those after it. In both cases no half header stays, which
-/// would be taken for the rip's from then on.
+/// fails. The rips are read before the first extra is filed, since they may repeat each other, so a cancel meanwhile
+/// leaves out every extra. In both cases no half header stays, which would be taken for the rip's from then on.
 #[test]
 fn an_old_extra_that_cannot_be_read_is_left_out() {
     for cancelled in [false, true] {
@@ -1732,12 +1738,12 @@ fn an_old_extra_that_cannot_be_read_is_left_out() {
         wait_filed(&h, &id);
         h.settle();
         let (left, why): (&[&str], &str) = match cancelled {
-            true => (&EXTRAS[1..], "it was stopped"),
+            true => (&EXTRAS, "it was stopped"),
             false => (&EXTRAS[1..2], "ffprobe exited with code 1"),
         };
         let said: Vec<String> = left.iter().map(|key| format!("{key}: left out: {why}")).collect();
         assert_eq!(notes(&h, &id), said);
-        let there: &[&str] = if cancelled { &[MAKING] } else { &[MAKING, UNNAMED] };
+        let there: &[&str] = if cancelled { &[] } else { &[MAKING, UNNAMED] };
         assert_eq!(in_library(&h), beside(FOLDER, there));
         assert!(!folder.join("header.json").exists() && folder.join("mkvmerge.json").is_file(), "{cancelled}");
     }

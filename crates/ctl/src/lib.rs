@@ -16,6 +16,7 @@ pub mod models;
 mod peer;
 mod report;
 mod review_cmd;
+pub mod setup;
 mod share_login;
 
 pub use share_login::{Vault, NO_VAULT};
@@ -43,8 +44,9 @@ pub struct Env<'a> {
 pub const LOCAL_COMMANDS: [&str; 3] = ["plan", "decide", "retune"];
 
 /// The commands lazymkvctl runs itself with what it carries, or over files (design parts 9.6, 11.4; ARCH-17; OR-3;
-/// MR3-R22; PU-11): no engine and none of lazymkv-dev's commands. Def: T5-23; OR-3. Use: T5-23, T5-26, OR-3.
-pub const OWN_COMMANDS: [&str; 5] = ["licenses", "export-models", "share-login", "menu-remove", "report"];
+/// MR3-R22; PU-11), and `setup`, the installer's: none of lazymkv-dev's commands. Def: T5-23; OR-3. Use: T5-23, T5-26,
+/// OR-3.
+pub const OWN_COMMANDS: [&str; 6] = ["licenses", "export-models", "share-login", "menu-remove", "report", "setup"];
 
 /// The message of exit 4 when this build has no engine transport (design part 4.2, S38). Def: T27. Use: T27, T28.
 pub const NO_TRANSPORT: &str = "lazymkvctl: no engine transport exists in this build";
@@ -84,8 +86,9 @@ commands run here (design parts 9.5, 9.6):
   licenses [--models]
   export-models DIR
   share-login SHARE
-  menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)
+  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)
   report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report
+  setup check|stop|start|undo      for the installer
 ";
 
 /// Writes `lazymkvctl --help`'s words: USAGE, then one indented line per `ENGINE_COMMANDS` synopsis (PF-33).
@@ -97,16 +100,27 @@ fn write_usage(w: &mut dyn Write) {
     }
 }
 
-/// lazymkvctl's entry with nothing of the machine's: `run_with(argv, env, None, None)`, so `share-login` exits 4 with
-/// NO_VAULT and `menu-remove` exits 4 as off Windows. Def: T27. Use: T27, T28.
-pub fn run(argv: &[String], env: Env) -> i32 {
-    run_with(argv, env, None, None)
+/// What some commands need from the machine, each None where a build has none of it. `main.rs` fills it on Windows.
+/// Def: the installer's tasks, task 5. Use: `run_with`.
+#[derive(Default)]
+pub struct Parts<'a> {
+    /// Where `share-login` stores a share's login (OR-3).
+    pub vault: Option<Vault<'a>>,
+    /// For `menu-remove` (MR3-R22).
+    pub removal: Option<menu_remove::Removal<'a>>,
+    /// For `setup`.
+    pub setup: Option<setup::SetupNeeds<'a>>,
 }
 
-/// lazymkvctl's entry: `argv` excludes the program name; returns the exit code of design part 9.6. `vault` is where
-/// `share-login` stores a share's login (OR-3); None when the build has none. `removal` is what `menu-remove` needs
-/// from the machine (MR3-R22); None off Windows. Def: T27; OR-3. Use: T27, T28, OR-3.
-pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option<menu_remove::Removal>) -> i32 {
+/// lazymkvctl's entry with nothing of the machine's: `run_with` with no `Parts`, so `share-login` exits 4 with
+/// NO_VAULT, and `menu-remove` and `setup` exit 4 as off Windows. Def: T27. Use: T27, T28.
+pub fn run(argv: &[String], env: Env) -> i32 {
+    run_with(argv, env, Parts::default())
+}
+
+/// lazymkvctl's entry: `argv` excludes the program name; returns the exit code of design part 9.6. `parts` is what the
+/// machine has for the commands that need more than `env`. Def: T27; OR-3. Use: T27, T28, OR-3.
+pub fn run_with(argv: &[String], env: Env, parts: Parts) -> i32 {
     let Some(name) = argv.first() else {
         write_usage(env.err);
         return 2;
@@ -116,10 +130,13 @@ pub fn run_with(argv: &[String], env: Env, vault: Option<Vault>, removal: Option
         return 0;
     }
     if name == "share-login" {
-        return share_login::run(argv, env, vault);
+        return share_login::run(argv, env, parts.vault);
     }
     if name == "menu-remove" {
-        return menu_remove::run(argv, env, removal);
+        return menu_remove::run(argv, env, parts.removal);
+    }
+    if name == "setup" {
+        return setup::run(argv, env, parts.setup);
     }
     if name == "report" {
         return report::run(argv, env);

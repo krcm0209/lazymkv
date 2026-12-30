@@ -19,6 +19,7 @@ use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
+use lazymkv_core::keep::repeats::Copies;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::pace::{Pace, PaceKind, Sample};
 use lazymkv_core::plan::tv::{DiscFormat, SeasonSession};
@@ -651,7 +652,7 @@ pub fn final_args_of(h: &Harness, id: &str, key: &str, run: &Spawn) -> Vec<Strin
     let planned = typed.title(number).unwrap();
     let staged = verify_rip(planned, &header, &selection, Some(&log), typed.is_dvd);
     let layout = of_job.decision.as_ref().map(|decision| decision.layout.clone());
-    let layout = layout.unwrap_or_else(|| keep_all(planned, &staged));
+    let layout = layout.unwrap_or_else(|| keep_all(planned, &staged, &Copies::new()));
     let raw = h.staging().join(id).join("rip").join(key).join(format!("title_t{number:02}.mkv"));
     let partial = h.library().join(".lazymkv-partial").join(format!("{id}-{key}.mkv.partial"));
     let input = &run.args[run.args.iter().position(|arg| arg == "-i").expect("an input") + 1];
@@ -672,16 +673,18 @@ pub fn remux_inputs(h: &Harness) -> Vec<PathBuf> {
 /// The rip's subtitle tracks that each remux kept, in order: their numbers joined by commas, or "" for none. The
 /// stand-ins' header of the rip (`RAW_HEADERS`) says which tracks are subtitles.
 pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
-    let header = fs::read(h.tools().join(RAW_HEADERS[1])).unwrap();
-    let header = file_header(&header).unwrap();
-    let subtitles = header.tracks.iter().filter(|track| track.r#type == "subtitles");
-    let subtitles: Vec<String> = subtitles.map(|track| track.id.to_string()).collect();
-    let kept = |spawn: Spawn| {
-        let maps = spawn.args.windows(2).filter(|pair| pair[0] == "-map");
-        let tracks = maps.filter_map(|pair| pair[1].strip_prefix("0:").map(str::to_string));
-        tracks.filter(|track| subtitles.contains(track)).collect::<Vec<_>>().join(",")
-    };
-    remuxes_run(h).into_iter().map(kept).collect()
+    remuxes_run(h).iter().map(|remux| kept_tracks(h, remux, RAW_HEADERS[1], "subtitles")).collect()
+}
+
+/// The tracks of `kind` (`video`, `audio`, `subtitles`) that `remux` took from its rip, in order: their numbers joined
+/// by commas, or "" for none. The stand-ins' file `rip` is the rip's header and says of which kind each track is.
+pub fn kept_tracks(h: &Harness, remux: &Spawn, rip: &str, kind: &str) -> String {
+    let header = file_header(&fs::read(h.tools().join(rip)).unwrap()).unwrap();
+    let of_the_kind = header.tracks.iter().filter(|track| track.r#type == kind);
+    let of_the_kind: Vec<String> = of_the_kind.map(|track| track.id.to_string()).collect();
+    let maps = remux.args.windows(2).filter(|pair| pair[0] == "-map");
+    let tracks = maps.filter_map(|pair| pair[1].strip_prefix("0:").map(str::to_string));
+    tracks.filter(|track| of_the_kind.contains(track)).collect::<Vec<_>>().join(",")
 }
 
 /// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job

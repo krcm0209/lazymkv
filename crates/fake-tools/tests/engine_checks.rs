@@ -320,6 +320,7 @@ fn each_folder_that_will_not_do_has_its_word() {
     let text = |path: PathBuf| path.display().to_string();
     let missing = beside(&h, "missing");
     let data = h.data().to_path_buf();
+    h.puts("inside");
     fs::create_dir(data.join("inside")).unwrap();
     let in_library = h.library().join("work");
     fs::create_dir(&in_library).unwrap();
@@ -729,6 +730,7 @@ fn a_saved_folder_that_is_refused_gives_one_message() {
             false => h.data().join("films"),
         };
         let h = looked_at(|h| {
+            h.puts("films");
             fs::create_dir_all(folder(h)).unwrap();
             let path = h.data().join("settings.json");
             let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

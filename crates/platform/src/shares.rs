@@ -24,6 +24,14 @@ pub fn credential_target(prefix: &str, name: &str) -> String {
     format!("{prefix}{name}")
 }
 
+/// The name of the secret under `prefix` whose target is `target`, the way back of `credential_target`. None for a
+/// target with another beginning. As Credential Manager finds an entry, the case of the letters does not count.
+/// Def: the installer's tasks, task 7. Use: `win::CredentialStore`.
+pub fn name_after(prefix: &str, target: &str) -> Option<String> {
+    let (begin, name) = target.split_at_checked(prefix.len())?;
+    begin.eq_ignore_ascii_case(prefix).then(|| name.to_string())
+}
+
 /// The `\\server\share` of a Universal Naming Convention (UNC) root (design part 6.1): '/' is read as '\', the first
 /// two components after the leading `\\` are kept in their own case, and both must be non-empty. None for a local
 /// root, for a root with fewer than two components, and for the `\\?\` and `\\.\` forms. Def: T3-14. Use: T3-14.
@@ -505,6 +513,18 @@ mod tests {
     fn the_targets_are_the_prefix_and_the_secret_name() {
         assert_eq!(credential_target(CREDENTIAL_PREFIX, r"share:\\server\share"), r"lazymkv:share:\\server\share");
         assert_eq!(credential_target(CREDENTIAL_PREFIX, "tmdb_token"), "lazymkv:tmdb_token");
+    }
+
+    /// What has a name here is deleted when lazymkv is removed.
+    #[test]
+    fn only_a_target_with_the_prefix_is_a_secret_of_lazymkvs() {
+        let name = |target: &str| name_after(CREDENTIAL_PREFIX, target);
+        assert_eq!(name(r"lazymkv:share:\\server\share").as_deref(), Some(r"share:\\server\share"));
+        assert_eq!(name("LazyMKV:tmdb_token").as_deref(), Some("tmdb_token"));
+        for foreign in ["lazymkv", "lazymkv-test-1:tmdb_token", "lazymkv2:x", "x lazymkv:x", "LegacyGeneric:target=x",
+            "lazymk\u{e9}:x", ""] {
+            assert_eq!(name(foreign), None, "{foreign}");
+        }
     }
 
     #[test]

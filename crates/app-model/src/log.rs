@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use lazymkv_platform::append_rotated;
 
-/// The log that is not being written.
+/// The log that is being written.
+const LOG: &str = "app.log";
+/// The one before it.
 const PREVIOUS: &str = "app.previous.log";
 /// The size at which `app.log` is turned over.
 const LIMIT: u64 = 2_000_000;
@@ -24,7 +26,7 @@ impl AppLog {
     /// Keeps the last run's log and begins a new one in `folder`, which is not made here. `now` is the caller's time,
     /// written as it is.
     pub fn start(folder: &Path, now: &str) -> AppLog {
-        let log = AppLog { file: folder.join("app.log") };
+        let log = AppLog { file: folder.join(LOG) };
         // Fails when there is no last log. If it fails for another reason, the entries follow the old ones.
         let _ = fs::rename(&log.file, folder.join(PREVIOUS));
         log.line(now, "started");
@@ -149,5 +151,13 @@ mod tests {
         let dir = folder("missing");
         AppLog::start(&dir, "t1").line("t2", "a");
         assert!(!dir.exists());
+    }
+
+    /// The uninstaller deletes the app's files by this list (TS-R27).
+    #[test]
+    fn the_uninstaller_knows_both_logs() {
+        for name in [LOG, PREVIOUS] {
+            assert!(lazymkv_core::data_folder::APP_FILES.contains(&name), "{name}");
+        }
     }
 }
