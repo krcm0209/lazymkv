@@ -155,9 +155,14 @@ pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
 pub(super) fn of_work<'a>(view: &View<'a>, work: &[Work<'a>]) -> Option<(Told, Option<String>)> {
     let first = *work.first()?;
     if let Work::Copy(job) = first {
+        // Asked for by the job, since the sign can tell of a newer disc.
+        let by_hand = |aside: &&Aside| aside.kind == AsideKind::ByHand && aside.job.as_ref() == Some(&job.summary.id);
+        if let Some(aside) = view.picture.aside().iter().find(by_hand) {
+            return Some((of_aside(view, aside).said, None));
+        }
         return Some(match scene(view, work) {
             Scene::DiscOut(job) => (Told::of(view.title(job), words::TITLE_DISC_OUT), None),
-            // Its disc has gone, or nobody knows where it is, or the sign tells of another disc.
+            // Its disc has gone or comes out by itself, or nobody knows where it is, or the sign tells of another one.
             _ => (Told::of(view.title(job), words::LINE_NO_DISC), None),
         });
     }

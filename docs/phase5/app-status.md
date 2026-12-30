@@ -86,7 +86,8 @@ icon calls for nothing that is not on the page. These stand in the card and do n
   again" is pressed (SP-E91). Such an entry stays until the next disc comes into that drive, and nothing has to be done
   about it.
 
-A disc that has to be taken out by hand can be the one in work too. Then only "Needs you" tells of it.
+A disc that has to be taken out by hand can be the one in work too. Then only "Needs you" tells of it. When something
+else has waited longer, "Needs you" names that, and the first line says of this disc "The drive did not let it go".
 
 **The room.** Windows takes 127 UTF-16 units for a tooltip. Only titles are cut, never what is said of them. Two long
 ones share the room, and a short one leaves the other what it does not need. In the menu a title has at most 60 units.

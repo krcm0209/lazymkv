@@ -362,6 +362,21 @@ mod tests {
         let story = story.notice(at(20, 16), E, NotifyEvent::EjectFailed, Some(&job), "Take it out by hand.");
         assert_eq!(told(view(&story)), shows(TrayIcon::NeedsYou, "Needs you: The Paper Lighthouse"));
         assert_eq!(view(&story).lines, Vec::<String>::new());
+
+        // While something else has waited longer, that is what needs you, and the first line tells of this disc.
+        let by_hand = "The Paper Lighthouse: The drive did not let it go";
+        let both = format!("{by_hand}\nNeeds you: Seven Quiet Kettles");
+        let story = story.job(held());
+        assert_eq!(entries(&story.page()), [KETTLES, LIGHTHOUSE]);
+        assert_eq!(told(view(&story)), shows(TrayIcon::NeedsYou, &both));
+        assert_eq!(view(&story).lines, [by_hand]);
+        // Also while the sign tells of a newer disc.
+        let refused = NotifyEvent::Failed { class: FailureClass::Unknown };
+        let story = story.drive(at(20, 17), F, Reading, None);
+        let story = story.notice(at(20, 17), F, refused, None, "This is no Blu-ray or DVD movie disc.");
+        assert_eq!(story.page().sign.line, "lazymkv does not copy this disc");
+        assert_eq!(told(view(&story)), shows(TrayIcon::NeedsYou, &both));
+        assert_eq!(view(&story).lines, [by_hand]);
     }
 
     /// "Needs you" names the first entry of the card that is for a person, with the words the card has for it.
