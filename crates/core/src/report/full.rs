@@ -41,7 +41,7 @@ pub enum Cleaner {
     /// A file of JSON lines, by the table with this name (`values::clean_lines`).
     ValueLines(&'static str),
     /// MakeMKV's output (`lines::makemkv`). One that is not UTF-8 is read as the engine reads it, with U+FFFD for the
-    /// bytes that are none; any other file that is not UTF-8 is left out.
+    /// bytes that are none; any other file that is not UTF-8 is left out, but for `FailedCopy`.
     MakeMkv,
     /// The disc's name in its own `bdmt` file (`lines::bdmt`).
     Bdmt,
@@ -58,7 +58,8 @@ pub enum Cleaner {
     LevelStreamHash,
     /// The last lines of a remux of mkvmerge's, only when it failed (`lines::last_lines`).
     FailedRemux,
-    /// What FFmpeg said of a copy, only when it failed (`lines::copy_lines`).
+    /// What FFmpeg said of a copy, only when it failed (`lines::copy_lines`). Of one that is not UTF-8 only the lines
+    /// that are not are left out.
     FailedCopy,
 }
 
@@ -92,6 +93,7 @@ const FOLDERS: &str = "the names of folders in the library";
 const FOUND: &str = "the header of a file that was in the library";
 const HALF_WRITTEN: &str = "half-written files";
 const GOOD_REMUX: &str = "the output of a remux that did not fail";
+const ENDED_WITH_0: &str = "the output of a copy that ended with code 0";
 
 pub(super) const NOT_READ: &str = "it could not be read";
 pub(super) const NOT_UTF8: &str = "it is not UTF-8 text";
@@ -404,8 +406,8 @@ fn held_in_name(found: Found) -> String {
     format!("A part was left out: its name held {found}.")
 }
 
-/// The name of a file's part in the report, or what the file is when it stays out: a remux that did not fail, or the
-/// hashes of a level folder when the title's own are in the report already.
+/// The name of a file's part in the report, or what the file is when it stays out: a remux that did not fail, a copy
+/// that FFmpeg ended with 0, or the hashes of a level folder when the title's own are in the report already.
 fn part_name(
     cleaner: Cleaner,
     name: &str,
@@ -430,8 +432,12 @@ fn part_name(
         FailedCopy => {
             let call = name.strip_suffix(".stderr").unwrap_or(name);
             // FFmpeg ends with 0 alone when all went well. An exit file without a code is of a run that did not.
-            let failed = exit_of(job, call).is_some_and(|exit| exit["exit_code"] != 0);
-            if failed { Ok(name.to_string()) } else { Err(GOOD_REMUX) }
+            match exit_of(job, call) {
+                Some(exit) if exit["exit_code"] != 0 => Ok(name.to_string()),
+                // lazymkv may still have refused what this copy made. The job's message says why, or the extra's note.
+                Some(_) => Err(ENDED_WITH_0),
+                None => Err(GOOD_REMUX),
+            }
         }
         _ => Ok(name.to_string()),
     }
@@ -465,7 +471,7 @@ pub fn file_of_part(part: &str) -> Option<String> {
 fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts) -> Result<String, &'static str> {
     let text = String::from_utf8_lossy(bytes);
     // `from_utf8_lossy` gives an owned text only when it had to replace something.
-    if matches!(text, Cow::Owned(_)) && cleaner != MakeMkv {
+    if matches!(text, Cow::Owned(_)) && !matches!(cleaner, MakeMkv | FailedCopy) {
         return Err(NOT_UTF8);
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n").replace('\r', "\n");
@@ -1310,14 +1316,34 @@ mod tests {
         let good = made(&ripped(&[said, (name, &exit("0"))]), &ThisPc::default());
         assert!(!names(&good).contains(&said.0), "{:?}", names(&good));
         assert_eq!(good.left_out, Vec::<String>::new());
-        assert!(good.report.intro.contains("the output of a remux that did not fail"), "{}", good.report.intro);
+        // lazymkv may have refused what the copy made, so the report says how FFmpeg ended, and not that all went well.
+        let intro = |made: &Made| made.report.intro.clone();
+        assert!(intro(&good).contains("- 1 file: the output of a copy that ended with code 0\n"), "{}", intro(&good));
+        assert!(!intro(&good).contains("did not fail"), "{}", intro(&good));
         // Without its exit file the copy may still run, and nothing says that it failed.
-        assert!(!names(&made(&ripped(&[said]), &ThisPc::default())).contains(&said.0));
+        let running = made(&ripped(&[said]), &ThisPc::default());
+        assert!(!names(&running).contains(&said.0));
+        assert!(intro(&running).contains("- 1 file: the output of a remux that did not fail\n"), "{}", intro(&running));
         assert!(!names(&made(&ripped(&[said, (name, "{")]), &ThisPc::default())).contains(&said.0));
         for code in ["1", "2", "-1", "-22", "null"] {
             let made = made(&ripped(&[said, (name, &exit(code))]), &ThisPc::default());
             assert_eq!(section(&made, said.0), "[error] Error opening output [cut]\n", "{code}");
         }
+    }
+
+    /// One byte that is no letter, in a line that would not go in, does not take the errors with it.
+    #[test]
+    fn ffmpegs_lines_go_in_without_the_one_that_is_not_utf8() {
+        let name = "t00-00800/remux-ffmpeg.txt.stderr";
+        let mut files = ripped(&[("t00-00800/remux-ffmpeg.txt.exit.json", r#"{ "exit_code": 1 }"#)]);
+        let said = b"[info]       title           : Zq\xe9\n[error] Error muxing a packet\n";
+        files.files.push((name.to_string(), said.to_vec()));
+        let made = made(&files, &ThisPc::default());
+        assert_eq!(made.left_out, Vec::<String>::new());
+        assert_eq!(section(&made, name), "[error] Error muxing a packet\n");
+        // The rest of the job has the other one.
+        assert!(made.report.intro.contains("and 2 values that lazymkv does not know."), "{}", made.report.intro);
+        assert!(!made.report.intro.contains("were replaced"), "{}", made.report.intro);
     }
 
     #[test]
@@ -1988,7 +2014,7 @@ mod tests {
         let kinds: Vec<&'static str> = RULINGS
             .iter()
             .filter_map(|(_, ruling)| if let Ruling::Out(kind) = ruling { Some(*kind) } else { None })
-            .chain([GOOD_REMUX])
+            .chain([GOOD_REMUX, ENDED_WITH_0])
             .collect();
         for count in [0, 1, 2] {
             let cuts = Cuts { paths: count, names: count, unknown: count };

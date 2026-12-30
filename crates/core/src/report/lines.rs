@@ -863,17 +863,23 @@ pub fn last_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
 /// What FFmpeg wrote of a copy to standard error, by the form of each line (PR-R6): the last 20 errors and warnings,
 /// each with its text through `sentence`, and behind them the counts of FM-R16, which hold numbers only. The last 20
 /// lines of the whole record can be FFmpeg's report alone. Its info and verbose lines name the files and the tracks, so
-/// they stay out without being counted; a line of any other form counts as unknown. Def: FM-15. Use: FM-15.
+/// they stay out without being counted; a line of any other form, or with a letter that could not be read, counts as
+/// unknown. Def: FM-15. Use: FM-15.
 pub fn copy_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let (mut wrong, mut counts) = (Vec::new(), String::new());
     for line in universal_lines(text).into_iter().filter(|line| !line.is_empty()) {
+        // Stands for bytes that were no UTF-8 (`full::cleaned`).
+        if line.contains(char::REPLACEMENT_CHARACTER) {
+            count_cut(line, cuts);
+            continue;
+        }
         let (mark, said) = mark_and_text(line);
         // The parts that wrote the line and its mark. They are taken apart from the text, since `sentence` would read
         // the slash of a part such as `in#0/matroska` as the start of a path.
         let head = &line[..line.len() - said.len()];
         let parts = mark.map(|mark| &head[..head.len() - mark.len() - "[] ".len()]);
         match mark.filter(|_| parts.is_some_and(|parts| PARTS.is_match(parts))) {
-            Some("error" | "warning" | "fatal") => wrong.push((head, said)),
+            Some("error" | "warning" | "fatal" | "panic") => wrong.push((head, said)),
             Some("verbose") if COUNT.is_match(said) => counts.extend([line, "\n"]),
             Some("info" | "verbose") => {}
             _ => count_cut(line, cuts),
@@ -1923,12 +1929,14 @@ mod tests {
                     [out#0/matroska @ 000001f5a3b0] [error] Error writing trailer: Input/output error\n\
                     [vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] [error] no frame\n\
                     [error] Could not open \\\\zqnas\\Zqshare\\x.partial\n\
-                    [fatal] Conversion failed for Zqpers\n";
+                    [fatal] Conversion failed for Zqpers\n\
+                    [panic] Assertion failed\n";
         let kept = "[in#0/matroska,webm @ 0x55d1] [warning] odd packet in [cut]\n\
                     [out#0/matroska @ 000001f5a3b0] [error] Error writing trailer: Input/output error\n\
                     [vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] [error] no frame\n\
                     [error] Could not open [cut]\n\
-                    [fatal] Conversion failed for [cut]\n";
+                    [fatal] Conversion failed for [cut]\n\
+                    [panic] Assertion failed\n";
         assert_eq!(copied(text, &["Zqpers"]), (kept.to_string(), Cuts { paths: 2, names: 1, unknown: 0 }));
     }
 
@@ -1944,11 +1952,23 @@ mod tests {
             [verbose]   Output stream #0:0 (Zqline): 7 packets muxed (40 bytes); \n\
             [verbose] \n\
             \n";
-        let unknown = "Zqline I never said that\n[debug] Zqline\n[panic] Zqline\n[Zq made up @ 0x1] [error] Zqline\n\
+        let unknown = "Zqline I never said that\n[debug] Zqline\n[trace] Zqline\n[Zq made up @ 0x1] [error] Zqline\n\
             [Zq @ here] [verbose]   Input stream #0:1 (audio): 5 packets read (30 bytes); \n";
         let text = format!("{read}{left_out}{unknown}{muxed}[error] it failed\n");
         let cuts = Cuts { unknown: 5, ..Cuts::default() };
         assert_eq!(copied(&text, &[]), (format!("[error] it failed\n{read}{muxed}"), cuts));
+    }
+
+    /// The engine keeps FFmpeg's bytes as they came. A letter that is not whole, in the name of a track or where FFmpeg
+    /// was killed, takes its own line out, whatever its form, and no other.
+    #[test]
+    fn a_line_of_ffmpegs_that_is_not_utf8_stays_out_alone() {
+        let text = String::from_utf8_lossy(b"[info]       title           : Zqline \xe2\x80\n\
+            [error] Error writing trailer: Input/output error\n[error] Zqline \xff\n\
+            [verbose]   Input stream #0:1 (audio): 5 packets read (30 bytes); \n[error] Zqline \xc3").into_owned();
+        let kept = "[error] Error writing trailer: Input/output error\n\
+            [verbose]   Input stream #0:1 (audio): 5 packets read (30 bytes); \n";
+        assert_eq!(copied(&text, &[]), (kept.to_string(), Cuts { unknown: 3, ..Cuts::default() }));
     }
 
     /// FM-15: FFmpeg's report of a copy can fill the end of its record, so the last 20 are of the lines that say what
