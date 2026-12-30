@@ -43,7 +43,9 @@ mod instance;
 mod job;
 mod links;
 mod look;
+mod makemkv_window;
 mod mutex;
+mod network_drives;
 mod open_up;
 mod pipe;
 #[cfg(any(test, feature = "fakes"))]
@@ -85,7 +87,9 @@ pub use instance::{
 pub use job::JobProcessGuard;
 pub use links::open_link;
 pub use look::{system_look, TextSizeWatch};
+pub use makemkv_window::open_makemkv;
 pub use mutex::{EngineMutex, MutexRefusal};
+pub use network_drives::network_drive;
 pub(crate) use open_up::open_up_folders;
 pub use pipe::PipeServer;
 pub use setup::ThisPc;
@@ -149,7 +153,7 @@ pub fn hide_crash_window() -> io::Result<()> {
 /// program that may do so itself, such as the one that has the front or one that it started. So this is called right
 /// before another program is to show a window that the user asked for here. A refusal is no error: the other program's
 /// button in the taskbar then blinks.
-/// Def: the desktop app's shell, task 10. Use: `signal_app`, `open_link`, and the start that hands over to the task.
+/// Def: the desktop app's shell, task 10. Use: `signal_app`, `open_lowered`, and the start that hands over to the task.
 pub fn pass_front_on() {
     // SAFETY: the call takes a number, here the one that stands for every process.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };

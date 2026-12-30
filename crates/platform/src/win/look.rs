@@ -204,43 +204,33 @@ impl Drop for Key {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Duration;
 
     use super::*;
     use crate::security::test_name;
-    use crate::testutil::{ci_factor, within};
+    use crate::testutil::{ci_factor, within, ScratchKey};
 
     /// The longest wait for something that must happen.
     fn limit() -> Duration {
         Duration::from_secs(5) * ci_factor()
     }
 
-    /// Runs Windows' own reg.exe, so that a change comes from another program, as the one of Windows' settings does.
-    fn reg(arguments: &[&str]) {
-        let output = Command::new("reg").args(arguments).output().expect("reg.exe starts");
-        assert!(output.status.success(), "reg {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
-    }
-
-    /// A key of one test below `HKEY_CURRENT_USER`, deleted with all below it on drop.
+    /// A key of one test, and the one below it that stands for the key with the size of text; that one is not made yet.
     struct Scratch {
-        name: String,
-        /// The key below it that stands for the one with the size of text; it is not made yet.
+        above: ScratchKey,
         key: String,
     }
 
     impl Scratch {
         fn new() -> Scratch {
-            let name = format!(r"Software\{}", test_name("text-size"));
-            reg(&["add", &format!(r"HKCU\{name}"), "/f"]);
-            Scratch { key: format!(r"{name}\Accessibility"), name }
+            let above = ScratchKey::new("text-size");
+            Scratch { key: format!(r"{}\Accessibility", above.0), above }
         }
 
         /// Sets the value `value` of the key to `number`, and makes the key when it is not there.
         fn set(&self, value: &str, number: u32) {
-            let key = format!(r"HKCU\{}", self.key);
-            reg(&["add", &key, "/v", value, "/t", "REG_DWORD", "/d", &number.to_string(), "/f"]);
+            self.above.set("Accessibility", value, "REG_DWORD", &number.to_string());
         }
 
         /// A watch on the key, and the size it finds at each change it tells of.
@@ -251,12 +241,6 @@ mod tests {
                 let _ = sender.send(text_size(&key));
             });
             (TextSizeWatch::on_key(&self.key, on_change).expect("the watch starts"), sizes)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{}", self.name), "/f"]).output();
         }
     }
 

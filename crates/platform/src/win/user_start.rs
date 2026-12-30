@@ -2,14 +2,15 @@
 //! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not this process's
 //! raised one. The shell's token and then the new process's own are checked to be this process's user, in its session,
 //! not raised, before the new process runs. `start_lowered` does that for the engine's `DesktopStarter` and for the
-//! desktop app's `open_link`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
-//! ends, before its own token is checked; `open_link` puts it in none. A process that was created and then fails a
+//! desktop app's `open_lowered`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
+//! ends, before its own token is checked; `open_lowered` puts it in none. A process that was created and then fails a
 //! step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object through the
 //! Job's end too.
 
 use std::io::{self, Read};
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThrea
 
 use super::job::Job;
 use super::token::facts_and_session;
-use super::wide;
+use super::{pass_front_on, wide};
 use crate::cmdline::{windows_command_line, windows_env_block};
 use crate::security::{child_environment, lowered_verdict};
 use crate::{GuardedChild, KillHandle, UserSpawn, UserStartError, UserStarter};
@@ -53,7 +54,8 @@ impl UserStarter for DesktopStarter {
 /// Starts `spawn` with the logged-on user's own rights, in the order `DesktopStarter` describes, and returns the
 /// running process and what `hold` made for it. `hold` gets the new process while it is suspended, before its token is
 /// checked, and may put it in a Job Object. On an error the process is ended before what `hold` made drops.
-/// Def: the engine step's task 3; the desktop app's shell, task 4. Use: `DesktopStarter`, `win::open_link`.
+/// Def: the engine step's task 3; the desktop app's shell, task 4. Use: `DesktopStarter`, `open_lowered`,
+/// `win::hand_over`.
 pub(super) fn start_lowered<T>(
     spawn: &UserSpawn,
     hold: impl FnOnce(&OwnedHandle) -> io::Result<T>,
@@ -99,6 +101,18 @@ pub(super) fn start_lowered<T>(
             Err(error)
         }
     }
+}
+
+/// Starts `program`, a full path, in its own folder with the logged-on user's own rights, so that it can show a window.
+/// It is started as `DesktopStarter` starts a program, but in no Job Object, so it stays when this program ends. This
+/// returns once it runs. It first passes the front on (`pass_front_on`), or the window would open behind this
+/// program's. That works while this program has the front, as after a click in its window.
+/// Def: the desktop app's shell, task 4; the app's set-up, task 4. Use: `open_link`, `open_makemkv`.
+pub(super) fn open_lowered(program: &Path, args: Vec<String>) -> Result<(), UserStartError> {
+    let cwd = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    let spawn = UserSpawn { program: program.to_path_buf(), args, env: Vec::new(), cwd };
+    pass_front_on();
+    start_lowered(&spawn, |_| Ok(())).map(|_| ())
 }
 
 /// The new process's failed verdict as `NotLowered`; the shell's verdicts keep their own, and `Os` stays `Os`.

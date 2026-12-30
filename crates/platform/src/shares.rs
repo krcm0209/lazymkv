@@ -311,7 +311,7 @@ fn target(root: &str) -> Option<Target> {
 }
 
 /// The upper-case letter of a drive-letter root, one ASCII letter, a colon and '\' or '/'; None for any other root.
-fn drive_letter(root: &str) -> Option<char> {
+pub(crate) fn drive_letter(root: &str) -> Option<char> {
     match root.as_bytes() {
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
             Some(char::from(letter.to_ascii_uppercase()))

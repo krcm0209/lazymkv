@@ -1,7 +1,8 @@
 //! The test helpers of the plan's Global Constraints, compiled under `cfg(test)` only: the continuous integration (CI)
 //! factor for waits, the `skipped:` and `CUE:` lines written past the test harness's capture, the pipe tests' bounded
 //! wait (`within`) and line read (`line`), an .ico file built from its pictures (`ico`), and, on Windows, a skip that
-//! is a failure in CI (`skip_outside_ci`) and a registry value read through `reg query` (`reg_query`).
+//! is a failure in CI (`skip_outside_ci`), a registry value read through `reg query` (`reg_query`) and a registry key
+//! of a test's own (`ScratchKey`).
 //! A fresh temporary folder is core's `testsupport::Scratch` and an in-memory secret store is `fakes::MemorySecrets`.
 
 use std::io::{BufRead, Write};
@@ -107,6 +108,40 @@ pub(crate) fn reg_query(key: &str, value: &str) -> Option<String> {
         let data = typed.strip_prefix("REG_SZ").or_else(|| typed.strip_prefix("REG_EXPAND_SZ"))?;
         Some(data.trim().to_string())
     })
+}
+
+/// A registry key of one test, deleted with all below it on drop. It holds its path below `HKEY_CURRENT_USER`. Windows'
+/// own reg.exe writes to it, so that a change comes from another program, as the one of Windows' settings does.
+#[cfg(windows)]
+pub(crate) struct ScratchKey(pub(crate) String);
+
+#[cfg(windows)]
+impl ScratchKey {
+    /// A new key below `Software`, named after `tag`, the process and a count.
+    pub(crate) fn new(tag: &str) -> ScratchKey {
+        let key = ScratchKey(format!(r"Software\{}", crate::security::test_name(tag)));
+        key.add("", &[]);
+        key
+    }
+
+    /// Sets the value `value` of the key `below` this one, made when it is not there, to `data` of the type `kind`.
+    pub(crate) fn set(&self, below: &str, value: &str, kind: &str, data: &str) {
+        self.add(&format!(r"\{below}"), &["/v", value, "/t", kind, "/d", data]);
+    }
+
+    fn add(&self, below: &str, what: &[&str]) {
+        let key = format!(r"HKCU\{}{below}", self.0);
+        let output = std::process::Command::new("reg").args(["add", &key, "/f"]).args(what).output();
+        let output = output.expect("reg.exe starts");
+        assert!(output.status.success(), "reg add {key} {what:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ScratchKey {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("reg").args(["delete", &format!(r"HKCU\{}", self.0), "/f"]).output();
+    }
 }
 
 #[cfg(test)]

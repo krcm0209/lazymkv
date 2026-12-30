@@ -61,6 +61,10 @@ mod top_bar;
 /// the same, task 9.
 pub mod links;
 
+/// Where MakeMKV's window is, and what a path on a network drive is called on its share. `win::open_makemkv` and
+/// `win::network_drive` make the Windows calls. Def: the app's set-up, task 4. Use: the same, task 9.
+pub mod makemkv_window;
+
 /// What the desktop app and the helper that stores a secret say to each other (the app's design, part 9.9), compiled
 /// and tested on every system. `win::hand_over` and `win::take_over` make the Windows calls. Def: the app's set-up,
 /// task 3. Use: `lazymkvctl store-secret`, and the app's set-up, task 15.
