@@ -63,7 +63,7 @@ const PRIVILEGE_UNITS: usize = 64;
 const LABEL_UNITS: usize = 261;
 /// The key below `HKEY_LOCAL_MACHINE` whose values `ProgramFilesDir (x86)` and `ProgramFilesDir` name the Program Files
 /// folders (design part 3.6; Ruling W18, amended after the whole-branch review (F1)).
-const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+pub(super) const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
 
 /// The engine's `Host` on Windows (design part 4.2's helpers outside the traits; parts 3.6, 4.6, 7.2; Rulings W17,
 /// W18): the system clock, the local time from the time-zone rules, MakeMKV's key from the registry, MakeMKV's debug

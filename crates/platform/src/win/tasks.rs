@@ -201,6 +201,13 @@ pub(crate) mod tests {
             self.register(self.earlier(), &task_xml(&spec));
         }
 
+        /// The same for this process's account under the name `user`, where the task usually has its number.
+        pub(crate) fn make_earlier_of(&self, user: &str) {
+            let spec = TaskSpec { program: stand_in(), ..self.tasks.spec(TaskKind::Engine, &self.user) };
+            let id = |user: &str| format!("<UserId>{user}</UserId>");
+            self.register(self.earlier(), &task_xml(&spec).replace(&id(&self.user), &id(user)));
+        }
+
         /// What Task Scheduler says of the tasks' folder; None when it is not there.
         fn folder(&self) -> Option<TasksFolder> {
             Service.folder(&self.tasks.set.folder).unwrap()

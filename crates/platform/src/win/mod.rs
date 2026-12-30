@@ -47,6 +47,7 @@ mod open_up;
 mod pipe;
 #[cfg(any(test, feature = "fakes"))]
 pub mod resist;
+mod setup;
 mod shares;
 mod task_service;
 mod tasks;
@@ -67,7 +68,10 @@ pub use dialogs::{ask, tell};
 pub use drives::WinDrives;
 pub use eject::WinEjector;
 pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
-pub use folder::{program_data, protect_app_folder, protect_data_folder, set_windows_folder_variables};
+pub use folder::{
+    look_at_app_folder, look_at_data_folder, program_data, protect_app_folder, protect_data_folder,
+    set_windows_folder_variables,
+};
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
 pub use instance::{close_app, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
@@ -77,6 +81,7 @@ pub use look::{system_look, TextSizeWatch};
 pub use mutex::{EngineMutex, MutexRefusal};
 pub(crate) use open_up::open_up_folders;
 pub use pipe::PipeServer;
+pub use setup::ThisPc;
 pub use shares::share_connector;
 pub use tasks::SchTasks;
 pub use token::own_token;

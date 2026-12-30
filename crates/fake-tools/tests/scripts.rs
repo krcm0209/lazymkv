@@ -1749,6 +1749,27 @@ fn the_smoke_run_reads_what_the_menu_rows_found() {
     }
 }
 
+/// The installer's tasks, task 5: once no engine runs any more, the smoke run asks the shipped lazymkvctl whether
+/// lazymkv can be installed. A hosted runner must be told yes; elsewhere the answer is only printed. Textual, on every
+/// system.
+#[test]
+fn the_smoke_run_asks_whether_lazymkv_can_be_installed() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let mut from = 0;
+    for part in [
+        "'the engine was started again, stopped, and the watcher exited 0'",
+        "$setup = Invoke-Program $ctl 'setup check' ",
+        "Write-Line \"lazymkvctl setup check exited $($setup.Code): $($setup.Out.Trim())",
+        "if ($env:GITHUB_ACTIONS -and $setup.Code -ne 0) { throw ",
+        "$status = 'ok'",
+    ] {
+        let found = code[from..].iter().position(|line| line.contains(part));
+        from += found.unwrap_or_else(|| panic!("smoke.ps1 lacks, in this order: {part}")) + 1;
+    }
+}
+
 /// `lazymkv`'s own FFmpeg has the parts its copy of a rip needs: the `setts` bitstream filter and the `pipe` protocol,
 /// beside the muxers and the demuxer it had. `configure` only warns about a part it does not know, so the script also
 /// looks for the two parts' defines and stops without them. Textual, on every system: the lines of `build.sh`.

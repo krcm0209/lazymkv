@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::security::{task_sddl, tasks_folder_sddl};
+use crate::setup::TaskThere;
 use crate::tray::fit_units;
 use crate::{did_not_answer, within, Host, ProcessGuard, Spawn, APP_PROGRAM};
 
@@ -196,13 +197,40 @@ impl TaskSet {
     fn refuse_other_data(&self, service: &dyn TaskService) -> Result<(), String> {
         let Some(earlier) = &self.earlier else { return Ok(()) };
         let Some(xml) = service.xml(earlier).map_err(|detail| not_removed(earlier, &detail))? else { return Ok(()) };
-        if text_of(&xml, "Exec", "Arguments").is_some_and(|arguments| other_data_folder(&arguments)) {
+        if data_of_its_own(earlier, &xml)? {
             return Err(DATA_OF_ITS_OWN.to_string());
         }
-        if !read(&xml, |_, _| {}) {
-            return Err(format!("the task {earlier} could not be read to its end"));
-        }
         Ok(())
+    }
+
+    /// The set's tasks that are there, the earlier one last. `sid_of` gives the SID of the account of a name, None when
+    /// there is no such account, and Err with Windows' code when that is not known. Err when Windows does not give one
+    /// of the tasks, or its XML is not read to its end: `setup check` must not take such a task for one that is not
+    /// there. Def: the installer's tasks, task 5. Use: `win::ThisPc`.
+    pub(crate) fn there(
+        &self,
+        service: &dyn TaskService,
+        sid_of: &dyn Fn(&str) -> Result<Option<String>, u32>,
+    ) -> Result<Vec<TaskThere>, String> {
+        let mut found = Vec::new();
+        for name in self.own(true).chain(self.own(false)).chain(self.earlier.clone()) {
+            let Some(xml) = service.xml(&name)? else { continue };
+            let other_data_folder = if self.earlier.as_ref() == Some(&name) {
+                data_of_its_own(&name, &xml)?
+            } else {
+                read_to_its_end(&name, &xml)?;
+                false
+            };
+            let user_sid = text_of(&xml, "Principal", "UserId").and_then(|user| {
+                if user.starts_with("S-1-") {
+                    Some(user)
+                } else {
+                    sid_of(&user).unwrap_or(Some(user))
+                }
+            });
+            found.push(TaskThere { name, user_sid, other_data_folder });
+        }
+        Ok(found)
     }
 
     /// Removes our tasks from `folder`, which is not ours, and adds each one that was there to `missing`. Err, before
@@ -383,6 +411,25 @@ pub(crate) fn text_of(xml: &str, parent: &str, name: &str) -> Option<String> {
     // `&amp;` is the last one, so that `&amp;lt;` becomes `&lt;` and no more.
     let letters = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")];
     found.map(|text| letters.iter().fold(text, |text, (written, letter)| text.replace(written, letter)))
+}
+
+/// Whether the earlier task `task`, whose content is `xml`, starts the engine with a data folder of its own. Err when
+/// that is not known, since `xml` is not read to its end. Def: the installer's tasks, task 5, out of
+/// `TaskSet::install`. Use: the same and `TaskSet::there`, which so judge it alike.
+fn data_of_its_own(task: &str, xml: &str) -> Result<bool, String> {
+    if text_of(xml, "Exec", "Arguments").is_some_and(|arguments| other_data_folder(&arguments)) {
+        return Ok(true);
+    }
+    read_to_its_end(task, xml).map(|()| false)
+}
+
+/// Err when `xml`, the content of the task `task`, is not one whole task.
+fn read_to_its_end(task: &str, xml: &str) -> Result<(), String> {
+    if read(xml, |_, _| {}) {
+        Ok(())
+    } else {
+        Err(format!("the task {task} could not be read to its end"))
+    }
 }
 
 /// Whether these arguments of an engine name a data folder (TS-R7), in any way that the engine reads (`Args` of
@@ -1158,6 +1205,66 @@ mod tests {
             assert_eq!(install(&desk), Err(error.to_string()), "{xml}");
             assert_eq!(desk.changes(), [""; 0], "{xml}");
         }
+    }
+
+    /// The user of a task is the one that it runs as, not the one of its trigger. A name is looked up, and stays when
+    /// Windows can't tell whose it is.
+    #[test]
+    fn the_tasks_that_are_there_come_with_their_users() {
+        let sid_of = |name: &str| match name {
+            r"PC\Ada" => Ok(Some("S-1-5-21-7".to_string())),
+            r"PC\gone" => Ok(None),
+            r"AWAY\Zoé & Co" => Err(1789),
+            other => panic!("{other} is looked up"),
+        };
+        let there = |desk: &Desk| TaskSet::release().there(desk, &sid_of);
+        let task = |name: &str, user: Option<&str>, other_data_folder: bool| TaskThere {
+            name: name.to_string(),
+            user_sid: user.map(str::to_string),
+            other_data_folder,
+        };
+        assert_eq!(there(&Desk::default()), Ok(Vec::new()));
+
+        let number = Some("S-1-5-21-1");
+        let desk = Desk::with(&BOTH).earlier("--no-window");
+        assert_eq!(there(&desk), Ok(vec![task(ENGINE, number, false), task(APP, number, false),
+            task(EARLIER, number, false)]));
+        let desk = Desk::default().earlier(r"--no-window --data D:\x");
+        assert_eq!(there(&desk), Ok(vec![task(EARLIER, number, true)]));
+
+        let principal = |user: &str| format!("<Principal id=\"Author\">{user}<LogonType>");
+        let usual = task_xml(&spec(TaskKind::Engine, "x", ""));
+        assert!(usual.contains(&principal("<UserId>S-1-5-21-1</UserId>")));
+        for (written, user) in [
+            (r"<UserId>PC\Ada</UserId>", Some("S-1-5-21-7")),
+            (r"<UserId>PC\gone</UserId>", None),
+            (r"<UserId>AWAY\Zoé &amp; Co</UserId>", Some(r"AWAY\Zoé & Co")),
+            ("<GroupId>S-1-5-32-545</GroupId>", None),
+        ] {
+            let desk = Desk::default();
+            let xml = usual.replace(&principal("<UserId>S-1-5-21-1</UserId>"), &principal(written));
+            desk.tasks.borrow_mut().insert(ENGINE.to_string(), xml);
+            assert_eq!(there(&desk), Ok(vec![task(ENGINE, user, false)]), "{written}");
+        }
+    }
+
+    /// It judges the earlier task as an installation does.
+    #[test]
+    fn a_task_that_is_not_read_whole_makes_the_tasks_unknown() {
+        let there = |desk: &Desk| TaskSet::release().there(desk, &|_| Ok(None));
+        // Windows' own answer for a task whose rights leave out administrators.
+        let error = "GetTask failed with 0x80070005";
+        for name in [ENGINE, APP, EARLIER] {
+            assert_eq!(there(&Desk::with(&BOTH).refusing(name, error)), Err(error.to_string()));
+            let desk = Desk::with(&[name]);
+            desk.tasks.borrow_mut().get_mut(name).unwrap().truncate(900);
+            assert_eq!(there(&desk), Err(format!("the task {name} could not be read to its end")));
+        }
+        // What was read of it says enough.
+        let desk = Desk::default().earlier(r"--data D:\x");
+        desk.tasks.borrow_mut().get_mut(EARLIER).unwrap().push('<');
+        assert_eq!(install(&desk), Err(DATA_OF_ITS_OWN.to_string()));
+        assert!(there(&desk).is_ok_and(|tasks| tasks[0].other_data_folder));
     }
 
     /// TS-R7: the engine takes a shorter word and a value after `=` too (`lazymkv_dev::Args`).

@@ -7,7 +7,8 @@
 //! every entry is checked before any change. Its default place comes from the registry, not the environment (Ruling
 //! W1, amended after the whole-branch review (F2)), as does an account's profile folder, where MakeMKV writes its debug
 //! log (review round 1 of pull request 3 (V14)). It also sets the process's own variables for the Windows folder from
-//! Windows itself (design part 3.5).
+//! Windows itself (design part 3.5). For Setup the same checks can be made without a change, also while the engine
+//! writes in the folder (the installer's tasks, task 5; TS-R17).
 
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
@@ -16,6 +17,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::thread;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
@@ -39,6 +42,35 @@ const PROFILE_LIST_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Pr
 const SYSTEM_DRIVE: &str = "%SystemDrive%";
 /// The two variables that name the Windows folder.
 pub(super) const WINDOWS_FOLDER: [&str; 2] = ["SystemRoot", "windir"];
+/// How often `Gone::IsFine` reads what cannot be read, and the pause between two times. Windows refuses to open a file
+/// that was deleted until every other program has closed it, and only then is it gone.
+const LOOKS: u32 = 20;
+const LOOK_PAUSE: Duration = Duration::from_millis(50);
+
+/// What it means that a file or folder is gone, or can't be read for a moment, after its name was read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// Nobody else should write there, so it is a reason to refuse the folder.
+    IsRefused,
+    /// The engine may be writing there (TS-R17).
+    IsFine,
+}
+
+impl Gone {
+    /// What `read` gives. None when it is gone and that is fine.
+    fn read<T>(self, read: impl Fn() -> io::Result<T>) -> io::Result<Option<T>> {
+        let mut looks = if self == Gone::IsFine { LOOKS } else { 1 };
+        loop {
+            looks -= 1;
+            match read() {
+                Ok(value) => return Ok(Some(value)),
+                Err(error) if self == Gone::IsFine && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if looks == 0 => return Err(error),
+                Err(_) => thread::sleep(LOOK_PAUSE),
+            }
+        }
+    }
+}
 
 /// Makes `path` the engine's data folder (design part 3.5, MISS-ARCH-18; Rulings W6, T3-3-a to T3-3-c). An absent
 /// folder is created owned by Administrators. A link, a junction, a file, or a folder owned by any account but
@@ -60,9 +92,30 @@ pub fn protect_app_folder(path: &Path, reader_sid: &str) -> Result<(), String> {
     protect_folder(path, reader_sid, "the app")
 }
 
+/// Whether `protect_data_folder` would refuse the folder `path`, for the same reasons and in the same words. It changes
+/// nothing and makes nothing: a folder that is not there is Ok. The engine may be writing in the folder meanwhile, so
+/// what is gone between two looks is no reason to refuse (TS-R17).
+/// Def: the installer's tasks, task 5. Use: `win::ThisPc`.
+pub fn look_at_data_folder(path: &Path) -> Result<(), String> {
+    look_at_folder(path, "the engine")
+}
+
+/// `look_at_data_folder` for the folder of the desktop app. Def: the installer's tasks, task 5. Use: the same, task 7.
+pub fn look_at_app_folder(path: &Path) -> Result<(), String> {
+    look_at_folder(path, "the app")
+}
+
+/// Both looks. `whose` is as in `protect_folder`.
+fn look_at_folder(path: &Path, whose: &str) -> Result<(), String> {
+    match Gone::IsFine.read(|| fs::symlink_metadata(path)) {
+        Ok(Some(metadata)) => check_folder(path, &metadata, whose, Gone::IsFine),
+        Ok(None) => Ok(()),
+        Err(error) => Err(unreadable(path, error)),
+    }
+}
+
 /// Both of them. `whose` is the program that the folder is for, as the refusals name it.
 fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), String> {
-    let unreadable = |error: io::Error| format!("{} could not be read: {error}", path.display());
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -74,20 +127,32 @@ fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), Stri
                     return Err(format!("{} could not be created: {error}", path.display()));
                 }
             }
-            fs::symlink_metadata(path).map_err(unreadable)?
+            fs::symlink_metadata(path).map_err(|error| unreadable(path, error))?
         }
-        Err(error) => return Err(unreadable(error)),
+        Err(error) => return Err(unreadable(path, error)),
     };
+    check_folder(path, &metadata, whose, Gone::IsRefused)?;
+    set_list(path, reader_sid).map_err(|error| format!("{}'s access list could not be set: {error}", path.display()))
+}
+
+/// The refusal of a data folder in which `path` cannot be read.
+fn unreadable(path: &Path, error: io::Error) -> String {
+    format!("{} could not be read: {error}", path.display())
+}
+
+/// Every reason to refuse the data folder `path`, whose `metadata` was read without following a link. It changes
+/// nothing. `gone` says what an entry that is gone means.
+fn check_folder(path: &Path, metadata: &Metadata, whose: &str, gone: Gone) -> Result<(), String> {
     // Ruling T3-3-b: SetNamedSecurityInfoW follows a link, so a link, a junction or a file is refused before any
     // change.
-    if !is_real_folder(&metadata) {
+    if !is_real_folder(metadata) {
         return Err(format!(
             "{} is a link, a junction or a file, not a folder; {whose} will not use it (design part 3.5)",
             path.display()
         ));
     }
     // Ruling T3-3-c: the owner is checked before the list is set, so a refused folder keeps its list.
-    let owner = owner_of(path).map_err(|error| format!("{}'s owner could not be read: {error}", path.display()))?;
+    let Some(owner) = owner_unless_gone(path, gone)? else { return Ok(()) };
     if !owner_allowed(&owner) {
         return Err(format!(
             "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use it (design part 3.5)",
@@ -97,8 +162,12 @@ fn protect_folder(path: &Path, reader_sid: &str, whose: &str) -> Result<(), Stri
     // Rulings T3-3-b and T3-3-c, widened to every entry below (review round 1 of pull request 3 (V3)): the set would
     // follow a link below, and an entry another account owns could change its own list after the set, so either is
     // refused here, before any change.
-    check_below(path, whose)?;
-    set_list(path, reader_sid).map_err(|error| format!("{}'s access list could not be set: {error}", path.display()))
+    check_below(path, whose, gone)
+}
+
+/// `owner_of` for `gone`: None when `path` is gone and that is fine.
+fn owner_unless_gone(path: &Path, gone: Gone) -> Result<Option<String>, String> {
+    gone.read(|| owner_of(path)).map_err(|error| format!("{}'s owner could not be read: {error}", path.display()))
 }
 
 /// Whether `metadata`, read without following a link, is a reparse point: a symbolic link, a junction or any other.
@@ -116,15 +185,15 @@ pub(super) fn is_real_folder(metadata: &Metadata) -> bool {
 /// account but Administrators or SYSTEM (design part 3.5; review round 1 of pull request 3 (V3)). The walk reads each
 /// entry with `symlink_metadata`, so it never follows a link and never descends into one. An entry or a folder that
 /// cannot be read, or whose owner cannot be read, refuses the folder too, so an entry whose list excludes
-/// Administrators is refused. Err is a sentence for standard error naming the entry and `whose` folder it is, with SIDs
-/// only.
-fn check_below(folder: &Path, whose: &str) -> Result<(), String> {
-    let unreadable = |path: &Path, error: io::Error| format!("{} could not be read: {error}", path.display());
+/// Administrators is refused; one that is gone does so unless `gone` says that this is fine. Err is a sentence for
+/// standard error naming the entry and `whose` folder it is, with SIDs only.
+fn check_below(folder: &Path, whose: &str, gone: Gone) -> Result<(), String> {
     let mut folders = vec![folder.to_path_buf()];
     while let Some(listed) = folders.pop() {
-        for entry in fs::read_dir(&listed).map_err(|error| unreadable(&listed, error))? {
-            let entry = entry.map_err(|error| unreadable(&listed, error))?.path();
-            let metadata = fs::symlink_metadata(&entry).map_err(|error| unreadable(&entry, error))?;
+        let names = || fs::read_dir(&listed)?.map(|entry| Ok(entry?.path())).collect::<io::Result<Vec<PathBuf>>>();
+        for entry in gone.read(names).map_err(|error| unreadable(&listed, error))?.unwrap_or_default() {
+            let metadata = gone.read(|| fs::symlink_metadata(&entry)).map_err(|error| unreadable(&entry, error))?;
+            let Some(metadata) = metadata else { continue };
             if is_link(&metadata) {
                 return Err(format!(
                     "{} is a link or a junction; {whose} will not use the data folder {} (design part 3.5)",
@@ -132,8 +201,7 @@ fn check_below(folder: &Path, whose: &str) -> Result<(), String> {
                     folder.display()
                 ));
             }
-            let owner =
-                owner_of(&entry).map_err(|error| format!("{}'s owner could not be read: {error}", entry.display()))?;
+            let Some(owner) = owner_unless_gone(&entry, gone)? else { continue };
             if !owner_allowed(&owner) {
                 return Err(format!(
                     "{} is owned by {owner}, neither Administrators nor SYSTEM; {whose} will not use the data \
@@ -206,8 +274,7 @@ fn system_drive() -> Option<Vec<u16>> {
 /// Windows, COM and other programs look for parts of Windows below the folder these two name. Should Windows name
 /// none, both are removed, since a foreign folder is worse than none. What this process starts afterwards inherits the
 /// two (`security::child_environment`). A program with raised rights should call it first, before another thread or a
-/// Windows call can read a foreign value. Use: `native::run_with`; the desktop app's shell,
-/// task 4.
+/// Windows call can read a foreign value. Use: `native::run_with`; the desktop app's shell, task 4; lazymkvctl.
 pub fn set_windows_folder_variables() {
     let folder = windows_folder().map(|folder| OsString::from_wide(&folder));
     for name in WINDOWS_FOLDER {
@@ -326,6 +393,8 @@ fn set_list(path: &Path, reader_sid: &str) -> io::Result<()> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
 
     use lazymkv_core::testsupport::Scratch;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -597,6 +666,107 @@ mod tests {
         let error = protect_data_folder(&path, &own.user_sid).unwrap_err();
         assert!(error.starts_with(&format!("{} could not be created: ", path.display())), "{error}");
         assert!(!dir.0.join("absent").exists());
+    }
+
+    /// The look refuses each folder in the words in which `protect_data_folder` does, which is compared here.
+    #[test]
+    fn the_look_refuses_what_the_engine_refuses() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-look");
+        let folder = |name: &str| {
+            let path = dir.0.join(name);
+            fs::create_dir(&path).unwrap();
+            set_owner(&path, ADMINISTRATORS_SID);
+            path
+        };
+        let junction = |link: &Path, target: &Path| {
+            let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target)
+                .output().unwrap();
+            assert!(made.status.success(), "mklink /J failed");
+        };
+        let target = folder("target");
+        let link = dir.0.join("link");
+        junction(&link, &target);
+        let file = dir.0.join("file");
+        fs::write(&file, "").unwrap();
+        let users = folder("users");
+        set_owner(&users, &own);
+        let link_below = folder("link-below");
+        junction(&link_below.join("inner"), &target);
+        let users_below = folder("users-below");
+        fs::write(users_below.join("settings.json"), "{}").unwrap();
+        set_owner(&users_below.join("settings.json"), &own);
+        for path in [&link, &file, &users, &link_below, &users_below] {
+            for (look, protect) in [
+                (look_at_data_folder(path), protect_data_folder(path, &own)),
+                (look_at_app_folder(path), protect_app_folder(path, &own)),
+            ] {
+                assert!(look.is_err(), "{}", path.display());
+                assert_eq!(look, protect);
+            }
+        }
+    }
+
+    #[test]
+    fn the_look_makes_and_changes_nothing() {
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-look-only");
+        let path = dir.0.join("data");
+        assert_eq!(look_at_data_folder(&path), Ok(()));
+        assert_eq!(look_at_data_folder(&path.join("below")), Ok(()));
+        assert!(!path.exists(), "the look made the folder");
+        fs::create_dir(&path).unwrap();
+        set_owner(&path, ADMINISTRATORS_SID);
+        set_open_list(&path, "D:AI(A;OICI;FA;;;WD)"); // WD is Everyone
+        let before = read_path(&path).unwrap();
+        assert_eq!(look_at_data_folder(&path), Ok(()));
+        assert!(read_path(&path).unwrap() == before, "the look changed the folder's owner or list");
+        assert_eq!(protect_data_folder(&path, &own), Ok(()));
+        assert_eq!(look_at_data_folder(&path), Ok(()));
+    }
+
+    /// TS-R17: files and folders come and go in the folder as in that of a working engine.
+    #[test]
+    fn the_look_passes_while_the_engine_writes() {
+        /// Windows may refuse a step for a moment, while the look still has something open that was deleted.
+        fn surely(step: impl Fn() -> io::Result<()>) {
+            let begun = Instant::now();
+            while let Err(error) = step() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{error}");
+            }
+        }
+        /// A removal that Windows refused at first may have gone through before the next one.
+        fn gone(removed: io::Result<()>) -> io::Result<()> {
+            removed.or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+        }
+        let own = own_token().unwrap().user_sid;
+        let dir = Scratch::new("folder-look-busy");
+        let path = dir.0.join("data");
+        protect_data_folder(&path, &own).unwrap();
+        let (done, rounds) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let mut looks = Vec::new();
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    for n in 0..20 {
+                        let work = path.join(format!("job-{n}")).join("work");
+                        surely(|| fs::create_dir_all(&work));
+                        surely(|| fs::write(work.join("state.json"), "{}"));
+                        surely(|| fs::write(path.join(format!("file-{n}")), "x"));
+                    }
+                    for n in 0..20 {
+                        surely(|| gone(fs::remove_dir_all(path.join(format!("job-{n}")))));
+                        surely(|| gone(fs::remove_file(path.join(format!("file-{n}")))));
+                    }
+                    rounds.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            while !writer.is_finished() && (looks.len() < 100 || rounds.load(Ordering::SeqCst) < 3) {
+                looks.push(look_at_data_folder(&path));
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(looks.iter().find(|look| look.is_err()), None);
     }
 
     /// Whole-branch review F2: the folder is the HKLM value, read here by `reg query` in a child process, with its

@@ -23,13 +23,17 @@
 # be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
 # came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
 #
-# Last, the watcher (the installer design, part 6.2): the engine is started once more, with --no-window, so the process
+# Then the watcher (the installer design, part 6.2): the engine is started once more, with --no-window, so the process
 # that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
 # is ended from outside and status is waited for once more, up to 60 s: the process that was started must still run and
 # have one new child, and <Data>\engine.log must say that the engine before ended by itself. Then lazymkvctl stop, and
 # the process that was started must exit 0 within 30 s. The engine takes its notification addresses from the user's
 # Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
 # restart.
+#
+# Last, once no engine runs, bin\lazymkvctl.exe setup check (the installer design, part 5.6), which changes nothing: its
+# exit code and its sentence are printed. On a hosted runner ($env:GITHUB_ACTIONS), where lazymkv was never installed,
+# it must exit 0. Elsewhere it is only printed, since a PC with lazymkv on it may have a reason to be refused.
 #
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
@@ -421,6 +425,10 @@ try {
     $watcher.WaitForExit()
     if ($watcher.ExitCode -ne 0) { throw "the watcher exited $($watcher.ExitCode) after lazymkvctl stop" }
     Write-Line 'the engine was started again, stopped, and the watcher exited 0'
+
+    $setup = Invoke-Program $ctl 'setup check' 120
+    Write-Line "lazymkvctl setup check exited $($setup.Code): $($setup.Out.Trim()) $($setup.Err.Trim())"
+    if ($env:GITHUB_ACTIONS -and $setup.Code -ne 0) { throw 'lazymkv could not be installed on this hosted runner' }
     $status = 'ok'
 } catch {
     Write-Line "smoke: $($_.Exception.Message)"
