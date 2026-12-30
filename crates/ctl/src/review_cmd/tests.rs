@@ -56,6 +56,8 @@ fn item(kind: ItemKind, id: String, stream: Option<u32>, stands: &str, order: Op
         commentary_stays: false,
         special: false,
         out_by_rules: false,
+        second_path: None,
+        file: None,
     }
 }
 
@@ -129,6 +131,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         built_for: None,
         disc_name: None,
         not_changeable: None,
+        aside_until_unix: None,
     }
 }
 

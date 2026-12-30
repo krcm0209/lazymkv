@@ -11,6 +11,7 @@ use common::{first_kept_subtitle, held, hold_two_subs, remux_subtitle_tracks, su
 use common::{Client, WAIT};
 use lazymkv_clients::{record_url, Gate};
 use lazymkv_core::decision::FileDecision;
+use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -185,6 +186,14 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     let doc = document(&mut c, &id);
     let collision = doc.titles.iter().flat_map(|title| &title.items).find(|item| item.kind == ItemKind::Collision);
     let collision = collision.unwrap_or_else(|| panic!("a collision item: {doc:?}"));
+    // Each track has its place in the staged file, which holds them all as the disc does (RF-R11).
+    let places: Vec<(StreamKind, Option<u32>)> =
+        doc.titles[0].tracks.iter().map(|track| (track.kind, track.place)).collect();
+    let subtitles = [1, 2].map(|place| (StreamKind::Subtitles, Some(place)));
+    assert_eq!(places, [[(StreamKind::Audio, Some(1))].as_slice(), &subtitles].concat());
+    // The name that the sheet gives the second file is the one it is filed under below (RF-R12).
+    let named = collision.second_path.clone().map(PathBuf::from);
+    assert_eq!(collision.file.map(|file| file.bytes), Some(4), "{collision:?}");
     let answers = answers_of(&doc, &[(collision.id.clone(), "keep_both".to_string())]).unwrap();
     assert!(answers.overrides.subtitles.is_empty() && answers.overrides.audio.is_empty(), "{:?}", answers.overrides);
     assert_eq!(answers.overrides.collision.len(), 1);
@@ -193,6 +202,7 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     filed(&h, &id);
     let folder = "Synthetic Movie (2001) {tmdb-900001}";
     let copy = h.library().join(folder).join(format!("{folder} - 1080p 2.mkv"));
+    assert_eq!(named, Some(copy.clone()));
     assert_eq!(h.record(&id).titles[0].filed.as_ref().map(|filed| PathBuf::from(&filed.path)), Some(copy.clone()));
     assert_eq!(fs::read(&copy).unwrap(), b"lazymkv-test-mkv");
     assert_eq!(fs::read(&target).unwrap(), b"late");

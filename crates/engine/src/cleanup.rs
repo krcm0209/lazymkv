@@ -29,8 +29,14 @@ use crate::refile::retention_ended;
 use crate::room::not_deleted_early;
 use crate::tuning::DATASET;
 
-/// The seconds of one day of `retention_days`. Use: T33-12 (`refile::retention_ended`).
-pub(crate) const DAY_SECONDS: u64 = 86_400;
+/// The seconds of one day of `retention_days`.
+const DAY_SECONDS: u64 = 86_400;
+
+/// The end of the `retention_days` days that count from `from_unix`, the last second in which what they keep is kept.
+/// Def: the review page's answers, task 5. Use: `replaced_kept_for`, `refile::retention_ended`, the review document.
+pub(crate) fn kept_until(from_unix: u64, retention_days: u32) -> u64 {
+    from_unix.saturating_add(u64::from(retention_days) * DAY_SECONDS)
+}
 
 /// One job as the owner thread hands it to a pass (design part 5.9; Ruling T4-R11): its record, its own settings'
 /// staging root and retention_days (ENG-19), and its lookup book, which a round holds for its whole length (R23.1).
@@ -316,8 +322,22 @@ fn delete_stale_copies(folder: &Path, id: &str, today: &str, log: &dyn Fn(String
 /// `retention_days` from the day it was replaced; the moved file's own modification time, the old library file's
 /// date, is never read. Def: P3-T11 fix round 1. Use: P3-T16.
 fn replaced_kept_for(job: &CleanupJob, now_unix: u64) -> Option<u64> {
-    let due = job.record.updated_unix.saturating_add(u64::from(job.retention_days) * DAY_SECONDS);
+    let due = kept_until(job.record.updated_unix, job.retention_days);
     (now_unix <= due).then(|| due - now_unix)
+}
+
+/// Until when the library files that the job of `record` moved aside are kept, were it discarded at `now_unix`: the day
+/// after which a pass deletes them. The end counts from the discard (`replaced_kept_for`), which sets `updated_unix`,
+/// so a file that was moved aside days ago is kept as long as one moved now. A job discarded already counts from then,
+/// and a filed one, which cannot be discarded, from its filing (`retention_ended`). None once that day is over. Def:
+/// the review page's answers, task 5. Use: `discard_preview`.
+pub(crate) fn aside_until(record: &JobRecord, retention_days: u32, now_unix: u64) -> Option<u64> {
+    let from = match record.state {
+        State::Discarded => record.updated_unix,
+        State::Filed => record.filed_unix?,
+        _ => now_unix,
+    };
+    Some(kept_until(from, retention_days)).filter(|until| now_unix <= *until)
 }
 
 /// Whether `folder` (a job's staging folder) holds a `REPLACED_FOLDER` that a discard keeps (Ruling T32-E11, rule 1;
@@ -1753,5 +1773,27 @@ mod tests {
         fs::set_permissions(&partials, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(lines.iter().any(|line| line.contains("could not be read")), "{lines:?}");
         assert!(end.cleaned.is_empty(), "{lines:?}");
+    }
+
+    /// RF-R13: the day that is said is the last one before a pass deletes the files, in each state.
+    #[test]
+    fn files_moved_aside_are_kept_until_the_day_that_is_said() {
+        let week = 7 * DAY;
+        // A discard counts from the moment it is made, however long ago the job was held and moved a file aside.
+        for state in [held(), failed()] {
+            let mut job = job(1, state, None);
+            job.record.updated_unix = NOW - 5 * DAY;
+            let until = aside_until(&job.record, job.retention_days, NOW).unwrap();
+            assert_eq!(until, NOW + week);
+            (job.record.state, job.record.updated_unix) = (State::Discarded, NOW);
+            assert_eq!(aside_until(&job.record, job.retention_days, NOW + DAY), Some(until));
+            assert_eq!(replaced_kept_for(&job, until), Some(0));
+            assert_eq!((replaced_kept_for(&job, until + 1), aside_until(&job.record, 7, until + 1)), (None, None));
+        }
+        let filed = job(2, State::Filed, Some(NOW - 5 * DAY));
+        let until = aside_until(&filed.record, filed.retention_days, NOW).unwrap();
+        assert_eq!(until, NOW + 2 * DAY);
+        assert!(!retention_due(&filed, until) && retention_due(&filed, until + 1));
+        assert_eq!(aside_until(&filed.record, filed.retention_days, until + 1), None);
     }
 }

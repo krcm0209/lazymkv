@@ -75,7 +75,7 @@ use crate::arrival::{
 };
 use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
-use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
+use crate::cleanup::{aside_until, run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
 use crate::extras::{leave_out, left_out_line, open_extras, stopped_lines, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
@@ -5165,13 +5165,15 @@ impl Owner {
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
-    /// wait for; its answer comes back as `Msg::DiscardPreviewed` and goes to `client` only. It changes nothing.
+    /// wait for; its answer comes back as `Msg::DiscardPreviewed` and goes to `client` only. Until when the files that
+    /// the job moved aside are kept is counted here, from the record and the clock (`aside_until`). It changes nothing.
     /// Def: P3-T10. Use: P3-T15, P3-T16.
     fn discard_preview(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
         let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
+        let until = aside_until(&job.record, job.settings.retention_days, self.parts.host.now_unix());
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
@@ -5179,7 +5181,7 @@ impl Owner {
         let answer = move |answer: Value| {
             let _ = sender.send(Msg::DiscardPreviewed { client, id, answer });
         };
-        self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
+        self.reviews.push(spawn_preview(job_id.to_string(), staging_root, until, shares, answer));
     }
 
     /// `score` (PU-7; LF-R20, LF-R21): a settings.json that cannot be read refuses the request with its problem, since

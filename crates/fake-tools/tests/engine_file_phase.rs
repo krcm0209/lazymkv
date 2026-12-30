@@ -4439,6 +4439,13 @@ mod due_passes {
                     let mut sheet = c.ok("review", json!({"job": id}));
                     // The stamp covers the record's paths too, and each harness has a folder of its own.
                     assert!(sheet.as_object_mut().unwrap().remove("stamp").is_some());
+                    // So has each its own file in the way, which was written at another moment.
+                    let titles = sheet["titles"].as_array_mut().unwrap().iter_mut();
+                    for item in titles.flat_map(|title| title["items"].as_array_mut().unwrap()) {
+                        if let Some(file) = item.get_mut("file") {
+                            assert!(file["modified_unix"].take().is_u64());
+                        }
+                    }
                     let text = json!({"decision": doc["decision"]["decision"], "sheet": sheet}).to_string();
                     (common::masked(&h, &text), doc, level_folders(&h, &id))
                 };

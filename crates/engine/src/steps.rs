@@ -657,8 +657,43 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// The text of the file at `path` with invalid UTF-8 replaced, or None when it cannot be read.
-fn read_lossy(path: &Path) -> Option<String> {
+pub(crate) fn read_lossy(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The title's MakeMKV log in the job folder `job_dir`, `<key>/rip.txt` or `<key>/extract.txt`, the first of
+/// `RIP_LOG_NAMES` that can be read, with replacement; None when neither can. Def: T36-10.
+fn title_log(job_dir: &Path, key: &str) -> Option<String> {
+    let key_dir = job_dir.join(key);
+    RIP_LOG_NAMES.iter().find_map(|name| read_lossy(&key_dir.join(name)))
+}
+
+/// The staged file's header, `<key>/mkvmerge.json` of the job folder `job_dir` as VerifyFile in Ripping recorded it
+/// (design part 5.6 step 7), which `staged_report` and step 10 read. Err names the file and the read or parse error.
+fn staged_ident(job_dir: &Path, key: &str) -> Result<MkvmergeIdent, String> {
+    let path = job_dir.join(key).join("mkvmerge.json");
+    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The staged file's verification report, the call VerifyFile in Ripping made (design part 5.6 step 7): `verify_rip`
+/// of the scan title `number`, whose key is `key`, against `<key>/mkvmerge.json` with `Selection::All` and the rip
+/// log, read from the job folder `job_dir` so that it survives a restart. Its pairs map each scan stream to the staged
+/// file's track ID (S60). The log is `<key>/rip.txt` or, for a title extracted from the copy, `<key>/extract.txt`
+/// (`title_log`). Use: `Step::staged_report`, the review document's places. Changed: the review page's answers, task 5
+/// (a function of its own).
+pub(crate) fn staged_report(
+    job_dir: &Path,
+    scan: &Scan,
+    typed: &Disc,
+    key: &str,
+    number: u32,
+) -> Result<VerifyReport, String> {
+    let header = staged_ident(job_dir, key)?;
+    let title = typed.title(number)?;
+    let selection = selected_streams(scan, number, Selection::All)?;
+    let rip_log = title_log(job_dir, key);
+    Ok(verify_rip(title, &header, &selection, rip_log.as_deref(), typed.is_dvd))
 }
 
 /// Adds `path` to the record's collisions unless it is there, keeping them sorted [ENG-22].
@@ -852,7 +887,8 @@ impl From<String> for Unlisted {
 
 /// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
 /// the listing's own thread (T35-R17). No answer within the limit is sentence 17 for `name` with `timed_out` set
-/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, `bounded_writes`.
+/// (T35-E28). Def: whole-branch review B1. Use: `step_mkv_files`, `file_phase::library_facts`, `bounded_writes`, the
+/// review document's look at the files in a job's way.
 pub(crate) fn bounded_listing<T: Send + 'static>(
     shares: &Arc<dyn ShareConnector>,
     dir: &Path,
@@ -2326,11 +2362,9 @@ impl Step<'_> {
         })
     }
 
-    /// The title's MakeMKV log in the job folder, `<key>/rip.txt` or `<key>/extract.txt`, the first of
-    /// `RIP_LOG_NAMES` that can be read, with replacement; None when neither can. Def: T36-10.
+    /// `title_log` of this job.
     fn title_log(&self, key: &str) -> Option<String> {
-        let key_dir = self.job.job_dir.join(key);
-        RIP_LOG_NAMES.iter().find_map(|name| read_lossy(&key_dir.join(name)))
+        title_log(&self.job.job_dir, key)
     }
 
     /// The staging share's health as `classify_title_failure` reads it (design part 5.6 step 6): whether `reach` finds
@@ -3423,24 +3457,14 @@ impl Step<'_> {
         Ok((decision, path))
     }
 
-    /// The staged file's header, `<key>/mkvmerge.json` of the job folder as VerifyFile in Ripping recorded it (design
-    /// part 5.6 step 7), which `staged_report` and step 10 read. Err names the file and the read or parse error.
+    /// `staged_ident` of this job.
     fn staged_ident(&self, key: &str) -> Result<MkvmergeIdent, String> {
-        let path = self.job.job_dir.join(key).join("mkvmerge.json");
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+        staged_ident(&self.job.job_dir, key)
     }
 
-    /// The staged file's verification report, the call VerifyFile in Ripping made (design part 5.6 step 7):
-    /// `verify_rip` of the scan title against `<key>/mkvmerge.json` with `Selection::All` and the rip log, read from
-    /// the job folder so that it survives a restart. Its pairs map each scan stream to the staged file's track ID
-    /// (S60). The log is `<key>/rip.txt` or, for a title extracted from the copy, `<key>/extract.txt` (`title_log`).
+    /// `staged_report` of this job's title `planned`.
     fn staged_report(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<VerifyReport, String> {
-        let header = self.staged_ident(&planned.key)?;
-        let title = typed.title(planned.title)?;
-        let selection = selected_streams(scan, planned.title, Selection::All)?;
-        let rip_log = self.title_log(&planned.key);
-        Ok(verify_rip(title, &header, &selection, rip_log.as_deref(), typed.is_dvd))
+        staged_report(&self.job.job_dir, scan, typed, &planned.key, planned.title)
     }
 
     /// Probe (design part 5.7 step 9): first the staging folder of each extra that is left out is deleted, and what

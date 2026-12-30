@@ -160,7 +160,9 @@ pub struct DocTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
     /// The track's place in the copied file among those of its kind, from 1, for a player that plays that file; not
-    /// `order`. `document` gives None (RF-R11).
+    /// `order`. The engine puts it in, only for a finished rip whose tracks all matched the scan, and never for a disc
+    /// that was copied whole (RF-R11); `document` gives None. Without it nothing says which track of the file this is,
+    /// so no player can be told to start with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<u32>,
 }

@@ -288,6 +288,8 @@ mod tests {
                 commentary_stays: false,
                 special: false,
                 out_by_rules: false,
+                second_path: None,
+                file: None,
             }],
             episode: None,
             tracks: Vec::new(),

@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::decision::{missing_pass, only_unmeasured, FileDecision, MisnumberedEpisode, UnlistedEpisode};
+use crate::decision::{
+    missing_pass, only_unmeasured, path_with_copy, FileDecision, MisnumberedEpisode, UnlistedEpisode,
+};
 use crate::disc::{Disc, Stream, Title};
 use crate::folders::{FolderAnswer, FoundFolder, WorkFolder};
 use crate::ipc::{job_summary, notes_on_titles};
@@ -211,6 +213,12 @@ pub struct ReviewDoc {
     /// review page's answers, task 4. Use: the desktop app.
     #[serde(default, deserialize_with = "review_facts::read_cause", skip_serializing_if = "Option::is_none")]
     pub not_changeable: Option<NotChangeable>,
+    /// Until when a library file that "replace" moves aside is kept, in Unix seconds, were it moved now: the clock of
+    /// the engine that made the document plus the job's own `retention_days` (RF-R13). The engine puts it in, on a
+    /// sheet with a collision item only, so `document` gives None. Left out when None: the page then names no day.
+    /// Def: the review page's answers, task 5. Use: the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside_until_unix: Option<u64>,
 }
 
 /// The movie or show a sheet was built for (the review page's design, part 9): the request's, else the job's own.
@@ -636,6 +644,25 @@ pub struct Item {
     /// the rules do, or the user called it a commentary. False for a job without those answers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub out_by_rules: bool,
+    /// A collision's second file: the final path that "keep_both" gives when the job files now, with the first copy
+    /// number that is free (`path_as_copy`, RF-R12). Decide looks again when it files, so the number can still change.
+    /// The engine puts it in, and leaves it out when the library does not answer or no number is free: the page then
+    /// says "a number". Def: the review page's answers, task 5. Use: the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_path: Option<String>,
+    /// The file that is at a collision's path. The engine puts it in, and leaves it out when it could not be read or
+    /// is no file: the page then gives neither size nor day. The evidence "file" says the same as text. Def: the review
+    /// page's answers, task 5. Use: the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileThere>,
+}
+
+/// A file in the library, as a collision item names it. Def: the review page's answers, task 5. Use: `Item.file`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileThere {
+    pub bytes: u64,
+    /// When the file was last changed, in Unix seconds.
+    pub modified_unix: u64,
 }
 
 /// Whether `word`, typed for `item`, is what the item stands as, so that it changes nothing. Two words change something
@@ -1397,6 +1424,8 @@ fn track_item(key: &str, kind: ItemKind, title: u32, stream: u32) -> Item {
         commentary_stays: false,
         special: false,
         out_by_rules: false,
+        second_path: None,
+        file: None,
     }
 }
 
@@ -1728,6 +1757,8 @@ fn collision_item(inputs: &DocInputs<'_>, key: &str, title: u32, path: &str, cop
         commentary_stays: false,
         special: false,
         out_by_rules: false,
+        second_path: None,
+        file: None,
     }
 }
 
@@ -1902,6 +1933,8 @@ fn title_item(key: &str, scanned: &Title, staged: Option<&String>, role: &str, a
         commentary_stays: false,
         special: false,
         out_by_rules: false,
+        second_path: None,
+        file: None,
     }
 }
 
@@ -2530,6 +2563,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         built_for: Some(made_for),
         disc_name: inputs.disc.volume_label.clone(),
         not_changeable: filed.then(|| review_facts::not_changeable(inputs.rip)).flatten(),
+        aside_until_unix: None,
     })
 }
 
@@ -2567,6 +2601,23 @@ fn made_for(inputs: &DocInputs<'_>, plan: &Plan, show: Option<&DocShow>) -> Buil
         another: !review_tv::own_identity(plan, &inputs.with),
         all: inputs.all,
     }
+}
+
+/// The final path of the title `key` with the copy number `n`, by the namer that files it (RF-R12): what `decide` gives
+/// for "keep_both" when `n` is the first number that is free. None without a path, and where the namer no longer gives
+/// the path that the decision has (another record, folder or role than the decision was made with), so that no name is
+/// said that the job would not take. Def: the review page's answers, task 5. Use: the engine's review worker.
+pub fn path_as_copy(inputs: &DocInputs<'_>, key: &str, n: u32) -> Option<String> {
+    let plan = inputs.record.plan.as_ref()?;
+    let planned = plan.titles.iter().find(|planned| planned.key == key)?;
+    let title = inputs.record.titles.iter().find(|title| title.key == key)?;
+    let decision = title.decision.as_ref()?;
+    let folder = library_folder(inputs, plan);
+    let named = |copy| path_with_copy(decision, &planned.role, inputs.tmdb, folder, copy, inputs.settings);
+    if decision.path.is_none() || named(decision.copy) != decision.path {
+        return None;
+    }
+    named(Some(n)).map(|named| named.path)
 }
 
 /// What a look at the library gave for the film or show the sheet is built for; None when there was no look, or one for
@@ -2710,6 +2761,8 @@ fn episode_item(
         commentary_stays: false,
         special: false,
         out_by_rules: false,
+        second_path: None,
+        file: None,
     }
 }
 
@@ -2895,6 +2948,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         built_for: Some(made_for),
         disc_name: inputs.disc.volume_label.clone(),
         not_changeable: None,
+        aside_until_unix: None,
     })
 }
 
@@ -4219,7 +4273,10 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use crate::decision::{Confidences, Disposition, FileDecision};
+    use self::folders::inputs_of;
+    use crate::decision::{
+        decide, Confidences, DecisionInputs, Disposition, FileDecision, COPY_LABEL_MAX, KEEP_BOTH_COPY,
+    };
     use crate::disc::{disc, Disc};
     use crate::job::{Held, State};
     use crate::lang::wanted_languages;
@@ -4228,7 +4285,7 @@ mod tests {
     use crate::lookup::{Identity, IdentityStep, Kind, RuntimeFacts};
     use crate::naming::NamedPath;
     use crate::plan::extras::ExtraKind;
-    use crate::plan::movie::TitleRule;
+    use crate::plan::movie::{LibraryFacts, TitleRule};
     use crate::plan::{KindSource, Mode, Plan, PlanEvidence, PlannedRole, PlannedTitle};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::refusal::assert_refusals;
@@ -4238,10 +4295,11 @@ mod tests {
     };
     use crate::review::{Note, Noted, ReviewReason};
     use crate::robot::parse;
+    use crate::settings::EditionStyle;
     use crate::testsupport::scan_text;
-    use crate::tracks::audio::{AudioDecision, AudioTrack, LangGroup};
+    use crate::tracks::audio::{AudioDecision, AudioFacts, AudioTrack, LangGroup};
     use crate::tracks::layout::layout;
-    use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleTrack};
+    use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleFacts, SubtitleTrack};
     use crate::tracks::{subtitle_name, SubtitleRole};
 
     const KEY: &str = "t00-00801";
@@ -5146,6 +5204,158 @@ mod tests {
         decided(&mut held).reviews = vec![ReviewReason::PathCollision];
         let doc = doc_with(&held, &disc, false, &collisions).unwrap();
         assert!(doc.titles.iter().flat_map(|title| &title.items).any(|item| item.kind == ItemKind::Collision));
+    }
+
+    /// What a sheet of `record` is built from, with the TMDb record `film` and the look `folder`.
+    fn filed_as<'a>(
+        record: &'a JobRecord,
+        disc: &'a Disc,
+        film: Option<&'a TmdbRecord>,
+        folder: Option<&'a WorkFolder>,
+        settings: &'a Settings,
+    ) -> DocInputs<'a> {
+        DocInputs { tmdb: film, folder, settings, ..inputs_of(record, disc) }
+    }
+
+    /// What Decide decides for the one title of the job of `inputs` with a file at its plain path, `taken` copy numbers
+    /// in use after it, and the answers `overrides`.
+    fn decided_beside_a_file(inputs: &DocInputs<'_>, taken: u32, overrides: Option<&Overrides>) -> FileDecision {
+        let plan = inputs.record.plan.as_ref().unwrap();
+        let library = LibraryFacts { path_collision: true, copy_labels_taken: taken, ..LibraryFacts::default() };
+        decide(&DecisionInputs {
+            plan,
+            disc: inputs.disc,
+            planned: &plan.titles[0],
+            title: inputs.disc.title(SCAN_TITLE).unwrap(),
+            audio: AudioFacts::default(),
+            subtitles: SubtitleFacts::default(),
+            record: inputs.tmdb,
+            library: &library,
+            rip_reviews: Vec::new(),
+            read_errors: Vec::new(),
+            overrides,
+            remembered_differs: false,
+            missing: Vec::new(),
+            folder: inputs.folder,
+            settings: inputs.settings,
+        })
+        .unwrap()
+    }
+
+    /// RF-R12: the name that the sheet gives the second file is the one that Decide gives it, in each style, for a
+    /// movie, a version of it and an episode, in the namer's own folder and in one of the library.
+    #[test]
+    fn a_second_file_is_named_as_decide_names_it() {
+        let disc = film_disc();
+        let feature = |edition: Option<&str>| {
+            PlannedRole::Feature { edition: edition.map(str::to_string), theatrical: edition.is_none() }
+        };
+        let name = Some("The Late Tram".to_string());
+        let episode = PlannedRole::Episode(crate::plan::tv::Episode { season: Some(1), episodes: vec![2], name });
+        let of_a_movie = (TmdbKind::Movie, "Seven Quiet Kettles");
+        for (role, (kind, title)) in [
+            (feature(None), of_a_movie),
+            (feature(Some("Director's Cut")), of_a_movie),
+            (episode, (TmdbKind::Tv, "Marmalade Station")),
+        ] {
+            let identity = TmdbIdentity { kind, id: 900001 };
+            let film = TmdbRecord {
+                identity,
+                title: title.to_string(),
+                original_title: title.to_string(),
+                year: Some(2004),
+                original_language: Some("en".to_string()),
+                runtime: None,
+                imdb_id: None,
+                tvdb_id: None,
+                seasons: Vec::new(),
+            };
+            let by_hand = WorkFolder {
+                format: crate::folders::WORK_FOLDER_FORMAT.to_string(),
+                identity,
+                using: Some("Put here by hand".to_string()),
+                how: None,
+                found: Vec::new(),
+                gone: None,
+                open: false,
+                seasons: BTreeMap::new(),
+            };
+            let mut held = record(&disc);
+            let plan = held.plan.as_mut().unwrap();
+            plan.identity.tmdb = Some(identity);
+            plan.titles[0].role = role;
+            let folders = [None, Some(&by_hand)];
+            let cases = EditionStyle::ALL.into_iter().flat_map(|style| folders.map(|folder| (style, folder)));
+            for (style, folder) in cases {
+                let settings = Settings { edition_style: style, ..library_folders() };
+                let decide_it = |taken: u32, overrides: Option<&Overrides>| {
+                    decided_beside_a_file(&filed_as(&held, &disc, Some(&film), folder, &settings), taken, overrides)
+                };
+                let second = |job: &JobRecord, film: Option<&TmdbRecord>, folder: Option<&WorkFolder>, n: u32| {
+                    path_as_copy(&filed_as(job, &disc, film, folder, &settings), KEY, n)
+                };
+                let decision = decide_it(0, None);
+                let plain = decision.path.clone().unwrap().path;
+                let overrides = Overrides {
+                    collision: vec![CollisionAnswer { path: plain.clone(), action: Collision::KeepBoth }],
+                    ..Overrides::default()
+                };
+                let with = |decision: FileDecision| {
+                    let mut job = held.clone();
+                    job.titles[0].decision = Some(decision);
+                    job
+                };
+                let once = with(decision);
+                let again = with(decide_it(5, Some(&overrides)));
+                for n in [KEEP_BOTH_COPY, 3, COPY_LABEL_MAX] {
+                    let both = decide_it(n - KEEP_BOTH_COPY, Some(&overrides));
+                    assert_eq!(both.copy, Some(n));
+                    let named = both.path.map(|named| named.path);
+                    assert_ne!(named.as_ref(), Some(&plain));
+                    assert_eq!(second(&once, Some(&film), folder, n), named, "{style:?} {folder:?}");
+                    // A job that keeps both already, and finds a file at that name too.
+                    assert_eq!(second(&again, Some(&film), folder, n), named, "{style:?} {folder:?}");
+                }
+                // No path, no name; nor is one said that the job would not take.
+                let mut pathless = once.clone();
+                decided(&mut pathless).path = None;
+                let renamed = TmdbRecord { title: "Eight Quiet Kettles".to_string(), ..film.clone() };
+                let another = if folder.is_some() { None } else { Some(&by_hand) };
+                for name in [
+                    second(&pathless, Some(&film), folder, 2),
+                    second(&once, None, folder, 2),
+                    second(&once, Some(&renamed), None, 2),
+                    second(&once, Some(&film), another, 2),
+                    path_as_copy(&filed_as(&once, &disc, Some(&film), folder, &settings), "t09-00809", 2),
+                ] {
+                    assert_eq!(name, None, "{style:?} {folder:?}");
+                }
+            }
+        }
+    }
+
+    /// The four keys that only the engine fills are left out of what `document` gives, also on a collision item, and a
+    /// document from before them is read.
+    #[test]
+    fn what_only_the_engine_knows_is_left_out_of_a_built_document() {
+        let disc = film_disc();
+        let mut held = record(&disc);
+        decided(&mut held).reviews = vec![ReviewReason::PathCollision];
+        let doc = sheet(&held, &disc, false);
+        let text = serde_json::to_string(&doc).unwrap();
+        for key in ["second_path", "file", "aside_until_unix", "place"] {
+            assert!(!text.contains(&format!("\"{key}\":")), "{key}");
+        }
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), doc);
+        let id = format!("{KEY} collision");
+        let mut filled = ReviewDoc { aside_until_unix: Some(7), ..doc };
+        let item = filled.titles.iter_mut().flat_map(|title| &mut title.items).find(|item| item.id == id).unwrap();
+        item.second_path = Some("M:/Movies/F (2000)/F (2000) - 2160p 2.mkv".to_string());
+        item.file = Some(FileThere { bytes: 5, modified_unix: 6 });
+        let text = serde_json::to_string(&filled).unwrap();
+        assert!(text.contains(r#""file":{"bytes":5,"modified_unix":6}"#), "{text}");
+        assert!(text.contains(r#""aside_until_unix":7"#), "{text}");
+        assert_eq!(serde_json::from_str::<ReviewDoc>(&text).unwrap(), filled);
     }
 
     #[test]
