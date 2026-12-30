@@ -602,7 +602,8 @@ disc is out. A *place* is one of the `file_phase_concurrency` jobs that can be i
 - **lazymkv measures itself.** Nine kinds of work are timed: the rip, the disc copy, a title taken out of a copy, the
   subtitle tracks taken out, the reading of picture subtitles, the sound levels, the sound checksums, the menu map and
   the final file. Only a piece that ended well counts. The newest ten of each kind are kept in `pace.json`; for the rip
-  and the disc copy it is ten for each drive and kind of disc. A piece for an extra is not kept (pull request 6).
+  and the disc copy it is ten for each drive and kind of disc. An extra's rip and extraction are kinds of their own
+  ("The expected times with extras").
 - **The estimate** is the rest of the running piece at its own speed, then each piece to come at the median of its kind,
   scaled to the title's size, then the jobs ahead in the file phase. A pass that will not run is not counted (pull
   request 4's table says which).
@@ -724,8 +725,6 @@ on them.
 - When a movie is known at the plan but its record from TMDb comes only after the disc is out, what is due is guessed
   without the movie's own language until the measuring step starts. The time can be too late for that long. What is
   measured does not change.
-- Extras count in both times at the movies' speeds, so a disc with many of them comes out later than said
-  (pull request 6).
 
 ### Not tested
 
@@ -795,9 +794,9 @@ question on which of two sound tracks plays first.
   `<t>/found-mkvmerge.json` (mkvmerge's reading of a file that was in the library); in `drives.json` the key
   `told_questions`.
 - **The expected times** (pull request 5) count the extras: a disc that is ripped is out only when its extras are ripped
-  too, and a job is in the library when `filed` is said, after its extras. No sentence changes. The speed of an extra's
-  piece is not kept in `pace.json`, since a small file is mostly the program's start and a disc's extras could fill all
-  ten samples (KP6-E24, E25).
+  too, and a job is in the library when `filed` is said, after its extras. No sentence changes. The speed of an extra
+  is not mixed with the movies' (KP6-E24, E25). How it is worked out changed after the first real disc: "The expected
+  times with extras".
 - **A stop that waits** (`lazymkvctl stop --wait`, `stopping-and-coming-back.md`) holds the next extra's rip back. When
   the disc is taken out meanwhile, the extras still to be ripped are left out at once, and the next engine files the
   movie. Two tests in `engine_wait.rs` show it, one during an extra's rip and one before a rip that is held back.
@@ -868,7 +867,7 @@ on them one by one. E18 and E21 narrow E17 and R12.
 | KP6-E22 | An entry of TheDiscDB without a TMDb ID counts as the movie in hand when its title is the record's, for the names of extras only. A record that arrives late names them. | An extra has a name from an entry of another movie with the same title. |
 | KP6-E23 | The small findings of the final review stay. Those a user can meet are under "Known limits". | As each line there says. |
 | KP6-E24 | Extras count in both expected times, and no sentence is new. | The library time is later than the movie's own by the extras' final files. |
-| KP6-E25 | The speed of an extra's piece is not kept in `pace.json`. | A disc with many extras comes out some minutes later than said. |
+| KP6-E25 | The speed of an extra's piece is not kept in `pace.json`. Since KP6-E26 this holds for its final file only. | A disc with many extras comes out some minutes later than said. |
 
 ### The final review
 
@@ -895,7 +894,8 @@ fault and seven important ones, all fixed in one more round that was read again:
   the engine's unit tests, `engine_pace` and `engine_extras` ran again after it, with none failed. Nothing ran on Windows
   or Linux before the pull request.
 
-A real disc with extras is still owed: after the merge and an install, one movie's disc with extras, seen in Jellyfin.
+The first real disc with extras was ripped on 2026-12-30, a movie's Blu-ray with eight of them. All eight were read. It
+showed that the expected times were too early: "The expected times with extras".
 
 ### Known limits
 
@@ -929,10 +929,61 @@ A real disc with extras is still owed: after the merge and an install, one movie
 - A few sheets say "film" and "movie" side by side.
 - While a job is filed a second time, extras that are in their place already count as still to come, so its library time
   is too late until they are passed over.
-- An extra's own time is worked out from the movies' speeds and leaves out the program's start for each, so a disc
-  with many extras comes out some minutes later than said.
+- Until a first extra was ripped in a drive, extras count at the movies' speed there, and they are slower. On the first
+  disc with extras the disc is out some minutes later than said, until its first extra is ripped.
+- The final file of an extra counts at the movies' speed, without the start of `mkvmerge`.
 
 ### What the next pull requests take from this one
 
 - The desktop app shows `keep_news` from the snapshot.
-- The time MakeMKV takes to start for each extra is measured on the first real disc (KP6-R2).
+
+## The expected times with extras
+
+Branch `claude/extras-expected-time`, 2026-12-30, on the owner's word after the first real disc with extras: fix the
+time, and by nothing that holds for one PC only.
+
+### What was wrong
+
+`lazymkvctl status` said that the disc would be out six minutes before it was. Two things were not counted:
+
+- **MakeMKV starts anew for each title.** It lists the drives and opens the whole disc again before it copies anything.
+  That took about 30 seconds for each extra, whatever its size.
+- **An extra is copied more slowly than a movie**, on that disc at a little more than half the speed.
+
+### What it does now
+
+- **The opening is measured on the disc itself.** The job's own scan opens the disc in the same way and does nothing
+  else. It took 23.0 seconds, and the opening before each of the six titles that were looked at 22.6 to 23.3. So the
+  time of the job's first drive listing and of its scan counts before each extra. It is known before the first rip, on
+  any PC, in any drive and for any disc, also one that takes minutes to open. No number is built in.
+- **An extra has a speed of its own**, learned as the others are: `pace.json` has two more kinds, `rip_extra` and
+  `extract_extra`, the newest ten of each, and for the rip ten for each drive and kind of disc. The time that is kept is
+  without the opening. Until there is one, the movies' speed counts.
+- **Of a disc that was copied whole** the same holds for each extra that is taken out of the copy, with the time of the
+  copy's scan.
+
+| For the eight extras of that disc | Seconds |
+|---|---|
+| What they took | 583 |
+| What was said before | 189 |
+| What is said now, before any extra was ripped in the drive | 415 |
+| What is said now of such a disc, once the speed of such extras is learned | 579 |
+
+The last three are worked out from the times that the rip recorded. No second disc was ripped with this change.
+
+On the Mac the tests of the core, the engine, the app model, `engine_pace` and `engine_extras` passed, 4,750 in all.
+Nothing ran on Windows or Linux before the pull request.
+
+### Rulings
+
+The owner has not ruled on them.
+
+| Ruling | What was decided, and why | If it is wrong |
+|---|---|---|
+| KP6-E26 | What opens the disc is taken from the job's own first listing and scan and is not learned from earlier discs, since it depends on the disc. The rest of an extra's time is learned by itself. | A time. |
+| KP6-E27 | An extra whose rip took no longer than the scan leaves no speed. | One sample less. |
+| KP6-E28 | Episodes count as before, by the plain time of whole rips, since their own openings are in it. | On a show's disc right after movies, about half a minute for each episode. |
+| KP6-E29 | While a rip's own speed is not known yet, the time since its start counts, also after MakeMKV began its count anew. Before, the opening of the disc was forgotten there and came on top once more. | The running title's time. |
+
+An older lazymkv does not know the two kinds. It drops such a `pace.json` with its line in `engine.log` and learns the
+speeds again.
