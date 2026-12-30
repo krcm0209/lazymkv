@@ -252,7 +252,7 @@ fn run_start(needs: SetupNeeds) -> (i32, String) {
 fn run_undo(pc: &dyn SetupPc, all: bool) -> (i32, String) {
     let left = undo(pc, all);
     if left.is_empty() {
-        (0, "Nothing of it is left.".to_string())
+        (0, "What was to be deleted is gone.".to_string())
     } else {
         (1, left.join("\n"))
     }
@@ -720,7 +720,7 @@ mod tests {
     /// The uninstaller shows the lines as they are.
     #[test]
     fn undo_says_that_nothing_is_left_or_what() {
-        let nothing = said(0, "Nothing of it is left.");
+        let nothing = said(0, "What was to be deleted is gone.");
         assert_eq!(ctl(&["setup", "undo"], Some(&idle())), nothing);
         let pc = idle();
         assert_eq!(ctl(&["setup", "undo", "--all"], Some(&pc)), nothing);

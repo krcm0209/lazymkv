@@ -16,7 +16,7 @@ use lazymkv_platform::shares::{host_of, CREDENTIAL_PREFIX};
 use lazymkv_platform::TEMP_SUFFIX;
 use serde_json::{Map, Value};
 
-use crate::menu_remove::{why, RUNS_DIR, WORK_DIR};
+use crate::menu_remove::{why, LOCK_LEFT, NOT_TAKEN_DOWN, RUNS_DIR, USER_LOCK, WORK_DIR};
 
 /// How long `menu-remove` may take.
 const MOST: Duration = Duration::from_secs(120);
@@ -35,14 +35,21 @@ pub(crate) fn undo(pc: &dyn SetupPc, all: bool) -> Vec<String> {
     }
     let mut left = Vec::new();
     let user = pc.user_folder().filter(|folder| folder.is_absolute());
-    let place = |name: &str| user.as_deref().unwrap_or(Path::new(USER_FOLDER)).join(name).display().to_string();
-    if let Some(reason) = menu_remove(pc, &["menu-remove"], user.as_deref(), &[WORK_DIR, RUNS_DIR]) {
-        let place = place(WORK_DIR);
-        left.push(format!("What agent mode set up is still there: {reason}. You find it in {place}."));
+    let shown = user.as_deref().unwrap_or(Path::new(USER_FOLDER));
+    if let Some((code, reason)) = menu_remove(pc, &["menu-remove"], user.as_deref(), &[WORK_DIR, RUNS_DIR]) {
+        let place = match code {
+            // The work folder is gone by then.
+            Some(LOCK_LEFT) => Some(shown.with_file_name(USER_LOCK)),
+            // `menu-remove` makes the work folder where there is none, and takes that one away again.
+            Some(NOT_TAKEN_DOWN) => Some(shown.join(WORK_DIR)).filter(|work| !is_gone(work)),
+            _ => Some(shown.join(WORK_DIR)),
+        };
+        let place = place.map(|place| format!(" You find it in {}.", place.display())).unwrap_or_default();
+        left.push(format!("What agent mode set up is still there: {reason}.{place}"));
     }
     if all {
-        if let Some(reason) = menu_remove(pc, &["menu-remove", "--runs"], user.as_deref(), &[RUNS_DIR]) {
-            let place = place(RUNS_DIR);
+        if let Some((_, reason)) = menu_remove(pc, &["menu-remove", "--runs"], user.as_deref(), &[RUNS_DIR]) {
+            let place = shown.join(RUNS_DIR).display().to_string();
             left.push(format!("The logs of agent mode are still there: {reason}. You find them in {place}."));
         }
         if let Err(reason) = pc.forget_passwords() {
@@ -68,25 +75,30 @@ fn nothing_runs(pc: &dyn SetupPc) -> Result<(), String> {
     }
 }
 
-/// Runs this program with `args`, which is a `menu-remove`, as the user. Gives the reason when it did not do it. When
-/// it could not even start and none of the folders `made` is below `user`, there is nothing to remove and so nothing to
-/// say (TS-R26).
-fn menu_remove(pc: &dyn SetupPc, args: &[&str], user: Option<&Path>, made: &[&str]) -> Option<String> {
+/// Runs this program with `args`, which is a `menu-remove`, as the user. When it did not do it, gives its exit code, if
+/// it gave one, and the reason. When it could not even start and none of the folders `made` is below `user`, there is
+/// nothing to remove and so nothing to say (TS-R26).
+fn menu_remove(pc: &dyn SetupPc, args: &[&str], user: Option<&Path>, made: &[&str]) -> Option<(Option<i32>, String)> {
     match pc.own_program().and_then(|program| pc.as_user(&program, args, MOST)) {
         Ok(Some(0)) => None,
-        Ok(Some(code)) => Some(why(code)),
-        Ok(None) => Some("it did not end".to_string()),
+        Ok(Some(code)) => Some((Some(code), why(code))),
+        Ok(None) => Some((None, "it did not end".to_string())),
         Err(reason) => {
             let used = user.is_none_or(|user| made.iter().any(|name| !is_gone(&user.join(name))));
-            used.then_some(reason)
+            used.then_some((None, reason))
         }
     }
 }
 
-/// Deletes the desktop app's files and its folder. Gives the line when something of it is left.
+/// Deletes the desktop app's files and its folder. Gives the line when something of it is left. A folder that is not
+/// there is left at that, here and in `data_folder`: an ordinary program can make one at any moment, also as a link to
+/// another folder, and the look at the folder passes where there is none.
 fn app_folder(pc: &dyn SetupPc) -> Option<String> {
     let what = "The desktop app's own files are still there";
     let Some(folder) = whole(pc.app_folder()) else { return Some(format!("{what}: Windows did not say where.")) };
+    if is_gone(&folder) {
+        return None;
+    }
     // Somebody can have started lazymkv while `menu-remove` ran.
     let looked = nothing_runs(pc).and_then(|()| pc.look_at_app_folder(&folder));
     let deleted = looked.and_then(|()| delete(&folder, &[], &APP_FILES, None));
@@ -100,9 +112,11 @@ fn data_folder(pc: &dyn SetupPc) -> Vec<String> {
     let what = "Your settings and lazymkv's list of discs are still there";
     let Some(folder) = whole(pc.data_folder()) else { return vec![format!("{what}: Windows did not say where.")] };
     let mut left = Vec::new();
+    if is_gone(&folder) {
+        return left;
+    }
     let deleted = pc.look_at_folder(&folder).and_then(|()| {
-        let sorted = by_choice(&folder);
-        let (goes, stays) = sorted.ok_or_else(|| "lazymkv could not read which folders you chose".to_string())?;
+        let (goes, stays) = by_choice(&folder)?;
         // Once more, since the places of the user's folders can have taken a while.
         nothing_runs(pc)?;
         pc.look_at_folder(&folder)?;
@@ -159,32 +173,37 @@ fn delete(folder: &Path, folders: &[&str], files: &[&str], kept: Option<&str>) -
 }
 
 /// Of the lazymkv folders in the data folder `data`, the names of those that go, and the paths of the folders that the
-/// user chose in the others, as the user wrote them. None when that is not known. A folder that the user chose once and
-/// has changed in the settings since, or gave as a share of this same PC, is not recognised.
-fn by_choice(data: &Path) -> Option<(Vec<&'static str>, Vec<String>)> {
-    let chosen = chosen(data)?;
-    let (mut goes, mut stays) = (Vec::new(), Vec::new());
+/// user chose in the others, as the user wrote them, each once. Err says why that is not known. A folder that the user
+/// chose once and has changed in the settings since, or gave as a share of this same PC, is not recognised.
+fn by_choice(data: &Path) -> Result<(Vec<&'static str>, Vec<String>), String> {
+    let chosen = chosen(data).ok_or_else(|| "lazymkv could not read which folders you chose".to_string())?;
+    let (mut goes, mut stays) = (Vec::new(), Vec::<String>::new());
     for name in DATA_FOLDERS {
         let folder = data.join(name);
         if is_gone(&folder) {
             continue;
         }
-        let mut in_it = Vec::new();
+        let mut chosen_in_it = false;
         for root in &chosen {
-            if holds(&folder, root)? {
-                in_it.push(root.clone());
+            if !holds(&folder, root)? {
+                continue;
+            }
+            chosen_in_it = true;
+            // The user can have written the same folder in two ways.
+            if !stays.iter().any(|other| within(root, Path::new(other)) && within(other, Path::new(root))) {
+                stays.push(root.clone());
             }
         }
-        if in_it.is_empty() {
+        if !chosen_in_it {
             goes.push(name);
         }
-        stays.extend(in_it);
     }
-    Some((goes, stays))
+    Ok((goes, stays))
 }
 
-/// The folders that the user chose, as the settings in `data` have them, each once. Without a settings file nothing
-/// was chosen. None when the file does not say it: when it can't be read, or a folder in it is no whole path.
+/// The folders that the user chose, as the settings in `data` have them. Without a settings file nothing was chosen.
+/// None when the file does not say it: when it can't be read, or a folder in it is no whole path. To Windows a path
+/// without a drive is none, since it begins on the drive that the program runs on.
 fn chosen(data: &Path) -> Option<Vec<String>> {
     let settings = match fs::read_to_string(data.join(SETTINGS)) {
         Ok(text) => serde_json::from_str::<Map<String, Value>>(&text).ok()?,
@@ -200,31 +219,33 @@ fn chosen(data: &Path) -> Option<Vec<String>> {
         if configured_root(Some(root)).is_none() {
             continue;
         }
-        if !is_absolute_root(root) {
+        if !is_absolute_root(root) || (cfg!(windows) && !Path::new(root).is_absolute()) {
             return None;
         }
-        if !chosen.iter().any(|other| other == root) {
-            chosen.push(root.to_string());
-        }
+        chosen.push(root.to_string());
     }
     Some(chosen)
 }
 
 /// Whether the folder `root`, which the user chose, is there and is lazymkv's folder `own` or in it: by the names, and
 /// else by the places that both lead to. A share goes by its name alone, as in the engine's check of a new folder, so
-/// that nobody waits for a computer that is off. None when Windows does not say where a path leads.
-fn holds(own: &Path, root: &str) -> Option<bool> {
+/// that nobody waits for a computer that is off. Err when Windows does not say where a path leads.
+fn holds(own: &Path, root: &str) -> Result<bool, String> {
     if within(root, own) {
-        return Some(!is_gone(Path::new(root)));
+        return Ok(!is_gone(Path::new(root)));
     }
     if host_of(root).is_some() {
-        return Some(false);
+        return Ok(false);
     }
+    let not_said = |path: &Path| format!("Windows does not say where {} leads", path.display());
     match fs::canonicalize(root) {
-        Ok(place) => Some(within(place.to_str()?, &fs::canonicalize(own).ok()?)),
+        Ok(place) => {
+            let own = fs::canonicalize(own).map_err(|_| not_said(own))?;
+            Ok(within(place.to_str().ok_or_else(|| not_said(&place))?, &own))
+        }
         // What is not there is in no folder.
-        Err(error) if is_absent(&error) => Some(false),
-        Err(_) => None,
+        Err(error) if is_absent(&error) => Ok(false),
+        Err(_) => Err(not_said(Path::new(root))),
     }
 }
 
@@ -239,12 +260,13 @@ fn is_absent(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
+    use std::time::Instant;
 
     use lazymkv_core::settings::Settings;
     use lazymkv_core::testsupport::Scratch;
-    use lazymkv_platform::fakes::FakePc;
+    use lazymkv_platform::fakes::{FakePc, RealTime};
     use serde_json::json;
 
     use super::super::tests::{APP, ENGINE};
@@ -318,12 +340,6 @@ mod tests {
         )
     }
 
-    /// The line for a data folder that is whole because its settings did not say which folders the user chose.
-    fn not_known(pc: &FakePc) -> String {
-        let folder = data(pc);
-        format!("{DATA_LEFT}lazymkv could not read which folders you chose. You find them in {}.", folder.display())
-    }
-
     /// A link at `at` to the folder `target`: on Windows a junction, which needs no right.
     fn link(target: &Path, at: &Path) {
         #[cfg(unix)]
@@ -379,6 +395,46 @@ mod tests {
         assert_eq!(undo(&pc, false), [""; 0]);
     }
 
+    /// An ordinary program can make a folder in `C:\ProgramData` that is not there, also as a link to another one.
+    #[test]
+    fn nothing_is_deleted_in_a_folder_that_comes_meanwhile() {
+        for all in [false, true] {
+            let pc = never_used();
+            let theirs = app(&pc).with_file_name("theirs");
+            fs::create_dir_all(theirs.join("jobs")).unwrap();
+            for name in ["app.log", "settings.json"] {
+                fs::write(theirs.join(name), "{}").unwrap();
+            }
+            let (target, places, asked) = (theirs.clone(), [app(&pc), data(&pc)], Cell::new(0));
+            // `undo` asks first of all, and then again before it deletes in one of the two folders.
+            let running = move || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    places.iter().for_each(|place| link(&target, place));
+                }
+                Running::default()
+            };
+            let pc = FakePc { real: Some(RealTime { since: Instant::now(), running: Box::new(running) }), ..pc };
+            assert_eq!(undo(&pc, all), [""; 0]);
+            assert_eq!(names(&theirs), ["app.log", "jobs", "settings.json"], "--all: {all}");
+        }
+    }
+
+    /// The look at the folder refuses one with a link in it, so this is about a link that comes after that.
+    #[test]
+    fn a_link_in_a_folder_of_the_list_goes_and_what_it_leads_to_stays() {
+        let pc = installed();
+        let films = data(&pc).with_file_name("films");
+        fs::create_dir(&films).unwrap();
+        fs::write(films.join("film.mkv"), "a film").unwrap();
+        let out = data(&pc).join("jobs").join("a").join("out");
+        link(&films, &out);
+        assert!(out.join("film.mkv").exists(), "proves nothing: the link leads elsewhere");
+        assert_eq!(undo(&pc, true), [""; 0]);
+        assert_eq!(names(&data(&pc)), ["mine.txt"]);
+        assert_eq!(fs::read_to_string(films.join("film.mkv")).unwrap(), "a film");
+    }
+
     #[test]
     fn what_is_left_is_named_with_its_place_and_the_rest_goes_on() {
         let pc = FakePc {
@@ -402,6 +458,26 @@ mod tests {
         ]);
         assert_eq!(names(&data(&pc)), ["mine.txt"]);
         assert_eq!(names(&app(&pc)), ["mine.txt"]);
+    }
+
+    /// `menu-remove` deletes the work folder before the lock file, so only that is there to be named.
+    #[test]
+    fn a_lock_file_that_is_left_is_named_itself() {
+        let pc = FakePc { user_codes: vec![Ok(Some(LOCK_LEFT))], ..never_used() };
+        let lock = pc.user_folder.clone().unwrap().with_file_name("lazymkv-menu-launch.lock");
+        let begin = "What agent mode set up is still there: its lock file could not be deleted. You find it in";
+        assert_eq!(undo(&pc, false), [format!("{begin} {}.", lock.display())]);
+    }
+
+    /// The container itself is in no folder.
+    #[test]
+    fn a_container_that_is_left_has_a_place_only_while_the_work_folder_is_there() {
+        let left = |pc: FakePc| undo(&FakePc { user_codes: vec![Ok(Some(NOT_TAKEN_DOWN))], ..pc }, false);
+        let line = "What agent mode set up is still there: Windows did not remove its container.";
+        assert_eq!(left(never_used()), [line]);
+        let pc = installed();
+        let place = pc.user_folder.clone().unwrap().join("menu-work");
+        assert_eq!(left(pc), [format!("{line} You find it in {}.", place.display())]);
     }
 
     /// Where a file of the list should be there is a folder with something in it. It is not lazymkv's.
@@ -589,6 +665,19 @@ mod tests {
         assert_eq!(undo(&with_settings(settings.to_string()), false), [""; 0]);
     }
 
+    #[test]
+    fn a_folder_that_is_written_in_two_ways_has_one_line() {
+        let pc = installed();
+        let films = data(&pc).join("work").join("films");
+        fs::create_dir(&films).unwrap();
+        let films = films.display().to_string();
+        let ways = [films.clone(), format!("{films}/"), format!("{films}/../films"), films.clone()];
+        let settings: Map<String, Value> = CHOSEN.map(String::from).into_iter().zip(ways.map(Value::from)).collect();
+        fs::write(data(&pc).join("settings.json"), Value::from(settings).to_string()).unwrap();
+        assert_eq!(undo(&pc, true), [chosen(&films)]);
+        assert_eq!(names(&data(&pc)), ["mine.txt", "settings.json", "work"]);
+    }
+
     /// The settings are the only thing that names the folder, so they stay for as long as it does.
     #[test]
     fn a_chosen_folder_is_still_known_the_next_time() {
@@ -648,7 +737,7 @@ mod tests {
                 assert!(within(&root, &work), "{way}");
                 continue;
             }
-            fs::write(data(&pc).join("settings.json"), json!({ "movies_root": root }).to_string()).unwrap();
+            fs::write(data(&pc).join("settings.json"), json!({"movies_root": root}).to_string()).unwrap();
             assert_eq!(undo(&pc, true), [chosen(&root)], "{way}");
             assert_eq!(names(&data(&pc)), ["mine.txt", "settings.json", "work"], "{way}");
             assert_eq!(names(&work), ["a", "films"], "{way}");
@@ -666,7 +755,7 @@ mod tests {
             r"\\nas.example\media\Movies".to_string(),
             "//nas.example/media/work".to_string(),
         ] {
-            let pc = with_settings(json!({ "movies_root": root }).to_string());
+            let pc = with_settings(json!({"movies_root": root}).to_string());
             assert_eq!(undo(&pc, true), [""; 0], "{root}");
             assert_eq!(names(&data(&pc)), ["mine.txt"], "{root}");
         }
@@ -718,17 +807,30 @@ mod tests {
             br#"{"tuning_root": "C:work"}"#,
         ] {
             let pc = with_settings(settings);
-            all_stays(&pc, &String::from_utf8_lossy(settings));
+            all_stays(&pc, NOT_READ, &String::from_utf8_lossy(settings));
         }
         let pc = installed();
         fs::remove_file(data(&pc).join("settings.json")).unwrap();
         fs::create_dir(data(&pc).join("settings.json")).unwrap();
-        all_stays(&pc, "no file");
+        all_stays(&pc, NOT_READ, "no file");
     }
 
-    /// `undo` leaves the whole data folder, and the rest goes on.
-    fn all_stays(pc: &FakePc, why: &str) {
-        assert_eq!(undo(pc, true), [not_known(pc)], "{why}");
+    /// Such a path begins at the top of the drive that this program happens to run on.
+    #[cfg(windows)]
+    #[test]
+    fn a_chosen_folder_without_its_drive_keeps_the_data_folder() {
+        for root in ["/ProgramData/lazymkv/jobs/films", r"\ProgramData\lazymkv\jobs\films"] {
+            all_stays(&with_settings(json!({"movies_root": root}).to_string()), NOT_READ, root);
+        }
+    }
+
+    /// The reason for settings that do not say which folders the user chose.
+    const NOT_READ: &str = "lazymkv could not read which folders you chose";
+
+    /// `undo` leaves the whole data folder for this `reason`, and the rest goes on.
+    fn all_stays(pc: &FakePc, reason: &str, why: &str) {
+        let line = format!("{DATA_LEFT}{reason}. You find them in {}.", data(pc).display());
+        assert_eq!(undo(pc, true), [line], "{why}");
         assert_eq!(names(&data(pc)).len(), DATA_FILES.len() + DATA_FOLDERS.len() + 1, "{why}");
         assert!(data(pc).join("jobs/a/file.txt").exists());
         assert_eq!(names(&app(pc)), ["mine.txt"]);
@@ -744,6 +846,6 @@ mod tests {
         link(&one, &other);
         link(&other, &one);
         fs::write(data(&pc).join("settings.json"), json!({"tv_root": one.display().to_string()}).to_string()).unwrap();
-        all_stays(&pc, "links in a circle");
+        all_stays(&pc, &format!("Windows does not say where {} leads", one.display()), "links in a circle");
     }
 }

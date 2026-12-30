@@ -14,6 +14,7 @@ use lazymkv_core::job::{
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::ReviewDoc;
+use lazymkv_core::settings::Settings;
 use lazymkv_core::ustar::ustar_entry;
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder};
 use lazymkv_dev::cmd::plan::PlanOptions;
@@ -1247,6 +1248,56 @@ fn engine_start_removes_a_leftover_work_folder() {
     h.restart();
     assert!(!h.data().join("work").exists());
     assert!(!h.engine_log().contains("could not be removed"), "{}", h.engine_log());
+}
+
+/// Changes settings.json, puts a film into `<data>/work/films` and starts the engine again. Gives the film's path and
+/// the lines of engine.log about the work folder, each without its time.
+fn started_with_films_in_the_work_folder(h: &Harness, change: impl FnOnce(&Path)) -> (PathBuf, Vec<String>) {
+    let films = h.data().join("work").join("films");
+    fs::create_dir_all(&films).unwrap();
+    fs::write(films.join("film.mkv"), "a film").unwrap();
+    change(&h.data().join("settings.json"));
+    h.restart();
+    let log = h.engine_log();
+    let lines = log.lines().filter(|line| line.contains(" the work folder "));
+    (films.join("film.mkv"), lines.map(|line| line.split_once(' ').unwrap().1.to_string()).collect())
+}
+
+/// `lazymkvctl setup undo` leaves such a folder and says so, and the start after a new installation must not delete it.
+/// The settings refuse one today, so it comes from older ones or from a file that was changed by hand.
+#[test]
+fn a_folder_of_the_settings_in_the_work_folder_stays_at_the_start() {
+    let all = serde_json::to_value(Settings::default()).unwrap();
+    let keys = all.as_object().unwrap().keys().filter(|key| key.ends_with("_root"));
+    for (at, key) in keys.enumerate() {
+        let h = harness(&["movie-direct"], settings());
+        let work = h.data().join("work");
+        // The work folder itself, or one in it.
+        let root = (if at % 2 == 0 { work.clone() } else { work.join("films") }).display().to_string();
+        let (film, lines) = started_with_films_in_the_work_folder(&h, |file| {
+            let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            settings[key] = json!(root);
+            fs::write(file, settings.to_string()).unwrap();
+        });
+        assert!(film.is_file(), "{key}");
+        let said = format!("the work folder {} stays, because {key} {root} lies in it", work.display());
+        assert_eq!(lines, [said], "{key}");
+    }
+}
+
+#[test]
+fn the_work_folder_stays_while_the_settings_cannot_be_read() {
+    let h = harness(&["movie-direct"], settings());
+    let work = h.data().join("work");
+    let (film, lines) = started_with_films_in_the_work_folder(&h, |file| fs::write(file, "{").unwrap());
+    assert!(film.is_file());
+    let said = format!("the work folder {} stays, because the settings could not be read", work.display());
+    assert_eq!(lines, [said]);
+    // Nothing is said where there is none.
+    fs::remove_dir_all(&work).unwrap();
+    let before = h.engine_log().len();
+    h.restart();
+    assert!(!h.engine_log()[before..].contains(" the work folder "), "{}", h.engine_log());
 }
 
 /// Review Focus 3, design part 10.7: a forced stop during a worker run kills the worker and leaves no work folder. The
