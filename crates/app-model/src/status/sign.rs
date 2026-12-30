@@ -375,7 +375,7 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Front {
             Front::of([words::SMALL_NO_SHOW, title, words::LINE_BY_HAND], words::DIGITS_OUT)
         }
         AsideKind::ByHand => {
-            let lines = [words::SMALL_COPIED, words::TITLE_DISC_OUT, words::LINE_DRIVE_SHUT];
+            let lines = [words::SMALL_COPIED, words::TITLE_TAKE_OUT, words::LINE_DRIVE_SHUT];
             Front::of(lines, words::DIGITS_OUT).saying(title, words::LINE_DRIVE_SHUT)
         }
     };

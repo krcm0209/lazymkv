@@ -98,8 +98,10 @@ pub const SMALL_MOMENT: &str = "One moment";
 
 /// The title on the sign: no disc is in a drive.
 pub const TITLE_NO_DISC: &str = "Put a disc in";
-/// A disc is copied.
-pub const TITLE_DISC_OUT: &str = "Take the disc out";
+/// A disc is copied and has come out. It stays true once the disc was taken, which no program can know of every drive.
+pub const TITLE_DISC_OUT: &str = "The disc is out";
+/// A disc is copied, and the drive did not let it go.
+pub const TITLE_TAKE_OUT: &str = "Take the disc out";
 /// The set-up is not finished.
 pub const TITLE_SET_UP: &str = "Finish the set-up first";
 /// No engine is there.

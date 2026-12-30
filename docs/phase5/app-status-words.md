@@ -40,7 +40,8 @@ These stand in its place:
 | Text | When |
 |---|---|
 | Put a disc in | no disc is in the drive |
-| Take the disc out | the disc is copied |
+| The disc is out | the disc is copied and has come out |
+| Take the disc out | the disc is copied, and the drive did not let it go |
 | Finish the set-up first | the set-up is not finished |
 | lazymkv is not running | the engine is not there |
 | lazymkv did not start | you asked for a start, and nothing came |
@@ -472,7 +473,7 @@ The page has other words for these, or nothing yet, but for the one on the extra
 ## The icon beside the clock
 
 The text beside the icon, its tooltip, tells of a disc by its title and how far it is: "The Paper Lighthouse: 62%",
-"The Paper Lighthouse: Take the disc out", "Seven Quiet Kettles: Waiting for the network folder". Apart from the
+"The Paper Lighthouse: The disc is out", "Seven Quiet Kettles: Waiting for the network folder". Apart from the
 percentage these are the sign's own words, and so are "lazymkv is starting", "lazymkv is being updated" and "lazymkv:
 Checking what your discs are doing". When the drive has trouble with a disc before its copy begins, the tooltip has the
 note [below the row of lights](#below-the-row-of-lights): "The drive has trouble with this disc. lazymkv keeps trying."

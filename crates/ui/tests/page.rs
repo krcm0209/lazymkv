@@ -1517,7 +1517,7 @@ fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
     // Also on the page of Help.
     cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
     show(&mut cx, &page, sample("disc_out"));
-    assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: Take the disc out");
+    assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: The disc is out");
 }
 
 /// SP-E74: what comes into "Waiting for you" while the sign goes on with its disc.

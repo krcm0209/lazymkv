@@ -171,7 +171,7 @@ fn every_state_has_its_sign() {
     let reading = ["Now showing", LABEL, "Reading the disc", "12 min"];
     let copying = |digits| ["Now showing", LIGHTHOUSE, "Copying from the disc", digits];
     let disc_again = ["Intermission", LIGHTHOUSE, "Put the disc in again", "Waits"];
-    let out = ["All copied", "Take the disc out", "You can put the next one in", "Out"];
+    let out = ["All copied", "The disc is out", "You can put the next one in", "Out"];
     // Of a job that waits for something else nobody asks whether its disc is in the drive.
     let waiting = |line| [["Intermission", LIGHTHOUSE, line, "Waits"]; 2];
     let failed_sign = ["No show", LIGHTHOUSE, "Could not be copied", "Stopped"];
@@ -394,7 +394,7 @@ fn what_wins_on_the_sign() {
     // The work on one goes on, and another waits.
     let space = State::AwaitingSpace { return_to: boxed(State::Remuxing) };
     let story = in_state(State::Inspecting, false, |_| {}).job(other("kettles", space.clone()));
-    assert_eq!(title(&story), one("Take the disc out"));
+    assert_eq!(title(&story), one("The disc is out"));
     // One waits, and with the disc in the drive nothing happens.
     let story = quiet().job(other("kettles", space)).drive(at(20, 10), E, Disc, Some(LABEL));
     assert_eq!(title(&story), one(KETTLES));
@@ -598,11 +598,11 @@ fn the_four_steps_of_a_copy() {
     }
 }
 
-/// The sign then says "Take the disc out", or tells of another disc.
+/// The sign then says "The disc is out", or tells of another disc.
 #[test]
 fn the_card_names_a_disc_that_the_sign_does_not() {
     let out = in_state(State::Inspecting, false, |_| {}).page();
-    assert_eq!((out.sign.title.as_str(), headings(&out)[0]), ("Take the disc out", LIGHTHOUSE));
+    assert_eq!((out.sign.title.as_str(), headings(&out)[0]), ("The disc is out", LIGHTHOUSE));
     // It came back to that work, so there is no disc to take out (SP-R12).
     let back = Story::begins(all_well(), vec![lighthouse(at(18, 0), State::Remuxing)]).page();
     assert_eq!((back.sign.title.as_str(), headings(&back)[0]), ("Put a disc in", LIGHTHOUSE));
@@ -610,9 +610,9 @@ fn the_card_names_a_disc_that_the_sign_does_not() {
 
 /// SP-E28: a new disc in the drive proves that the old one was taken out.
 #[test]
-fn a_new_disc_ends_take_the_disc_out() {
+fn a_new_disc_ends_the_disc_is_out() {
     let out = in_state(State::Inspecting, false, |_| {});
-    assert_eq!(out.page().sign.title, "Take the disc out");
+    assert_eq!(out.page().sign.title, "The disc is out");
     let read = out.drive(at(20, 12), E, Reading, None);
     assert_eq!(sign(&read.page()), ["Now showing", "Your disc", "Reading the disc", "6 min"]);
     assert_eq!(steps(&read.page()).1, ["Also in work: The Paper Lighthouse"]);
@@ -722,7 +722,7 @@ fn a_disc_copied_before_says_whether_the_movie_is_there() {
 fn a_job_that_failed_after_its_copy_is_in_the_card_only() {
     for from in [State::Extracting, State::Remuxing, State::Verified] {
         let copied = in_state(State::Ripping, false, |_| {}).job(lighthouse(at(20, 10), from.clone()));
-        assert_eq!(copied.page().sign.title, "Take the disc out", "{from:?}");
+        assert_eq!(copied.page().sign.title, "The disc is out", "{from:?}");
         // Two minutes after its disc left, and well within the ten in which a failed disc keeps the sign.
         let page = copied.job(lighthouse(at(20, 12), failed(FailureClass::Unknown, from.clone()))).page();
         assert_eq!(sign(&page), ["Next show", "Put a disc in", "lazymkv does the rest", "Ready"], "{from:?}");
@@ -1846,10 +1846,10 @@ fn an_older_failed_job_of_the_drive_does_not_take_the_disc() {
     of_the_older(&story.page());
 
     let story = story.job(lighthouse(at(20, 16), State::Ejected { after_copy: false }));
-    assert_eq!(sign(&story.page())[..2], ["All copied", "Take the disc out"]);
+    assert_eq!(sign(&story.page())[..2], ["All copied", "The disc is out"]);
     of_the_older(&story.page());
     let story = story.drive(at(20, 16), E, Empty, None).job(lighthouse(at(20, 17), State::Inspecting));
-    assert_eq!(sign(&story.page())[..2], ["All copied", "Take the disc out"]);
+    assert_eq!(sign(&story.page())[..2], ["All copied", "The disc is out"]);
     of_the_older(&story.page());
 }
 
@@ -1870,7 +1870,7 @@ fn every_disc_in_a_row_has_its_place() {
     // The first is copied, and its disc comes out. The second begins, and the third comes in.
     let story = story.job(lighthouse(NOW, State::Inspecting)).drive(NOW, E, Empty, None);
     // Reading the files of a whole-disc copy keeps the drives waiting too, and else this lasts for a moment.
-    assert_eq!(first(&story), shown("Take the disc out", "You can put the next one in", &["Next: QUIET_KETTLES"]));
+    assert_eq!(first(&story), shown("The disc is out", "You can put the next one in", &["Next: QUIET_KETTLES"]));
     let story = story.job(with_disc(kettles(NOW + 1, State::Detected)));
     let story = story.drive(NOW + 1, F, Disc, Some("QUIET_KETTLES"));
     let read = "Reading the disc";
@@ -2271,8 +2271,8 @@ fn a_new_state_is_said_once() {
     // The sign says the same of both.
     let (first, second) = (in_state(State::Inspecting, false, |_| {}), second(State::Inspecting));
     assert_eq!(first.page().sign, second.page().sign);
-    assert_eq!(said(first), "The Paper Lighthouse: Take the disc out");
-    assert_eq!(said(second), "Seven Quiet Kettles: Take the disc out");
+    assert_eq!(said(first), "The Paper Lighthouse: The disc is out");
+    assert_eq!(said(second), "Seven Quiet Kettles: The disc is out");
 }
 
 /// What is said of each page when it takes the place of the one before it.
@@ -2360,7 +2360,7 @@ fn two_changes_between_two_drawings_are_both_said() {
         assert!(page.show(story.page()));
     }
     page.draw();
-    let all = "The Paper Lighthouse: Take the disc out. Seven Quiet Kettles: Waiting for you. Last check: OK";
+    let all = "The Paper Lighthouse: The disc is out. Seven Quiet Kettles: Waiting for you. Last check: OK";
     assert_eq!(page.said(), all);
 }
 

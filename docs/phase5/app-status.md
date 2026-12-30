@@ -5,7 +5,7 @@ These are the notes of the desktop app's third pull request, which came in two h
 `docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its reviews SP-E1 to SP-E112. Both are in [tables below](#rulings).
+while it was built and after its reviews SP-E1 to SP-E113. Both are in [tables below](#rulings).
 
 ## What the two halves deliver
 
@@ -221,7 +221,7 @@ The owner approved the plan with these. SP-R25, R26 and R28 came with 3b. A dash
 | SP-R9 | An account that is not an administrator is told in Windows' own box, not on a page. Such an app has no icon and nothing to connect to. | One more state and a start without raised rights. |
 | SP-R10 | One value holds the whole page. It is drawn only when it changes, and tests, trial and pictures use the same made-up ones. | – |
 | SP-R11 | The order on the sign: not connected; set-up; a disc in work; a disc that needs a hand, was copied before or could not be copied; work that goes on without its disc; waiting; a disc with which nothing happens; no disc. A disc that was not copied keeps the sign for 10 minutes after it left. | One number. |
-| SP-R12 | "Take the disc out" shows only for a disc whose copy the app saw end. No program can know that an open drive was emptied. | An app that starts in the middle does not say it. |
+| SP-R12 | "The disc is out" shows only for a disc whose copy the app saw end. No program can know that an open drive was emptied. | An app that starts in the middle does not say it. |
 | SP-R13 | "Copied before" is remembered by the app, since the engine only says it once. | An app that was not running does not know. |
 | SP-R14 | A step comes from the job's state, and from the running action when the engine names one. | – |
 | SP-R15 | The percentage is the engine's, also when it falls. 40 bulbs, 20 below 980 px, 10 below 640. Nothing is animated. | – |
@@ -277,7 +277,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E25 | An expected time that is past counted as none. SP-E58 changes this. | – |
 | SP-E26 | One rule says when a title is sure. | Nothing. |
 | SP-E27 | A title with braces in it is never read as a place in a sentence. | Nothing. |
-| SP-E28 | "Take the disc out" also ends when the drive reads again. | A disc pushed back in loses the sentence. |
+| SP-E28 | "The disc is out" also ends when the drive reads again. | A disc pushed back in loses the sentence. |
 | SP-E29 | Ended by SP-E87. "Put the disc in again." went once the same disc had a younger job. | A younger job that the engine no longer sends brings it back. |
 | SP-E30 | "You already have this one" goes when its job is deleted, and a failed job shows as failed. SP-E73 changes this. | – |
 | SP-E31 | A job made more than 180 s after the drive began to read counts its minutes from its own start, since the disc waited. | A shorter wait counts in. |
@@ -362,13 +362,14 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E110 | The percentage counts the copy alone. MakeMKV counts to the end while it looks for drives, and again while it opens the disc; the engine no longer passes that on. It knows both by MakeMKV's own numbers for them. Seen with the first real disc: 0%, 100%, 0%, 20%, 0%, and then the copy. | With a MakeMKV that uses other numbers the percentage jumps as before. |
 | SP-E111 | While the disc is opened for a later title, the engine tells what is copied already: when that title begins, and to an app that connects then. | One more message for each title. |
 | SP-E112 | An app that connects between two titles shows 0% until the disc is opened for the next one, 6 to 12 seconds in the recorded copies. | The page says for some seconds that the copy has just started. |
+| SP-E113 | After a finished copy the page says "The disc is out", which stays true once the disc was taken. Nothing tells lazymkv of that with a slot drive or an open tray. "Take the disc out" stays for a disc that the drive did not let go. | Nothing asks the user to take the disc out but the open drive itself. |
 
 ## What differs from the design
 
 - The app never starts the engine by itself (SP-R32). The design has it try three times after 10 s. The app looks for
   30 s after a loss, then says that lazymkv is not running.
 - An account that is not an administrator gets Windows' own box, not a page (SP-R9).
-- "Take the disc out" shows only for a copy that the app saw end (SP-R12).
+- "The disc is out" shows only for a copy that the app saw end (SP-R12).
 - Minutes in a sentence are rounded to 5 (SP-R17).
 - The sign's order is finer than the design's five cases (SP-R11).
 - On the sign, a disc that waits says "Intermission" and "Waiting for" with a short word, and a failed one "Could not be
@@ -391,7 +392,7 @@ The page and its values:
   meanwhile and nothing tells of that one.
 - With a second client connected, the app's expected time can be almost ten minutes off until a new one is sent. It puts
   itself right.
-- A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".
+- A drive that goes from empty to a disc without the app seeing it read keeps "The disc is out".
 - "Take it out by hand" is lost when the engine starts again, and an app that starts later never has it. The engine says
   it once, as a message, and keeps nothing of it.
 - A folder that could not be used after the engine's start goes on calling for the user when it is back, until "Check

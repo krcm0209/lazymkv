@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(told(view(&quiet().job(held()))), shows(TrayIcon::NeedsYou, "Needs you: Seven Quiet Kettles"));
         let working = copied_to(0.62, EXPECTED);
         assert_eq!(told(view(&working)), shows(TrayIcon::Working, "The Paper Lighthouse: 62%"));
-        assert_eq!(told(view(&out(working))), shows(TrayIcon::Working, "The Paper Lighthouse: Take the disc out"));
+        assert_eq!(told(view(&out(working))), shows(TrayIcon::Working, "The Paper Lighthouse: The disc is out"));
         assert_eq!(told(view(&quiet())), shows(TrayIcon::Ready, "Ready for a disc"));
 
         assert_eq!(told(away(&Link::Starting)), shows(TrayIcon::Ready, "lazymkv is starting"));
@@ -512,7 +512,7 @@ mod tests {
         // Nobody can tell the time while the drive has trouble, so the page has none then.
         let trouble = JobSummary { struggling: true, ..lighthouse(at(20, 12), State::Ripping) };
         assert_eq!(lines(&copied_to(0.44, EXPECTED).job_expected(trouble, EXPECTED)), ["The Paper Lighthouse: 44%"]);
-        assert_eq!(lines(&out(copied_to(1.0, EXPECTED))), ["The Paper Lighthouse: Take the disc out"]);
+        assert_eq!(lines(&out(copied_to(1.0, EXPECTED))), ["The Paper Lighthouse: The disc is out"]);
         assert_eq!(lines(&quiet()), Vec::<String>::new());
         // A menu is as wide as its longest line.
         let long = lines(&copying(&"a".repeat(200), 0.62, EXPECTED));
