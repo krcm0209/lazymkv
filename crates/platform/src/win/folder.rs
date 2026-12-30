@@ -326,9 +326,8 @@ pub(super) fn is_real_folder(metadata: &Metadata) -> bool {
 /// Refuses the data folder `folder` when any entry below it, at any depth, is a link or a junction, or is one that any
 /// account but Administrators or SYSTEM owns or may change (design part 3.5; review round 1 of pull request 3 (V3); the
 /// folder safety design). The walk reads each entry with `Seen::at`, so it never follows a link and never descends into
-/// one. An entry or a folder that cannot be read refuses the folder too, so an entry whose list excludes Administrators
-/// is refused; one that is gone does so unless `gone` says that this is fine. Err is a sentence for standard error
-/// naming the entry and `whose` folder it is, with SIDs only.
+/// one. An entry or a folder that cannot be read refuses the folder too; one that is gone does so unless `gone` says
+/// that this is fine. Err is a sentence for standard error naming the entry and `whose` folder it is, with SIDs only.
 fn check_below(folder: &Path, whose: &str, gone: Gone) -> Result<(), String> {
     let mut folders = vec![folder.to_path_buf()];
     while let Some(listed) = folders.pop() {
@@ -870,7 +869,9 @@ mod tests {
         refuse(link_below.clone(), at(&link_below.join("inner"), "is a link or a junction"));
         // It leads nowhere.
         let gone_below = folder("gone-below");
-        junction(&gone_below.join("inner"), &dir.join("nothing"));
+        let nothing = folder("nothing");
+        junction(&gone_below.join("inner"), &nothing);
+        fs::remove_dir(&nothing).unwrap();
         refuse(gone_below.clone(), at(&gone_below.join("inner"), "is a link or a junction"));
 
         // The owner is named also where the list is wrong too.

@@ -117,7 +117,7 @@ was named.
 | SP-R5 | After a stop on purpose nothing starts. After a restart the app waits 30 s. For an update it says so for 3 s and ends, and the new engine starts the new app. | – |
 | SP-R6 | "Restart lazymkv" restarts the older of engine and app. A refusal while a disc is in work is asked again every 60 s. If nothing helps, the page says to restart the PC. | One press more. |
 | SP-R7 | An engine that names no version counts as another one. | – |
-| SP-R8 | Why a start failed is shown only when the engine wrote it after the app's own request, or after the loss. | No reason is shown. |
+| SP-R8 | Why a start failed is shown only when the engine wrote it after the app's own request, or after the loss. Since 2026-12-30 also when the app itself finds that the engine would refuse the data folder ([notes](app-engine.md)). | No reason is shown. |
 | SP-R9 | An account that is not an administrator is told in Windows' own box, not on a page. Such an app has no icon and nothing to connect to. | One more state and a start without raised rights. |
 | SP-R10 | One value holds the whole page. It is drawn only when it changes, and tests, trial and pictures use the same made-up ones. | – |
 | SP-R11 | The order on the sign: not connected; set-up; a disc in work; a disc that needs a hand, was copied before or could not be copied; work that goes on without its disc; waiting; a disc with which nothing happens; no disc. A disc that was not copied keeps the sign for 10 minutes after it left. | One number. |

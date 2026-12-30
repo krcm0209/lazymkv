@@ -107,8 +107,8 @@ something was changed before.
 | Setup | It changes nothing, and the old version goes on running |
 | The removal | The folder stays whole and is named |
 
-**What to do:** rename the folder and start lazymkv again. It makes a new one, without your settings and your list of
-discs.
+**What to do:** rename the folder and start lazymkv again. It makes a new one. A new data folder is without your
+settings and your list of discs. A new folder of the app is only without its log and the zoom you set.
 
 **To keep what was in it,** and only when you know the files: rename the folder, start lazymkv once, stop it, and
 **copy** the files into the new folder as an administrator. A copy gets the new folder's rights. A file that you move

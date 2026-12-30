@@ -105,7 +105,7 @@ The public functions of `win/folder.rs` keep their signatures. `folder_changeabl
 **Files:** Modify and test `crates/platform/src/win/client.rs`, `crates/ctl/src/setup/check.rs`,
 `crates/ctl/src/setup/mod.rs`; modify `win/mod.rs`, `crates/ui/src/release.rs`.
 
-**Interfaces, produced:** `pub fn why_no_engine(version: &str, now_unix: u64) -> Option<StartRefused>` in `win`.
+**Interfaces, produced:** `pub fn why_no_engine(now_unix: u64) -> Option<StartRefused>` in `win`.
 
 - [ ] **Step 1:** Tests: `a_refused_folder_is_the_reason_and_its_file_is_not_read` and
   `a_good_folder_gives_what_its_file_says` in `win/client.rs`; the two Setup sentences of the design's part 4 in
