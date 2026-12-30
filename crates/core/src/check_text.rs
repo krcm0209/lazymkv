@@ -52,7 +52,7 @@ pub enum CheckCode {
     MakemkvOpen,
     /// Somebody else runs MakeMKV's command line.
     MakemkvBusy,
-    /// MakeMKV has a key and does not accept it.
+    /// MakeMKV does not accept its key, or it printed message 5095, whose meaning is not known, also without a key.
     LicenceRefused,
     /// The setting or the secret has no value.
     NotSet,

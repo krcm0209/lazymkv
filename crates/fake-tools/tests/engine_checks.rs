@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Client, WAIT};
@@ -230,11 +231,17 @@ fn a_check_of_the_key_lets_a_job_that_waits_for_makemkv_go_on() {
 
 // ---- MakeMKV's key (the set-up's plan, SU-R4) ----
 
-/// How often the job came back from its wait for MakeMKV, and how often it was scanned.
+/// How often the job came back from its wait for MakeMKV, and how often its disc, the one in the first drive, was
+/// scanned.
 fn returns_and_scans(h: &Harness, id: &str) -> (usize, usize) {
+    returns_and_scans_of(h, id, "disc:0")
+}
+
+/// `returns_and_scans` of a job whose disc MakeMKV calls `disc`.
+fn returns_and_scans_of(h: &Harness, id: &str, disc: &str) -> (usize, usize) {
     let lines = h.transitions(id);
     let returns = lines.iter().filter(|line| line.event == Some(Event::MakeMkvChanged)).count();
-    let scans = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "disc:0")).count();
+    let scans = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == disc)).count();
     (returns, scans)
 }
 
@@ -289,6 +296,68 @@ fn try_again_wakes_a_disc_that_waits_for_makemkv() {
     h.settle();
     assert_eq!((h.state_of(&id).as_str(), returns_and_scans(&h, &id)), ("AwaitingMakeMkv", (4, 5)));
     assert!(!h.engine_log().contains("T-made-up"));
+}
+
+/// The disc's own scan is the first to see a key that was entered since the last check, and MakeMKV refuses it. The
+/// scan ran with that key already, so the news does not send the disc back.
+#[test]
+fn a_disc_whose_own_scan_sees_a_new_key_is_scanned_once() {
+    let h = stand_in(&[DISC, "movie-direct-licence"]);
+    let (mut c, _) = opened(&h);
+    h.host().set_app_key("T-made-up");
+    h.insert("tok0", DISC);
+    h.deliver();
+    let id = c.until_state(None, "AwaitingMakeMkv")["id"].as_str().unwrap().to_string();
+    h.settle();
+    assert_eq!((h.state_of(&id).as_str(), returns_and_scans(&h, &id)), ("AwaitingMakeMkv", (0, 1)));
+}
+
+/// The same for a rip: the key is entered during the scan, and the rip's own listing sees it.
+#[test]
+fn a_disc_whose_own_rip_sees_a_new_key_is_ripped_once() {
+    let h = stand_in(&[DISC, "movie-direct-rip-licence"]);
+    let (mut c, _) = opened(&h);
+    let host = Arc::clone(h.host());
+    h.on_spawn(&["info", "disc:0"], move || host.set_app_key("T-made-up"));
+    h.insert("tok0", DISC);
+    h.deliver();
+    let id = c.until_state(None, "AwaitingMakeMkv")["id"].as_str().unwrap().to_string();
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingMakeMkv { return_to: Box::new(State::Ripping) });
+    assert_eq!((returns_and_scans(&h, &id).0, common::rips(&h).len()), (0, 1));
+}
+
+/// The news that a disc's own scan brings is for the discs that wait already: each goes back to its scan, once.
+#[test]
+fn a_new_key_that_another_discs_scan_sees_wakes_a_waiting_disc_once() {
+    let h = stand_in(&[DISC, "movie-direct-licence"]);
+    let list = h.tools().join("drive-list.txt");
+    let second = "DRV:1,2,999,12,\"BD-RE SYNTHETIC DRIVE 1.00 SERIAL2\",\"SYNTHETIC_MOVIE\",\"tok1\"";
+    let two = fs::read_to_string(&list).unwrap().replace("DRV:1,256,999,0,\"\",\"\",\"\"", second);
+    assert!(two.contains(second), "{two}");
+    common::put(&list, two.as_bytes());
+    let answers = h.tools().join("makemkvcon64.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&answers).unwrap()).unwrap();
+    let scan = json!({"args_contain": ["info", "disc:1"], "stdout": "scan.txt"});
+    scenario["responses"].as_array_mut().unwrap().push(scan);
+    common::put(&answers, &serde_json::to_vec(&scenario).unwrap());
+
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC);
+    h.deliver();
+    let waits = c.until_state(None, "AwaitingMakeMkv")["id"].as_str().unwrap().to_string();
+    h.settle();
+    assert_eq!(returns_and_scans(&h, &waits), (0, 1));
+    h.host().set_app_key("T-made-up");
+    h.insert("tok1", "disc-b");
+    h.deliver();
+    let sees = common::job_of(&h, "disc-b");
+    c.until_state(Some(&sees), "AwaitingMakeMkv");
+    h.wait("the scan of the disc that waited", |h| returns_and_scans(h, &waits).1 == 2);
+    h.settle();
+    assert_eq!((h.state_of(&waits).as_str(), returns_and_scans(&h, &waits)), ("AwaitingMakeMkv", (1, 2)));
+    let own = returns_and_scans_of(&h, &sees, "disc:1");
+    assert_eq!((h.state_of(&sees).as_str(), own), ("AwaitingMakeMkv", (0, 1)));
 }
 
 /// Somebody has MakeMKV open: nothing passes, so the disc waits on.

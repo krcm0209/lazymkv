@@ -47,7 +47,9 @@ In more detail, as built by this pull request (what a rip does after a read erro
   in time counts as a share that does not answer, and so does a listing, the rip's own among them (T35-E28, T35-E33).
 - **Waits that end by themselves.** The engine checks a waiting job every minute (AwaitingShare), every 10 minutes
   and after every cleanup pass (AwaitingSpace) or every hour (AwaitingTool, AwaitingMakeMkv), as `retry` checks it. A
-  job that comes back and waits again at once is checked half as often each time, up to once an hour.
+  job that comes back and waits again at once is checked half as often each time, up to once an hour. Amended
+  2026-12-30: for AwaitingMakeMkv a `retry` does more than the hourly check (`docs/phase2/engine.md`, "S80 and S81,
+  2026-12-30").
 - **A tool below its minimum version holds the job.** `mkvmerge`, `ffprobe` or `ffmpeg` below its minimum now holds the
   job in AwaitingTool, where phase 2 only reported it.
 - **Room made before a job waits for space.** A space check short on the staging volume first deletes the rips of
@@ -446,7 +448,9 @@ stands. Where one ruling amends another, it is marked. The owner has ruled on T3
 - **T35-R18 (the periods of the timed checks).** The waiting checks use the engine's `Timers`: 1 minute for
   AwaitingShare, 10 for AwaitingSpace, 60 for AwaitingTool and AwaitingMakeMkv. The first check comes one period after
   the job starts to wait. A timed check is the re-check `retry` runs, with no client to answer. If wrong: the first
-  return is up to one period late.
+  return is up to one period late. Amended 2026-12-30: in AwaitingMakeMkv a `retry` returns the job also when nothing
+  changed and MakeMKV and its key pass; the timed check still needs a change (`docs/phase2/engine.md`, "S80 and S81,
+  2026-12-30").
 - **T35-R19 (half as often).** A job that a timed check returns and that waits again before any step of it succeeds
   is checked half as often each time: 1, 2, 4 minutes and so on, up to 60. The count starts again once a step of the
   job succeeds. This is what keeps a share that answers `reach` but refuses writes from ripping one title again every

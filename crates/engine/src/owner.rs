@@ -2906,9 +2906,10 @@ impl Owner {
 
     /// The loop: one message at a time, until `Msg::Stop`, the stop hook, which may already have stopped the restart
     /// sequence (`Owner::restart`), or a `shutdown` request. After the restart sequence and after each message, a
-    /// changed MakeMKV version or key state is delivered (design part 3.7). While a forced shutdown waits for its
-    /// steps, only `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a
-    /// time (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
+    /// changed MakeMKV version or key state is delivered (design part 3.7), and before a step's end, so that a job does
+    /// not wait yet for news that its own step brought (SU-R4). While a forced shutdown waits for its steps, only
+    /// `quiet_message` runs, and the shutdown ends once no step runs (design part 3.8). What is due at a time
+    /// (`next_due`) runs when that time comes with no message, and after the first message that ends past it, so a
     /// stream of messages never holds it up (EP-R3). Where the configuration says so, the first look at the folders
     /// begins before the first message (EP-R24). A part that failed also ends the loop, once the answers that wait for
     /// their turn are kept (WR-R18), and the clients then hear that the engine starts again (WR-R8), or why a stop that
@@ -2956,6 +2957,12 @@ impl Owner {
             if self.quiet.is_some() {
                 self.quiet_message(message);
             } else {
+                // Before the step's end is handled: what its own listing saw first, such as a new key, its scan or rip
+                // ran with. When MakeMKV refused that, the job waits only from here on, and the news must not send it
+                // back to a second try. The jobs that wait already get it (SU-R4).
+                if matches!(message, Msg::StepDone { .. }) {
+                    self.makemkv_changed();
+                }
                 self.on_message(message);
             }
             if self.quiet.is_some() && self.workers.is_empty() {

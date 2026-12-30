@@ -206,7 +206,8 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 - A work folder with less than 100 GB (100,000,000,000 bytes) of free room gets a warning. Its row still passes.
 - Since 2026-12-30 MakeMKV's free trial is no problem any more, in no check and for no disc. `retry` sends a disc that
   waits for MakeMKV back to its scan whenever MakeMKV and its key pass. A new key or a trial that began does so by
-  itself at the engine's next look, within an hour.
+  itself at the engine's next look, within an hour. If the engine was started again before that look, it cannot tell
+  that the key or the trial is new, and the disc waits on. "Try again" (`retry`) then sends it to its scan.
 - There are two new rows, `drive` and `start_at_sign_in`. The second fails for everybody who has neither the engine's
   task nor the older `lazymkv-engine`. That stays so until the installer makes the task.
 - After a start the engine can send one message about folders that it cannot use (below).
