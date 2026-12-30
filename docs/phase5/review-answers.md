@@ -69,9 +69,11 @@ as before. No sentence, item, reason or order changed.
 - A fact or a track's word that a program does not know reads as `other`; the rest of the document stays readable. An
   unknown review *reason* still makes the document unreadable, as before.
 - An empty `tracks` means that the video was not judged, not that it has no tracks.
-- `place` is there only when the finished copy matched the scan, and never for a disc that was copied whole.
-- What the engine looks up for one sheet shares one time limit, 30 seconds. After it the fields are left out, and the
-  sheet comes without them.
+- `place` is there only when every track of the finished copy matched the scan, also when the copy failed its check for
+  its length or its chapters. A disc that was copied whole never has it.
+- What the engine looks up about the files in the way of one sheet shares one time limit, 30 seconds. What was read
+  before stays, the rest is left out, and the sheet comes. Before this work a library that stopped answering at that
+  moment held the sheet for good.
 - Names in facts and `disc_name` are raw, as TMDb, the library or the disc have them. Whoever shows one cleans it.
 
 The largest sheet of the tests, 50 titles with 40 tracks each, is 1,491,170 bytes. The limit of a line is 4,194,304.
@@ -98,9 +100,10 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E15 | A longer video that was not copied is named by its number on the disc, since it is not on the sheet |
 | RF-E16 | A track has its place in the finished file, and a kept subtitle track says whether the rules chose it |
 | RF-E17 | An unknown review reason stays an error, since the app and the engine come in one installer |
-| RF-E18 | One time limit for everything that is looked up in the library for one sheet |
+| RF-E18 | One time limit for all looks at the files in the way of one sheet. Finding the folder of another movie or show has its own |
 | RF-E19 | No `place` for a disc that was copied whole, also not for a title that is extracted later |
 | RF-E20 | A disc that keeps both files already is offered the next free number |
+| RF-E21 | `place` asks that the tracks matched, not that the whole check passed |
 
 ## What the second half has to know
 
