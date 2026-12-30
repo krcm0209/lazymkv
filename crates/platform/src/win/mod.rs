@@ -76,7 +76,10 @@ pub use folder::{
 pub(crate) use folder::hold;
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
-pub use instance::{close_app, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
+pub use instance::{
+    close_app, keep_libraries_to_known_folders, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal,
+    Raise,
+};
 pub use job::JobProcessGuard;
 pub use links::open_link;
 pub use look::{system_look, TextSizeWatch};

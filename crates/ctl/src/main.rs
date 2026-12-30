@@ -4,11 +4,14 @@
 //! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere. `menu-remove` takes agent mode's set-up
 //! away on Windows (MR3-R22) and exits 4 elsewhere. `setup` answers the Windows installer and exits 4 elsewhere.
 fn main() {
-    // `setup` asks Windows for its tasks with raised rights, and Windows looks for parts of itself below the folder
-    // that these variables name, which a program without raised rights can set. So they come from Windows, before
-    // anything else.
+    // `setup` runs with raised rights, and a program without them can set this process's variables. So libraries are
+    // not looked for by way of PATH, and the folder below which Windows looks for parts of itself, as when `setup` asks
+    // for its tasks, comes from Windows. Both before anything else.
     #[cfg(windows)]
-    lazymkv_platform::win::set_windows_folder_variables();
+    {
+        lazymkv_platform::win::keep_libraries_to_known_folders();
+        lazymkv_platform::win::set_windows_folder_variables();
+    }
     // As lazymkv-dev's main reads them, so a non-Unicode argument cannot panic and the exit codes stay identical (P23).
     let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let ctx = lazymkv_dev::evidence::Ctx::from_process().with_live_transport();

@@ -98,7 +98,8 @@ The plan has them in full. Where the code differs, the line says how.
 - **TS-R14.** Who is signed in is the user of Setup's own session; if Windows does not say, the check passes.
 - **TS-R15.** An account is gone only when Windows says so. Where a task names an account that Windows can't look up,
   the sentence shows that name and not a number, and the program's own full name counts as its own account. A name that
-  Windows does not know refuses nothing.
+  Windows does not know refuses nothing. Now and then Windows says "gone" of an account of a domain that it can't reach
+  (see the limits below).
 - **TS-R16.** A removal checks administrator rights and whose the tasks are.
 - **TS-R17.** An entry that goes while `setup check` looks at the data folder is no reason to refuse.
 - **TS-R18.** The installed version comes as `--installed`, the last one from `last-version.txt`; a version without a
@@ -115,7 +116,8 @@ The plan has them in full. Where the code differs, the line says how.
 - **TS-R27.** The lists are constants in `core`, and the engine's test kit holds the data folder against them at the end
   of every test with an engine.
 - **TS-R28.** `setup undo` does nothing while lazymkv runs, or when Windows does not say what runs. It looks again
-  before it deletes in each folder, and deletes nothing in a folder that the engine or the app would refuse.
+  before it deletes in each folder, and deletes nothing in a folder that the engine or the app would refuse, or that it
+  can't hold (TS-E14).
 - **TS-R29.** One line for each thing left, with its place where there is one to name.
 - **TS-R30.** The app design's 7.1 and 7.3 are not changed here.
 
@@ -136,6 +138,7 @@ The plan has them in full. Where the code differs, the line says how.
 | TS-E11 | `setup stop` wants two looks in a row with nothing running, since an engine that Task Scheduler is just starting is in no list yet. | Half a second more. |
 | TS-E12 | A connection that breaks after the snapshot starts the 3 minutes anew, however long the question was out. | See the limits below. |
 | TS-E13 | The app starts whatever is wrong with the close event, and `app.log` says that Setup cannot end it. | Setup can't end that app; the user has to. |
+| TS-E14 | `setup undo` holds a folder open while it looks at it and deletes in it, and keeps a file of its own, `lazymkv-removal`, in it for that time. It deletes nothing where no folder is, and refuses one that a program without administrator rights could change. Any user may make folders in `C:\ProgramData`, so a look by the path says nothing about the folder that a later deletion by the same path reaches: a junction can come in between. A held folder can't be renamed or deleted. The file is there since a program that opened the folder before, for its attributes alone, does not show in Windows' sharing and could still make a junction of it, but only while the folder is empty. | A folder that another program has open to change it, or whose rights were opened by hand, stays and is named. |
 
 ## What CI answered
 
@@ -162,9 +165,11 @@ krcm0209/lazymkv#130. The later commits, which fix small points of the reviews a
 - `undo --all` and the engine's start go by the names in the settings. A folder that the user chose once and has changed
   since, or gave as a share of this same PC, is not recognised. The engine, unlike `undo`, does not follow a link that
   leads into `work`: asking for the real place at its start could wait for a computer that is off.
-- `setup undo` passes the look at a folder where none is. A program that makes a junction there, takes it away and makes
-  it again at the right moments gets the listed names deleted behind it. That needs a PC on which the folder was never
-  made.
+- `setup undo` does not see a program that opened one of the two folders for its attributes alone before its rights
+  were taken away. Such a program can change the folder's attributes and times, but can't lead the deletion elsewhere
+  (TS-E14).
+- An account of a domain that Windows can't reach can count as gone (TS-R15). Another administrator's Setup then takes
+  over the tasks of that account.
 - Setup that a deployment tool runs as SYSTEM in session 0 would make the tasks for SYSTEM.
 - The engine's own words, such as `(design part 3.5)`, and raw account numbers can reach the user through `setup check`
   and a refused `--wait`. This is for pull request 5's window.
@@ -179,10 +184,15 @@ krcm0209/lazymkv#130. The later commits, which fix small points of the reviews a
 | Stop | `setup stop --watch <pid>` | 3: the box "Wait" / "Not now", then `setup stop --wait --watch <pid>`; silent: end with 7. 1: show the sentence, run `setup start`, end with 7 |
 | Tasks | `lazymkv.exe --install-tasks --quiet` | show what it wrote, start again what can be started, end with 100 |
 | Start | `setup start` | show the sentence, end with 101 |
-| Removal | `setup check --remove`, `setup stop --remove [--wait \| --force] --watch <pid>`, `lazymkv.exe --remove-tasks --quiet`, `setup undo [--all]` | the first three stop it (after a task that stays, start the engine again: the design, 5.7); the last is only shown |
+| Cancelled | `setup start`, if the user cancels after the stop was asked for | its answer is not shown |
+| Removal | `setup check --remove`, `setup stop --remove [--wait \| --force] --watch <pid>`, `lazymkv.exe --remove-tasks --quiet`, `setup undo [--all]` | the first three stop it (after a stop that failed, run `setup start`, or lazymkv stays installed and stopped; after a task that stays, start the engine again: the design, 5.7); the last is only shown |
 
 - The output is UTF-8. `setup check` runs from Setup's temporary folder and needs nothing beside it.
 - Setup always passes `--watch <its own process id>`.
+- Where `setup start` runs after a stop or tasks that failed, its answer is not shown. It asks for this version's
+  number, so an old engine that came back as it should counts as a failure there.
+- A Setup that was killed can't run `setup start`. `--watch` then ends `setup stop`, and the engine takes a waiting stop
+  back.
 - A stop with `--force` can take about 6 minutes 10 seconds at worst.
 - `retired.txt` has nothing to do with the lists of `data_folder.rs`.
 - Still to be built: the Inno script, `retired.txt`, the end of `scripts/engine-task.ps1`, the self-test's row for the
@@ -195,7 +205,8 @@ For pull requests 5 and 6, since CI can't check it:
 - a second account at the desktop, also when its password was given to Setup;
 - the clearing of the real stored passwords;
 - `menu-remove` started by a raised `setup undo` at a desktop, after a real removal;
-- `setup stop --watch` ending when Setup does;
+- the event ending the app of another session;
+- `setup stop --watch` ending when Setup does, also when Setup is killed;
 - the engine's task starting after a real installation, and at sign-in;
 - whether Inno Setup reads what `lazymkv.exe --quiet` writes (the design, part 16).
 

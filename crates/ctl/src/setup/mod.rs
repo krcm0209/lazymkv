@@ -674,7 +674,8 @@ mod tests {
     #[test]
     fn stop_says_that_lazymkv_has_stopped_or_why_not() {
         assert_eq!(ctl(&["setup", "stop"], Some(&idle())), said(0, "lazymkv has stopped."));
-        let stays = "lazymkv's icon is still beside the clock. End lazymkv there, then run this again.";
+        let stays = "lazymkv is still open. Close its window, choose \"Close this icon\" in the menu of its icon \
+                     beside the clock, then run this again. If that does not help, restart the PC.";
         assert_eq!(ctl(&["setup", "stop", "--force", "--remove"], Some(&runs(APP))), said(1, stays));
     }
 

@@ -37,8 +37,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// Makes this process safe to run with raised rights (the desktop app's design, part 7.1). It is the first call in
 /// `main`: it removes variables from the process's own environment, which is only safe while no other thread runs, and
 /// what runs before it still sees them. The variables that `names_to_drop` names go, since any program of the user can
-/// set them. From then on libraries are loaded only from the system folder and the program's own, never by way of PATH
-/// or the current folder. Windows' critical-error box is off, as in the engine (`fail_critical_errors`).
+/// set them. Libraries come only from the system folder and the program's own (`keep_libraries_to_known_folders`).
+/// Windows' critical-error box is off, as in the engine (`fail_critical_errors`).
 ///
 /// The user's environment can also hold another `SystemRoot` and `windir`, so both are taken from Windows, as in the
 /// engine (`set_windows_folder_variables`; Ruling SH-E20).
@@ -48,10 +48,17 @@ pub fn prepare_process() {
         std::env::remove_var(name);
     }
     set_windows_folder_variables();
+    keep_libraries_to_known_folders();
+    fail_critical_errors();
+}
+
+/// From here on this process loads libraries only from the system folder and the program's own, never by way of PATH
+/// or the current folder. Def: the desktop app's shell, task 4. Use: `prepare_process`, lazymkvctl's `main`, which
+/// Setup starts with raised rights.
+pub fn keep_libraries_to_known_folders() {
     // SAFETY: the call takes flags only. It fails only for flags that Windows does not know, and it knows both since
     // Windows 8.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR) };
-    fail_critical_errors();
 }
 
 /// The one running desktop app of a logon session: it holds the mutex and listens for its two events. Dropping it ends

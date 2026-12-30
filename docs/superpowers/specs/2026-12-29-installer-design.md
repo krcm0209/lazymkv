@@ -215,7 +215,7 @@ Steps 4 to 7 are all done by `setup undo`, and none of them stops a removal. Wha
 
 The uninstaller has no line that deletes with a wildcard, and CI looks for one in the script. A silent removal keeps the settings unless it gets the switch `/ALL`.
 
-**As built** (2026-12-30; `setup undo` and the tasks; notes in `docs/phase5/tasks-and-setup.md`). `setup undo` does nothing while the engine or the app runs. `menu-remove` and `menu-remove --runs` are two starts, so that one failure does not hide the other (TS-R25). A folder that the user chose for movies, shows, staging or tuning, and that lies in the data folder, stays, and `settings.json` with it. A removal takes the app's task, the earlier one, the engine's and then the folder, which stays if it holds something of somebody else.
+**As built** (2026-12-30; `setup undo` and the tasks; notes in `docs/phase5/tasks-and-setup.md`). `setup undo` does nothing while the engine or the app runs. `menu-remove` and `menu-remove --runs` are two starts, so that one failure does not hide the other (TS-R25). A folder that the user chose for movies, shows, staging or tuning, and that lies in the data folder, stays, and `settings.json` with it. A removal takes the app's task, the earlier one, the engine's and then the folder, which stays if it holds something of somebody else. `setup undo` deletes in a folder in `C:\ProgramData` only while it holds it open, so that no other program can put a link in its place meanwhile (TS-E14).
 
 ## 6. The protections of PU-10
 

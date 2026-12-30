@@ -13,7 +13,8 @@ use crate::{TaskKind, APP_PROGRAM};
 pub enum AccountName {
     /// Its name.
     Named(String),
-    /// There is no such account.
+    /// Windows says that there is no such account. Now and then it says the same of an account of a domain that can't
+    /// be reached.
     Gone,
     /// Windows can't tell, as with a domain that is away.
     Unknown,

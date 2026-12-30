@@ -105,12 +105,13 @@ fn question(how: How, update: bool) -> (Value, Option<Duration>) {
     (payload, most)
 }
 
-/// The sentence for an app that still runs, by what the last `close_app` gave.
+/// The sentence for an app that still runs, by what the last `close_app` gave. It is the same whether an app was told
+/// or not: without its event an app is there with its icon too (TS-E13), or only a box of lazymkv.exe is open.
 fn app_stays(told: Result<bool, String>) -> String {
     match told {
-        Ok(true) => "lazymkv's icon is still beside the clock. End lazymkv there, then run this again.".to_string(),
-        // Only a box of lazymkv.exe is open, or another program has its name.
-        Ok(false) => "A window of lazymkv is still open. Close it, then run this again.".to_string(),
+        Ok(_) => "lazymkv is still open. Close its window, choose \"Close this icon\" in the menu of its icon beside \
+                  the clock, then run this again. If that does not help, restart the PC."
+            .to_string(),
         Err(detail) => format!("lazymkv could not be told to end: {detail}"),
     }
 }
@@ -349,6 +350,10 @@ mod tests {
         }
     }
 
+    /// What the user can do about an app that does not end, whatever is left of it.
+    const STILL_OPEN: &str = "lazymkv is still open. Close its window, choose \"Close this icon\" in the menu of its \
+                              icon beside the clock, then run this again. If that does not help, restart the PC.";
+
     /// The connection of an engine that ends without an `ok` breaks too.
     #[test]
     fn an_engine_that_ended_during_the_question_has_stopped() {
@@ -361,15 +366,11 @@ mod tests {
         let pc = runs(APP).ends_when_told();
         assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), Stopped::Done);
         assert!(pc.app_was_told());
-        let stays = failed("lazymkv's icon is still beside the clock. End lazymkv there, then run this again.");
-        let pc = runs(APP);
-        assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), stays);
-        assert!(pc.now() >= secs(15) && pc.now() < secs(16));
-        // No event: only a box of lazymkv.exe is open, or another program has the name.
-        let box_open = failed("A window of lazymkv is still open. Close it, then run this again.");
-        let pc = runs(APP).without_event();
-        assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), box_open);
-        assert!(pc.now() >= secs(15) && pc.now() < secs(16));
+        // Without the event the app may be there with its icon, or only a box of lazymkv.exe is open.
+        for pc in [runs(APP), runs(APP).without_event()] {
+            assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), failed(STILL_OPEN));
+            assert!(pc.now() >= secs(15) && pc.now() < secs(16));
+        }
     }
 
     /// When one copy of the app hands over to another, the event is away for a moment.
@@ -383,8 +384,7 @@ mod tests {
         }
         // An app that ended leaves the box of another start.
         let pc = FakePc { close: vec![(Duration::ZERO, Ok(true)), (secs(5), Ok(false))], ..runs(APP) };
-        let box_open = failed("A window of lazymkv is still open. Close it, then run this again.");
-        assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), box_open);
+        assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), failed(STILL_OPEN));
     }
 
     #[test]
