@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use lazymkv_core::naming::join;
 use lazymkv_core::settings::is_absolute_root;
 
-use crate::shares;
+use crate::shares::root_letter;
 
 /// The file names of MakeMKV's command-line program.
 const CONSOLES: [&str; 2] = ["makemkvcon64.exe", "makemkvcon.exe"];
@@ -27,7 +27,7 @@ pub fn window_beside(console: &str) -> Option<PathBuf> {
 /// share, for a path that begins at the drive's current folder (`Z:Movies`), and for any other text.
 /// Def: the app's set-up, task 4. Use: the same, task 9.
 pub fn drive_letter(path: &str) -> Option<char> {
-    shares::drive_letter(&format!(r"{path}\"))
+    root_letter(&format!(r"{path}\"))
 }
 
 /// `path`, which is on a drive (`drive_letter`), as a path below `share`, the name that the drive stands for. A path

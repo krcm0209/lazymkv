@@ -58,7 +58,7 @@ pub fn host_of(root: &str) -> Option<String> {
 pub fn volume_key(root: &str) -> Option<String> {
     match share_of(root) {
         Some(share) => Some(share.to_ascii_lowercase()),
-        None => drive_letter(root).map(|letter| format!("{letter}:")),
+        None => root_letter(root).map(|letter| format!("{letter}:")),
     }
 }
 
@@ -306,12 +306,13 @@ fn target(root: &str) -> Option<Target> {
     let key = volume_key(root)?;
     match share_of(root) {
         Some(share) => Some(Target { path: format!(r"{share}\"), share: Some(share), key }),
-        None => Some(Target { path: format!(r"{}:\", drive_letter(root)?), share: None, key }),
+        None => Some(Target { path: format!(r"{}:\", root_letter(root)?), share: None, key }),
     }
 }
 
 /// The upper-case letter of a drive-letter root, one ASCII letter, a colon and '\' or '/'; None for any other root.
-pub(crate) fn drive_letter(root: &str) -> Option<char> {
+/// Def: T3-14. Use: T3-14 (`volume_key`, `target`), and the app's set-up, task 4 (`makemkv_window::drive_letter`).
+pub(crate) fn root_letter(root: &str) -> Option<char> {
     match root.as_bytes() {
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
             Some(char::from(letter.to_ascii_uppercase()))

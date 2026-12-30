@@ -2,10 +2,10 @@
 //! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not this process's
 //! raised one. The shell's token and then the new process's own are checked to be this process's user, in its session,
 //! not raised, before the new process runs. `start_lowered` does that for the engine's `DesktopStarter` and for the
-//! desktop app's `open_lowered`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
-//! ends, before its own token is checked; `open_lowered` puts it in none. A process that was created and then fails a
-//! step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object through the
-//! Job's end too.
+//! desktop app's `open_lowered` and `hand_over`. `DesktopStarter` puts the new process in a Job Object, which ends it
+//! when the engine ends, before its own token is checked; the other two put it in none. A process that was created and
+//! then fails a step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object
+//! through the Job's end too.
 
 use std::io::{self, Read};
 use std::mem::size_of;

@@ -225,7 +225,7 @@ mod tests {
     impl Scratch {
         fn new() -> Scratch {
             let above = ScratchKey::new("text-size");
-            Scratch { key: format!(r"{}\Accessibility", above.0), above }
+            Scratch { key: format!(r"{}\Accessibility", above.path()), above }
         }
 
         /// Sets the value `value` of the key to `number`, and makes the key when it is not there.

@@ -110,10 +110,11 @@ pub(crate) fn reg_query(key: &str, value: &str) -> Option<String> {
     })
 }
 
-/// A registry key of one test, deleted with all below it on drop. It holds its path below `HKEY_CURRENT_USER`. Windows'
-/// own reg.exe writes to it, so that a change comes from another program, as the one of Windows' settings does.
+/// A registry key of one test, deleted with all below it on drop. Only `new` makes one, so that no test deletes a key
+/// that is not its own. Windows' own reg.exe writes to it, so that a change comes from another program, as the one of
+/// Windows' settings does.
 #[cfg(windows)]
-pub(crate) struct ScratchKey(pub(crate) String);
+pub(crate) struct ScratchKey(String);
 
 #[cfg(windows)]
 impl ScratchKey {
@@ -122,6 +123,11 @@ impl ScratchKey {
         let key = ScratchKey(format!(r"Software\{}", crate::security::test_name(tag)));
         key.add("", &[]);
         key
+    }
+
+    /// Its path below `HKEY_CURRENT_USER`.
+    pub(crate) fn path(&self) -> &str {
+        &self.0
     }
 
     /// Sets the value `value` of the key `below` this one, made when it is not there, to `data` of the type `kind`.
