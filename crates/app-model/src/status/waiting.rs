@@ -167,7 +167,7 @@ fn told_by_engine(job: &KnownJob) -> (Option<&str>, Option<String>) {
 }
 
 /// Two sentences in a row. The engine's own does not always end with a full stop.
-pub(super) fn followed_by(first: &str, second: &str) -> String {
+pub(crate) fn followed_by(first: &str, second: &str) -> String {
     let first = first.trim_end();
     let stop = if first.ends_with(['.', '!', '?']) { "" } else { "." };
     format!("{first}{stop} {second}")

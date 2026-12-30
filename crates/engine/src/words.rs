@@ -145,11 +145,6 @@ impl Said {
         Said { whole: whole.into(), plain: plain.into(), details: None }
     }
 
-    /// One text that ends with a path or a number, after which only the plain one has a full stop.
-    fn open_ended(text: String) -> Said {
-        Said { plain: format!("{text}."), whole: text, details: None }
-    }
-
     /// The same with `details`, when there are any.
     fn with_details(self, details: Option<&str>) -> Said {
         let Some(details) = details else {
@@ -455,7 +450,8 @@ fn wait_words(reason: WaitReason) -> Said {
 /// A film names its file, or with more than one file their number and the first one's folder; a show its episodes, the
 /// number of files and the show's folder (T42-R18). A title not wanted (a play-all title) is never filed, so the file is
 /// that of the first title that has one. The extras that are filed are counted apart (the what-to-keep design, part
-/// 9.5).
+/// 9.5). The plain text leaves the files out: Windows shows it in a corner of the screen, where a path tells nobody
+/// anything.
 fn filed(record: Option<&JobRecord>) -> Said {
     let plan = record.and_then(|record| record.plan.as_ref());
     let filed_titles = |extras: bool| {
@@ -476,12 +472,13 @@ fn filed(record: Option<&JobRecord>) -> Said {
     let show = Path::new(&first.path).parent().and_then(Path::parent);
     let (Some(episodes), Some(show)) = (&episodes, show) else {
         let count = files().count();
-        return Said::open_ended(match Path::new(&first.path).parent() {
+        let whole = match Path::new(&first.path).parent() {
             Some(folder) if count > 1 && episodes.is_none() => {
                 format!("it is in the library, {count} files under {}{extras}", folder.display())
             }
             _ => format!("it is in the library{extras}. The file is {}", first.path),
-        });
+        };
+        return Said::two(whole, format!("it is in the library{extras}."));
     };
     // `episodes 1 to 4`, or two seasons joined by `; `, are more than one.
     let are = if episodes.contains("episodes ") || episodes.contains("; ") { "are" } else { "is" };
@@ -489,7 +486,10 @@ fn filed(record: Option<&JobRecord>) -> Said {
         1 => "1 file".to_string(),
         count => format!("{count} files"),
     };
-    Said::open_ended(format!("{episodes} {are} in the library, {count} under {}{extras}", show.display()))
+    Said::two(
+        format!("{episodes} {are} in the library, {count} under {}{extras}", show.display()),
+        format!("{episodes} {are} in the library{extras}."),
+    )
 }
 
 /// The first two reasons in the order of the review reasons, how many more there are, and how to answer. While no
@@ -1425,7 +1425,7 @@ mod tests {
                 job.titles.push(record);
             }
             job.titles.rotate_right(3);
-            told(NotifyEvent::Filed, &job)
+            [told(NotifyEvent::Filed, &job), parts(NotifyEvent::Filed, &job).said]
         };
         let folder = "M:/Movies/Casablanca (1942)";
         let (first, second) = (format!("{folder}/Casablanca (1942).mkv"), format!("{folder}/Second.mkv"));
@@ -1434,19 +1434,21 @@ mod tests {
         film.titles = vec![title_record(0, Some(&first))];
         film.plan.as_mut().unwrap().titles[0].key = film.titles[0].key.clone();
         for (extras, words) in [(0, ""), (1, ", with 1 extra"), (3, ", with 3 extras")] {
-            let said = format!("Casablanca: it is in the library{words}. The file is {first}");
-            assert_eq!(with_extras(film.clone(), extras), said);
+            let whole = format!("Casablanca: it is in the library{words}. The file is {first}");
+            assert_eq!(with_extras(film.clone(), extras), [whole, format!("It is in the library{words}.")]);
         }
         let mut main = film.plan.as_ref().unwrap().titles[0].clone();
         main.key = title_record(1, None).key;
         film.plan.as_mut().unwrap().titles.push(main);
         film.titles.push(title_record(1, Some(&second)));
-        let said = format!("Casablanca: it is in the library, 2 files under {folder}, with 3 extras");
-        assert_eq!(with_extras(film, 3), said);
+        let whole = format!("Casablanca: it is in the library, 2 files under {folder}, with 3 extras");
+        assert_eq!(with_extras(film, 3), [whole, "It is in the library, with 3 extras.".to_string()]);
         let episode = format!("{SHOW_FOLDER}/Season 02/The Office (2005) - S02E01 - First.mkv");
         let show = show_job(2, &[&[1], &[2]], &[&episode, "x/Season 02/b.mkv"]);
-        let said = "season 2, episodes 1 to 2 are in the library, 2 files under";
-        assert_eq!(with_extras(show, 3), format!("The Office: {said} {SHOW_FOLDER}, with 3 extras"));
+        let whole = "The Office: season 2, episodes 1 to 2 are in the library, 2 files under";
+        let whole = format!("{whole} {SHOW_FOLDER}, with 3 extras");
+        let said = "Season 2, episodes 1 to 2 are in the library, with 3 extras.".to_string();
+        assert_eq!(with_extras(show, 3), [whole, said]);
     }
 
     /// R38: a job with a filed title was filed before, so a failure does not say that its disc is not filed.
@@ -1805,6 +1807,19 @@ mod tests {
         told
     }
 
+    /// Windows shows the parts of a message in a corner of the screen, for whoever sits there. That it is filed is the
+    /// news, and nobody can do anything with a path in there.
+    #[test]
+    fn the_parts_hold_no_path() {
+        let filed = every_message().into_iter().filter(|(whole, _)| whole.contains(" in the library"));
+        assert!(filed.filter(|(whole, _)| whole.contains(['/', '\\'])).count() >= 3);
+        for (_, Plain { about, said, .. }) in every_message() {
+            // Only an example, in the sentence on a folder without a full name.
+            let said = said.replace(r"D:\Movies or \\homeserver\media\Movies", "");
+            assert!(!about.contains(['/', '\\']) && !said.contains(['/', '\\']), "{about}: {said}");
+        }
+    }
+
     /// The desktop app has buttons in place of the commands and a place of its own for the details, and it says
     /// "movie". The number of a job (here `abc-1`) serves only a command. A sentence can begin with lazymkv's own name,
     /// which is written small.
@@ -2066,8 +2081,8 @@ mod tests {
         }
     }
 
-    /// Every message without a row of its own: the whole text with a large first letter, less the command and the
-    /// details, and with the full stop that a path leaves out.
+    /// Every message without a row of its own: the whole text with a large first letter, less the command, the details,
+    /// and where something was filed.
     #[test]
     fn every_other_message_is_todays_with_a_large_letter() {
         let film = lighthouse();
@@ -2093,10 +2108,11 @@ mod tests {
         let mut filed = lighthouse();
         filed.titles = vec![title_record(0, Some("M:/Movies/x/a.mkv"))];
         assert_eq!(parts(NotifyEvent::Filed, &filed),
-            of_the_lighthouse("It is in the library. The file is M:/Movies/x/a.mkv.", None));
+            of_the_lighthouse("It is in the library.", None));
+        filed.titles.push(title_record(1, Some("M:/Movies/x/b.mkv")));
+        assert_eq!(parts(NotifyEvent::Filed, &filed).said, "It is in the library.");
         let show = show_job(2, &[&[2]], &[&format!("{SHOW_FOLDER}/Season 02/a.mkv")]);
-        assert_eq!(parts(NotifyEvent::Filed, &show).said,
-            format!("Season 2, episode 2 is in the library, 1 file under {SHOW_FOLDER}."));
+        assert_eq!(parts(NotifyEvent::Filed, &show).said, "Season 2, episode 2 is in the library.");
 
         let failure = |kind| ArrivalFailure { kind, sentence: "made-up sentence".to_string() };
         for (kind, said, details) in [

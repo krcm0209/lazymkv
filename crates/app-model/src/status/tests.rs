@@ -12,7 +12,7 @@ use lazymkv_platform::TaskState;
 
 use super::*;
 use crate::asks::{Asks, Do};
-use crate::focus::{places, Place};
+use crate::focus::{item, places, Place};
 use crate::pipe::Ids;
 use crate::samples::{
     all_well, answered_before_the_extras, at, check, drive, failed, filed, job, lighthouse, samples, with_disc,
@@ -1057,6 +1057,46 @@ fn a_press_names_its_disc_as_the_page_does() {
     for press in [Press::AnswerKeep, Press::CheckAgain(None), Press::Link(LinkPress::Start)] {
         assert_eq!(disc_of(&press, &quiet().picture), PressedDisc::default());
     }
+}
+
+/// A click on a message comes minutes after it, and leads to what the page has of the job by then.
+#[test]
+fn a_job_is_found_where_the_page_has_it() {
+    let found = |story: &Story, job: &str| {
+        let page = story.page();
+        let key = key_of(job, &page, &story.picture);
+        // Each key is one that the page leads to.
+        key.map(|key| (item(&page, &key).unwrap_or_else(|| panic!("{key}")), key))
+    };
+    let entry = |key: &str| Some((Place::Item("waiting", key.into()), key.to_string()));
+    let ticket = |key: &str| Some((Place::Item("done", key.into()), key.to_string()));
+
+    // The question is open, and later the movie is filed.
+    let asks = kettles(at(20, 9), State::NeedsReview { held: Held::DispositionGate });
+    let asked = quiet().job(asks.clone());
+    assert_eq!(found(&asked, "kettles"), entry("kettles"));
+    // Without a connection the page has no entries.
+    let not_running = page_of(&Link::Starting, &asked.picture);
+    assert_eq!(key_of("kettles", &not_running, &asked.picture), None);
+    let done = JobSummary { filed_unix: Some(at(20, 12)), state: State::Filed, updated_unix: at(20, 12), ..asks };
+    assert_eq!(found(&asked.job(done), "kettles"), ticket("kettles"));
+
+    // The disc was copied before, or did not come out: the entry is about the disc, and the job has a ticket too.
+    let harbour = filed("harbour", HARBOUR, None, at(18, 0));
+    let quiet_after = || Story::begins(all_well(), vec![harbour.clone()]);
+    assert_eq!(found(&quiet_after(), "harbour"), ticket("harbour"));
+    for event in [NotifyEvent::AlreadyRipped, NotifyEvent::EjectFailed] {
+        let story = quiet_after().drive(at(20, 6), E, Disc, None);
+        let story = story.notice(at(20, 7), E, event.clone(), Some(&harbour), "Said.");
+        assert_eq!(found(&story, "harbour"), entry("disc E:"), "{event:?}");
+        // The next disc is in the drive.
+        let next = story.drive(at(20, 12), E, Empty, None).drive(at(20, 13), E, Reading, None);
+        assert_eq!(found(&next, "harbour"), ticket("harbour"), "{event:?}");
+    }
+
+    // The sign tells of a disc that is copied, and nothing at all of one that is gone.
+    let copied = copied_to(0.5, EXPECTED);
+    assert_eq!((found(&copied, "lighthouse"), found(&copied, "gone"), found(&copied, "")), (None, None, None));
 }
 
 /// A disc that was copied again, or a filed job that was worked on again, can fail: what was filed before is still in

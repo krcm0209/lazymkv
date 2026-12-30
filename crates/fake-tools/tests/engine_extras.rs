@@ -2665,6 +2665,49 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
     assert_eq!(told(&h), [news.as_str()]);
 }
 
+/// The engine tells the news as it starts, when no desktop app is there yet, so it keeps them for the first one that
+/// comes. Who keeps everything finds them nowhere else in the app.
+#[test]
+fn the_desktop_app_is_told_what_is_new_once_it_comes() {
+    let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
+    let hello = |client: &str| json!({"client": client, "version": "0.0.0"});
+    // Another client does not use it up.
+    let mut other = Client::open(&h);
+    other.ok("hello", hello("else"));
+    let mut app = Client::open(&h);
+    app.ok("hello", hello("app"));
+    let notice = app.next_notice();
+    let said = News::ExtrasByEverything.text();
+    assert_eq!((&notice["event"], &notice["plain"]["said"]), (&json!("new_question"), &json!(said)));
+    app.ok("hello", hello("app"));
+    h.restart();
+    for client in [&mut other, &mut app] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+    // It was told, so not after the next start either.
+    let mut later = Client::open(&h);
+    later.ok("hello", hello("app"));
+    h.restart();
+    let (_, news) = later.to_the_end();
+    assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    assert_eq!(told(&h), [said]);
+}
+
+/// "Until you say what you want" is no longer true for whoever has said it in the console before the app came.
+#[test]
+fn the_desktop_app_is_not_told_of_a_question_that_was_answered() {
+    let h = from_before(json!({"asked": 1, "extras": null}));
+    let mut console = Client::open(&h);
+    console.ok("settings_set", json!({"keep": {"extras": "keep"}}));
+    let mut app = Client::open(&h);
+    app.ok("hello", json!({"client": "app", "version": "0.0.0"}));
+    h.restart();
+    let (_, news) = app.to_the_end();
+    assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    assert_eq!(told(&h).len(), 1);
+}
+
 /// settings.json can become one from before the question while the engine runs, as when an old copy of it is put back.
 /// The next change of a setting then tells the user, once.
 #[test]

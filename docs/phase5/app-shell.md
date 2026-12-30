@@ -217,7 +217,7 @@ no cost was named.
 | SH-E6 | A message that comes before the icon is in the taskbar is kept, the last one only. At sign-in the taskbar can come late. | One field. |
 | SH-E7 | The icon's size is asked from Windows each time it is shown, for the scale of the screen where the taskbar is. After a new scale it is shown anew, since the taskbar then asks for all icons again. Microsoft says that of Windows 10. On Windows 11 nobody has looked. | A slightly soft icon until its next change. |
 | SH-E8 | The draft was opened during the review of the third task, not after it. CI answers what a reader cannot. | One CI run. |
-| SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. | Nothing now. |
+| SH-E9 | Which message a click means is settled in pull request 3, where a click leads to a job. Here every click opens the window. Settled on 2026-12-30 ([notes](app-status.md#windows-messages)). | Nothing now. |
 | SH-E10 | After Esc in the icon's menu the keyboard is back in the taskbar. | – |
 | SH-E11 | An ordinary program may send the signal that shows the window, but not wait for it. The plan's rights had both, and a program that waits could swallow every signal. | One number and one test. |
 | SH-E12 | A program of the same user that takes the app's name first keeps the app from starting. That is accepted, as it is for the engine. The app says so. That program gains no rights and cannot touch the engine or a disc. | The PC has to be restarted. |
@@ -316,9 +316,10 @@ So both files give our own crates the same version of every crate they name. The
   - one version constant is in `core` (`lazymkv_core::VERSION`);
   - the engine's reason for not starting is in `start-refused.json`.
 - **Pull request 3**, in two halves. The first is done, see [its notes](app-status.md): the pipe, the status page, the
-  bulbs, titles that get smaller, the page for "not running". Of the second the icon's state, tooltip and menu are done
-  ([notes](app-status.md#the-icon)). It also takes a click on a message that leads to its job (SH-E9); the release zip
-  with the app, the fonts' licences and the app's notices. Also:
+  bulbs, titles that get smaller, the page for "not running". Of the second these are done: the icon's state, tooltip
+  and menu ([notes](app-status.md#the-icon)), and Windows' messages with a click that leads to the disc (SH-E9,
+  [notes](app-status.md#windows-messages)). It also takes the release zip with the app, the fonts' licences and the
+  app's notices. Also:
   - `release.yml` leaves out changes of `crates/ui` and `crates/app-model` as long as the zip holds nothing of the app.
     These two exceptions go;
   - CI starts the shipped program once. Until now it starts only the trial program;

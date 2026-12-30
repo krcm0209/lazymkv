@@ -245,8 +245,10 @@ struct Running {
     /// None while a new app is started in place of this one, which needs the names.
     instance: Option<AppInstance>,
     refusal: Refusal,
-    /// The one timer of the session. A new one takes its place, and ends it by that.
+    /// The timer of the session's next tick or of its end. A new one takes its place, and ends it by that.
     timer: Option<Task<()>>,
+    /// The timer of the messages that wait, beside the other.
+    messages_timer: Option<Task<()>>,
     /// The picture that "Next icon" chose last, which counts over what the session says.
     #[cfg(feature = "demo")]
     icon: Option<lazymkv_platform::TrayIcon>,
@@ -313,6 +315,7 @@ impl Running {
             instance: Some(instance),
             refusal,
             timer: None,
+            messages_timer: None,
             #[cfg(feature = "demo")]
             icon: None,
         };
@@ -421,6 +424,18 @@ impl Running {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 }
+                Command::LeadTo(job) => {
+                    if let Some((window, page)) = &self.window {
+                        // The page may be older than the message, and only the newest one tells where the job is.
+                        self.connection.show(page, cx);
+                        // A key that the page does not have shows it from its top.
+                        let key = self.connection.key_of(&job).unwrap_or(job);
+                        // Errors mean the same as above.
+                        let _ = window.update(cx, |_, window, cx| {
+                            page.update(cx, |page, cx| page.lead_to(&key, window, cx))
+                        });
+                    }
+                }
                 Command::AskClose => threads::ask_close(&self.sender),
                 // The shell does nothing more from here on, also while the engine is told.
                 Command::Quit => return self.tell_session(session::Event::Close, cx),
@@ -461,8 +476,12 @@ impl Running {
                         return false;
                     }
                 }
-                session::Command::TickIn(wait) => self.set_timer(wait, session::Event::Tick, cx),
-                session::Command::TimeUpIn(wait) => self.set_timer(wait, session::Event::TimeUp, cx),
+                session::Command::TickIn(wait) => self.timer = Some(self.after(wait, session::Event::Tick, cx)),
+                session::Command::TimeUpIn(wait) => self.timer = Some(self.after(wait, session::Event::TimeUp, cx)),
+                session::Command::Message(message) => self.tray.message(&message),
+                session::Command::MessagesDueIn(wait) => {
+                    self.messages_timer = Some(self.after(wait, session::Event::MessagesDue, cx));
+                }
                 session::Command::Log(state) => self.records.line(state),
                 session::Command::End => return false,
             }
@@ -470,13 +489,13 @@ impl Running {
         true
     }
 
-    /// Tells the session `event` after `wait`, unless another timer is set before that.
-    fn set_timer(&mut self, wait: Duration, event: session::Event, cx: &App) {
+    /// Tells the session `event` after `wait`, unless the task is dropped before that.
+    fn after(&self, wait: Duration, event: session::Event, cx: &App) -> Task<()> {
         let sender = self.sender.clone();
-        self.timer = Some(cx.spawn(async move |cx| {
+        cx.spawn(async move |cx| {
             cx.background_executor().timer(wait).await;
             put(&sender, Happened::Session(event));
-        }));
+        })
     }
 
     /// Makes room for a new app. The log is that app's as soon as it has the names, so nothing is written from here on.
@@ -500,9 +519,9 @@ impl Running {
         }
     }
 
-    /// Shows `text` as a message from the icon.
+    /// Shows `text`, which is the app's own, as a message from the icon.
     fn message(&self, text: &str) {
-        // No tag: a click on any message opens the window, so there is nothing yet to tell them apart for.
+        // It is about no job, so a click on it only opens the window.
         self.tray.message(&TrayMessage { title: words::NAME.into(), text: text.into(), tag: String::new() });
     }
 

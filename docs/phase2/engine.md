@@ -403,7 +403,8 @@ event too: the news on a question of a newer lazymkv, sent once, with the same f
 
 Since 2026-12-30 the payload ends with `plain`, the message in its parts, for a program that has buttons in the place
 of commands: `about` is the movie, the show or the disc that the message is about, `said` is the sentence without a
-command to type, beginning with a large letter, and `details` is the technical text, left out when there is none.
+command to type or a path, beginning with a large letter, and `details` is the technical text, left out when there is
+none.
 `message` stays the whole text. A message about no disc has `lazymkv` as its `about`, and its `said` can begin with
 that name, which keeps its small letter. The webhooks get `plain` too. `words::message` and `words::plain` make both
 from one place, `said` in `words.rs`.

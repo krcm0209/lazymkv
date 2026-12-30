@@ -3601,7 +3601,8 @@ impl Owner {
     /// Tells of what an update changed about what is kept, once (the what-to-keep design, part 9.7): a notification of
     /// no job while `Keep::news` has something to say and drives.json does not yet hold this set of questions as told,
     /// which it is then made to. Where drives.json was refused that cannot be written, so the snapshot alone says it
-    /// (`Overview::keep_news`). Def: what-to-keep plan 6, Task 8.
+    /// (`Overview::keep_news`). The engine mostly tells it as it starts, before the desktop app is there, so it is kept
+    /// for that one. Def: what-to-keep plan 6, Task 8.
     fn tell_news(&mut self) {
         let told = self.drive_records.told_questions.is_some_and(|set| set >= SET);
         if told || !self.drives_writable {
@@ -3611,7 +3612,12 @@ impl Owner {
             return;
         };
         let about = words::About { news: Some(news), ..words::About::default() };
-        self.send(self.of_no_disc(NotifyEvent::NewQuestion, &about));
+        let notification = self.of_no_disc(NotifyEvent::NewQuestion, &about);
+        if self.keeper.has_app() {
+            self.send(notification);
+        } else {
+            self.send_and_keep(notification);
+        }
         self.drive_records.told_questions = Some(SET);
         self.write_drives();
     }
@@ -4661,7 +4667,7 @@ impl Owner {
 
     /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), and sends it
     /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it. Def: the
-    /// installer's watcher, task 3. Use: the same; the notice about new versions, task 3.
+    /// installer's watcher, task 3. Use: the same; the notice about new versions, task 3; `tell_news`.
     fn send_and_keep(&mut self, notification: Notification) {
         let _ = self.notifications.send(notification.clone());
         self.for_app.push(notification);
@@ -4669,17 +4675,23 @@ impl Owner {
 
     /// Sends `client`, when it is the desktop app, the kept messages, each once. One about a new version goes only
     /// while the overview names that version: the release may be taken back or the notice switched off by now (VN-E2).
+    /// One about what is new in what to keep goes only while the overview has the same news.
     /// Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
     fn send_kept(&mut self, client: u64) {
         if !self.keeper.is_app(client) {
             return;
         }
-        let out = self.version_out(&self.store.settings().0);
+        let settings = self.store.settings().0;
+        let (out, news) = (self.version_out(&settings), news_of(&settings).map(KeepNews::text));
         for notification in std::mem::take(&mut self.for_app) {
-            if matches!(&notification.event, NotifyEvent::NewVersion { version } if out.as_ref() != Some(version)) {
-                continue;
+            let still_true = match &notification.event {
+                NotifyEvent::NewVersion { version } => out.as_ref() == Some(version),
+                NotifyEvent::NewQuestion => news.as_ref() == Some(&notification.message),
+                _ => true,
+            };
+            if still_true {
+                self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
             }
-            self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
         }
     }
 

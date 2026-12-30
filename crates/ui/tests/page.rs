@@ -29,7 +29,7 @@ use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
 use lazymkv_ui::demo::{Wish, Wishes};
 use lazymkv_ui::parts::{GLOW_REACH, SCROLLBAR};
-use lazymkv_ui::{MainPage, Skin, register};
+use lazymkv_ui::{MainPage, Skin, open_window, register};
 
 #[path = "support/theme.rs"]
 mod theme;
@@ -1483,6 +1483,22 @@ fn lead_to_shows_the_job(cx: &mut TestAppContext) {
     assert!(!is_at_the_top(&mut cx));
     lead_to(&mut cx, "job 99");
     assert!(is_at_the_top(&mut cx));
+}
+
+/// As for the click on a message that comes while there is no window.
+#[gpui_kit::test]
+async fn a_window_that_was_just_made_leads_to_a_job(cx: &mut TestAppContext) {
+    start(cx);
+    let opened = cx.update(|cx| open_window(twelve_without(&[]), |_| (), cx)).await;
+    let (window, page) = opened.expect("the window opens");
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to("job 11", window, cx)));
+    draw(&mut cx);
+    draw(&mut cx);
+    let title = "Marmalade Station 11";
+    assert_eq!(has_focus(&mut cx), part_of("Group", title, words::LINE_NOT_COPIED));
+    let there = shown(&mut cx).iter().find(|text| text.text() == title).expect("its title").bounds();
+    assert!(is_in_page(&mut cx, there), "{there:?}");
 }
 
 #[gpui_kit::test]

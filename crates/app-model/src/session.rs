@@ -1,6 +1,6 @@
 //! The app's side of its connection to the engine, as one plain value (Ruling SP-E46): what follows from each thing
-//! that happens, for all of `Linker`, `Picture` and `Asks` together. No thread, no clock and no Windows call is here:
-//! the caller feeds the events with the time and carries out the commands, as with `Shell`.
+//! that happens, for all of `Linker`, `Picture`, `Asks` and `Messages` together. No thread, no clock and no Windows
+//! call is here: the caller feeds the events with the time and carries out the commands, as with `Shell`.
 //!
 //! Three rules hold the parts together. What the engine tells counts only while the link is `Link::Live`. A press, and
 //! a Yes to a question, count only while the page has their button (SP-E38). And every answer belongs to one request:
@@ -12,16 +12,17 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{ClientKind, StopReason};
 use lazymkv_core::VERSION;
-use lazymkv_platform::{RunError, TrayView};
+use lazymkv_platform::{RunError, TrayMessage, TrayView};
 use serde_json::{json, Value};
 
 use crate::asks::{Asks, Do};
 use crate::icon::tray_view;
 use crate::incoming::Incoming;
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
+use crate::messages::{Messages, WAIT_MS};
 use crate::picture::Picture;
 use crate::pipe::{Ids, Pipe, PipeEvent};
-use crate::status::{disc_of, status, NoTime, Press, Status};
+use crate::status::{disc_of, key_of, status, NoTime, Press, Status};
 use crate::times::Clock;
 
 /// How long until the next tick while the link is not `Link::Live`, or somebody looks at the times on the page.
@@ -50,6 +51,8 @@ pub enum Event {
     Close,
     /// The time of [`Command::TimeUpIn`] is over.
     TimeUp,
+    /// The time of [`Command::MessagesDueIn`] is over.
+    MessagesDue,
     /// The time of [`Command::TickIn`] is over. The first event of all is one too: the app then looks for the engine.
     Tick,
 }
@@ -69,6 +72,11 @@ pub enum Command {
     TickIn(Duration),
     /// Give [`Event::TimeUp`] after this time. No tick is needed any more.
     TimeUpIn(Duration),
+    /// Show this message from the icon.
+    Message(TrayMessage),
+    /// Give [`Event::MessagesDue`] after this time. This timer runs beside the one of the ticks, and it is over before
+    /// there is another.
+    MessagesDueIn(Duration),
     /// Write this into the log. It is the name of a state and nothing else.
     Log(&'static str),
     /// End the app now.
@@ -99,7 +107,7 @@ enum End {
     Over,
 }
 
-/// The connection to the engine, and all that the page shows of it.
+/// The connection to the engine, all that the page shows of it, and the messages that Windows is to show.
 #[derive(Debug)]
 pub struct Session {
     linker: Linker,
@@ -117,6 +125,9 @@ pub struct Session {
     window_open: bool,
     /// How long the timer of the next tick was told to wait. None once it is over.
     timer: Option<Duration>,
+    messages: Messages,
+    /// Whether the timer of the messages runs.
+    messages_timer: bool,
     end: End,
 }
 
@@ -132,6 +143,8 @@ impl Default for Session {
             boxes: BTreeMap::new(),
             window_open: false,
             timer: None,
+            messages: Messages::new(),
+            messages_timer: false,
             end: End::NotAsked,
         }
     }
@@ -153,6 +166,12 @@ impl Session {
     /// The icon beside the clock at that moment. Before the first event it says that the app looks for the engine.
     pub fn tray(&self, clock: &dyn Clock, now_unix: u64) -> TrayView {
         tray_view(self.linker.link(), &self.picture, clock, now_unix)
+    }
+
+    /// The key of what the page has of `job` at that moment, None when it has nothing of it.
+    pub fn key_of(&self, job: &str, now_unix: u64) -> Option<String> {
+        // No key depends on how a time is written.
+        key_of(job, &self.status(&NoTime, now_unix), &self.picture)
     }
 
     /// What there is to do after `event`, which came at `now_unix`, in this order. Nothing after [`Command::End`].
@@ -185,12 +204,17 @@ impl Session {
             }
             Event::Close => self.close(),
             Event::TimeUp => Vec::new(),
+            Event::MessagesDue => {
+                self.messages_timer = false;
+                self.messages.due(in_ms(now_unix)).into_iter().map(Command::Message).collect()
+            }
             Event::Tick => {
                 self.timer = None;
                 self.link(LinkEvent::Tick, now_unix)
             }
         };
         if matches!(self.end, End::NotAsked) {
+            commands.extend(self.next_message(now_unix));
             commands.extend(self.next_tick());
         }
         commands
@@ -246,6 +270,12 @@ impl Session {
         // The link first: a snapshot is what makes it live. The one of a connection that the link gave up does not.
         let commands = heard.map_or_else(Vec::new, |heard| self.link(LinkEvent::Came(heard), now_unix));
         if *self.linker.link() == Link::Live {
+            if let Incoming::Notice(notice) = &incoming {
+                // The snapshot, with the settings in it, is what the engine sends first. So they are known here, also
+                // for the messages it kept for the app and sends after the answer to hello.
+                let windows_on = self.picture.overview().is_some_and(|overview| overview.settings.messages.windows);
+                self.messages.take(notice, windows_on, in_ms(now_unix));
+            }
             self.picture.take(incoming, now_unix);
         }
         commands
@@ -325,6 +355,15 @@ impl Session {
         vec![Command::End]
     }
 
+    /// Sets the timer of the messages while one waits and none runs. The next message is then due when it is over, or
+    /// later. No wait is longer than that of a message that has just come, whatever the PC's clock does.
+    fn next_message(&mut self, now_unix: u64) -> Option<Command> {
+        let due = self.messages.next_due().filter(|_| !self.messages_timer)?;
+        self.messages_timer = true;
+        let wait = due.saturating_sub(in_ms(now_unix)).min(WAIT_MS);
+        Some(Command::MessagesDueIn(Duration::from_millis(wait)))
+    }
+
     /// Sets the timer again when it is over, or when the next tick has to come sooner than it was told. One timer and
     /// one tick for each time it is over: so there is never a burst, whatever the PC's clock does.
     fn next_tick(&mut self) -> Option<Command> {
@@ -336,6 +375,11 @@ impl Session {
         self.timer = Some(wait);
         Some(Command::TickIn(wait))
     }
+}
+
+/// `unix` in milliseconds.
+fn in_ms(unix: u64) -> u64 {
+    unix.saturating_mul(1000)
 }
 
 /// Whether nothing more is to be waited for after the `ui_quit` of the number `quit`: its answer is there, whatever it
@@ -385,10 +429,10 @@ pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
 mod tests {
     use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{
-        parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Progress, Request, SelfTest,
-        Snapshot, PROTOCOL_VERSION,
+        parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Plain, Progress, Request,
+        SelfTest, Snapshot, PROTOCOL_VERSION,
     };
-    use lazymkv_core::job::{FailureClass, NotifyEvent, State};
+    use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
     use lazymkv_platform::{ConnectError, TaskState, TrayIcon};
 
     use super::*;
@@ -544,6 +588,37 @@ mod tests {
         ]
     }
 
+    /// A message about the disc of the lighthouse, as the engine sends it.
+    fn told(event: NotifyEvent, said: &str) -> Incoming {
+        Incoming::Notice(Box::new(Notification {
+            event,
+            job_id: Some("lighthouse".into()),
+            fingerprint: None,
+            title: Some(LIGHTHOUSE.into()),
+            drive: Some(E.into()),
+            message: format!("{LIGHTHOUSE}: {said} Type: lazymkvctl"),
+            time: at(19, 1),
+            plain: Some(Plain { about: LIGHTHOUSE.into(), said: said.into(), details: None }),
+        }))
+    }
+
+    fn disc_out() -> Incoming {
+        told(NotifyEvent::DiscDone, "The disc is out.")
+    }
+
+    fn asked() -> Incoming {
+        told(NotifyEvent::NeedsReview { reasons: Vec::new() }, "Which movie is it?")
+    }
+
+    /// The message about the lighthouse's disc that Windows shows.
+    fn message(text: &str) -> Command {
+        Command::Message(TrayMessage { title: LIGHTHOUSE.into(), text: text.into(), tag: "lighthouse".into() })
+    }
+
+    fn due_in(seconds: u64) -> Command {
+        Command::MessagesDueIn(Duration::from_secs(seconds))
+    }
+
     fn copied_before() -> Incoming {
         Incoming::Notice(Box::new(Notification {
             event: NotifyEvent::AlreadyRipped,
@@ -668,6 +743,121 @@ mod tests {
             live.came(message.clone());
             assert_ne!(live.session.picture, before, "{message:?}");
         }
+    }
+
+    /// SP-R26: the question comes a second after the disc, and both are one message.
+    #[test]
+    fn a_message_of_the_engine_is_shown_after_five_seconds() {
+        let mut app = App::connected(all_well(), Vec::new());
+        assert_eq!(app.came(disc_out()), [due_in(5)]);
+        assert_eq!(app.came(asked()), []); // one timer is enough
+        app.now += 3;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out. Which movie is it?")]);
+        assert_eq!(app.on(Event::MessagesDue), []);
+        // The next one has its own five seconds.
+        assert_eq!(app.came(asked()), [due_in(5)]);
+    }
+
+    #[test]
+    fn a_message_that_came_later_is_shown_later() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(copied_before());
+        app.now += 1;
+        assert_eq!(app.came(disc_out()), []);
+        app.now += 2;
+        let commands = app.on(Event::MessagesDue);
+        let [Command::Message(first), next] = &commands[..] else { panic!("{commands:?}") };
+        assert_eq!((first.title.as_str(), first.tag.as_str(), next), (HARBOUR, "harbour", &due_in(2)));
+        // The timer is a moment early by the PC's clock.
+        assert_eq!(app.on(Event::MessagesDue), [due_in(1)]);
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    /// Whatever the clock says, nobody waits for a message longer than five seconds.
+    #[test]
+    fn a_clock_that_was_set_back_makes_no_long_wait() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(disc_out());
+        app.now -= 3600;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    #[test]
+    fn with_windows_messages_switched_off_none_is_shown() {
+        let mut off = all_well();
+        off.settings.messages.windows = false;
+        let mut app = App::connected(off, Vec::new());
+        assert_eq!(app.came(disc_out()), []);
+        assert_eq!(app.on(Event::MessagesDue), []);
+        // The engine says at once that the switch is on.
+        app.came(Incoming::Overview(Box::new(all_well())));
+        assert_eq!(app.came(asked()), [due_in(5)]);
+    }
+
+    /// The engine hands over what it kept for the app after the `ok` of its hello, and the snapshot is always before
+    /// that: it is the first thing that the engine sends to anybody.
+    #[test]
+    fn a_message_that_the_engine_kept_for_the_app_is_shown() {
+        let mut app = App::starts();
+        app.on(Event::Pipe(PipeEvent::Connected));
+        app.came(Incoming::Snapshot(Box::new(Snapshot { jobs: Vec::new(), overview: all_well() })));
+        app.came(answer(1, Ok(Value::Null)));
+        let said = "lazymkv stopped by itself and was started again.";
+        let kept = Notification {
+            event: NotifyEvent::EngineRestarted,
+            job_id: None,
+            fingerprint: None,
+            title: None,
+            drive: None,
+            message: said.into(),
+            time: at(19, 0),
+            plain: Some(Plain { about: words::NAME.into(), said: said.into(), details: None }),
+        };
+        assert_eq!(app.came(Incoming::Notice(Box::new(kept))), [due_in(5)]);
+        app.now += 4;
+        let shown = TrayMessage { title: "lazymkv".into(), text: said.into(), tag: String::new() };
+        assert_eq!(app.on(Event::MessagesDue), [Command::Message(shown)]);
+    }
+
+    /// What the engine said stays true when it goes.
+    #[test]
+    fn a_loss_takes_no_message_back() {
+        let mut app = App::copying();
+        app.came(disc_out());
+        app.lost();
+        app.now += 3;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    /// The user has closed the icon, and was told that the messages stop.
+    #[test]
+    fn an_app_that_ends_shows_no_message() {
+        let mut app = App::copying();
+        app.came(disc_out());
+        app.on(Event::Close);
+        assert_eq!((app.on(Event::MessagesDue), app.came(asked())), (vec![], vec![]));
+        assert_eq!(app.on(Event::TimeUp), [Command::End]);
+        assert_eq!(app.on(Event::MessagesDue), []);
+
+        // The same before an update, where the app ends by itself.
+        let mut app = App::copying();
+        app.came(Incoming::Stopping(StopReason::Update));
+        app.came(disc_out());
+        app.lost();
+        let commands: Vec<Command> = (0..4).flat_map(|_| app.on(Event::Tick)).collect();
+        assert_eq!(commands.last(), Some(&Command::End));
+        assert_eq!(app.on(Event::MessagesDue), []);
+    }
+
+    #[test]
+    fn a_message_leads_to_what_the_page_has_of_its_job() {
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let mut app = App::connected(all_well(), vec![held, filed("harbour", HARBOUR, None, at(16, 12))]);
+        app.came(copied_before());
+        let found = |app: &App| ["lighthouse", "harbour"].map(|job| app.session.key_of(job, app.now));
+        assert_eq!(found(&app), [Some("lighthouse".into()), Some("disc E:".into())]);
+        app.lost();
+        assert_eq!(found(&app), [None, None]);
     }
 
     /// The app gave the connection up after half a minute, and its snapshot was in the channel already.

@@ -11,6 +11,7 @@ mod sign;
 mod waiting;
 
 pub use news::{news, Shown};
+pub(crate) use waiting::followed_by;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -371,6 +372,23 @@ pub struct PressedDisc {
     /// The movie or the episodes are in the library already, from an earlier copy of the disc or an earlier filing of
     /// this one. The library keeps them when this copy is deleted (SP-E40).
     pub in_library: bool,
+}
+
+/// The key of what the page `status`, which was made of `picture`, has of `job`: its entry, or the entry of its disc
+/// where no job's state tells of that one, else its ticket. None when it has none of them, as of a disc that is copied:
+/// the sign tells of that.
+pub fn key_of(job: &str, status: &Status, picture: &Picture) -> Option<String> {
+    let bodies = || status.cards.iter().map(|card| &card.body);
+    let is_entry = |key: &String| {
+        bodies().any(|body| matches!(body, Body::Entries { entries, .. } if entries.iter().any(|it| it.key == *key)))
+    };
+    let is_ticket = |key: &String| {
+        bodies().any(|body| matches!(body, Body::Tickets(tickets) if tickets.iter().any(|it| it.key == *key)))
+    };
+    let asides = picture.aside().iter().filter(|aside| aside.job.as_deref() == Some(job));
+    let of_its_disc = asides.map(|aside| waiting::key_of_aside(&aside.drive));
+    let own = || Some(job.to_string());
+    own().into_iter().chain(of_its_disc).find(is_entry).or_else(|| own().filter(is_ticket))
 }
 
 /// The disc that `press` is about, for [`crate::asks::Asks::press`]. All empty for a press that is about no job.

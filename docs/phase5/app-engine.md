@@ -18,7 +18,7 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 | `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. Since 2026-12-30 a drive can have `in_line` too ([below](#where-a-disc-is)). `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
 | a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state. Since 2026-12-30 `plain` beside it: the same message in its parts, left out in every other state ([below](#a-message-in-its-parts)). Since the same day `disc`, where the job's disc is ([below](#where-a-disc-is)) |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
-| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Since 2026-12-30 with `plain`, the message in its parts ([below](#a-message-in-its-parts)). Only `engine_restarted`, and `new_version` while the app is not connected, go to the desktop app alone, after its `hello` |
+| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Since 2026-12-30 with `plain`, the message in its parts ([below](#a-message-in-its-parts)). Only `engine_restarted`, and `new_version` and `new_question` while the app is not connected, go to the desktop app alone, after its `hello` |
 | `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
 | `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it. Since 2026-12-29 also an optional `wait`, which `lazymkvctl stop --wait` sets: the engine stops once no step runs ([notes](stopping-and-coming-back.md)) |
@@ -36,7 +36,7 @@ waits for something else, it comes back with that reason. The one message about 
 
 **Channel switches.** The new setting `messages` has `windows`, `home_assistant` and `webhook`, all on. A webhook that
 is off is not called, keeps its address, and passes its row of the self-test with `switched off; it sends nothing`.
-The engine shows no Windows message itself; the app will, while `messages.windows` is on. An older engine does not
+The engine shows no Windows message itself; the app does, while `messages.windows` is on. An older engine does not
 read a `settings.json` that has this key. A `lazymkvctl` from before this change cannot run `keep` against this engine:
 it says that the engine's snapshot is not one it reads, and ends with exit code 4. Both are installed together.
 
@@ -94,10 +94,12 @@ more, in `plain`:
 | Key | What it holds | Example |
 |---|---|---|
 | `about` | the title. Without a sure one the disc's own name, or its drive. `lazymkv` in a message about no disc | `The Paper Lighthouse`, `The disc "PAPER LIGHTHOUSE"`, `The disc in drive E` |
-| `said` | the sentence without `about`, a command or the details. Its first letter is large, but for the name lazymkv | `Something went wrong, and this disc is not filed.` |
+| `said` | the sentence without `about`, a command, a path or the details. Its first letter is large, but for the name lazymkv | `Something went wrong, and this disc is not filed.` |
 | `details` | the technical text after "Details:". Left out when there is none | the text of the tool that failed |
 
 - `message` and `sentence` keep the whole text, letter for letter, but for one word: "movie" stands where "film" stood.
+- Of `filed`, `said` leaves out the file or the folder, and how many files there are: `It is in the library, with 3
+  extras.` Windows shows it in a corner of the screen, where a path tells nobody anything.
 - Of `folders_closed`, `engine_restarted`, `new_version`, `new_question` and `test`, `said` is all of the text but its
   command and its details.
 - `said` of a failed copy asks for the disc only while the disc is in no drive, with [two
@@ -120,7 +122,7 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
-| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news | nothing |
+| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news. Since 2026-12-30 the `notice` is kept for the app while it is not connected, until its next `hello`, and dropped when `keep_news` says something else by then: the engine mostly tells it as it starts, before the app is there | nothing |
 | `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until the app's first `hello` ([notes](stopping-and-coming-back.md)) | – |
 | `new_version` | – | added 2026-12-29: an event for the webhooks and `notice` when a newer lazymkv is out, once for each version, with `version`, such as `0.2.0`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. While the app is not connected, the `notice` is kept until its next `hello` ([notes](version-notice.md)) | – |
 
@@ -427,7 +429,7 @@ From the plan:
 
 - The app says `hello` and sends `ui_quit`.
 - It compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows `notice`
-  while `messages.windows` is on.
+  while `messages.windows` is on. All of this is done ([notes](app-status.md)).
 - `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
 - The first real start of the app by the engine is looked at on the owner's PC.
 - A test of Windows' own message. The plain sentence for a disc that waits, is held or failed is in its job's summary

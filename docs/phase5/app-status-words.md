@@ -304,7 +304,7 @@ new comes to wait for you, and when a check that you asked for has ended. It nev
 
 The engine writes these sentences. The app shows them in the card "Waiting for you", below the title and above the
 buttons. Until now lazymkv had only one text for all places, with a command to type in it. Now it has two: the text for
-your phone keeps the command, and the app gets the one in the first column. Windows' messages will use it too.
+your phone keeps the command, and the app gets the one in the first column. Windows' messages use it too.
 
 The last column has the text of today where the words differ. Three things always differ and are not repeated there: on
 the phone the title and a colon stand first, the sentence after them mostly begins with a small letter, and the
@@ -404,21 +404,31 @@ These can stand after a question, or alone:
 | I am done with the disc, but the drive did not let it go. Take it out by hand. | the disc is copied | |
 | The drive did not let the disc go. Take it out by hand. | the disc was not copied | |
 
+### Windows' messages
+
+While the app runs, Windows shows a message in a corner of the screen when something happens. Its title is that of the
+movie or show, or [the name of a disc without a title](#what-it-calls-a-disc-without-a-title). Below it stand sentences
+of this part, without the technical part. A text that is too long ends in "…".
+
+A message comes after five seconds. A second one about the same disc within that time joins it: "The disc is out. You
+can put in the next one. More than one title on the disc could be the movie." For a disc that goes on again Windows
+shows none. A click on a message opens the app at that disc.
+
 ### Only in messages
 
-The page has other words for these, or nothing yet, but for the one on the extras that it shows too. Windows' messages
-will say them.
+The page has other words for these, or nothing yet, but for the one on the extras that it shows too.
 
 | Text | When | Today, where the words differ |
 |---|---|---|
 | Before I copy it, I need to know what to keep. | a disc waits for your answers | before I rip it, I need to know what to keep. Answer with: lazymkvctl keep ask |
 | The disc is out. You can put in the next one. | | |
-| I am going on again. | a disc no longer waits | |
+| I am going on again. | a disc no longer waits; Windows does not show it | |
 | I can go on. Put the disc in again. | the same, when the disc is out | |
-| It is in the library. | | |
-| It is in the library. The file is {file}. | with extras: It is in the library, with 1 extra. The file is {file}. | |
-| It is in the library, {number} files under {folder}. | a movie of more than one file; ", with 3 extras" can follow the folder | |
-| Season 2, episodes 1 to 4 are in the library, 4 files under {folder}. | a show; the numbers are an example | |
+| It is in the library. | a movie | it is in the library. The file is {file}; or, with more than one file: it is in the library, {number} files under {folder} |
+| It is in the library, with 1 extra. | the same, with an extra of the disc | the same, with the file or the folder |
+| It is in the library, with 3 extras. | the number is an example | the same |
+| Season 2, episodes 1 to 4 are in the library. | a show; the numbers are an example | season 2, episodes 1 to 4 are in the library, 4 files under {folder} |
+| Season 2, episodes 1 to 4 are in the library, with 3 extras. | the same, with extras of the disc | the same, with the folder |
 | lazymkv can't use the folders for movies and TV shows. | after a start; the reasons follow, as below | |
 | {computer} asks for a name and a password. | after the line above | the same, and then: Enter them on the ripping PC, in a Command Prompt that is not opened as administrator: lazymkvctl share-login {share} |
 | {computer} did not accept the name and password that lazymkv has. | the same | the same, with that command |
@@ -430,7 +440,7 @@ will say them.
 | lazymkv {version} is out. You have {version}. You can download it from the lazymkv page on GitHub. Nothing is installed by itself. | | |
 | lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what you want, they are left out as before. | once, after an update; on the page until you have answered | the same, and then: Answer with lazymkvctl keep ask. |
 | lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, each as a file of its own. Copying a disc takes longer. | once, after an update | |
-| This is a test message from lazymkv. If you can read it, messages reach you here. | `lazymkvctl test-message` | |
+| This is a test message from lazymkv. If you can read it, messages reach you here. | `lazymkvctl test-message`; it goes to your webhooks, and Windows does not show it yet | |
 
 ## The window
 

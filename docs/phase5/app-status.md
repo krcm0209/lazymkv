@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E82 and SP-E87 to SP-E91.
+SP-E80 to SP-E83 and SP-E87 to SP-E91.
 
 ## What this pull request delivers
 
@@ -25,10 +25,11 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
 
-The release zip still does not carry the app, and no Windows message tells of a disc. All of the page's sentences are in
-[one list](app-status-words.md).
+The release zip still does not carry the app. All of the page's sentences are in [one list](app-status-words.md).
 
-Since 3b [the icon beside the clock](#the-icon) says what lazymkv is doing too.
+Since 3b [the icon beside the clock](#the-icon) says what lazymkv is doing too, and
+[Windows shows a message](#windows-messages) when something happens to a disc. A click on it opens the page at that
+disc.
 
 ## How it fits together
 
@@ -44,7 +45,9 @@ what it is told.
 | `status` | makes the whole page, one plain value, from the connection, the picture and the presses that wait. Its `Shown` holds the page of a window, and says from the page that was drawn last and the one that is drawn now what a screen reader is told |
 | `tray_view` | makes the icon's picture, tooltip and menu from the connection and the picture, with the page's own functions |
 | `Asks` | what a press on a button does: a request, a question first, or a program to open |
-| `Session` | holds `Linker`, `Picture` and `Asks`, takes each event and says what `ui` has to do (SP-E46) |
+| `Messages` | makes Windows' messages from what the engine tells, and says when each one is due (SP-R26) |
+| `Session` | holds `Linker`, `Picture`, `Asks` and `Messages`, takes each event and says what `ui` has to do (SP-E46) |
+| `Shell` | decides about the window and the icon ([its notes](app-shell.md)), and keeps the job of a clicked message until there is a window |
 
 | In `ui` | What it does |
 |---|---|
@@ -94,10 +97,36 @@ ones share the room, and a short one leaves the other what it does not need. In 
 
 **The menu** begins with the disc in work and, while it is copied, when the disc comes out.
 
+### Windows' messages
+
+The engine sends each of its notifications to the app too, as `notice`. `Messages` in `messages.rs` makes Windows'
+messages from them:
+
+- **Which:** all but `resumed`, since then nobody has to do or know anything. They are shown only while the app is
+  connected and the user's switch `messages.windows` is on at the moment the notice comes.
+- **What it says:** the title is `about` and the text is `said` of [the message in its
+  parts](app-engine.md#a-message-in-its-parts). So there is no command, no path and no job number in it. Windows takes
+  63 and 255 UTF-16 units; what is longer is cut after a word and ends in "…".
+- **When:** five seconds after the notice. Another one about the same job within that time joins it, and a text that is
+  equal is said once. Messages about no job are never joined (SP-E83).
+- **What takes one back:** a `resumed` within the five seconds takes back the text that the job waits, and the end of
+  the app takes back all. A lost connection takes back none, since what the engine said stays true.
+
+**A click** opens the window or brings it to the front, and leads to what the page has of that job at that moment: its
+entry in "Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no
+window yet, `Shell` keeps the job until the window is there. A message about no job only opens the window.
+
+**Which message was clicked** Windows does not say. It says when one comes on the screen (`NIN_BALLOONSHOW`), but not
+which one either. So `MessageTags` in `platform` keeps the jobs of the messages that Windows took, in their order, and a
+message that comes on the screen is the oldest of them. A click means the last one that came on. Without a word from
+Windows it means the last one that Windows took (SP-R28). Of a message that it does not show, as when its own switch
+for messages is off or somebody plays a game, Windows most likely says nothing. So a job counts for at most five
+minutes, the longest time that Windows leaves a message on the screen, and at most 20 wait.
+
 ### What it writes
 
 The folder `lazymkv-app` now holds `app.log`, `app.previous.log`, `app-closed-once` and `app-zoom`. The log gets a line
-when the connection changes: `connected`, `lost`, `not running`, `other version`.
+when the connection changes: `connected`, `lost`, `not running`, `other version`. No text of a message is written down.
 
 ## What CI runs, and what it showed
 
@@ -143,8 +172,7 @@ no picture shows a window of 1280.
 
 ### The plan's rulings
 
-The owner approved the plan with these. SP-R25, R26 and R28 belong to 3b and will be in its notes. A dash means that no
-cost was named.
+The owner approved the plan with these. SP-R25, R26 and R28 came with 3b. A dash means that no cost was named.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
@@ -172,7 +200,10 @@ cost was named.
 | SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. | – |
 | SP-R23 | The app's zoom is remembered. | One file. |
 | SP-R24 | A new state is said once, with title and state and never the percentage. Widened by SP-E74. | – |
+| SP-R25 | The engine sends its messages in parts as well, beside the whole text ([notes](app-engine.md#a-message-in-its-parts)). A command to type is wrong beside a button, and cutting it out in the app would break with the next change of a word. | One optional key. |
+| SP-R26 | A message waits five seconds before it is shown, and a second one for the same job joins it. None is shown for `resumed`. | Every message comes five seconds later. |
 | SP-R27 | "Needs you" wins over "working" on the icon, and "cannot work" over both. The tooltip then has two lines: the disc in work, and what waits. | – |
+| SP-R28 | Which message was clicked is told by `NIN_BALLOONSHOW` and a queue of tags. If Windows does not send it, the last one counts. Task 15 looks at that on the owner's PC. | A click leads to another disc's entry. |
 | SP-R29 | A disc is in work only while it is in its drive. A job without its disc waits, with no button. | – |
 | SP-R30 | A button stands only where the engine takes it. | – |
 | SP-R31 | Java never counts as a problem, since it stops nothing. | – |
@@ -265,6 +296,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E80 | The engine says of each job whether its disc is in a drive or waits in line there, and of each drive whether its disc waits ([notes](app-engine.md#where-a-disc-is)). It replaces SP-E14, SP-E16, SP-E19 and the guess in SP-E75. A job whose disc waits in line asks for nothing. The app still notes by itself when a drive began to read and when a disc left, since the engine sends no times. | A mistake of the engine shows on the page at once. |
 | SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it (SP-E89). | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
 | SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
+| SP-E83 | Messages without a job are never joined with another, and a click on one only opens the window. Two texts that are equal are said once. The five seconds count from the first message of the job. | Two messages in a row. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
@@ -284,7 +316,11 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 - Until the set-up exists, the bar has no "Set-up" and "Finish the set-up first" names no step and has no button
   (SP-R20).
 
-SP-R26 differs too and comes with 3b.
+- Every message of Windows comes five seconds late (SP-R26). The design joins two messages for one job, and this is what
+  it costs.
+- There are messages the design does not name: that lazymkv stopped by itself, that it can't use a folder, that a new
+  version is out, and what is new in what to keep. The engine keeps the first and the last two for an app that is not
+  running, though the design has no message come later.
 
 ## Not tested
 
@@ -296,6 +332,10 @@ SP-R26 differs too and comes with 3b.
 - "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
 - Nobody has seen the icon's new texts on a real taskbar: two lines in the tooltip, a long title, one with "&", and the
   plain lines of the menu.
+- **No message of Windows has been seen**, but for the trial's. Whether Windows says that one came on the screen,
+  whether it shows two for different discs one after the other or the second in place of the first, and whether a click
+  on the older one leads to its disc, is looked at in Task 15.
+- A click in Windows' list of notifications, on a message that has left the screen, has not been tried either.
 - **No screen reader has read the page.** Keyboard, text size and contrast have not been tried by hand on it.
 - The pictures come from a runner whose screen gives at most 1028 by 749 pixels.
 - Titles in letters that are written from right to left are in no picture and no test.
@@ -309,20 +349,19 @@ SP-R26 differs too and comes with 3b.
 
 - done: the engine's messages in parts and "movie" in all of them. The refusals keep their texts for now (SP-E37);
 - done: the engine says whose disc is in a drive (SP-E80), which ends the app's guessing;
-- `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The page
-  passes it over, since it is about no disc; Windows' message has to say it;
+- done: `engine_restarted`, which the engine sends to the app after a crash ([notes](stopping-and-coming-back.md)). The
+  page passes it over, since it is about no disc; Windows' message says it;
 - done: `keep_news`, the new question on what to keep that came with an update ([notes](what-to-keep.md)), is an entry
   of the page (SP-E81);
 - done: a disc that waits for its turn is called that (SP-E88), and no news for a screen reader is lost between two
   drawings (SP-E74);
-- `new_question`, the message with the same news. The page passes it over; Windows' message has to say it, also to
-  whoever keeps everything;
-- `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)). The
-  page passes it over; Windows' message has to say it, and `docs/privacy.md` and `SECURITY.md` then name the app beside
-  the webhook. The line in Help comes with Help;
+- done: `new_question`, the message with the same news. The page passes it over; Windows' message says it, also to
+  whoever keeps everything. For this the engine now keeps it for an app that is not there yet;
+- done: `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)).
+  The page passes it over; Windows' message says it, and `docs/privacy.md` and `SECURITY.md` name the app beside the
+  webhook. The line in Help comes with Help;
 - done: the icon's four states, its tooltip and the lines of its menu ([above](#the-icon));
-- Windows' messages, and a click that leads to its job. The page can do the last part already (`MainPage::lead_to`), and
-  nothing calls it yet;
+- done: Windows' messages, and a click that leads to its job ([above](#windows-messages));
 - the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
   the app; CI starts the shipped program, and the clean-up of `smoke.ps1` ends the app too; version information;
 - the first real start on the owner's PC (Task 15).
@@ -345,6 +384,11 @@ keep in the app, and a button for a wrong setting.
 
 ## What stays open
 
+- A click can lead to another disc than the message was about: when Windows left out a message, without a word, less
+  than five minutes before the one that was clicked, or when an older message is clicked in Windows' list of
+  notifications.
+- A message that comes within five seconds before the end of the app is not shown. The page has it at the next start.
+- `lazymkvctl test-message` goes to the webhooks only. The set-up of pull request 4 gets a test of Windows' messages.
 - "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
   before a release.
 - A drive that goes from empty to a disc without the app seeing it read keeps "Take the disc out".

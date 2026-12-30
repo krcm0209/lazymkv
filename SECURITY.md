@@ -38,8 +38,9 @@ There is no release yet. Until there is one, reports about the newest state of `
 newest release gets fixes.
 
 lazymkv never updates itself. It asks GitHub once a day whether a new version is out, unless you
-[turn that off](docs/privacy.md#github). If you use a webhook, it gets one message about each version. Without one, look
-at `new_version` in `lazymkvctl status`, or choose "Watch", "Custom" and "Releases" on the repository's page.
+[turn that off](docs/privacy.md#github). The desktop app shows one message about each version, and a webhook gets one if
+you use it. Without either, look at `new_version` in `lazymkvctl status`, or choose "Watch", "Custom" and "Releases" on
+the repository's page.
 
 ## What counts
 

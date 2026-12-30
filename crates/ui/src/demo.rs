@@ -137,6 +137,11 @@ impl Connection {
         Session::new().tray(&SampleClock, NOW)
     }
 
+    /// No message of the trial's is about a job.
+    pub fn key_of(&self, _job: &str) -> Option<String> {
+        None
+    }
+
     /// Leaves `page` as the card has it.
     pub fn show(&self, _page: &WeakEntity<MainPage>, _cx: &mut App) {}
 }

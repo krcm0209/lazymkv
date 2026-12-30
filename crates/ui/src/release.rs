@@ -71,6 +71,11 @@ impl Connection {
         self.session.tray(&WindowsClock, unix_now())
     }
 
+    /// The key of what the page has of `job` now, for [`MainPage::lead_to`]; None when it has nothing of it.
+    pub fn key_of(&self, job: &str) -> Option<String> {
+        self.session.key_of(job, unix_now())
+    }
+
     /// Has `page` show the status page as it is now.
     pub fn show(&self, page: &WeakEntity<MainPage>, cx: &mut App) {
         let status = self.status();

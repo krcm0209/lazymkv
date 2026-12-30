@@ -76,7 +76,7 @@ fn row_of(told: &Told) -> Row {
 }
 
 /// `title` without the line breaks and tabs that the name of a disc can have.
-fn in_one_line(title: &str) -> String {
+pub(crate) fn in_one_line(title: &str) -> String {
     title.replace(char::is_control, " ")
 }
 
