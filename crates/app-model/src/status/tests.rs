@@ -1167,6 +1167,35 @@ fn a_question_about_a_disc_that_the_engine_names() {
     }
 }
 
+/// A movie can be called so, and its title keeps its large letter. So does the own name of a disc.
+#[test]
+fn a_question_about_a_title_that_begins_like_the_engines_name() {
+    let title = "The disc of the Winter Harbour";
+    let stopped = |titled: bool| {
+        in_state(failed(FailureClass::Unknown, State::Ripping), true, move |job| {
+            job.title = titled.then(|| title.into());
+            job.plain = titled.then(|| parts(title, "Stopped, as you asked.", None));
+        })
+    };
+    let delete = Press::DeleteCopy("lighthouse".into());
+    let labelled = stopped(false).drive(NOW, E, Disc, Some(title));
+    for story in [stopped(true), labelled] {
+        assert_eq!(entries(&story.page())[0].title, title);
+        assert_eq!(disc_of(&delete, &story.picture).title, title);
+    }
+
+    // The same for a disc that was copied before, whose job the engine no longer lists.
+    let again = Press::CopyAgain("old".into());
+    let before = |own: Option<&str>, about: &str| {
+        let old = job("old", own, at(16, 12), State::Filed);
+        let said = parts(about, "Copied before.", None);
+        let story = quiet().notice_in_parts(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&old), said);
+        disc_of(&again, &story.picture).title
+    };
+    assert_eq!(before(Some(title), title), title);
+    assert_eq!(before(None, "The disc \"TIN HARBOUR\""), "the disc \"TIN HARBOUR\"");
+}
+
 /// Otherwise nobody could tell which of two copies goes (SP-E56).
 #[test]
 fn a_question_names_the_disc_as_its_entry_does() {

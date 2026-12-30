@@ -339,20 +339,27 @@ pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
         None => aside().and_then(|aside| title_of_aside(picture, aside)),
     };
     let filed = job.and_then(|job| picture.jobs().find(|other| was_filed(other) && of_one_disc(job, other)));
+    // Only the engine's own name of a disc without a sure title can change its first letter.
+    let named = match job {
+        Some(job) => engines_name(job).filter(|_| own_title(job).is_none()),
+        None => aside().filter(|aside| visible(aside.title.as_deref()).is_none()).and_then(engines_name_of_aside),
+    };
     let title = title.map(|short| waiting::title_beside(press, picture).unwrap_or_else(|| short.into()));
+    let within = |title: String| if named == Some(title.as_str()) { within_a_sentence(title) } else { title };
     PressedDisc {
-        title: title.map_or_else(|| words::ASK_YOUR_DISC.into(), within_a_sentence),
+        title: title.map_or_else(|| words::ASK_YOUR_DISC.into(), within),
         // A new copy can fail before lazymkv knows its episodes; the job that filed the disc knows them.
         show: job.into_iter().chain(filed).any(|job| cards::is_show(&job.summary)),
         in_library: filed.is_some(),
     }
 }
 
-/// `title` within a sentence. The engine calls a disc without a sure title "The disc …"; that has a small letter there.
-fn within_a_sentence(title: String) -> String {
-    match title.strip_prefix("The disc ") {
+/// `name`, by which the engine calls a disc without a sure title, within a sentence: "The disc …" has a small letter
+/// there.
+fn within_a_sentence(name: String) -> String {
+    match name.strip_prefix("The disc ") {
         Some(rest) => format!("the disc {rest}"),
-        None => title,
+        None => name,
     }
 }
 
@@ -477,7 +484,12 @@ fn title_of<'a>(picture: &'a Picture, job: &'a KnownJob) -> Option<&'a str> {
 
 /// The title of `job`, or what the engine calls its disc in the message on its state.
 fn called_by_engine(job: &KnownJob) -> Option<&str> {
-    own_title(job).or_else(|| visible(job.summary.plain.as_ref().map(|plain| plain.about.as_str())))
+    own_title(job).or_else(|| engines_name(job))
+}
+
+/// What the message on the state of `job` is about: the title, or without a sure one what the engine calls the disc.
+fn engines_name(job: &KnownJob) -> Option<&str> {
+    visible(job.summary.plain.as_ref().map(|plain| plain.about.as_str()))
 }
 
 /// The own name of the disc of `job`, while it is in its drive.
@@ -501,9 +513,13 @@ fn title_with_episodes(job: &KnownJob) -> Option<&str> {
 fn title_of_aside<'a>(picture: &'a Picture, aside: &'a Aside) -> Option<&'a str> {
     let job = aside.job.as_ref().and_then(|id| job_of(picture, id));
     let title = job.map_or(visible(aside.title.as_deref()), called_by_engine);
-    let about = visible(aside.about.as_deref()).filter(|_| aside.kind != AsideKind::NotCopied);
     let label = || job.map_or_else(|| label_in(picture, &aside.drive), |job| label_of(picture, job));
-    title.or(about).or_else(label)
+    title.or_else(|| engines_name_of_aside(aside)).or_else(label)
+}
+
+/// What the message behind `aside` is about, None for a disc that lazymkv does not take.
+fn engines_name_of_aside(aside: &Aside) -> Option<&str> {
+    visible(aside.about.as_deref()).filter(|_| aside.kind != AsideKind::NotCopied)
 }
 
 /// Whether the disc of `job` is still read, and not copied yet.

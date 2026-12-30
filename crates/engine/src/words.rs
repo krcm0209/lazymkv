@@ -656,6 +656,7 @@ fn failed(class: FailureClass, about: &About<'_>, id: &str) -> Said {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
 
@@ -681,7 +682,10 @@ mod tests {
     use lazymkv_tools::makemkv::WRONG_REGION;
     use serde_json::{json, Value};
 
-    use super::{answers_wait, arrival, event_of, message, new_version, plain, About, NoFolder, RESTARTED, TEST};
+    use super::{
+        answers_wait, arrival, event_of, message, new_version, plain, with_a_full_stop, About, NoFolder, RESTARTED,
+        TEST,
+    };
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
     use crate::selftest::{check, folder_row};
 
@@ -1802,12 +1806,13 @@ mod tests {
     }
 
     /// The desktop app has buttons in place of the commands and a place of its own for the details, and it says
-    /// "movie". A sentence can begin with lazymkv's own name, which is written small.
+    /// "movie". The number of a job (here `abc-1`) serves only a command. A sentence can begin with lazymkv's own name,
+    /// which is written small.
     #[test]
     fn the_parts_hold_no_command() {
         for (whole, Plain { about, said, .. }) in every_message() {
             for part in [&about, &said] {
-                for word in ["lazymkvctl", "Details:", "film", "Answer with"] {
+                for word in ["lazymkvctl", "Details:", "film", "Answer with", "abc-1"] {
                     assert!(!part.contains(word), "{word}: {part}");
                 }
             }
@@ -1816,6 +1821,72 @@ mod tests {
             // The whole text says "movie" too.
             assert!(!whole.contains("film"), "{whole}");
         }
+    }
+
+    /// The fixed pieces of a sentence of the owner's page, between its changing places: `{…}` and each number.
+    fn fixed_pieces(text: &str) -> Vec<String> {
+        let mut pieces = vec![String::new()];
+        let mut letters = text.chars().peekable();
+        while let Some(letter) = letters.next() {
+            if letter == '{' {
+                letters.find(|letter| *letter == '}').expect("the end of a changing place");
+            } else if letter.is_ascii_digit() {
+                while letters.next_if(char::is_ascii_digit).is_some() {}
+            } else {
+                pieces.last_mut().expect("the first piece").push(letter);
+                continue;
+            }
+            pieces.push(String::new());
+        }
+        pieces
+    }
+
+    /// What can be left of `said` after a sentence with these pieces. A changing place holds something, but no end of
+    /// a sentence.
+    fn after<'a>(said: &'a str, pieces: &[String]) -> Vec<&'a str> {
+        let (first, others) = pieces.split_first().expect("a piece");
+        let mut left: Vec<&str> = said.strip_prefix(first.as_str()).into_iter().collect();
+        for piece in others {
+            let ends = |rest: &'a str| {
+                let found = rest.match_indices(piece.as_str()).filter(|(at, _)| *at > 0);
+                let whole = found.filter(|(at, _)| !rest[..*at].contains(". "));
+                whole.map(|(at, _)| &rest[at + piece.len()..]).collect::<Vec<_>>()
+            };
+            left = left.into_iter().flat_map(ends).collect();
+        }
+        left
+    }
+
+    /// Whether `said` is one of `sentences`, or several of them with a space between.
+    fn is_made_of(said: &str, sentences: &[Vec<String>]) -> bool {
+        sentences.iter().flat_map(|pieces| after(said, pieces)).any(|rest| {
+            rest.is_empty() || rest.strip_prefix(' ').is_some_and(|rest| is_made_of(rest, sentences))
+        })
+    }
+
+    /// The owner reads the page and says yes to every sentence, so none may be missing there. Of the app's own
+    /// sentences a test of app-model says the same.
+    #[test]
+    fn every_sentence_of_the_messages_is_on_the_owners_page() {
+        let page = include_str!("../../../docs/phase5/app-status-words.md");
+        let (_, part) = page.split_once("\n## What lazymkv says about a disc\n").expect("the engine's part");
+        let part = part.split("\n## ").next().expect("its text");
+        let cells = part.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next());
+        // The second column says of these names that they are an example, or that shows have the same sentence.
+        let on_page = cells.filter(|cell| *cell != "Text").map(|cell| {
+            let cell = cell.replace("folders for movies and TV shows", "folders for {folders}");
+            fixed_pieces(&cell.replace("folder for movies", "folder for {kind}"))
+        });
+        let mut sentences: Vec<Vec<String>> = on_page.collect();
+        assert!(sentences.len() > 70, "{}", sentences.len());
+        // The page says that the other reasons of a closed folder are the sentences of the check.
+        for (at, root) in [(0, r"\\homeserver\media\Movies"), (2, r"C:\work")] {
+            let of_a_check = |code| vec![with_a_full_stop(check_text(&closed_row(at, root, code)))];
+            sentences.extend(CheckCode::ALL.map(of_a_check));
+        }
+        let said: BTreeSet<String> = every_message().into_iter().map(|(_, plain)| plain.said).collect();
+        let missing: Vec<&String> = said.iter().filter(|said| !is_made_of(said, &sentences)).collect();
+        assert!(missing.is_empty(), "not on the page: {missing:#?}");
     }
 
     /// The whole texts of the messages whose parts say something else. They go to a phone as before.

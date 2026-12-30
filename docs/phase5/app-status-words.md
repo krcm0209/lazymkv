@@ -326,7 +326,7 @@ are.
 | MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. | MakeMKV refuses to work | |
 | MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. | MakeMKV has no key for this disc yet | |
 | TheDiscDB or TMDb gave no usable answer. I try again by myself. | the movie databases do not answer | |
-| I need a working TMDb key. I go on by myself within an hour after it is there. | TMDb has no key, or refuses it | I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself within an hour after that. |
+| I need a working TMDb key. I go on by myself within an hour after it is there. | there is no key for TMDb, or TMDb refuses it | I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself within an hour after that. |
 | A program I need is missing or too old. I go on by myself once it is there. | MakeMKV or a program that comes with lazymkv | a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself once it is there. |
 
 ### It failed
