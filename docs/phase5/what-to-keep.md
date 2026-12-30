@@ -1038,7 +1038,7 @@ Nothing ran on Windows or Linux before the pull request.
 ### Rulings
 
 The owner approved KP6-E30 to E35 with the plan. KP6-E36 to E41 were made while it was built, E39 to E41 after the
-final review, and the owner has not ruled on them.
+final review, and the owner accepted them all on 2026-12-30.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
