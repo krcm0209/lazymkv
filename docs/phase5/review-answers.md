@@ -1,0 +1,153 @@
+# Phase 5a: the review's answers in one place
+
+These are the notes of the first pull request for the desktop app's review page. The
+[design](../superpowers/specs/2026-12-29-app-review-page-design.md) is "the design", the
+[plan](../superpowers/plans/2026-12-29-review-answers-in-one-place.md) is "the plan". The owner approved the plan on
+2026-12-30. It has two halves, each with its own pull request:
+
+- **1a, the document and the engine**: krcm0209/lazymkv#154, these notes so far.
+- **1b, the conversation and the words**: the questions as one piece in `core` that the page and `lazymkvctl` both use,
+  and the page's sentences.
+
+No page is built in either half. What a user of `lazymkvctl` sees changes in the six things listed below.
+
+## What changed for a user of lazymkvctl
+
+- An answer to a sheet that is no longer the disc's is refused, and nothing is saved. The refusal says whether the disc
+  was answered already or whether it changed.
+- A sheet for another movie or show than the one lazymkv had in mind no longer shows the old one's paths, nor the file
+  in the way of the old one.
+- A named season moves the episodes that the sheet only suggests. An episode whose number stands keeps its season, its
+  path and its question.
+- A library that can't be seen for a moment, or that stops answering, no longer makes the sheet say that the file in the
+  way is gone, and no longer holds the sheet for good.
+- After a whole-disc copy, a second answer that asked TMDb is refused when the first one has its place for the drive
+  meanwhile. Before, it was reported as taken and then partly ignored.
+- When the file with the disc's earlier answers can't be read, the sheet is refused with the reason. Before, only the
+  approval was.
+
+## The stamp
+
+Each review document has a `stamp`. The answers and a discard bring it back, and the engine compares it with the one the
+disc would get now. It is `answers-decision`, two short hashes:
+
+- **answers**: the bytes of the job's `review.json`, and whether an answer waits for its turn.
+- **decision**: the job's state, plan, titles, files in the way and notes. The time of the last write is not in it, nor
+  the note that recordings wait to be copied, since the sheet never shows either.
+
+If the first half differs, the refusal is "answered already"; if only the second differs, "the disc changed". A disc
+that was decided again with the same result keeps its stamp, also over a restart of the engine. An approval that asks
+TMDb is compared a second time when TMDb has answered. Nothing is compared for a program that sends no stamp.
+
+`answered` in a job's line of the status is true from the moment an answer is taken until the disc goes on, or until the
+answer turns out not to be savable. It is also true of a disc that nobody answered, once the folder that a user named
+for another disc of the same movie or show set it free. A held disc that waits for its turn can still be corrected in
+that time: the sheet is asked for anew and answered again. After a whole-disc copy that ends when the disc has its place
+and waits only for the drive.
+
+## Refusals
+
+A refusal of an answer keeps its text. Beside it stand `code`, what is wrong in one word, and `about`, the question or
+the video it is about. The page puts the sentence at that place. A word that a program does not know reads as `other`.
+These have a text alone: an error of a program, such as a key that does not exist; a file that cannot be read or
+written; an answer about a video of a whole-disc copy that was not taken out of the copy; and the refusals of `retry`
+and `cancel`, but for a disc that lazymkv does not know.
+
+| Kind | Codes |
+|---|---|
+| The disc went on, or can't be answered now | `answered_already`, `out_of_date`, `busy`, `no_job`, `not_waiting`, `step_running`, `not_saved`, `nothing_changed`, `copy_gone`, `folder_silent`, `library_folder` |
+| Which movie or show | `tmdb_silent`, `tmdb_unknown`, `needs_a_name`, `nothing_to_remember`, `not_an_identity`, `other_kind` |
+| An answer that does not fit the sheet | `not_on_sheet`, `not_a_choice`, `twice`, `folder_not_in_list`, `version_needs_name`, `same_name`, `needs_an_answer`, `not_copied` |
+| What would be left | `nothing_kept`, `no_sound`, `two_first`, `no_movie_yet`, `tracks_later` |
+| Episodes | `not_an_episode`, `not_a_season`, `not_a_first`, `needs_an_episode`, `needs_a_season`, `same_episode`, `other_season` |
+
+The engine still names the first problem only. The list with a comment for each is `crates/core/src/refusal.rs`.
+
+## The new fields of the document
+
+`v` of the pipe stays 1. Every field is optional and left out when it is empty, so an older program reads the document
+as before. The sentences, items, reasons and their order changed only where the first part of these notes says so.
+
+| Field | What it holds |
+|---|---|
+| `built_for`, `disc_name` | for which movie or show, season and first episode the sheet was made; the disc's own name |
+| `facts` of a point | what each sentence says, as values, so that the app can say it in its own words (`review_facts.rs`) |
+| `tracks` of a title | every sound and subtitle track, what became of it and why, its place in the finished file (`order`) and in the copied file (`place`) |
+| `not_changeable` | why nothing of a filed disc can be changed any more |
+| `second_path`, `file` of a file in the way | the name a second file would get; the size and date of the file that is there |
+| `aside_until_unix` | until when a file that is replaced is kept. The answer to `discard_preview` has it too |
+
+- A fact or a track's word that a program does not know reads as `other`; the rest of the document stays readable. An
+  unknown review *reason* still makes the document unreadable, as before.
+- An empty `tracks` means that the video was not judged, not that it has no tracks.
+- `place` is there only when every track of the finished copy matched the scan, also when the copy failed its check for
+  its length or its chapters. A disc that was copied whole never has it.
+- Once the library has answered, all looks at the files in the way of one sheet share one time limit, 30 seconds. What
+  was read before stays, the rest is left out, and the sheet comes.
+- Names in facts and `disc_name` are raw, as TMDb, the library or the disc have them. Whoever shows one cleans it.
+
+The largest sheet of the tests, 50 titles with 40 tracks each, is 1,491,170 bytes. The limit of a line is 4,194,304.
+Without the facts and the tracks it is 1,157,520.
+
+## Rulings made while building
+
+The plan's own rulings are RF-R1 to RF-R20.
+
+| Ruling | What it says |
+|---|---|
+| RF-E1 | The order of the new fields has no meaning |
+| RF-E2 | Facts and tracks are read piece by piece, and what is unknown reads as `other` |
+| RF-E3 | The plan's table of codes counts, not its list of files |
+| RF-E4 | The draft pull request opens after Task 2, and each later task is pushed when it is built |
+| RF-E5 | An extra that was left out and is named has the code `not_copied`; a label that does not exist has none |
+| RF-E6 | A `review.json` that cannot be read refuses the sheet, a stamped answer and a stamped discard |
+| RF-E7 | A correction is refused while an approval waits for the drive after a whole copy, and so is a second change of a filed disc |
+| RF-E8 | A disc that another disc's folder answer set free counts as answered |
+| RF-E9, RF-E10 | The notes are in the stamp, but for the one that recordings wait to be copied |
+| RF-E11 | Another season moves a title only when its number is a suggestion |
+| RF-E12, RF-E14 | On a sheet for another movie or show no fact speaks of the old one. `lazymkvctl` still prints what TMDb lists for the old show |
+| RF-E13 | Every reason is a fact too, beside the more exact one. The page says only one of them |
+| RF-E15 | A longer video that was not copied is named by its number on the disc, since it is not on the sheet |
+| RF-E16 | A track has its place in the finished file, and a kept subtitle track says whether the rules chose it |
+| RF-E17 | An unknown review reason stays an error, since the app and the engine come in one installer |
+| RF-E18 | One time limit for all looks at the files in the way of one sheet. Finding the folder of another movie or show has its own |
+| RF-E19 | No `place` for a disc that was copied whole, also not for a title that is extracted later |
+| RF-E20 | A disc that keeps both files already is offered the next free number |
+| RF-E21 | `place` asks that the tracks matched, not that the whole check passed |
+| RF-E22 | A correction that asked TMDb is refused when the first answer has its place for the drive meanwhile |
+| RF-E23 | A silent TMDb is known by its code only, no longer by its text |
+
+## The tests
+
+GitHub's run for afbfd1d1 (2026-12-30) passed: 8,771 tests on Ubuntu and 9,012 on Windows. The commits after it add five
+tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)). On a Mac the tests of the changed crates ran
+while this was built. Nothing here was tried on the mini PC or with a real disc.
+
+## What the second half has to know
+
+- `about` can name something that the sheet does not show. The sentence then stands without a place.
+- `built_for.first` can name an episode that no video uses.
+- A suggested video whose number changes within its season keeps the old number's path and its file in the way on the
+  new sheet. RF-R17's "another number" has to cover a new first episode too.
+- To list the tracks as a player does, take the kept ones and sort them by `order`. A left-out sound track that the user
+  keeps goes before the commentary with the same number. The order of two of them is the rules', and no number says it.
+- On a sheet for another movie or show, `tracks` still says what was decided for the old one: which language counts and
+  what plays first can change with the answer. The page must not show it there as what will be filed.
+- A group of episodes carries a reason once for each episode. The page says it once.
+- `short_movie` does not name the short video. It is the wanted one whose length is `held.seconds`.
+- A subtitle track that was left out has no number of lines.
+- These sentences of the sheet have no fact, since the page does not need them: the proposal from TMDb's running time,
+  how many videos could be episodes, and how many discs have the numbers that are taken.
+
+## Later work
+
+- `lazymkvctl` prints on a sheet for another show what TMDb lists for the old one (RF-E12).
+- "Play this one first" on a kept sound track can move it behind another one, although it plays first. It needs three
+  sound tracks of the movie's own and simpler copies kept. Older than this work.
+- The number that a left-out sound track would get can be one too small when a commentary and its simpler copy are both
+  kept.
+- "Answered. It goes on in a moment." is the app's sentence for an answered disc (RC-14 of the design). It is not
+  built yet. The wait can be long while another disc is worked on, so the words go to the owner with the second half's
+  list.
+- A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
+  Both are installed together.

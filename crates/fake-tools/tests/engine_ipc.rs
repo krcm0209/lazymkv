@@ -2811,6 +2811,15 @@ fn discard_preview_counts_the_staging_folder() {
         assert!(made.status.success(), "mklink /J failed");
     }
     assert_eq!(c.ok("discard_preview", json!({"job": id})), json!({"bytes": 8, "files": 2}));
+    // A library file that the job moved aside is kept from the discard on, however long ago it was moved (RF-R13).
+    fs::create_dir_all(staged.join("replaced")).unwrap();
+    fs::write(staged.join("replaced/Made Up - 1080p.mkv"), b"1234").unwrap();
+    let now = 1_792_800_000 + 3 * DAY;
+    h.host().set_now_ms(now * 1000);
+    assert_eq!(
+        c.ok("discard_preview", json!({"job": id})),
+        json!({"bytes": 8, "files": 2, "kept_bytes": 4, "kept_files": 1, "aside_until_unix": now + 7 * DAY})
+    );
     let root = h.staging().to_str().unwrap().to_string();
     h.shares().set_reach(&root, Reach::Unreachable("cable out".to_string()));
     assert_eq!(

@@ -326,7 +326,7 @@ fn every_request_is_one_the_engine_takes() {
             Request::Hello { client: ClientKind::App, version: "0.1.0".into() }),
         ("retry", of_a_job.clone(), Request::Retry { job: job() }),
         ("cancel", of_a_job.clone(), Request::Cancel { job: job() }),
-        ("discard", of_a_job.clone(), Request::Discard { job: job(), remember: None }),
+        ("discard", of_a_job.clone(), Request::Discard { job: job(), remember: None, stamp: None }),
         ("discard_preview", of_a_job.clone(), Request::DiscardPreview { job: job() }),
         ("rip_again", of_a_job, Request::RipAgain { job: job() }),
         ("run_selftest", json!({"names": []}), Request::RunSelftest { names: Vec::new() }),

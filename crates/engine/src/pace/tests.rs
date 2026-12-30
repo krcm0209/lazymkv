@@ -18,7 +18,7 @@ use lazymkv_platform::fakes::FakeHost;
 
 use super::*;
 use crate::menu_runtime::testparts::Access;
-use PaceKind::{Checksums, Levels, MenuMap, Reading, Remux, Rip, Subtitles};
+use PaceKind::{Checksums, Extract, ExtractExtra, Levels, MenuMap, Reading, Remux, Rip, RipExtra, Subtitles};
 
 const JOB: &str = "a-1";
 const SECOND: u64 = 1000;
@@ -294,11 +294,54 @@ fn an_extra_that_is_left_out_is_not_to_come() {
     let mut case = movie_and_extras("pace-extra-left-out");
     case.record.titles[1].left_out = Some("it could not be read".to_string());
     let (rips, library) = case.to_come().unwrap();
-    assert_eq!(rips, [case.piece(Rip, 0), case.piece(Rip, 2)]);
+    assert_eq!(rips, [case.piece(Rip, 0), case.piece(RipExtra, 2)]);
     assert_eq!(library, [case.piece(Levels, 0), case.piece(Remux, 0), case.piece(Remux, 2)]);
     // While the movie is filed only the other extra is left.
     let filing = case.line_in(&State::Verified, 0).to_come.unwrap().library;
     assert_eq!(filing, Some(vec![case.piece(Remux, 2)]));
+}
+
+/// KP6-E26: the job's own first drive listing and scan say how long it takes before an extra begins to rip, and the
+/// scan of its copy says it of an extraction. Nothing is known without them.
+#[test]
+fn the_job_s_own_scans_say_how_long_the_disc_takes_to_open() {
+    let mut case = movie_and_extras("pace-opening");
+    let ran = |case: &Case, name: &str, ms: u64| {
+        let exit = format!(r#"{{"exit_code":0,"elapsed_ms":{ms},"lines":21}}"#);
+        fs::write(case.scratch.0.join(format!("{name}.exit.json")), exit).unwrap();
+    };
+    assert_eq!(case.line(0).opening_ms, 0);
+    ran(&case, "scan.txt", 23_000);
+    let film = case.piece(Rip, 0);
+    case.watch.began(JOB, film.clone(), 0);
+    assert_eq!(case.line(0).opening_ms, 23_000);
+    ran(&case, "drive-list.txt", 5_000);
+    ran(&case, "copy-scan.txt", 9_000);
+    case.watch.ended(JOB, &film);
+    assert_eq!(case.line(0).opening_ms, 28_000);
+    assert_eq!(case.line_in(&State::Extracting, 0).opening_ms, 9_000);
+}
+
+/// An extraction can go by a plan that is newer than the record's, so that one of them calls a title an extra and the
+/// other does not.
+#[test]
+fn a_piece_is_known_whether_it_is_called_an_extra_s_or_not() {
+    let mut case = movie_and_extras("pace-either-kind");
+    let extracts = |case: &mut Case| -> Vec<Work> {
+        let library = case.line_in(&State::Extracting, 0).to_come.unwrap().library.unwrap();
+        library.into_iter().filter(|piece| piece.kind.of_movie() == Extract).collect()
+    };
+    let (film, first, second) = (case.piece(Extract, 0), case.piece(ExtractExtra, 1), case.piece(ExtractExtra, 2));
+    assert_eq!(extracts(&mut case), [film.clone(), first.clone(), second.clone()]);
+    case.watch.began(JOB, case.piece(ExtractExtra, 0), 0);
+    assert_eq!(extracts(&mut case), [first.clone(), second.clone()]);
+    case.watch.ended(JOB, &film);
+    assert_eq!(case.line_in(&State::Extracting, 0).running, None);
+    case.watch.ended(JOB, &case.piece(Extract, 1));
+    assert_eq!(extracts(&mut case), [second]);
+    case.watch.began(JOB, first.clone(), 0);
+    case.watch.stopped(JOB);
+    assert_eq!(extracts(&mut case).len(), 2);
 }
 
 #[test]
@@ -385,7 +428,8 @@ fn an_end_of_another_piece_leaves_the_running_one() {
     assert_eq!(case.watch.running(JOB), None);
 }
 
-/// MakeMKV counts to the end while it opens the disc, and then again from nothing.
+/// MakeMKV counts to the end while it opens the disc, and then again from nothing. Until the new count says something,
+/// the time of the opening stays counted as gone, since the time that such a piece takes has it too.
 #[test]
 fn a_rip_that_opens_the_disc_has_no_speed_yet() {
     let mut case = case("pace-opens", "movie-direct", settings(None, false));
@@ -395,7 +439,7 @@ fn a_rip_that_opens_the_disc_has_no_speed_yet() {
         case.watch.fraction(JOB, fraction, at * SECOND);
         assert_eq!(case.running(at * SECOND).0, None, "{at}");
     }
-    assert_eq!(case.running(211 * SECOND), (None, 0.0, 119 * SECOND));
+    assert_eq!(case.running(211 * SECOND), (None, 0.0, 211 * SECOND));
     assert_eq!(case.running(212 * SECOND), (Some(0.1), 0.0, 120 * SECOND));
 }
 
@@ -724,6 +768,7 @@ fn a_measured_piece_is_a_sample() {
         ms: 5,
     };
     assert_eq!(rip, from_the_disc);
+    assert_eq!(sample_of(&work(RipExtra, Some(9)), 5, origin), Sample { kind: RipExtra, ..from_the_disc });
     let remux = sample_of(&work(Remux, Some(9)), 5, || panic!("a remux reads no disc"));
     assert_eq!(remux, Sample { kind: Remux, drive: None, disc: None, size: Some(9), ms: 5 });
     // Of a disc whose listing does not read nothing is kept.

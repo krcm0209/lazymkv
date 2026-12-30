@@ -16,7 +16,9 @@ use common::{
     filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, ident_follows_the_next_remux, refiling_end,
     remux_subtitle_tracks, subtitle_item_id, Client, FINAL,
 };
+use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::{Event, FailureClass, Held, State};
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_core::review_doc::{answers_of, HeldAs, ItemKind, ReviewDoc};
 use lazymkv_engine::testkit::Harness;
@@ -395,6 +397,83 @@ fn a_refiled_job_can_be_changed_a_second_time() {
     assert_eq!(remux_subtitle_tracks(&h).len(), 3);
     assert_eq!(folder_files(&h), BTreeSet::from([target.clone()]));
     assert_eq!(fs::read(&target).unwrap(), NEW);
+}
+
+/// RF-R3 for a movie that is filed: a change is saved only at its grant, so while it waits for the slot the job is
+/// Filed and says that it is answered (RF-R5), and the sheet it was made on takes no second change. Nor does that sheet
+/// once the movie is filed again, and nothing of the refused change is saved. The sheet of now takes one.
+#[test]
+fn a_change_of_a_filed_movie_needs_its_present_stamp() {
+    let h = harness();
+    let id = filed_with_both_subtitles(&h);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = client(&h);
+    let old = document(&mut c, &id);
+    let change = |doc: &ReviewDoc, overrides: Value| {
+        let stamp = doc.stamp.as_ref().expect("the sheet has a stamp");
+        json!({"job": id, "action": "refinalise", "overrides": overrides, "stamp": stamp})
+    };
+    let refused = |c: &mut Client, change: Value| match c.request("review_action", change) {
+        Reply::Error { message, code, .. } => (code, message),
+        other => panic!("not refused: {other:?}"),
+    };
+    let answered = (Some(RefusalCode::AnsweredAlready), format!("job {id} was answered already"));
+    let review = || fs::read_to_string(h.job_dir(&id).join("review.json")).unwrap();
+    let first = change(&old, dropping_the_first_kept(&h, &id, &old));
+    let before = review();
+    file_with_one_subtitle(&h, &id);
+    remux_anew(&h);
+    c.ok("review_action", first.clone());
+    let told = c.until("the change told", |push| push.kind == "job_update" && push.payload.get("answered").is_some());
+    let told = &told.last().unwrap().payload;
+    assert_eq!((&told["id"], &told["state"]["state"], &told["answered"]), (&json!(id), &json!("Filed"), &json!(true)));
+    assert_eq!(refused(&mut c, first.clone()), answered);
+    let waiting = document(&mut c, &id);
+    let queued = (Some(RefusalCode::AnsweredAlready), format!("job {id} is already queued to file again"));
+    assert_eq!(refused(&mut c, change(&waiting, first["overrides"].clone())), queued);
+    assert_eq!(review(), before);
+    hold.release();
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(common::seen(&h, &id).get("answered"), None);
+    h.settle();
+    let before = (review(), h.transitions(&id).len());
+    assert_eq!(refused(&mut c, first), answered);
+    assert_eq!((review(), h.transitions(&id).len()), before);
+    // Both tracks were asked about and one is left: it is dropped too.
+    let now = document(&mut c, &id);
+    let last = change(&now, dropping_the_first_kept(&h, &id, &now));
+    c.ok("review_action", last);
+    refiling_end(&h, &id, 2);
+}
+
+/// RF-R5: a change whose answers cannot be saved at its grant is taken back: the movie is filed as it was, and the
+/// clients are told that nothing waits.
+#[test]
+fn a_change_that_could_not_be_saved_is_taken_back() {
+    let h = harness();
+    let id = filed_with_both_subtitles(&h);
+    let (hold, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let overrides = dropping_the_first_kept(&h, &id, &doc);
+    c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
+    assert_eq!(common::seen(&h, &id)["answered"], json!(true));
+    let review = h.job_dir(&id).join("review.json");
+    fs::remove_file(&review).unwrap();
+    fs::create_dir(&review).unwrap();
+    let is_told = |answered: bool| {
+        let id = id.clone();
+        move |push: &Envelope| {
+            push.kind == "job_update"
+                && push.payload["id"] == json!(id)
+                && push.payload.get("answered").is_some() == answered
+        }
+    };
+    c.until("the change told", is_told(true));
+    hold.release();
+    let told = c.until("the change taken back", is_told(false));
+    assert_eq!(told.last().unwrap().payload["state"]["state"], "Filed");
+    assert_eq!(common::seen(&h, &id).get("answered"), None);
 }
 
 /// Review Focus 3 (Task 10's rule 2): a replacing rename that a program holding the file open refuses fails the step,
