@@ -24,7 +24,7 @@ use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::{IpcTransport, SecretStore};
 use serde_json::{json, Value};
 
-use crate::owner::{Msg, NO_EVENT_ACTIONS};
+use crate::owner::{spawn_part, Msg, NO_EVENT_ACTIONS};
 use crate::store::{StoredFolder, StoredSessions};
 
 /// One client's queue length; a full queue drops the client (design part 4.4, S52). Def: T26. Use: T26.
@@ -199,9 +199,13 @@ pub(crate) fn nothing_to_refile(id: &str) -> String {
     format!("job {id}: no answer was given, so there is nothing to file again")
 }
 
-/// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8). Def: T26. Use: T26.
+/// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8), and both ways on, the
+/// one that loses no work first. Def: T26; the installer's watcher (the two ways). Use: T26.
 pub(crate) fn steps_running(ids: &[String]) -> String {
-    format!("a step is running for {}; stop --force cancels it (design part 3.8)", ids.join(", "))
+    let (running, them) = if ids.len() == 1 { ("a step is", "it") } else { ("steps are", "them") };
+    let ids = ids.join(", ");
+    let ways = format!("stop --wait stops after {them}, stop --force cancels {them}");
+    format!("{running} running for {ids}; {ways} (design part 3.8)")
 }
 
 /// A `secret_set` of a name `is_secret_name` refuses (Ruling S76). Def: T26. Use: T26.
@@ -447,6 +451,13 @@ impl Clients {
         lock(&self.queues).len()
     }
 
+    /// Whether `client` is still connected. One that was dropped because it takes no lines is not, although the owner
+    /// gets its `Msg::Gone` only when it lets go of the connection itself. Def and use: the installer's watcher, task
+    /// 4.
+    pub(crate) fn has(&self, client: u64) -> bool {
+        lock(&self.queues).contains_key(&client)
+    }
+
     /// Closes `client`: its thread writes what is queued, then ends and drops its writer, which ends the connection
     /// (design part 9.1). Def: T26. Use: T26.
     pub(crate) fn close(&self, client: u64) {
@@ -676,13 +687,13 @@ pub(crate) fn secret_states(secrets: &dyn SecretStore, shares: &BTreeSet<String>
 /// refused client, is logged as `refused a pipe client: <error>` and the next accept follows at once; any other kind
 /// is logged as `the pipe could not accept a client: <error>` and the next accept follows after `ACCEPT_PAUSE`. The
 /// thread also ends when the owner is gone, or when a stream comes after `stop` was raised: `EngineHandle::stop` raises
-/// it, then closes the transport. Def: T26, T3-10. Use: T26, T3-10.
+/// it, then closes the transport. When it panics the engine ends (`spawn_part`). Def: T26, T3-10. Use: T26, T3-10.
 pub(crate) fn spawn_serve(
     transport: Arc<dyn IpcTransport>,
     stop: Arc<AtomicBool>,
     owner: Sender<Msg>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || loop {
+    spawn_part("the clients' thread", owner.clone(), move || loop {
         match transport.accept() {
             Ok(stream) => {
                 if stop.load(Ordering::SeqCst) || owner.send(Msg::Connect(stream)).is_err() {
@@ -795,6 +806,19 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
+    /// The refusal of a plain stop names both ways on, and speaks of one step or of several.
+    #[test]
+    fn a_refused_stop_names_the_way_that_loses_no_work_first() {
+        assert_eq!(
+            steps_running(&["a-1".to_string()]),
+            "a step is running for a-1; stop --wait stops after it, stop --force cancels it (design part 3.8)"
+        );
+        assert_eq!(
+            steps_running(&["a-1".to_string(), "b-1".to_string()]),
+            "steps are running for a-1, b-1; stop --wait stops after them, stop --force cancels them (design part 3.8)"
+        );
+    }
+
     /// A writer that blocks on its first write until released.
     struct Stuck(Arc<(Mutex<bool>, Condvar)>);
     impl Write for Stuck {
@@ -895,6 +919,23 @@ mod tests {
             let _ = done.send(serve.join().is_ok());
         });
         assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
+
+    /// WR-R8: the engine would run on and let nobody in.
+    #[test]
+    fn a_serve_thread_that_fails_tells_the_owner() {
+        struct Failing;
+        impl IpcTransport for Failing {
+            fn accept(&self) -> io::Result<IpcStream> {
+                panic!("the transport of a test fails")
+            }
+            fn close(&self) {}
+        }
+        let (owner, inbox) = channel();
+        let serve = spawn_serve(Arc::new(Failing), Arc::new(AtomicBool::new(false)), owner);
+        assert!(serve.join().is_err());
+        let sent: Vec<Msg> = inbox.try_iter().collect();
+        assert!(matches!(&sent[..], [Msg::PartFailed("the clients' thread")]));
     }
 
     /// PR #14 review round 1 (R54): `take_one` takes one while the count is above 0 and leaves 0 alone.

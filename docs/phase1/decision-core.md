@@ -366,6 +366,8 @@ owner may still overturn any of them.
   `plan::refresh_identity` identifies again with the answered lookups and the plan's runtime facts
   (`PlanEvidence.runtime`), keeps the ripped titles, their title confidence and the mode, and refreshes the identity,
   its confidence and review reasons, the wanted languages and the evidence. Phase 2 passes the refreshed plan to Decide.
+  (Since 2026-12-29 an extra without a name can also get its kind and name from a record that arrived late; which titles
+  are extras does not change, `docs/phase5/what-to-keep.md`, pull request 6.)
 - F7. A disc-name search with several plausible results, all of the other kind than the planned kind, holds the titles
   at 0.60 with `title_ambiguous`, as one such result does; a mixed-kind list does not, rule 4 remaining the guard.
 - F8. Rule 3.4's covering test counts streams per signature, so a title with one more stream of a signature (an SDH

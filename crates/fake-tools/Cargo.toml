@@ -28,6 +28,11 @@ path = "../tools/src/bin/lazymkv-menu.rs"
 name = "fake-menu-run"
 path = "src/menu_run.rs"
 
+# The stand-in for an engine that the watcher starts (the installer's watcher, task 1).
+[[bin]]
+name = "fake-engine"
+path = "src/engine.rs"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

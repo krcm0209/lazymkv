@@ -15,7 +15,8 @@ use lazymkv_platform::{write_atomic, TEMP_SUFFIX};
 
 use crate::review_store::LABELS_FILE;
 use crate::store::{
-    DRIVES_FILE, FOLDERS_FILE, JOBS_DIR, REMEMBERED_DIR, SESSIONS_DIR, SETTINGS_FILE, STATE_FILE, TRANSITIONS_FILE,
+    DRIVES_FILE, FOLDERS_FILE, JOBS_DIR, KEPT_ANSWERS_FILE, REMEMBERED_DIR, SESSIONS_DIR, SETTINGS_FILE, STATE_FILE,
+    TRANSITIONS_FILE,
 };
 
 /// The file in the data folder that names the version that used it last.
@@ -148,7 +149,7 @@ fn archive_of(data: &Path, left: &mut Duration) -> (Option<Vec<u8>>, Vec<String>
         names
     };
     let mut files = Vec::new();
-    for file in [SETTINGS_FILE, DRIVES_FILE, FOLDERS_FILE] {
+    for file in [SETTINGS_FILE, DRIVES_FILE, FOLDERS_FILE, KEPT_ANSWERS_FILE] {
         files.push((file.to_string(), data.join(file)));
     }
     for folder in [REMEMBERED_DIR, SESSIONS_DIR] {
@@ -262,9 +263,9 @@ mod tests {
     use super::*;
 
     const AT: &str = "2026-12-29 14:15:03.120";
-    const KEPT: [&str; 10] = ["drives.json", "folders.json", "jobs/a-1/review-labels.json", "jobs/a-1/review.json",
-        "jobs/a-1/settings.json", "jobs/a-1/state.json", "jobs/a-1/transitions.jsonl", "remembered/A.json",
-        "sessions/tv-1-s01.json", "settings.json"];
+    const KEPT: [&str; 11] = ["drives.json", "folders.json", "jobs/a-1/review-labels.json", "jobs/a-1/review.json",
+        "jobs/a-1/settings.json", "jobs/a-1/state.json", "jobs/a-1/transitions.jsonl", "kept-answers.json",
+        "remembered/A.json", "sessions/tv-1-s01.json", "settings.json"];
     const LEFT: [&str; 7] = ["engine.log", "start-refused.json", "jobs/a-1/scan.txt", "jobs/a-1/job.log",
         "jobs/a-1/tmdb-record.json", "jobs/a-1/state.json.lazymkv-tmp", "remembered/notes.txt"];
 

@@ -307,7 +307,8 @@ here are not yet ruled on by the owner.
   a class other than `Unknown` or `MediaReadError` fails by that class. Both keep the copy. Why: a direct rip would hit
   the same wall. If wrong: one branch.
 - **T36-E19 (sentence 6's counts).** The first number is the titles offered, the second the titles the fallback rips.
-  If wrong: one argument.
+  If wrong: one argument. (Since 2026-12-29 neither counts an extra, and an extra found in the copy does not keep the
+  job from falling back.)
 - **T36-E20 (a restart and a return do as a live run does).** After a restart a copy-mode job in Inspecting or Decided
   gets no library promise; `space_freed` runs the copy's staging check for a return to Copying. Why: a live run makes
   no such promise (T36-R14). If wrong: two branches.
@@ -393,7 +394,8 @@ The copy and its scan (`crates/tools`, `crates/engine`):
 4. `the copy of the disc could not be scanned, and the plan has no title to rip directly: the copy is kept and the
    disc is left in`
 5. job.log: `the copy's scan ended without MSG:5011 and a TCOUNT line: direct mode for {count} titles`
-6. job.log: `the copy's scan matches none of the {offered} offered titles: direct mode for {count} titles`
+6. job.log: `the copy's scan matches none of the {offered} offered titles: direct mode for {count} titles` (since
+   2026-12-29 both numbers leave out the extras)
 7. job.log: `the copy failed a second time on a read error: direct mode for {count} titles`
 8. job.log: `a DVD is not copied whole: direct mode for {count} titles`
 9. job.log: `the copy's scan does not list title {n}`
@@ -408,7 +410,8 @@ The hold and its answers (`crates/core`, `crates/engine`):
 14. `title {title} was not extracted from the copy: this version cannot extract it after the job is filed`
 15. `job {job} is held after its copy: its tracks are answered once its titles are extracted`
 16. The titles point of a copy hold: `The disc was copied whole. Say which title is the film. Nothing is extracted
-    until you do. Each title names a file of the copy to play.`
+    until you do. Each title names a file of the copy to play.` Since 2026-12-29, while extras are kept, there follows:
+    `A title you leave open is kept as an extra, unless it only repeats another title.`
 17. A title with no match, on the sheet: `not in the copy's scan`
 
 The extraction (`crates/engine`):
@@ -518,7 +521,8 @@ reviewers. Those not fixed or listed above were ruled "leave":
   delayed delivery, or of a rip again on a job failed from Extracting; sentence 23 is pinned in core only; the twin
   scenario's test does not assert its `MSG:3309` line; the label refusal's test also sends a title; the refile test
   does not assert its count is above zero; the early deletion of a copy job has a unit test only; `copy_hash_reviews`
-  has no unit test of its own; VerifyFile in Extracting is unit-tested through one helper.
+  has no unit test of its own; VerifyFile in Extracting is unit-tested through one helper. (Since 2026-12-29 there is
+  a test of the "matches none" fallback.)
 - **Edges judged harmless.** The `BDMV` look, the emptying of the copy folder and its deletion are not bounded by the
   30 s share limit, as a rip's folder work is not; a local `backup.txt` that cannot be read counts as incomplete; a
   cancel between the deletion of a partial copy and the fallback's post leaves a plan a retry copies again; after a

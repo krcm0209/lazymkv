@@ -16,6 +16,8 @@ pub mod lang;
 pub mod lookup;
 pub mod menu;
 pub mod naming;
+pub mod new_version;
+pub mod pace;
 pub mod plan;
 pub mod profile;
 pub mod progress;

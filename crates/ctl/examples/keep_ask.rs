@@ -44,9 +44,12 @@ fn engine(ipc: &MemoryIpc) {
             secrets: BTreeMap::new(),
             selftest: SelfTest::default(),
             keep_open: settings.keep.clone().unwrap_or_default().open(),
+            // A fresh installation has no news.
+            keep_news: None,
             discs_waiting: Vec::new(),
             engine: EngineInfo::default(),
             drives: Vec::new(),
+            new_version: None,
         };
         let snapshot = Snapshot { jobs: Vec::new(), overview };
         // A write fails only when lazymkvctl has gone, and then the next read ends this connection.

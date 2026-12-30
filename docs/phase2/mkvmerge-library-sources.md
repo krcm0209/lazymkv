@@ -41,9 +41,10 @@ See "What was not proven" and "The first run in CI".
 | The gate | `packaging/release/gate.sh` | A comment only |
 | The tests | `crates/fake-tools/tests/scripts.rs` | The list, the assembly, the tree and both workflows |
 
-No Rust program changed and no crate was added. The three inputs' digests (FFmpeg, the menu runtime, the launcher) are
-the ones in [step 4's notes](../menu-agent/runtime-step-4-release.md), so this work asks for no proof on the Windows
-machine.
+No Rust program changed and no crate was added. This work leaves the three inputs' digests (FFmpeg, the menu runtime,
+the launcher) as they were in [step 4's notes](../menu-agent/runtime-step-4-release.md), so it asks for no proof on the
+Windows machine. FFmpeg's digest has changed since, on `main`, with a proof of its own
+([the notes](ffmpeg-replaces-mkvmerge.md)).
 
 **What a release gets now.** Twelve files: the zip, six source archives (MKVToolNix, FFmpeg, zlib, libbluray, FreeType
 and the libraries' archive), FFmpeg's build settings, the two ocrs models with their credit, and `SHA256SUMS` over the

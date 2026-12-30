@@ -2,26 +2,33 @@
 //! a contrast theme. The test window sets text in a font of its own, 0.6 of its size wide for each letter, which is
 //! wider than the app's fonts are.
 //!
+//! Most tests are about what is the same in every state of the status page. They open it in one that has no buttons of
+//! its own, `base`. Those at the end go through all of the made-up states.
+//!
 //! With the feature `demo` the status page has one more card, the trial's. The tests know of it by `TRIAL_TEXTS` and
-//! `TRIAL_BUTTONS`, which are empty in the plain build, and by the tests at the end of this file.
+//! `TRIAL_BUTTONS`, which are empty in the plain build, and by the last tests of this file.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 #[cfg(feature = "demo")]
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::{self, Value};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Background, Bounds, Context, Entity, Hsla, IntoElement, MouseButton,
+    AnyView, App, AppContext as _, Background, Bounds, Context, ElementId, Entity, Hsla, IntoElement, MouseButton,
     ParentElement as _, Pixels, Point, Render, Role, ScrollDelta, Styled as _, TestAppContext, VisualTestContext,
     Window, div, point, px, rgb, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
+use lazymkv_app_model::samples::samples;
+use lazymkv_app_model::status::{Body, Entry, PageButton, Press, Status};
 use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
 use lazymkv_ui::demo::{Wish, Wishes};
-use lazymkv_ui::parts::GLOW_REACH;
+use lazymkv_ui::parts::{GLOW_REACH, SCROLLBAR};
 use lazymkv_ui::{MainPage, Skin, register};
 
 #[path = "support/theme.rs"]
@@ -29,20 +36,34 @@ mod theme;
 
 /// The names of the trial card's buttons, in their order.
 #[cfg(feature = "demo")]
-const TRIAL_BUTTONS: [&str; 5] = {
-    use words::trial::{CHANGE, END, NEXT_ICON, OPEN_PAGE, SEND_MESSAGE};
-    [SEND_MESSAGE, NEXT_ICON, OPEN_PAGE, CHANGE, END]
+const TRIAL_BUTTONS: [&str; 6] = {
+    use words::trial::{CHANGE, END, NEXT_ICON, NEXT_STATE, OPEN_PAGE, SEND_MESSAGE};
+    [SEND_MESSAGE, NEXT_ICON, NEXT_STATE, CHANGE, OPEN_PAGE, END]
 };
 #[cfg(not(feature = "demo"))]
 const TRIAL_BUTTONS: [&str; 0] = [];
 
-/// How many texts the trial's card has: two above its buttons, one on each and one below them.
+/// How many texts the trial's card has: two above its buttons, and one on each.
 const TRIAL_TEXTS: usize = if cfg!(feature = "demo") { 8 } else { 0 };
 
 fn start(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(register).expect("GPUI takes the app's fonts");
 }
+
+/// The made-up state with this name.
+fn sample(name: &str) -> Status {
+    let found = samples().into_iter().find(|(other, _)| *other == name);
+    found.unwrap_or_else(|| panic!("no state {name}")).1
+}
+
+/// The state that most tests open the page in: a sign that is lit, and three cards without a button.
+fn base() -> Status {
+    sample("set_up_open")
+}
+
+/// The last text of that state, far below what is seen of it in a small window. The focus never goes to it.
+const LAST_TEXT: &str = "Season 1, episodes 1 to 3, added at 6:31\u{A0}PM";
 
 /// The page in a window of this size, with Windows' text size in percent.
 fn open(cx: &mut TestAppContext, width: f32, height: f32, text_percent: u32, look: Look) -> VisualTestContext {
@@ -57,14 +78,44 @@ fn open_as(
     skin: Skin,
     around: impl FnOnce(Entity<MainPage>, &mut App) -> AnyView,
 ) -> VisualTestContext {
+    open_at(cx, (width, height), skin, base(), |_| (), around).1
+}
+
+/// The page in this state, in a window of this size. What is pressed on it goes to `on_press`.
+fn open_state(
+    cx: &mut TestAppContext,
+    size: (f32, f32),
+    text_percent: u32,
+    status: Status,
+    on_press: impl Fn(Press) + 'static,
+) -> (Entity<MainPage>, VisualTestContext) {
+    open_at(cx, size, Skin::new(look(None), text_percent), status, on_press, |page, _| page.into())
+}
+
+fn open_at(
+    cx: &mut TestAppContext,
+    (width, height): (f32, f32),
+    skin: Skin,
+    status: Status,
+    on_press: impl Fn(Press) + 'static,
+    around: impl FnOnce(Entity<MainPage>, &mut App) -> AnyView,
+) -> (Entity<MainPage>, VisualTestContext) {
     cx.set_global(skin);
+    let mut made = None;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let page = cx.new(|cx| MainPage::new(window, cx));
+        let page = cx.new(|cx| MainPage::new(status, on_press, window, cx));
+        made = Some(page.clone());
         Root::new(around(page, cx), window, cx)
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     draw(&mut cx);
-    cx
+    (made.expect("the window has the page"), cx)
+}
+
+/// Shows another state on the page, and draws it.
+fn show(cx: &mut VisualTestContext, page: &Entity<MainPage>, status: Status) {
+    page.update(cx, |page, cx| page.show_status(status, cx));
+    draw(cx);
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -120,25 +171,134 @@ type Part = [String; 3];
 
 /// What a screen reader is given, in its order.
 fn read(cx: &mut VisualTestContext) -> Vec<Part> {
-    cx.simulate_accessibility_activation();
-    draw(cx);
-    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
-    let tree: Value = serde_json::from_str(&tree).expect("the tree as JSON");
+    let tree = tree(cx);
     let mut parts = Vec::new();
     walk(&tree["nodes"], tree["root"].as_str().expect("the tree's root"), &mut parts);
     parts
 }
 
+/// What a screen reader is told has the focus: a button, or a part that only the page gives it to.
+fn has_focus(cx: &mut VisualTestContext) -> Part {
+    let tree = tree(cx);
+    let focus = tree["gpui_focus"].as_str().unwrap_or_else(|| panic!("nothing has the focus: {tree}"));
+    as_part(&tree["nodes"][focus])
+}
+
+fn tree(cx: &mut VisualTestContext) -> Value {
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
+    serde_json::from_str(&tree).expect("the tree as JSON")
+}
+
 fn walk(nodes: &Value, id: &str, parts: &mut Vec<Part>) {
     let node = &nodes[id];
+    parts.push(as_part(node));
+    for child in node["children"].as_array().into_iter().flatten() {
+        walk(nodes, child.as_str().expect("the id of a part"), parts);
+    }
+}
+
+fn as_part(node: &Value) -> Part {
     let aria = &node["aria"];
     let role = aria["role"].as_str().expect("a role");
     let name = aria["label"].as_str().or(aria["value"].as_str()).unwrap_or_default();
     let description = aria["description"].as_str().unwrap_or_default();
-    parts.push([role, name, description].map(str::to_owned));
-    for child in node["children"].as_array().into_iter().flatten() {
-        walk(nodes, child.as_str().expect("the id of a part"), parts);
+    [role, name, description].map(str::to_owned)
+}
+
+fn part_of(role: &str, name: &str, description: &str) -> Part {
+    [role, name, description].map(str::to_owned)
+}
+
+/// The name of a button of this entry, or of a card's own.
+fn name_of(button: &PageButton, entry: Option<&Entry>) -> String {
+    match entry {
+        Some(entry) => format!("{}, {}", button.label, entry.title),
+        None => button.label.to_owned(),
     }
+}
+
+/// The buttons of this state in reading order, each with its name.
+fn buttons_of(status: &Status) -> Vec<(String, PageButton)> {
+    let mut buttons = Vec::new();
+    for card in &status.cards {
+        if let Body::Entries { entries, .. } = &card.body {
+            for entry in entries {
+                buttons.extend(entry.buttons.iter().map(|button| (name_of(button, Some(entry)), button.clone())));
+            }
+        }
+        buttons.extend(card.body.button().map(|button| (name_of(button, None), button.clone())));
+    }
+    buttons
+}
+
+/// What a screen reader is to be given of the status page in this state, in its order.
+fn told(status: &Status) -> Vec<Part> {
+    let label = |text: &str| part_of("Label", text, "");
+    let button = |button: &PageButton, entry: Option<&Entry>| part_of("Button", &name_of(button, entry), "");
+    let sign = &status.sign;
+    let mut parts = vec![part_of("Group", &sign.title, ""), label(&sign.small), part_of("Heading", &sign.title, "")];
+    parts.extend((!sign.line.is_empty()).then(|| label(&sign.line)));
+    parts.push(label(&status.digits.large));
+    parts.extend(status.digits.rows.iter().flat_map(|(name, value)| [label(name), label(value)]));
+    parts.extend(status.bulbs.iter().map(|_| part_of("ProgressIndicator", words::BULBS, "")));
+    parts.extend(status.note.iter().map(|note| label(note)));
+    for card in &status.cards {
+        parts.extend(["Group", "Heading"].map(|role| part_of(role, &card.heading, "")));
+        match &card.body {
+            Body::Text { paragraphs, .. } => parts.extend(paragraphs.iter().map(|text| label(text))),
+            Body::Steps { rows, also, .. } => {
+                parts.extend(rows.iter().map(|step| label(&format!("{}, {}", step.label, step.right))));
+                parts.extend(also.iter().map(|text| label(text)));
+            }
+            Body::Checks { rows, .. } => {
+                parts.extend(rows.iter().map(|(verdict, name)| label(&format!("{name}, {}", verdict.word()))));
+            }
+            Body::Entries { entries, below } => {
+                for entry in entries {
+                    parts.push(part_of("Group", &entry.title, &entry.said));
+                    parts.extend([part_of("Heading", &entry.title, ""), label(&entry.said)]);
+                    parts.extend(entry.details.iter().map(|text| label(text)));
+                    parts.extend(entry.buttons.iter().map(|asks| button(asks, Some(entry))));
+                }
+                parts.extend(below.iter().map(|text| label(text)));
+            }
+            Body::Tickets(tickets) => {
+                for ticket in tickets {
+                    parts.push(part_of("Group", &ticket.title, &ticket.line));
+                    parts.extend([label(&ticket.title), label(&ticket.line)]);
+                }
+            }
+        }
+        parts.extend(card.body.button().map(|asks| button(asks, None)));
+    }
+    if cfg!(feature = "demo") {
+        parts.extend([part_of("Heading", words::trial::HEADING, ""), label(words::trial::TITLE)]);
+        parts.extend(TRIAL_BUTTONS.map(|name| part_of("Button", name, "")));
+    }
+    parts
+}
+
+/// The same of the bar: the window and the name, then the names of the pages, then the window's buttons.
+fn told_of_bar(current: &str, running: Option<&str>) -> [Vec<Part>; 3] {
+    let page = |name: &str| part_of("Button", name, if name == current { words::CURRENT_PAGE } else { "" });
+    let mut pages = vec![page(words::PAGE_STATUS)];
+    pages.extend(running.map(|running| part_of("Label", running, "")));
+    pages.push(page(words::PAGE_HELP));
+    [
+        // The test's window has no title.
+        vec![part_of("Window", "", ""), part_of("Image", words::NAME, "")],
+        pages,
+        WINDOW_BUTTONS.map(|name| part_of("Button", name, "")).to_vec(),
+    ]
+}
+
+/// The line that a screen reader says by itself when it changes. It is the last part of the window.
+fn told_by_itself(cx: &mut VisualTestContext) -> String {
+    let [role, line, _] = read(cx).pop().expect("a part");
+    assert_eq!(role, "Status");
+    line
 }
 
 fn factor(cx: &mut VisualTestContext) -> f32 {
@@ -170,8 +330,6 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
         let mut cx = open(cx, width, 700.0, text_percent, look(None));
         let at = format!("{width} px, text at {text_percent}%");
         let texts = shown(&mut cx);
-        // Two on the buttons, two on the sign, two on the card.
-        assert_eq!(texts.len(), 6 + TRIAL_TEXTS, "{at}: {texts:?}");
         for text in &texts {
             let bounds = text.bounds();
             assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {text:?}");
@@ -196,6 +354,33 @@ fn nothing_is_cut_off_at_any_width(cx: &mut TestAppContext) {
         for (index, part) in parts.iter().enumerate() {
             for other in &parts[index + 1..] {
                 assert!(!part.intersects(other), "{at}: {part:?} and {other:?}");
+            }
+        }
+    }
+}
+
+/// From 760 px at 100% on. In the test's font the words are wider than in the app's, and "Not connected" is the widest.
+#[gpui_kit::test]
+fn the_bar_says_whether_lazymkv_runs(cx: &mut TestAppContext) {
+    start(cx);
+    let states = ["copying", "not_running", "starting", "updating"];
+    for (state, words) in states.into_iter().zip(["Running", "Not running", "Starting", "Not connected"]) {
+        for (width, text_percent, is_there) in
+            [(759.0, 100, false), (760.0, 100, true), (949.0, 125, false), (950.0, 125, true), (1920.0, 100, true)]
+        {
+            let (_, mut cx) = open_state(cx, (width, 700.0), text_percent, sample(state), |_| ());
+            let at = format!("{state}, {width} px, text at {text_percent}%");
+            assert_eq!(cx.debug_bounds("running").is_some(), is_there, "{at}");
+            assert_eq!(sees(&mut cx, words), is_there, "{at}");
+            if is_there {
+                let [status, help] = [0, 1].map(|place| controls(&mut cx)[place].bounds());
+                let running = part(&mut cx, "running");
+                let bar = part(&mut cx, "bar");
+                assert!(running.left() > status.right() && running.right() < help.left(), "{at}: {running:?}");
+                assert!(running.top() >= bar.top() && running.bottom() <= bar.bottom(), "{at}: {running:?}");
+                // To Help's face, which is 6 px inside its box.
+                let before_help = f32::from(help.left() - running.right()) * 100.0 / text_percent as f32 + 6.0;
+                assert!((before_help - 33.0).abs() <= 1.0, "{at}: {before_help}");
             }
         }
     }
@@ -371,7 +556,7 @@ fn the_mouse_wheel_scrolls_the_page_on_a_button_of_the_second_row(cx: &mut TestA
     start(cx);
     let mut cx = open(cx, 639.0, 300.0, 100, look(None));
     let before = part(&mut cx, "main").top();
-    cx.update(|window, cx| window.scroll("help", ScrollDelta::Pixels(point(px(0.0), px(-30.0))), cx));
+    cx.update(|window, cx| window.scroll(words::PAGE_HELP, ScrollDelta::Pixels(point(px(0.0), px(-30.0))), cx));
     draw(&mut cx);
     let after = part(&mut cx, "main").top();
     assert!(after < before, "{before:?}, then {after:?}");
@@ -399,7 +584,7 @@ fn the_keyboard_reaches_everything_in_reading_order(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut cx).label(), Some(words::PAGE_HELP));
     press(&mut cx, "shift-tab");
     press(&mut cx, "space");
-    assert!(shown(&mut cx).iter().any(|text| text.text() == words::CARD_TEXT));
+    assert!(shown(&mut cx).iter().any(|text| text.text() == LAST_TEXT));
 }
 
 /// Status and Help are in the bar or in the row below it. The focus goes with its button, or the keyboard would have
@@ -777,12 +962,12 @@ fn the_content_has_a_greatest_width_and_the_carpet_has_none(cx: &mut TestAppCont
     }
 }
 
-/// The card's text is below what is seen at first, and the focus never goes to it.
+/// The last text is below what is seen at first, and the focus never goes to it.
 #[gpui_kit::test]
 fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     start(cx);
     let mut cx = open(cx, 640.0, 480.0, 200, look(None));
-    assert!(sees(&mut cx, words::PAGE_HELP) && !sees(&mut cx, words::CARD_TEXT));
+    assert!(sees(&mut cx, words::PAGE_HELP) && !sees(&mut cx, LAST_TEXT));
     press(&mut cx, "end");
     assert!(!sees(&mut cx, words::PAGE_HELP));
     let main = cx.debug_bounds("main").expect("the content");
@@ -793,11 +978,11 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!(bounds.top() > bar.bottom() - px(0.5) && bounds.bottom() < px(480.5), "{bounds:?} is out of view");
     for _ in 0..12 {
         press(&mut cx, "pagedown");
-        if sees(&mut cx, words::CARD_TEXT) {
+        if sees(&mut cx, LAST_TEXT) {
             break;
         }
     }
-    assert!(sees(&mut cx, words::CARD_TEXT));
+    assert!(sees(&mut cx, LAST_TEXT));
     press(&mut cx, "home");
     assert!(sees(&mut cx, words::PAGE_HELP));
 }
@@ -805,36 +990,13 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
     start(cx);
-    let changes = words::trial::changes(0);
-    let mut status = vec![
-        ["Window", "", ""], // the test's window has no title
-        ["Image", words::NAME, ""],
-        ["Button", words::PAGE_STATUS, words::CURRENT_PAGE],
-        ["Button", words::PAGE_HELP, ""],
-        ["Button", words::MINIMIZE, ""],
-        ["Button", words::MAXIMIZE, ""],
-        ["Button", words::CLOSE, ""],
-        ["Label", words::SIGN_SMALL, ""],
-        ["Heading", words::SIGN_TITLE, ""],
-        ["Heading", words::CARD_HEADING, ""],
-        ["Label", words::CARD_TEXT, ""],
-    ];
-    if cfg!(feature = "demo") {
-        status.extend([["Heading", words::trial::HEADING, ""], ["Label", words::trial::TITLE, ""]]);
-        status.extend(TRIAL_BUTTONS.map(|name| ["Button", name, ""]));
-        status.push(["Label", &changes, ""]);
-    }
-    let help = [
-        ["Window", "", ""],
-        ["Image", words::NAME, ""],
-        ["Button", words::PAGE_STATUS, ""],
-        ["Button", words::PAGE_HELP, words::CURRENT_PAGE],
-        ["Button", words::MINIMIZE, ""],
-        ["Button", words::MAXIMIZE, ""],
-        ["Button", words::CLOSE, ""],
-        ["Heading", words::PAGE_HELP, ""],
-        ["Label", words::HELP_TEXT, ""],
-    ];
+    let live = [part_of("Status", "", "")];
+    let page = told(&base());
+    let [first, pages, of_window] = told_of_bar(words::PAGE_STATUS, Some("Running"));
+    let status = [&first[..], &pages, &of_window, &page, &live].concat();
+    let [first, pages, of_window] = told_of_bar(words::PAGE_HELP, Some("Running"));
+    let text = [part_of("Heading", words::PAGE_HELP, ""), part_of("Label", words::HELP_TEXT, "")];
+    let help = [&first[..], &pages, &of_window, &text, &live].concat();
     // In a contrast theme the name is letters and no picture, and is still told as one.
     for look in [look(None), theme::contrast_look()] {
         let mut cx = open(cx, 1280.0, 700.0, 100, look);
@@ -844,11 +1006,10 @@ fn a_screen_reader_gets_names_and_no_decoration(cx: &mut TestAppContext) {
         press(&mut cx, "enter");
         assert_eq!(read(&mut cx), help);
     }
-    // Where Status and Help have a row of their own, it comes after the bar.
+    // Where the pages' buttons have a row of their own, it comes after the bar.
     let mut cx = open(cx, 640.0, 700.0, 125, look(None));
-    let (pages, of_window) = (&status[2..4], &status[4..7]);
-    let expected = [&status[..2], of_window, pages, &status[7..]].concat();
-    assert_eq!(read(&mut cx), expected);
+    let [first, pages, of_window] = told_of_bar(words::PAGE_STATUS, None);
+    assert_eq!(read(&mut cx), [&first[..], &of_window, &pages, &page, &live].concat());
 }
 
 #[gpui_kit::test]
@@ -894,7 +1055,491 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     assert!(!sees(&mut decorated, words::NAME));
 }
 
-/// Every button of the trial's card but "Change every second" asks the app for what is on it.
+/// Every state at the widths where the page changes, and with the room that the smallest window has at 200%.
+#[gpui_kit::test]
+fn every_state_fits_every_width(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(1280.0, 100), (980.0, 100), (979.0, 100), (640.0, 100), (639.0, 100), (640.0, 200)] {
+        let (page, mut cx) = open_state(cx, (width, 700.0), text_percent, base(), |_| ());
+        let factor = text_percent as f32 / 100.0;
+        for (name, status) in samples() {
+            let at = format!("{name}, {width} px, text at {text_percent}%");
+            show(&mut cx, &page, status.clone());
+            // The sign and the cards, each without its frame. A card's box for the tests is that of the focus ring.
+            let frame = |bounds: Bounds<Pixels>, wide: f32| bounds.inset(px(wide * factor));
+            let mut boxes = vec![(ElementId::from("the-sign"), frame(part(&mut cx, "sign"), 4.0 + 8.0 + 2.0))];
+            for card in &status.cards {
+                let bounds = part(&mut cx, card.id);
+                let end = width - SCROLLBAR * factor;
+                assert!(f32::from(bounds.right()) - 6.0 * factor <= end + 0.5, "{at}: {bounds:?} is under the thumb");
+                boxes.push((ElementId::from(card.id), frame(bounds, 6.0 + 2.0)));
+            }
+            let mut elsewhere = 0;
+            for text in shown(&mut cx) {
+                let bounds = text.bounds();
+                assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {text:?}");
+                match boxes.iter().find(|(id, _)| text.path().contains(id)) {
+                    Some((_, around)) => {
+                        let slack = px(0.5); // GPUI rounds to whole pixels of the screen
+                        let wide = bounds.left() >= around.left() - slack && bounds.right() <= around.right() + slack;
+                        let high = bounds.top() >= around.top() - slack && bounds.bottom() <= around.bottom() + slack;
+                        assert!(wide && high, "{at}: {text:?} is not inside {around:?}");
+                    }
+                    None => elsewhere += 1,
+                }
+            }
+            // Status and Help, and what the bar says of the engine.
+            let runs = usize::from(width / factor >= 760.0);
+            assert_eq!(elsewhere, 2 + runs + TRIAL_TEXTS, "{at}");
+
+            let controls = controls(&mut cx);
+            assert_eq!(controls.len(), 2 + buttons_of(&status).len() + TRIAL_BUTTONS.len(), "{at}: {controls:?}");
+            let mut parts: Vec<_> = controls.iter().map(ElementSnapshot::bounds).collect();
+            for bounds in &parts {
+                assert!(bounds.left() >= px(0.0) && bounds.right() <= px(width), "{at}: {bounds:?}");
+                // The face, with the ring and the room around it, less what the rounding can take.
+                let least = px(56.0 * factor - 1.0);
+                assert!(bounds.size.height >= least && bounds.size.width >= least, "{at}: {bounds:?}");
+            }
+            parts.extend(window_buttons(&mut cx).iter().map(ElementSnapshot::bounds));
+            parts.push(part(&mut cx, "name"));
+            parts.extend(cx.debug_bounds("running"));
+            for (index, part) in parts.iter().enumerate() {
+                for other in &parts[index + 1..] {
+                    assert!(!part.intersects(other), "{at}: {part:?} and {other:?}");
+                }
+            }
+            // Nothing makes the page wider than the window.
+            let main = part(&mut cx, "main");
+            assert!(main.left() >= px(0.0) && main.right() <= px(width), "{at}: {main:?}");
+        }
+    }
+}
+
+/// The bar, the sign, its digits and its note, then the cards from the left, each with its buttons.
+#[gpui_kit::test]
+fn every_state_is_read_in_order(cx: &mut TestAppContext) {
+    start(cx);
+    let mut states = samples();
+    // Two entries with equal buttons, which only their names tell apart.
+    let equal = with_entries([("lighthouse", "The Paper Lighthouse"), ("kettles", "Seven Quiet Kettles")]);
+    let names: Vec<String> = buttons_of(&equal).into_iter().map(|(name, _)| name).collect();
+    assert!(names.contains(&"Try again, The Paper Lighthouse".to_owned()), "{names:?}");
+    assert!(names.contains(&"Try again, Seven Quiet Kettles".to_owned()), "{names:?}");
+    states.push(("equal buttons", equal));
+    for (name, status) in states {
+        let page = told(&status);
+        let [first, pages, of_window] = told_of_bar(words::PAGE_STATUS, Some(status.running.words()));
+        let live = [part_of("Status", "", "")];
+        let expected = [&first[..], &pages, &of_window, &page, &live].concat();
+        let (_, mut cx) = open_state(cx, (1280.0, 700.0), 100, status, |_| ());
+        assert_eq!(read(&mut cx), expected, "{name}");
+        for control in controls(&mut cx) {
+            assert!(control.label().is_some_and(|label| !label.is_empty()), "{name}: {control:?}");
+        }
+    }
+}
+
+/// The state in which these entries wait, by their keys and titles, each with the same button.
+fn with_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> Status {
+    let mut status = sample("waiting");
+    let card = status.cards.iter_mut().find(|card| card.id == "waiting").expect("the card of what waits");
+    let entry = |(key, title): (&str, &str)| Entry {
+        key: key.to_owned(),
+        title: title.to_owned(),
+        said: words::DISC_FIRST.to_owned(),
+        details: None,
+        buttons: vec![PageButton {
+            label: words::BUTTON_TRY_AGAIN,
+            press: Press::TryAgain(key.to_owned()),
+            main: true,
+            waits: false,
+        }],
+    };
+    card.body = Body::Entries { entries: entries.into_iter().map(entry).collect(), below: None };
+    status
+}
+
+/// In the smallest window at 200%, where every button is out of view at some time.
+#[gpui_kit::test]
+fn the_keyboard_reaches_every_button_of_every_state(cx: &mut TestAppContext) {
+    start(cx);
+    for (name, status) in samples() {
+        // One that waits for an answer takes no press, and the keyboard goes past it.
+        let buttons: Vec<_> = buttons_of(&status).into_iter().filter(|(_, button)| !button.waits).collect();
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        let hears = pressed.clone();
+        let (_, mut cx) =
+            open_state(cx, (640.0, 480.0), 200, status, move |press| hears.borrow_mut().push(press));
+        let bar = part(&mut cx, "bar");
+        let pages = [words::PAGE_STATUS, words::PAGE_HELP];
+        let own = buttons.iter().map(|(name, _)| name.as_str());
+        for expected in pages.into_iter().chain(own).chain(TRIAL_BUTTONS).chain(pages) {
+            press(&mut cx, "tab");
+            let control = focused(&mut cx);
+            assert_eq!(control.label(), Some(expected), "{name}");
+            let bounds = control.bounds();
+            let in_view = bounds.top() >= bar.bottom() - px(0.5) && bounds.bottom() <= px(480.5);
+            assert!(in_view, "{name}: {control:?} is out of view");
+            if let Some((_, button)) = buttons.iter().find(|(label, _)| label == expected) {
+                press(&mut cx, "enter");
+                press(&mut cx, "space");
+                assert_eq!(pressed.take(), [button.press.clone(), button.press.clone()], "{name}: {expected}");
+            }
+        }
+        assert!(pressed.borrow().is_empty(), "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_focus_stays_with_its_job(cx: &mut TestAppContext) {
+    start(cx);
+    let (kettles, harbour) = (("kettles", "Seven Quiet Kettles"), ("harbour", "Winter at Tin Harbour"));
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let hears = pressed.clone();
+    let hear = move |press| hears.borrow_mut().push(press);
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, with_entries([kettles, harbour]), hear);
+    let on_harbour = "Try again, Winter at Tin Harbour";
+    go_to(&mut cx, on_harbour);
+    // The entry above it goes, comes back, and the two change their places.
+    for entries in [vec![harbour], vec![kettles, harbour], vec![harbour, kettles]] {
+        show(&mut cx, &page, with_entries(entries));
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(on_harbour));
+    }
+    press(&mut cx, "enter");
+    assert_eq!(*pressed.borrow(), [Press::TryAgain("harbour".into())]);
+}
+
+/// The name of the button that has the focus.
+fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
+    let focused = controls(cx).into_iter().find(|control| control.focused() == Some(true))?;
+    focused.label().map(str::to_owned)
+}
+
+/// Presses the Tab key until the button with this name has the focus.
+fn go_to(cx: &mut VisualTestContext, name: &str) {
+    for _ in 0..50 {
+        if focused_label(cx).as_deref() == Some(name) {
+            return;
+        }
+        press(cx, "tab");
+    }
+    panic!("the keyboard does not come to {name}");
+}
+
+#[gpui_kit::test]
+fn a_button_that_goes_leaves_the_focus_in_its_card(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, sample("copying"), |_| ());
+    go_to(&mut cx, words::BUTTON_STOP);
+    show(&mut cx, &page, sample("disc_out"));
+    assert_eq!(has_focus(&mut cx), part_of("Group", "The Paper Lighthouse", ""));
+    press(&mut cx, "tab");
+    assert_eq!(focused_label(&mut cx).as_deref(), Some("Answer, Seven Quiet Kettles"));
+    // Its entry goes too, and the card is there with a text in it.
+    show(&mut cx, &page, sample("no_disc"));
+    assert_eq!(has_focus(&mut cx), part_of("Group", "Waiting for you", ""));
+    // The next page has no cards at all.
+    show(&mut cx, &page, sample("starting"));
+    assert_eq!(has_focus(&mut cx), part_of("Group", "lazymkv is starting", ""));
+}
+
+/// The app's own look, but with a focus ring in a color that nothing else on the page has.
+fn with_marked_ring() -> Look {
+    let mut marked = look(None);
+    marked.palette.ring = Rgb(1, 2, 3);
+    marked
+}
+
+/// Whether anything has the focus ring, in a page `with_marked_ring`.
+fn has_ring(cx: &mut VisualTestContext) -> bool {
+    let ring = hsla(Rgb(1, 2, 3));
+    cx.update(|window, _| window.painted_quads().iter().any(|quad| quad.border_color == ring))
+}
+
+/// Presses the button with this name with the mouse.
+fn click(cx: &mut VisualTestContext, name: &str) {
+    let button = controls(cx).into_iter().find(|control| control.label() == Some(name));
+    let middle = button.unwrap_or_else(|| panic!("no button {name}")).bounds().center();
+    move_mouse(cx, middle);
+    cx.update(|window, cx| window.pointer_down(middle, MouseButton::Left, cx));
+    cx.update(|window, cx| window.pointer_up(middle, MouseButton::Left, cx));
+    draw(cx);
+}
+
+/// A press of the mouse gives a button the focus too. When the button goes, a card or the sign has it, and a ring
+/// around that would tell a user of the mouse nothing.
+#[gpui_kit::test]
+fn a_card_has_the_ring_only_after_a_key(cx: &mut TestAppContext) {
+    start(cx);
+    for (before, button, after, has) in [
+        ("copying", words::BUTTON_STOP, "disc_out", "The Paper Lighthouse"),
+        ("not_running", words::BUTTON_START, "starting", "lazymkv is starting"),
+    ] {
+        for by_keyboard in [false, true] {
+            let at = format!("{before}, by keyboard: {by_keyboard}");
+            // High enough that no button is below its edge.
+            let skin = Skin::new(with_marked_ring(), 100);
+            let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, sample(before), |_| (), |page, _| page.into());
+            if by_keyboard {
+                go_to(&mut cx, button);
+                press(&mut cx, "enter");
+            } else {
+                click(&mut cx, button);
+            }
+            assert_eq!(focused_label(&mut cx).as_deref(), Some(button), "{at}");
+            assert_eq!(has_ring(&mut cx), by_keyboard, "{at}");
+            show(&mut cx, &page, sample(after));
+            assert_eq!(has_focus(&mut cx), part_of("Group", has, ""), "{at}");
+            assert_eq!(has_ring(&mut cx), by_keyboard, "{at}");
+        }
+    }
+}
+
+/// Whoever clicks on a message has to see what it was about.
+#[gpui_kit::test]
+fn what_the_page_led_to_has_the_ring_until_the_focus_moves_on(cx: &mut TestAppContext) {
+    start(cx);
+    let status = with_entries([("kettles", "Seven Quiet Kettles"), ("harbour", "Winter at Tin Harbour")]);
+    // High enough that nothing is below its edge.
+    let skin = Skin::new(with_marked_ring(), 100);
+    let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, status, |_| (), |page, _| page.into());
+    // An entry and a ticket, each time after the mouse was used.
+    for (key, title) in [("harbour", "Winter at Tin Harbour"), ("station", "Marmalade Station")] {
+        click(&mut cx, words::PAGE_HELP);
+        assert!(!has_ring(&mut cx), "{key}");
+        cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to(key, window, cx)));
+        draw(&mut cx);
+        let [role, name, _] = has_focus(&mut cx);
+        assert_eq!((role.as_str(), name.as_str()), ("Group", title));
+        assert!(has_ring(&mut cx), "{key}");
+        move_mouse(&mut cx, point(px(1.0), px(1.0)));
+        draw(&mut cx);
+        assert!(has_ring(&mut cx), "{key}");
+        click(&mut cx, words::PAGE_STATUS);
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(words::PAGE_STATUS), "{key}");
+        assert!(!has_ring(&mut cx), "{key}");
+    }
+}
+
+/// The entry that a message led to had the ring once. It gets the focus back when its button goes, but the mouse was
+/// used since then.
+#[gpui_kit::test]
+fn an_entry_that_was_led_to_has_no_ring_after_a_click_on_its_button(cx: &mut TestAppContext) {
+    start(cx);
+    let title = "Seven Quiet Kettles";
+    let status = with_entries([("kettles", title)]);
+    let mut without_button = status.clone();
+    for card in &mut without_button.cards {
+        if let Body::Entries { entries, .. } = &mut card.body {
+            entries[0].buttons.clear();
+        }
+    }
+    // High enough that nothing is below its edge.
+    let skin = Skin::new(with_marked_ring(), 100);
+    let (page, mut cx) = open_at(cx, (1280.0, 2000.0), skin, status, |_| (), |page, _| page.into());
+    cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to("kettles", window, cx)));
+    draw(&mut cx);
+    let entry = has_focus(&mut cx);
+    assert_eq!(entry[..2], ["Group", title]);
+    assert!(has_ring(&mut cx));
+    let button = "Try again, Seven Quiet Kettles";
+    click(&mut cx, button);
+    assert_eq!(focused_label(&mut cx).as_deref(), Some(button));
+    assert!(!has_ring(&mut cx));
+    show(&mut cx, &page, without_button);
+    assert_eq!(has_focus(&mut cx), entry);
+    assert!(!has_ring(&mut cx));
+}
+
+/// GPUI draws the window again when the page says that it has changed.
+#[gpui_kit::test]
+fn nothing_is_drawn_for_an_equal_status(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, sample("copying"), |_| ());
+    let changes = Rc::new(Cell::new(0));
+    let counts = changes.clone();
+    cx.update(|_, cx| cx.observe(&page, move |_, _| counts.set(counts.get() + 1)).detach());
+    for (status, expected) in [("copying", 0), ("copying_goes_on", 1), ("copying_goes_on", 1), ("copying", 2)] {
+        page.update(&mut cx, |page, cx| page.show_status(sample(status), cx));
+        cx.run_until_parked();
+        assert_eq!(changes.get(), expected, "{status}");
+    }
+}
+
+/// Whether all of this is in the part of the window that is the page's.
+fn is_in_page(cx: &mut VisualTestContext, bounds: Bounds<Pixels>) -> bool {
+    let page = part(cx, "page");
+    bounds.top() >= page.top() - px(1.0) && bounds.bottom() <= page.bottom() + px(1.0)
+}
+
+#[gpui_kit::test]
+fn a_zoom_keeps_the_focus_in_view(cx: &mut TestAppContext) {
+    start(cx);
+    // Help is in the bar while the page is scrolled down, and then in the second row, above what is seen.
+    let mut on_help = open(cx, 700.0, 400.0, 100, look(None));
+    press(&mut on_help, "tab");
+    press(&mut on_help, "tab");
+    press(&mut on_help, "end");
+    for _ in 0..4 {
+        press(&mut on_help, "ctrl-+");
+        assert!(on_help.debug_bounds("second-row").is_some());
+        let help = focused(&mut on_help);
+        assert_eq!(help.label(), Some(words::PAGE_HELP));
+        assert!(is_in_page(&mut on_help, help.bounds()), "{help:?}");
+    }
+    // A button far down, which larger text moves out of view, and smaller text again.
+    let (_, mut cx) = open_state(cx, (640.0, 360.0), 100, sample("could_not_be_copied"), |_| ());
+    let name = "Try again, The Paper Lighthouse";
+    go_to(&mut cx, name);
+    for key in ["ctrl-+", "ctrl-+", "ctrl-+", "ctrl--", "ctrl--", "ctrl--"] {
+        press(&mut cx, key);
+        let button = focused(&mut cx);
+        assert_eq!(button.label(), Some(name), "{key}");
+        assert!(is_in_page(&mut cx, button.bounds()), "{key}: {button:?}");
+    }
+    // Whoever scrolled away from it wants to see something else. The larger text also gives the page its second row.
+    press(&mut cx, "home");
+    press(&mut cx, "ctrl-+");
+    assert!(cx.debug_bounds("second-row").is_some());
+    let button = focused(&mut cx).bounds();
+    assert!(!is_in_page(&mut cx, button), "{button:?}");
+    assert!(is_at_the_top(&mut cx));
+}
+
+/// Whether the page is shown from its top. It begins with the second row where there is one.
+fn is_at_the_top(cx: &mut VisualTestContext) -> bool {
+    let first = if cx.debug_bounds("second-row").is_some() { "second-row" } else { "main" };
+    let below_the_bar = part(cx, first).top() - part(cx, "page").top();
+    f32::from(below_the_bar).abs() <= 0.5
+}
+
+/// The state in which twelve entries wait, but for those with these numbers.
+fn twelve_without(gone: &[u32]) -> Status {
+    let left = (1..=12).filter(|number| !gone.contains(number));
+    let entries = left.map(|number| (format!("job {number}"), format!("Marmalade Station {number}")));
+    let entries: Vec<_> = entries.collect();
+    with_entries(entries.iter().map(|(key, title)| (key.as_str(), title.as_str())))
+}
+
+/// Whoever goes through a long list, by keyboard or with the mouse, stays where they are when an entry is done with.
+#[gpui_kit::test]
+fn the_page_does_not_jump_when_an_entry_goes(cx: &mut TestAppContext) {
+    start(cx);
+    for by_mouse in [false, true] {
+        let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, twelve_without(&[]), |_| ());
+        let button = "Try again, Marmalade Station 8";
+        go_to(&mut cx, button);
+        if by_mouse {
+            click(&mut cx, button);
+        }
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(button));
+        assert!(!is_at_the_top(&mut cx));
+        let before = part(&mut cx, "main").top();
+        show(&mut cx, &page, twelve_without(&[8]));
+        draw(&mut cx);
+        let after = part(&mut cx, "main").top();
+        assert!(f32::from(after - before).abs() <= 1.0, "by mouse: {by_mouse}, {before:?}, then {after:?}");
+        assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 9", words::DISC_FIRST));
+        press(&mut cx, "tab");
+        assert_eq!(focused_label(&mut cx).as_deref(), Some("Try again, Marmalade Station 9"));
+    }
+}
+
+#[gpui_kit::test]
+fn lead_to_shows_the_job(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, twelve_without(&[]), |_| ());
+    let lead_to = |cx: &mut VisualTestContext, key: &str| {
+        cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to(key, window, cx)));
+        draw(cx);
+        draw(cx);
+    };
+    let title = |cx: &mut VisualTestContext, title: &str| {
+        let texts = shown(cx);
+        texts.iter().find(|text| text.text() == title).unwrap_or_else(|| panic!("no {title}")).bounds()
+    };
+    let below = title(&mut cx, "Marmalade Station 11");
+    assert!(!is_in_page(&mut cx, below));
+    lead_to(&mut cx, "job 11");
+    assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station 11", words::DISC_FIRST));
+    let there = title(&mut cx, "Marmalade Station 11");
+    assert!(is_in_page(&mut cx, there), "{there:?}");
+    press(&mut cx, "tab");
+    assert_eq!(focused_label(&mut cx).as_deref(), Some("Try again, Marmalade Station 11"));
+
+    // A job that is filed, from the page of Help.
+    press(&mut cx, "home");
+    cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
+    draw(&mut cx);
+    assert!(sees(&mut cx, words::HELP_TEXT));
+    lead_to(&mut cx, "station");
+    assert_eq!(has_focus(&mut cx), part_of("Group", "Marmalade Station", LAST_TEXT));
+    let there = title(&mut cx, "Marmalade Station");
+    assert!(is_in_page(&mut cx, there), "{there:?}");
+
+    // A job that is gone.
+    press(&mut cx, "end");
+    assert!(!is_at_the_top(&mut cx));
+    lead_to(&mut cx, "job 99");
+    assert!(is_at_the_top(&mut cx));
+}
+
+#[gpui_kit::test]
+fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, sample("looking"), |_| ());
+    // Whoever opens the window reads the page.
+    assert_eq!(told_by_itself(&mut cx), "");
+    // A disc has waited all along, and the first page of a connection does not tell of it (SP-E74).
+    show(&mut cx, &page, sample("copying"));
+    let line = told_by_itself(&mut cx);
+    assert_eq!(line, "The Paper Lighthouse: Copying from the disc");
+    show(&mut cx, &page, sample("copying_goes_on"));
+    assert_eq!(told_by_itself(&mut cx), line);
+    // Also on the page of Help.
+    cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
+    show(&mut cx, &page, sample("disc_out"));
+    assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: Take the disc out");
+}
+
+/// SP-E74: what comes into "Waiting for you" while the sign goes on with its disc.
+#[gpui_kit::test]
+fn an_entry_that_comes_is_announced(cx: &mut TestAppContext) {
+    start(cx);
+    let lighthouse = ("lighthouse", "The Paper Lighthouse");
+    let before = with_entries([lighthouse]);
+    let after = with_entries([lighthouse, ("kettles", "Seven Quiet Kettles")]);
+    let (page, mut cx) = open_state(cx, (1280.0, 700.0), 100, before.clone(), |_| ());
+    show(&mut cx, &page, after.clone());
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you");
+    // The line stays when the entry goes. A screen reader hears it once more only when it changes.
+    show(&mut cx, &page, before);
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you");
+    show(&mut cx, &page, after);
+    assert_eq!(told_by_itself(&mut cx), "Seven Quiet Kettles: Waiting for you ");
+}
+
+/// While lazymkv does not run, the name and the line below "Status" are as grey as the tubes of the sign.
+#[gpui_kit::test]
+fn the_lights_go_out_with_the_sign(cx: &mut TestAppContext) {
+    start(cx);
+    let mut marked = look(None);
+    marked.palette.pink = Rgb(1, 2, 3); // nothing else on the page has this color
+    let skin = Skin::new(marked, 100);
+    let (page, mut cx) = open_at(cx, (1280.0, 700.0), skin, base(), |_| (), |page, _| page.into());
+    let pink = |cx: &mut VisualTestContext| {
+        let pink = hsla(Rgb(1, 2, 3));
+        cx.update(|window, _| window.painted_quads().iter().filter(|quad| quad.border_color == pink).count())
+    };
+    assert!(pink(&mut cx) > 0);
+    show(&mut cx, &page, sample("not_running"));
+    assert_eq!(pink(&mut cx), 0);
+    show(&mut cx, &page, base());
+    assert!(pink(&mut cx) > 0);
+}
+
+/// Every button of the trial's card but the two that change the page asks the app for what is on it.
 #[cfg(feature = "demo")]
 #[gpui_kit::test]
 fn the_trials_buttons_ask_by_keyboard(cx: &mut TestAppContext) {
@@ -913,10 +1558,28 @@ fn the_trials_buttons_ask_by_keyboard(cx: &mut TestAppContext) {
     assert_eq!(*asked.borrow(), [Wish::Message, Wish::NextIcon, Wish::WebPage, Wish::End]);
 }
 
-/// "Change every second" starts the changes of the card's last line and stops them.
 #[cfg(feature = "demo")]
 #[gpui_kit::test]
-fn the_trials_line_changes_once_a_second(cx: &mut TestAppContext) {
+fn next_state_goes_through_all_of_them(cx: &mut TestAppContext) {
+    start(cx);
+    let states = samples();
+    let (_, first) = states[0].clone();
+    let (_, mut cx) = open_state(cx, (1280.0, 700.0), 100, first, |_| ());
+    go_to(&mut cx, words::trial::NEXT_STATE);
+    // After the last one the first comes again.
+    for (name, status) in states.iter().skip(1).chain(&states[..1]) {
+        press(&mut cx, "enter");
+        let parts = read(&mut cx);
+        let page = told(status);
+        assert!(parts.windows(page.len()).any(|parts| parts == page), "{name}: {parts:?}");
+        assert_eq!(focused_label(&mut cx).as_deref(), Some(words::trial::NEXT_STATE), "{name}");
+    }
+}
+
+/// "Change every second" starts a made-up copy and stops it.
+#[cfg(feature = "demo")]
+#[gpui_kit::test]
+fn the_trials_copy_goes_on_once_a_second(cx: &mut TestAppContext) {
     start(cx);
     let mut cx = open(cx, 1280.0, 700.0, 100, look(None));
     let wait = |cx: &mut VisualTestContext, seconds: u64| {
@@ -925,23 +1588,24 @@ fn the_trials_line_changes_once_a_second(cx: &mut TestAppContext) {
         cx.run_until_parked();
         draw(cx);
     };
-    let says = |cx: &mut VisualTestContext, count: u32| {
-        let line = words::trial::changes(count);
-        shown(cx).iter().any(|text| text.text() == line)
-    };
-    let place = TRIAL_BUTTONS.iter().position(|name| *name == words::trial::CHANGE).expect("the card has the button");
-    for _ in 0..2 + place + 1 {
-        press(&mut cx, "tab");
-    }
-    assert_eq!(focused(&mut cx).label(), Some(words::trial::CHANGE));
+    let says = |cx: &mut VisualTestContext, digits: &str| shown(cx).iter().any(|text| text.text() == digits);
+    go_to(&mut cx, words::trial::CHANGE);
     wait(&mut cx, 3);
-    assert!(says(&mut cx, 0));
+    assert!(!says(&mut cx, "0%"));
     press(&mut cx, "enter");
-    for count in 1..=3 {
+    for digits in ["0%", "1%", "2%"] {
         wait(&mut cx, 1);
-        assert!(says(&mut cx, count));
+        assert!(says(&mut cx, digits), "{digits}");
     }
     press(&mut cx, "enter");
     wait(&mut cx, 3);
-    assert!(says(&mut cx, 3));
+    assert!(says(&mut cx, "2%"));
+    // The next made-up state ends it too.
+    press(&mut cx, "enter");
+    wait(&mut cx, 1);
+    assert!(says(&mut cx, "3%"));
+    go_to(&mut cx, words::trial::NEXT_STATE);
+    press(&mut cx, "enter");
+    wait(&mut cx, 3);
+    assert!(says(&mut cx, "Ready"));
 }

@@ -7,8 +7,8 @@ use std::time::Duration;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_platform::{seconds_text, Spawn};
 
-use crate::mkvmerge::code_text;
 use crate::record::{run_recorded_in, LineAction, Limits, RunResult, ToolCtx};
+use crate::run::code_text;
 
 /// The ceiling of each run of step 10a and of step 10's packet listing for a title of `title_seconds`: the longer of
 /// `limits.exit_wait` and the title's own running time, so a pass slower than the film plays is taken as stuck
@@ -46,6 +46,34 @@ pub fn streamhash_args(raw: &Path, out: &str) -> Vec<String> {
         .chain(["-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "md5"].into_iter().map(String::from))
         .chain([out.to_string()])
         .collect()
+}
+
+/// The file in the run's work folder that a long pass writes its progress to.
+pub const PROGRESS_FILE: &str = "progress.txt";
+
+/// `["-progress","progress.txt","-stats_period","5"]`: ffmpeg writes how far it is to `PROGRESS_FILE` in its working
+/// folder every five seconds. Goes before a pass's own arguments.
+pub fn progress_args() -> Vec<String> {
+    ["-progress", PROGRESS_FILE, "-stats_period", "5"].into_iter().map(String::from).collect()
+}
+
+/// How far a pass over `seconds` of film is, from 0 to 1, by the text of its progress file: the last whole line with
+/// a time, or 1 once ffmpeg has written its end. A line without a line end is still being written and does not count.
+/// None while the file says nothing, or when `seconds` is 0.
+pub fn progress_fraction(text: &str, seconds: u64) -> Option<f64> {
+    if seconds == 0 {
+        return None;
+    }
+    let mut done = None;
+    for line in text.split_inclusive('\n').filter_map(|line| line.strip_suffix('\n')).map(str::trim_end) {
+        if line == "progress=end" {
+            return Some(1.0);
+        }
+        if let Some(micros) = line.strip_prefix("out_time_us=").and_then(|value| value.parse::<u64>().ok()) {
+            done = Some(micros);
+        }
+    }
+    done.map(|micros| (micros as f64 / (seconds as f64 * 1e6)).min(1.0))
 }
 
 /// Runs `program`, any program of the FFmpeg suite, with `args` below normal priority (R1-evidence-5: the tool
@@ -130,5 +158,46 @@ mod tests {
         assert_eq!(ceiling_passed(&program, Duration::from_secs(1)), sentence);
         assert_eq!(ceiling_passed(Path::new("ffmpeg"), Duration::from_millis(300)),
             "ffmpeg did not finish within 0.3 s and was killed");
+    }
+
+    /// The file and not a pipe, as decided in KP5-R10, when lazymkv's own ffmpeg was built with the `file` protocol
+    /// alone. Since `track_copy` it has `pipe` too (`packaging/ffmpeg/build.sh`), and this pass keeps its file.
+    #[test]
+    fn progress_goes_to_a_file_and_never_to_a_pipe() {
+        assert_eq!(progress_args(), ["-progress", "progress.txt", "-stats_period", "5"]);
+    }
+
+    #[test]
+    fn the_last_whole_line_counts() {
+        let text = "out_time_us=25000000\nprogress=continue\nout_time_us=50000000\n";
+        assert_eq!(progress_fraction(text, 100), Some(0.5));
+        assert_eq!(progress_fraction(&format!("{text}out_time_us=9900"), 100), Some(0.5), "a line still being written");
+        assert_eq!(progress_fraction(&format!("{text}out_time_us=N/A\n"), 100), Some(0.5), "a line without a time");
+    }
+
+    /// CR and LF at the end of a line read as LF alone.
+    #[test]
+    fn a_line_may_end_with_cr_and_lf() {
+        for text in [
+            "out_time_us=25000000\nprogress=continue\nout_time_us=50000000\n",
+            "out_time_us=25000000\nprogress=continue\nout_time_us=50000000\nout_time_us=99",
+            "out_time_us=N/A\nprogress=continue\n",
+            "out_time_us=99000000\nprogress=end\n",
+        ] {
+            assert_eq!(progress_fraction(&text.replace('\n', "\r\n"), 100), progress_fraction(text, 100), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_end_is_the_end() {
+        assert_eq!(progress_fraction("out_time_us=99000000\nprogress=end\n", 100), Some(1.0));
+        assert_eq!(progress_fraction("out_time_us=200000000\n", 100), Some(1.0));
+    }
+
+    #[test]
+    fn nothing_is_said_without_a_length() {
+        assert_eq!(progress_fraction("out_time_us=25000000\nprogress=end\n", 0), None);
+        assert_eq!(progress_fraction("", 100), None);
+        assert_eq!(progress_fraction("out_time_us=-5\n", 100), None);
     }
 }

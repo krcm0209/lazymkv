@@ -11,8 +11,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use lazymkv_core::folders::FolderHow;
-use lazymkv_core::job::State;
+use lazymkv_core::job::{Event, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::new_version::VersionCheck;
+use lazymkv_core::pace::Pace;
 use lazymkv_core::plan::tv::SeasonSession;
 use lazymkv_core::record::{
     check_format, DrivesFile, JobRecord, Transition, DRIVES_FORMAT, FOLDERS_FORMAT, JOB_FORMAT, REMEMBERED_FORMAT,
@@ -32,8 +34,15 @@ pub(crate) const STATE_FILE: &str = "state.json";
 pub(crate) const TRANSITIONS_FILE: &str = "transitions.jsonl";
 /// The drives' records (design part 7.4).
 pub(crate) const DRIVES_FILE: &str = "drives.json";
+/// The speeds the engine measured, for the expected times.
+const PACE_FILE: &str = "pace.json";
+/// When GitHub was asked for a new version, and what the user was told of (the installer's design, part 6.6).
+const VERSION_CHECK_FILE: &str = "version-check.json";
 /// The library folder of each film and show that has been filed (LF-R12).
 pub(crate) const FOLDERS_FILE: &str = "folders.json";
+/// The answers that waited for their turn when the engine stopped (WR-R18), and its format.
+pub(crate) const KEPT_ANSWERS_FILE: &str = "kept-answers.json";
+const KEPT_ANSWERS_FORMAT: &str = "lazymkv kept answers v1";
 /// The engine's settings (design parts 3.5, 7.4).
 pub(crate) const SETTINGS_FILE: &str = "settings.json";
 /// The remembered decisions, one file per fingerprint (design part 7.4).
@@ -144,6 +153,27 @@ impl StoredFolder {
     }
 }
 
+/// An answer to a job that waited for its turn when the engine stopped, or the return of a job that waited for
+/// something else (WR-R18). Def and use: the installer's watcher, task 5.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptAnswer {
+    /// The job's ID, as the file has it: nothing says that there is such a job.
+    pub job: String,
+    /// The job's `updated_unix` when the file was written: a job with another one has gone on since (WR-R19).
+    pub updated_unix: u64,
+    /// What the job is given when its turn comes.
+    pub event: Event,
+}
+
+/// `<data>/kept-answers.json`. Def: the installer's watcher, task 5.
+#[derive(Serialize, Deserialize)]
+struct KeptAnswersFile {
+    /// `KEPT_ANSWERS_FORMAT`.
+    format: String,
+    /// In the order in which they are given.
+    answers: Vec<KeptAnswer>,
+}
+
 /// What `Store::sessions` read (phase 4 design, part 7.3; T42-R11). Def: phase 4 pull request 2, Task 7.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct StoredSessions {
@@ -155,9 +185,9 @@ pub(crate) struct StoredSessions {
 
 /// The data folder's persisted files (design parts 3.5, 7.3, 7.4): `<data>/jobs/<id>/state.json` and
 /// `transitions.jsonl`, `<data>/drives.json`, `<data>/folders.json`, `<data>/remembered/<fingerprint>.json`,
-/// `<data>/settings.json`, `<data>/sessions/<show>-s<NN>.json` (phase 4) and `<data>/engine.log`. It is the one writer
-/// of each path, as `write_atomic` assumes: its writes take one lock, so two threads never write one file at once. It
-/// holds no record in memory. Def: T21. Use: T22 to T26.
+/// `<data>/settings.json`, `<data>/sessions/<show>-s<NN>.json` (phase 4), `<data>/kept-answers.json` and
+/// `<data>/engine.log`. It is the one writer of each path, as `write_atomic` assumes: its writes take one lock, so two
+/// threads never write one file at once. It holds no record in memory. Def: T21. Use: T22 to T26.
 pub(crate) struct Store {
     /// The data folder.
     data: PathBuf,
@@ -363,7 +393,8 @@ impl Store {
         match read_checked(&self.data.join(DRIVES_FILE), DRIVES_FORMAT)? {
             Some((drives, _)) => Ok(drives),
             None => {
-                Ok(DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: vec![] })
+                let format = DRIVES_FORMAT.to_string();
+                Ok(DrivesFile { format, drives: BTreeMap::new(), drive_incapable: vec![], told_questions: None })
             }
         }
     }
@@ -376,6 +407,41 @@ impl Store {
         refuse_foreign(&path, DRIVES_FORMAT)?;
         fs::create_dir_all(&self.data)?;
         write_atomic(&path, &pretty(drives)?)
+    }
+
+    /// `<data>/pace.json`. An Err is "<path>: <reason>". An absent file is an empty one.
+    pub(crate) fn pace(&self) -> Result<Pace, String> {
+        let path = self.data.join(PACE_FILE);
+        match read_existing(&path) {
+            Ok(Some(bytes)) => Pace::read(&bytes).map_err(|error| at(&path, error)),
+            Ok(None) => Ok(Pace::default()),
+            Err(error) => Err(at(&path, error)),
+        }
+    }
+
+    /// Replaces `<data>/pace.json`, whatever it held: the speeds are only a help, so a file that does not read, or one
+    /// of a later version, is not kept.
+    pub(crate) fn write_pace(&self, pace: &Pace) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fs::create_dir_all(&self.data)?;
+        write_atomic(&self.data.join(PACE_FILE), &pretty(pace)?)
+    }
+
+    /// `<data>/version-check.json`. An Err is "<path>: <reason>". An absent file is that of an engine that never asked.
+    pub(crate) fn version_check(&self) -> Result<VersionCheck, String> {
+        let path = self.data.join(VERSION_CHECK_FILE);
+        match read_existing(&path) {
+            Ok(Some(bytes)) => VersionCheck::read(&bytes).map_err(|error| at(&path, error)),
+            Ok(None) => Ok(VersionCheck::default()),
+            Err(error) => Err(at(&path, error)),
+        }
+    }
+
+    /// Replaces `<data>/version-check.json`, whatever it held, as `write_pace` does its file (VN-R5).
+    pub(crate) fn write_version_check(&self, check: &VersionCheck) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fs::create_dir_all(&self.data)?;
+        write_atomic(&self.data.join(VERSION_CHECK_FILE), &pretty(check)?)
     }
 
     /// `<data>/folders.json` through `check_format(FOLDERS_FORMAT)` (LF-R12). An Err is "<path>: <reason>". An absent
@@ -400,6 +466,36 @@ impl Store {
         let path = self.data.join(FOLDERS_FILE);
         let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
         written.map_err(|error| located(&path, error))
+    }
+
+    /// Replaces `<data>/kept-answers.json` with `answers`, or deletes it when there are none. Each error names the
+    /// file. Def and use: the installer's watcher, task 5.
+    pub(crate) fn keep_answers(&self, answers: &[KeptAnswer]) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.data.join(KEPT_ANSWERS_FILE);
+        if answers.is_empty() {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(located(&path, error)),
+                _ => Ok(()),
+            };
+        }
+        let file = KeptAnswersFile { format: KEPT_ANSWERS_FORMAT.to_string(), answers: answers.to_vec() };
+        let written = fs::create_dir_all(&self.data).and_then(|()| write_atomic(&path, &pretty(&file)?));
+        written.map_err(|error| located(&path, error))
+    }
+
+    /// The answers in `<data>/kept-answers.json`, which is deleted first, so none is ever given twice (WR-R19): an
+    /// engine that ends, or whose start fails, before a job has taken its answer has lost it. No file gives none. An
+    /// Err is "<path>: <reason>": a file that cannot be read or deleted stays and gives nothing, and one that is
+    /// damaged or has another format is gone too. Def and use: the installer's watcher, task 5.
+    pub(crate) fn take_kept_answers(&self) -> Result<Vec<KeptAnswer>, String> {
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.data.join(KEPT_ANSWERS_FILE);
+        let Some(bytes) = read_existing(&path).map_err(|error| at(&path, error))? else {
+            return Ok(Vec::new());
+        };
+        fs::remove_file(&path).map_err(|error| at(&path, error))?;
+        decoded::<KeptAnswersFile>(&path, &bytes, KEPT_ANSWERS_FORMAT).map(|file| file.answers)
     }
 
     /// `<data>/remembered/<fingerprint>.json` through `remembered_file` (design part 7.4), with the file's bytes for
@@ -629,6 +725,28 @@ impl Store {
             let _ = console.flush();
         }
     }
+}
+
+/// From here on, a panic on any thread of this process also adds a line to the engine.log in `data`, after the hook
+/// that was there before has run (WR-R9). The line says where in the source it was, so that a report says something of
+/// the cause: the file without its folder, which can name the user of the PC that built the program, and not the
+/// panic's own text, which can hold a path. A panic that is caught gives the line too. It does not go through
+/// `Store::log`, whose lock the thread that panics may hold. The hook is the whole process's, so only an engine that a
+/// watcher started sets it. Def: the installer's watcher, task 2. Use: `native::run_with`.
+#[cfg(any(windows, test))]
+pub(crate) fn log_failed_parts(data: &Path) {
+    let (file, previous) = (data.join(ENGINE_LOG), data.join(ENGINE_LOG_PREVIOUS));
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        before(panic);
+        let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let place = panic.location().map_or(String::new(), |place| {
+            let source = place.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            format!(" at {source}:{}", place.line())
+        });
+        let line = format!("{now} a part of lazymkv failed{place}\n");
+        let _ = append_rotated(&file, &previous, ENGINE_LOG_LIMIT, line.as_bytes());
+    }));
 }
 
 /// The writing end of a console mirror (`console_mirror`): it queues each write for the mirror thread and never
@@ -884,18 +1002,23 @@ fn pretty<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The versioned file at `path` (design part 7.4): Ok(None) when absent; else its bytes read as JSON, passed through
-/// `check_format(format)` and read into `T`, with the bytes. Every Err is "<path>: <reason>".
+/// The versioned file at `path` (design part 7.4): Ok(None) when absent; else `decoded`, with the bytes. Every Err is
+/// "<path>: <reason>".
 fn read_checked<T: DeserializeOwned>(path: &Path, format: &str) -> Result<Option<(T, Vec<u8>)>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(at(path, error)),
     };
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| at(path, error))?;
+    Ok(Some((decoded(path, &bytes, format)?, bytes)))
+}
+
+/// The bytes of the versioned file at `path` read as JSON, passed through `check_format(format)` and read into `T`. An
+/// Err is "<path>: <reason>".
+fn decoded<T: DeserializeOwned>(path: &Path, bytes: &[u8], format: &str) -> Result<T, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| at(path, error))?;
     check_format(&value, format).map_err(|error| at(path, error))?;
-    let read = serde_json::from_value(value).map_err(|error| at(path, error))?;
-    Ok(Some((read, bytes)))
+    serde_json::from_value(value).map_err(|error| at(path, error))
 }
 
 /// A remembered-decisions file at `path` through `check_format(REMEMBERED_FORMAT)` (design part 7.4), refused when its
@@ -957,6 +1080,7 @@ mod tests {
     use lazymkv_core::job::{Action, Event, State};
     use lazymkv_core::keep::Keep;
     use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+    use lazymkv_core::pace::{PaceKind, Sample};
     use lazymkv_core::plan::tv::AssignedEpisode;
     use lazymkv_core::record::{DriveRecord, DrivesFile, JobRecord, TitleRecord, Transition, DRIVES_FORMAT, JOB_FORMAT};
     use lazymkv_core::remembered::Remembered;
@@ -1070,6 +1194,44 @@ mod tests {
         assert_eq!(kept, 9_999_999 + "7 fits\n".len() as u64);
     }
 
+    /// What the next test runs as a program of its own, since the hook is the whole process's. The thread fails while
+    /// it holds the log's own lock. Without LAZYMKV_TEST_DATA it returns at once.
+    #[test]
+    #[ignore = "a_failed_part_is_a_line_in_engine_log starts it"]
+    fn a_thread_fails() {
+        let Some(data) = std::env::var_os("LAZYMKV_TEST_DATA").map(PathBuf::from) else {
+            return;
+        };
+        log_failed_parts(&data);
+        let store = store_in(&data);
+        let failing = thread::spawn(move || {
+            let _held = store.console.lock().unwrap();
+            panic!("said-1c7a")
+        });
+        let deadline = Instant::now() + Duration::from_secs(10) * ci_factor();
+        while !failing.is_finished() {
+            assert!(Instant::now() < deadline, "the hook waits for the log's lock");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_failed_part_is_a_line_in_engine_log() {
+        let tmp = Temp::new("log-failed");
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::a_thread_fails", "--ignored", "--nocapture"])
+            .env("LAZYMKV_TEST_DATA", &tmp.0)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains("said-1c7a"), "the hook before it still runs: {said}");
+        let log = fs::read_to_string(tmp.0.join("engine.log")).unwrap();
+        let line = log.strip_suffix('\n').and_then(|line| line.split_once(" a part of lazymkv failed at store.rs:"));
+        let (time, row) = line.unwrap_or_else(|| panic!("{log}"));
+        assert!(time.parse::<u64>().is_ok() && row.parse::<u32>().is_ok(), "{log}");
+    }
+
     #[test]
     fn job_log_ends_at_five_megabytes_with_one_line() {
         let tmp = Temp::new("job-log-limit");
@@ -1101,7 +1263,8 @@ mod tests {
     }
 
     fn empty_drives() -> DrivesFile {
-        DrivesFile { format: DRIVES_FORMAT.to_string(), drives: BTreeMap::new(), drive_incapable: Vec::new() }
+        let format = DRIVES_FORMAT.to_string();
+        DrivesFile { format, drives: BTreeMap::new(), drive_incapable: Vec::new(), told_questions: None }
     }
 
     #[test]
@@ -1195,7 +1358,7 @@ mod tests {
         let title = |key: &str| TitleRecord {
             key: key.to_string(), scan_title: 0, rip_index: None, attempts: 0, verified: false, verify_failures: 0,
             read_errors: Vec::new(), rip_reviews: Vec::new(), decision: None, filed: None,
-            in_library: None, rip_started_ms: None, copy_index: None, read_failures: 0,
+            in_library: None, rip_started_ms: None, copy_index: None, read_failures: 0, left_out: None,
         };
         let noted = |note: Note| Noted { note, stream: None, detail: "d".to_string() };
         let mut sorted = record(State::Detected, 7);
@@ -1296,6 +1459,47 @@ mod tests {
         assert_eq!(serde_json::to_value(store.drives().unwrap()).unwrap(), value);
     }
 
+    /// The speeds are only a help, so a file that does not read is given up and not kept from being replaced.
+    #[test]
+    fn pace_json_is_replaced_whatever_it_held() {
+        let tmp = Temp::new("pace");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.pace(), Ok(Pace::default()));
+        let path = tmp.0.join("pace.json");
+        for held in ["{", r#"{"format":"lazymkv pace v2","samples":[]}"#] {
+            fs::write(&path, held).unwrap();
+            let error = store.pace().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+            let mut pace = Pace::default();
+            let sample = Sample { kind: PaceKind::Remux, drive: None, disc: None, size: Some(4096), ms: 7 };
+            assert!(pace.add(sample));
+            store.write_pace(&pace).unwrap();
+            assert_eq!(store.pace(), Ok(pace));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv pace v1\",\n") && text.ends_with("}\n"), "{text}");
+    }
+
+    /// Nothing in it is worth more than one request, so a file that does not read is replaced too.
+    #[test]
+    fn version_check_json_is_replaced_whatever_it_held() {
+        let tmp = Temp::new("version-check");
+        let store = store_in(&tmp.0);
+        assert_eq!(store.version_check(), Ok(VersionCheck::default()));
+        let path = tmp.0.join("version-check.json");
+        for held in ["{", r#"{"format":"lazymkv version check v2","asked_unix":1,"newest":null,"told":null}"#] {
+            fs::write(&path, held).unwrap();
+            let error = store.version_check().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())), "{error}");
+            let check = VersionCheck { asked_unix: 7, newest: Some("0.2.0".to_string()), ..VersionCheck::default() };
+            store.write_version_check(&check).unwrap();
+            assert_eq!(store.version_check(), Ok(check));
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"format\": \"lazymkv version check v1\",\n"), "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
+    }
+
     #[test]
     fn a_drives_json_with_a_refused_format_is_reported_and_never_overwritten() {
         let tmp = Temp::new("drives-format");
@@ -1306,6 +1510,75 @@ mod tests {
         assert!(error.contains("lazymkv drives v2"), "{error}");
         assert_eq!(store.write_drives(&empty_drives()).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(tmp.0.join("drives.json")).unwrap(), text);
+    }
+
+    /// An approval that waits for a place in the file phase, and a Retry that waits for the token.
+    fn two_answers() -> Vec<KeptAnswer> {
+        let approved_reasons = vec![lazymkv_core::review::ReviewReason::IdentityUnknown];
+        let approval = Event::ReviewApproved { overrides: Default::default(), approved_reasons };
+        vec![
+            KeptAnswer { job: "b-1".to_string(), updated_unix: 8, event: approval },
+            KeptAnswer { job: "a-1".to_string(), updated_unix: 7, event: Event::Retry },
+        ]
+    }
+
+    #[test]
+    fn kept_answers_are_given_once_and_in_their_order() {
+        let tmp = Temp::new("kept");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        assert_eq!(store.take_kept_answers(), Ok(vec![]), "no file gives none");
+        store.keep_answers(&two_answers()).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["format"], json!("lazymkv kept answers v1"));
+        assert_eq!(value["answers"][1], json!({"job": "a-1", "updated_unix": 7, "event": {"event": "Retry"}}));
+        assert_eq!(store.take_kept_answers(), Ok(two_answers()));
+        assert!(!path.exists());
+        assert_eq!(store.take_kept_answers(), Ok(vec![]));
+    }
+
+    #[test]
+    fn no_answers_leave_no_file() {
+        let tmp = Temp::new("kept-none");
+        let store = store_in(&tmp.0);
+        store.keep_answers(&[]).unwrap();
+        store.keep_answers(&two_answers()).unwrap();
+        store.keep_answers(&[]).unwrap();
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_damaged_file_of_kept_answers_is_named_and_does_not_come_back() {
+        let tmp = Temp::new("kept-damaged");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        for (text, reason) in [
+            ("{", "EOF"),
+            (r#"{"format": "lazymkv kept answers v2", "answers": []}"#, "lazymkv kept answers v2"),
+            (r#"{"format": "lazymkv kept answers v1", "answers": [{"job": "a-1", "updated_unix": 7}]}"#, "event"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let error = store.take_kept_answers().unwrap_err();
+            assert!(error.starts_with(&format!("{}: ", path.display())) && error.contains(reason), "{error}");
+            assert_eq!(store.take_kept_answers(), Ok(vec![]), "{text}");
+        }
+    }
+
+    /// WR-R19: else the next start would give them a second time.
+    #[cfg(unix)]
+    #[test]
+    fn kept_answers_whose_file_cannot_be_deleted_are_not_given() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = Temp::new("kept-stays");
+        let store = store_in(&tmp.0);
+        let path = tmp.0.join(KEPT_ANSWERS_FILE);
+        store.keep_answers(&two_answers()).unwrap();
+        let mode = |mode| fs::set_permissions(&tmp.0, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let taken = store.take_kept_answers();
+        mode(0o755);
+        assert!(taken.unwrap_err().starts_with(&format!("{}: ", path.display())));
+        assert!(path.exists());
     }
 
     fn stored_folder(tmdb_id: i64, folder: Option<&str>) -> StoredFolder {

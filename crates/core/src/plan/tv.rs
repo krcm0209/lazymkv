@@ -13,6 +13,7 @@ use crate::keep::{Governs, Key};
 use crate::lookup::discdb::{DiscDbItem, DiscDbRecord, ItemType};
 use crate::lookup::tmdb::{TmdbEpisode, TmdbSeason};
 use crate::lookup::{within, TV_RUNTIME_TOLERANCE};
+use crate::plan::extras;
 use crate::plan::kind::{episode_length_groups, play_all, play_all_by_length, Group};
 use crate::review::{sorted_unique, ReviewReason};
 
@@ -77,6 +78,11 @@ pub struct EpisodeTitle {
     pub episode: Episode,
     /// True for 8.5's runtime suggestions (review confirms them); false for TheDiscDB's map.
     pub suggested: bool,
+    /// True for a suggestion that the other titles fit without (LO-R7): it has no numbers, and it is suggested as not
+    /// wanted or, with the extras kept, as an extra (KP6-R12). A title without numbers whose number is only not known
+    /// (PU-15) is none. Not written when false. Def: what-to-keep plan 6, T3. Use: `plan::plan_with`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out: bool,
 }
 
 /// Spec 8.5: the title confidence when TheDiscDB maps the disc. Def: T6. Use: T7.
@@ -157,7 +163,7 @@ pub fn by_discdb(record: &DiscDbRecord, matches: &BTreeMap<u32, u32>, groups: &[
             name: if name.is_empty() { None } else { Some(name.to_string()) },
         };
         evidence.push(format!("TheDiscDB maps title {title} to {}", describe(&episode)));
-        episodes.push(EpisodeTitle { title, episode, suggested: false });
+        episodes.push(EpisodeTitle { title, episode, suggested: false, left_out: false });
     }
     if episodes.is_empty() {
         return None;
@@ -364,6 +370,20 @@ pub fn suggest_titles(
             }
         })
         .collect()
+}
+
+/// Of `suggestions`, the titles to suggest as extras while the user keeps them (KP6-R12): the ones left out that do not
+/// only repeat the others (`extras::suggested`), with the titles suggested as episodes and the `episodes` that stand
+/// already as what is filed. A play-all by length (PU-16) is never one (KP6-E16). For the plan's evidence and the
+/// review sheet. Def: what-to-keep plan 6, T7.
+pub fn suggested_as_extras(disc: &Disc, suggestions: &[Suggested], episodes: &[u32]) -> BTreeSet<u32> {
+    let kept = suggestions.iter().filter(|one| one.left_out.is_none()).map(|one| one.title);
+    // A title held for its number is in both, and `extras::suggested` adds up the lengths.
+    let numbered: BTreeSet<u32> = episodes.iter().copied().chain(kept).collect();
+    let numbered: Vec<u32> = numbered.into_iter().collect();
+    let is_open = |one: &&Suggested| one.left_out.is_some_and(|why| why != LeftOut::PlayAll);
+    let open: Vec<u32> = suggestions.iter().filter(is_open).map(|one| one.title).collect();
+    extras::suggested(disc, &numbered, &open)
 }
 
 /// Whether one episode of `episodes` that `session` does not hold fits a title of `seconds` by itself (`fits`): such a
@@ -630,11 +650,14 @@ pub fn first_unknown(disc_number: Option<u32>, session: Option<&SeasonSession>) 
 /// None) already assigned, as `suggest` does (8.5 "Suggestions start at the session's next unassigned episode"), so a
 /// suggestion never names an episode another disc holds; review confirms every suggestion (0.60, tv_unmapped). A
 /// suggestion's name is TMDb's episode name, a two-episode suggestion's names joined with " / ". With no `start`
-/// (`first_unknown`, PU-15) every title is an episode with no numbers, and the caller says why.
+/// (`first_unknown`, PU-15) every title is an episode with no numbers, and the caller says why. With `extras` (the user
+/// keeps them) a title left out that is no repeat of the others (`suggested_as_extras`) is `suggested as an extra` in
+/// its sentence, and nothing else changes: the review asks for it as before (KP6-R12).
 /// The caller passes the groups to suggest: a play-all group (8.5, OR15: `kind::play_all`, parts of any length) is left
 /// out by plan::plan (`without_play_all`) before this is called; a DVD's play-all by length is passed in, and one of
 /// episode length is suggested as not wanted unless one free episode fits it by itself (PU-16; a longer one is no
 /// candidate, whatever the rule says). Def: T6. Use: T7.
+#[allow(clippy::too_many_arguments)]
 pub fn unmapped(
     groups: &[Group],
     disc: &Disc,
@@ -643,6 +666,7 @@ pub fn unmapped(
     start: Option<u32>,
     episodes: Option<&TmdbSeason>,
     session: Option<&SeasonSession>,
+    extras: bool,
 ) -> TvPlan {
     let tmdb: &[TmdbEpisode] = match episodes {
         Some(listed) => &listed.episodes,
@@ -669,13 +693,15 @@ pub fn unmapped(
     if season.is_none() {
         evidence.push("season unknown: review asks for it (8.5)".to_string());
     }
+    let as_extras = if extras { suggested_as_extras(disc, &suggestions, &[]) } else { BTreeSet::new() };
     let mut titles = Vec::with_capacity(suggestions.len());
     for Suggested { title, episodes: numbers, left_out } in suggestions {
         if let Some(why) = left_out {
             // LO-R7: an episode role with no numbers, still a suggestion, so review asks for it.
-            evidence.push(format!("title {title} suggested as not wanted: {}", left_out_words(why)));
+            let what = if as_extras.contains(&title) { "an extra" } else { "not wanted" };
+            evidence.push(format!("title {title} suggested as {what}: {}", left_out_words(why)));
             let episode = Episode { season, episodes: Vec::new(), name: None };
-            titles.push(EpisodeTitle { title, episode, suggested: true });
+            titles.push(EpisodeTitle { title, episode, suggested: true, left_out: true });
             continue;
         }
         let names: Vec<&str> = numbers
@@ -690,7 +716,7 @@ pub fn unmapped(
             true => format!("title {title} gets its episode number in review"),
             false => format!("title {title} suggested as {}", describe(&episode)),
         });
-        titles.push(EpisodeTitle { title, episode, suggested: true });
+        titles.push(EpisodeTitle { title, episode, suggested: true, left_out: false });
     }
     TvPlan {
         mapped: false,
@@ -886,8 +912,8 @@ mod tests {
     use crate::lookup::discdb::{match_titles, parse_dischash};
     use crate::lookup::tmdb::parse_tv;
     use crate::plan::fixtures::{
-        api_record, pinned, CHERNOBYL_1, CHERNOBYL_1_API, CHERNOBYL_2, CHERNOBYL_2_API, ENG_AC3_2CH, FIREFLY_1,
-        FIREFLY_1_API, FIREFLY_2, FIREFLY_2_API,
+        api_record, disc_of, pinned, CHERNOBYL_1, CHERNOBYL_1_API, CHERNOBYL_2, CHERNOBYL_2_API, DVD, DVD_VIDEO,
+        ENG_AC3, ENG_AC3_2CH, FIREFLY_1, FIREFLY_1_API, FIREFLY_2, FIREFLY_2_API,
     };
     use crate::plan::kind::{candidate_filter, groups};
     use crate::robot::parse;
@@ -911,6 +937,7 @@ mod tests {
             title,
             episode: Episode { season, episodes: episodes.to_vec(), name: name.map(str::to_string) },
             suggested,
+            left_out: false,
         }
     }
 
@@ -1790,7 +1817,7 @@ mod tests {
         episodes: Option<&TmdbSeason>,
         session: Option<&SeasonSession>,
     ) -> TvPlan {
-        unmapped(groups, &shuffled_blu_ray(), SuggestOrder::TitleNumber, season, Some(start), episodes, session)
+        unmapped(groups, &shuffled_blu_ray(), SuggestOrder::TitleNumber, season, Some(start), episodes, session, false)
     }
 
     #[test]
@@ -1798,13 +1825,14 @@ mod tests {
         let scanned = shuffled_blu_ray();
         let groups = vec![group(0, &[0], 2640), group(1, &[1], 2640), group(2, &[2], 2640)];
         let season = season_of(3, 44);
-        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None, false);
         assert_eq!(pairs(&source), vec![(1, vec![1]), (2, vec![2]), (0, vec![3])]);
         assert_eq!(
             source.evidence[1],
             "episode-length titles suggested from episode 1 in source order: 3, by TMDb's episode runtimes"
         );
-        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
+        let by_number = SuggestOrder::TitleNumber;
+        let numbered = unmapped(&groups, &scanned, by_number, Some(1), Some(1), Some(&season), None, false);
         assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2]), (2, vec![3])]);
         assert_eq!(
             numbered.evidence[1],
@@ -1818,9 +1846,10 @@ mod tests {
         let scanned = shuffled_blu_ray();
         let groups = vec![group(0, &[0], 2640), group(1, &[1], 5280), group(2, &[2], 2640)];
         let season = season_of(4, 44);
-        let numbered = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
+        let by_number = SuggestOrder::TitleNumber;
+        let numbered = unmapped(&groups, &scanned, by_number, Some(1), Some(1), Some(&season), None, false);
         assert_eq!(pairs(&numbered), vec![(0, vec![1]), (1, vec![2, 3]), (2, vec![4])]);
-        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None);
+        let source = unmapped(&groups, &scanned, SuggestOrder::Source, Some(1), Some(1), Some(&season), None, false);
         assert_eq!(pairs(&source), vec![(1, vec![1, 2]), (2, vec![3]), (0, vec![4])]);
     }
 
@@ -2305,11 +2334,45 @@ mod tests {
         assert_eq!(on_a_dvd(&[88, 22, 22, 22, 22], &[], Some(1), None), expected);
         // The plan's sentence, the word in JSON and the choice behind it (none: it repeats other titles).
         let (scanned, groups) = dvd_of(&[44, 22, 22]);
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None, false);
         let sentence = "title 0 suggested as not wanted: a play-all: as long as other titles in a row";
         assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
         assert_eq!(serde_json::to_value(LeftOut::PlayAll).unwrap(), json!("play_all"));
         assert_eq!(LeftOut::PlayAll.choice(), Governs::Fact("it repeats them"));
+    }
+
+    /// A title held for its number stands beside the episodes and has a suggestion too. It counts once, or a title of
+    /// twice its length would be the play-all of all episodes.
+    #[test]
+    fn a_title_that_stands_and_is_suggested_too_counts_once() {
+        let attrs = |number: &'static str, length: &'static str| [(8, "4"), (9, length), (24, number), (26, "1")];
+        let (first, second) = (attrs("01", "0:22:00"), attrs("02", "0:44:00"));
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let scanned = disc_of(&scan_text(DVD, &[(0, &first, streams), (1, &second, streams)]));
+        let suggestions = [
+            Suggested { title: 0, episodes: vec![11], left_out: None },
+            Suggested { title: 1, episodes: vec![], left_out: Some(LeftOut::Lengths) },
+        ];
+        for standing in [&[][..], &[0]] {
+            assert_eq!(suggested_as_extras(&scanned, &suggestions, standing), BTreeSet::from([1]), "{standing:?}");
+        }
+    }
+
+    #[test]
+    fn a_dvds_play_all_of_two_episodes_is_not_suggested_as_an_extra() {
+        // Four episodes, a title that plays the first two in a row, and one of ten minutes, which is no episode.
+        let rows = [("01", "0:22:00"), ("02", "0:22:00"), ("03", "0:23:00"), ("04", "0:23:00")];
+        let rows = [rows.as_slice(), &[("05", "0:44:00"), ("06", "0:10:00")]].concat();
+        let attrs: Vec<[(u32, &str); 4]> =
+            rows.iter().map(|(number, length)| [(8, "4"), (9, *length), (24, *number), (26, "1")]).collect();
+        let streams: &[(u32, &[(u32, &str)])] = &[(0, DVD_VIDEO), (1, ENG_AC3)];
+        let titles: Vec<(u32, &[(u32, &str)], &[(u32, &[(u32, &str)])])> =
+            (0..).zip(&attrs).map(|(number, attrs)| (number, attrs.as_slice(), streams)).collect();
+        let scanned = disc_of(&scan_text(DVD, &titles));
+        let groups = planner_groups(&scanned);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None, true);
+        let sentence = "title 4 suggested as not wanted: a play-all: as long as other titles in a row";
+        assert!(plan.evidence.iter().any(|line| line == sentence), "{:?}", plan.evidence);
     }
 
     #[test]
@@ -2404,11 +2467,11 @@ mod tests {
         let (scanned, groups) = lengthed(&read_disc_lengths(), &[1080; 4]);
         let episodes = running(&[42, 33, 31, 34, 37, 31]);
         let season = TmdbSeason { season_number: 1, episode_count: Some(6), episodes };
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), Some(&season), None, false);
         assert_eq!(
             plan.episodes,
             vec![
-                episode_title(0, Some(1), &[], None, true),
+                EpisodeTitle { left_out: true, ..episode_title(0, Some(1), &[], None, true) },
                 episode_title(1, Some(1), &[1], None, true),
                 episode_title(2, Some(1), &[2], None, true),
                 episode_title(3, Some(1), &[3], None, true),
@@ -2426,7 +2489,7 @@ mod tests {
         );
         // Without TMDb, the picture rule of the disc's format still leaves out the lower picture.
         let (scanned, groups) = lengthed(&read_disc_lengths(), &[1080, 2160, 2160, 2160]);
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), Some(1), None, None, false);
         assert_eq!(pairs(&plan), vec![(0, vec![]), (1, vec![1]), (2, vec![2]), (3, vec![3])]);
         assert_eq!(plan.evidence[2], "title 0 suggested as not wanted: smaller picture than the other titles");
         let text = serde_json::to_string(&plan).unwrap();
@@ -2471,8 +2534,9 @@ mod tests {
         );
         // The plan says no start and no suggested number.
         let season = TmdbSeason { season_number: 1, episode_count: Some(6), episodes: tmdb };
-        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), None, Some(&season), None);
-        let numberless = |title: u32| episode_title(title, Some(1), &[], None, true);
+        let plan = unmapped(&groups, &scanned, SuggestOrder::TitleNumber, Some(1), None, Some(&season), None, false);
+        let numberless =
+            |title: u32| EpisodeTitle { left_out: title == 0, ..episode_title(title, Some(1), &[], None, true) };
         assert_eq!(plan.episodes, (0..4).map(numberless).collect::<Vec<EpisodeTitle>>());
         assert_eq!((plan.confidence, plan.reviews.as_slice()), (0.60, &[ReviewReason::TvUnmapped][..]));
         assert_eq!(

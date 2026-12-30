@@ -42,6 +42,7 @@ use lazymkv_core::keep::todays_answers;
 use lazymkv_core::lookup::discdb::parse_dischash;
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::pace::Work;
 use lazymkv_core::record::{JobRecord, Transition, TuningCopy};
 use lazymkv_core::settings::Messages;
 use lazymkv_core::snapshot::{disc_meta, unit_key_file};
@@ -81,7 +82,7 @@ use crate::owner::panic_text;
 use crate::owner::{action_tag, start_until, EngineHandle, StopAfter, TestHooks, NO_EVENT_ACTIONS};
 use crate::room::{Ask, RoomEnd};
 use crate::space::volume_of;
-use crate::steps::RoundWait;
+use crate::steps::{News, NewsSeenFn, RoundWait};
 use crate::store::{PersistFault, PersistFaults};
 use crate::tuning::CopyFn;
 use crate::{
@@ -334,6 +335,26 @@ pub enum StepScript {
     /// Reports its progress every 10 ms until the duration has passed or its cancel token is raised, then returns the
     /// result: a rip's stream of messages to the owner thread. Def: the desktop app's engine part, task 2.
     Reporting(Duration, StepResult),
+    /// Does what the test says, so that a step can wait for the test or report a fraction of its choice.
+    Does(StepDoes),
+}
+
+/// The work of a `StepScript::Does` step: it gets the step's cancel token and its progress.
+pub type StepDoes = Box<dyn FnOnce(&CancelToken, &(dyn Fn(Option<&str>, f64) + Sync)) -> StepResult + Send>;
+
+/// One piece of news of a step, for the expected times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewsSeen {
+    /// The job's ID.
+    pub job: String,
+    /// The piece of work.
+    pub work: Work,
+    /// Whether the piece ended; else it began.
+    pub done: bool,
+    /// How long it took, when it ended and was measured.
+    pub ms: Option<u64>,
+    /// How many lines the job's job.log had by then.
+    pub log_lines: usize,
 }
 
 /// How often a `StepScript::Reporting` step reports.
@@ -420,6 +441,7 @@ impl StepRunner for ScriptedSteps {
                 }
                 result
             }
+            Some(StepScript::Does(work)) => work(&cancel, progress),
             None if NO_EVENT_ACTIONS.contains(&tag.as_str()) => StepResult { event: None, message: None },
             None => StepResult { event: None, message: Some(format!("no scripted result for {tag}")) },
         }
@@ -436,10 +458,15 @@ fn read_record(job_dir: &Path) -> Option<JobRecord> {
 struct SharedDrives {
     drives: Arc<Mutex<ScriptedDrives>>,
     script: DriveScript,
+    /// `Harness::fail_drives`: the next look panics, once.
+    fail: Arc<AtomicBool>,
 }
 
 impl DriveWatcher for SharedDrives {
     fn next(&mut self, timeout: Duration) -> Option<DriveEvent> {
+        if self.fail.swap(false, Ordering::SeqCst) {
+            panic!("the test makes the drives' thread fail");
+        }
         lock(&self.drives).next(timeout)
     }
 
@@ -520,6 +547,8 @@ pub struct Harness {
     scripted: bool,
     script: DriveScript,
     drives: Arc<Mutex<ScriptedDrives>>,
+    /// Raised by `fail_drives`, taken back by the look that fails.
+    drives_fail: Arc<AtomicBool>,
     queued: Mutex<Vec<Queued>>,
     ejector: Arc<RecordingEjector>,
     processes: Arc<dyn ProcessGuard>,
@@ -558,6 +587,10 @@ pub struct Harness {
     cleanup_minutes: Mutex<Option<u32>>,
     /// The `EngineConfig.folders_at_start` the next `start` passes; false until `check_folders_at_start`.
     folders_at_start: AtomicBool,
+    /// The `EngineConfig.restarted_after` the next `start` passes and takes (`restarted_after`).
+    restarted_after: Mutex<Option<String>>,
+    /// The `EngineConfig.own_version` every next `start` passes; None until `own_version`.
+    own_version: Mutex<Option<String>>,
     /// The `TestHooks::cleanup_period` the next `start` passes (design part 5.9).
     cleanup_period: Mutex<Option<Duration>>,
     /// The running engine's cleanup ends, one `()` per pass (`TestHooks::cleanup_done`).
@@ -581,6 +614,8 @@ pub struct Harness {
     app: Mutex<Option<(FakeApp, AppTimes)>>,
     /// The tasks in Task Scheduler, shared by every engine the harness starts.
     autostart: FakeAutostart,
+    /// The news of the steps of every engine the harness started (`TestHooks::news_seen`).
+    news: Arc<Mutex<Vec<NewsSeen>>>,
     /// The native run's thread, which returns `run_with`'s exit code (`new_native`); None for every other harness and
     /// once `native_exit`, `stop` or the drop took it.
     #[cfg(windows)]
@@ -731,6 +766,15 @@ impl Harness {
         folders.harness(defaults, settings, runner)
     }
 
+    /// The drive watcher every engine of this harness gets.
+    fn shared_drives(&self) -> SharedDrives {
+        SharedDrives {
+            drives: Arc::clone(&self.drives),
+            script: self.script.clone(),
+            fail: Arc::clone(&self.drives_fail),
+        }
+    }
+
     /// Starts an engine with `start_until` and the stop hook over the harness's data folder and fakes, on a fresh
     /// `MemoryIpc`, so a restarted engine never meets the transport its predecessor's stop closed.
     fn start(&self) {
@@ -738,7 +782,7 @@ impl Harness {
         let ipc = Arc::new(ipc);
         *lock(&self.ipc) = (Arc::clone(&ipc), connector);
         let platform = Platform {
-            drives: Box::new(SharedDrives { drives: Arc::clone(&self.drives), script: self.script.clone() }),
+            drives: Box::new(self.shared_drives()),
             ejector: Arc::clone(&self.ejector) as _,
             processes: Arc::clone(&self.processes),
             awake: Arc::clone(&self.awake) as _,
@@ -783,6 +827,8 @@ impl Harness {
             menu_launch: None,
             menu_runtime: None,
             folders_at_start: self.folders_at_start.load(Ordering::SeqCst),
+            restarted_after: lock(&self.restarted_after).take(),
+            own_version: lock(&self.own_version).clone(),
         };
         let hook = Arc::clone(&self.hook);
         let stop_after: StopAfter = Arc::new(move |transition: &Transition| {
@@ -837,6 +883,15 @@ impl Harness {
                 lock(&urls).ended.insert(folder.to_path_buf());
             }
         });
+        let (news, jobs) = (Arc::clone(&self.news), self.data.join("jobs"));
+        let news_seen: NewsSeenFn = Arc::new(move |job: &str, told: &News| {
+            let (work, done, ms) = match told {
+                News::Began(work) => (work.clone(), false, None),
+                News::Done { work, ms } => (work.clone(), true, *ms),
+            };
+            let log = fs::read_to_string(jobs.join(job).join("job.log")).unwrap_or_default();
+            lock(&news).push(NewsSeen { job: job.to_string(), work, done, ms, log_lines: log.lines().count() });
+        });
         let hooks = TestHooks {
             stop_after: Some(stop_after),
             persist_faults: Some(persist_faults),
@@ -847,7 +902,9 @@ impl Harness {
             file_rename: Some(file_rename),
             file_replace: Some(file_replace),
             round_wait: Some(round_wait),
+            look_every: Some(POLL),
             refresh_done: Some(refresh_done),
+            news_seen: Some(news_seen),
             agent_seam: lock(&self.agent_seam).clone(),
         };
         let engine = start_until(config, services, hooks).expect("the harness's engine starts");
@@ -1424,6 +1481,19 @@ impl Harness {
         answer.recv_timeout(cap).expect("the owner answers an ask for room").map(|grant| grant.job)
     }
 
+    /// What the steps said of their long work so far, in order, for the expected times.
+    pub fn news(&self) -> Vec<NewsSeen> {
+        self.deliver();
+        lock(&self.news).clone()
+    }
+
+    /// Tells the owner thread `news` of `job`, as its step handed at `generation` would.
+    #[cfg(test)]
+    pub(crate) fn pace_news(&self, job: &str, generation: u64, news: News) {
+        self.deliver();
+        lock(&self.engine).as_ref().expect("an engine runs").pace_news(job, generation, news);
+    }
+
     /// Tells the owner, as an asker does, how the early deletion of `job`'s rip on the harness's staging volume ended
     /// (ruling T35-E32): with `no_gain` Some(free) a deletion that freed nothing and left `free` bytes, otherwise a
     /// deletion that succeeded. Def: T35-E32. Use: T35-E32.
@@ -1677,6 +1747,44 @@ impl Harness {
         lock(&self.engine).as_ref().is_none_or(|engine| engine.wait_for_exit(Some(timeout)))
     }
 
+    /// Makes the next `start`, and that one only, an engine that follows a crash with `code`
+    /// (`EngineConfig.restarted_after`). Def: the installer's watcher, task 3. Use: the same.
+    pub fn restarted_after(&self, code: &str) {
+        self.deliver();
+        *lock(&self.restarted_after) = Some(code.to_string());
+    }
+
+    /// From the next `start`, the engine takes `version` for its own when it looks for a new one
+    /// (`EngineConfig.own_version`). Def: the notice about new versions, task 3. Use: the same.
+    pub fn own_version(&self, version: Option<&str>) {
+        *lock(&self.own_version) = version.map(str::to_string);
+    }
+
+    /// Makes the running engine's drives' thread panic at its next look, once. After it the engine ends by itself, so a
+    /// test then calls `ended`, since `restart` and the drop take the panic for a failed test. Def: the installer's
+    /// watcher, task 2. Use: the same, task 4.
+    pub fn fail_drives(&self) {
+        self.deliver();
+        self.drives_fail.store(true, Ordering::SeqCst);
+    }
+
+    /// Tells the running engine that its clients' thread failed, as that thread does; it goes on all the same. Def: the
+    /// installer's watcher, task 2. Use: the same.
+    pub fn clients_failed(&self) {
+        lock(&self.engine).as_ref().expect("an engine runs").part_failed("the clients' thread");
+    }
+
+    /// Waits until the running engine has ended without `EngineHandle::stop` (20 s cap, 80 s under CI), then gives its
+    /// `stop_asked` and what `stop` gave. No engine runs after it. Def: the installer's watcher, task 2. Use: the same,
+    /// task 4.
+    pub fn ended(&self) -> (bool, Result<(), String>) {
+        let cap = 2 * WAIT_CAP * ci_factor();
+        assert!(self.wait_for_exit(cap), "the engine did not end within {cap:?}");
+        let engine = lock(&self.engine).take().expect("an engine ran");
+        let asked = engine.stop_asked();
+        (asked, engine.stop().map_err(|error| error.to_string()))
+    }
+
     /// Registers `action` to run once, before the first spawn whose arguments hold every one of `needles`, each as a
     /// substring of some argument (as the stand-ins match theirs), and then lets that spawn go ahead (design part
     /// 12.2). Only `new`'s `TestGuard` runs the actions. Def: T24. Use: T24.
@@ -1767,7 +1875,7 @@ impl Harness {
         protect_data_folder(&harness.data, &sid).unwrap_or_else(|text| panic!("the harness's data folder: {text}"));
         fs::write(&settings_file, written).expect("the harness writes data/settings.json again");
         note_version(&harness.data);
-        let drives = SharedDrives { drives: Arc::clone(&harness.drives), script: harness.script.clone() };
+        let drives = harness.shared_drives();
         let kept = Arc::clone(&harness.console_handler);
         let console_stop = move |handler: Box<dyn Fn() + Send + Sync>| -> io::Result<()> {
             *lock(&kept) = Some(handler);
@@ -2081,6 +2189,7 @@ impl Folders {
             ejector: Arc::new(RecordingEjector::new().with_removals(script_end.clone())),
             script: script_end,
             drives: Arc::new(Mutex::new(drives)),
+            drives_fail: Arc::default(),
             queued: Mutex::default(),
             processes: runner.processes,
             awake: Arc::new(CountingKeepAwake::new()),
@@ -2102,6 +2211,8 @@ impl Folders {
             share_limit: Mutex::default(),
             cleanup_minutes: Mutex::default(),
             folders_at_start: AtomicBool::new(false),
+            restarted_after: Mutex::new(None),
+            own_version: Mutex::new(None),
             cleanup_period: Mutex::default(),
             cleanup_done: Mutex::default(),
             copy_done: Mutex::default(),
@@ -2113,6 +2224,7 @@ impl Folders {
             agent_seam: Mutex::default(),
             app: Mutex::default(),
             autostart,
+            news: Arc::default(),
             #[cfg(windows)]
             native: Mutex::default(),
             #[cfg(windows)]

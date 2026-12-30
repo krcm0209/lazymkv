@@ -46,7 +46,7 @@ as you would want to watch it.
 
 <p align="center">
   <img src="docs/images/what-is-kept.svg" width="880"
-       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. Extras are coming soon. You answer once, for every disc.">
+       alt="What ends up in the file is your choice: everything on the disc, which is every version of the film, every sound track, all subtitles and all extras; or what you choose by languages, sound tracks, commentary, subtitles, versions and extras. You answer once, for every disc.">
 </p>
 
 **You choose.** Before your first rip lazymkv asks what you want to keep, in plain words and without steering you to an
@@ -62,9 +62,10 @@ and you can change your mind at any time.
 - **Subtitles.** Which languages; the ordinary ones, those for the deaf and hard of hearing, or both; and whether you
   want the ones that appear only when somebody speaks another language.
 - **Versions.** Every version of the film on the disc, the longest, or the cinema version.
+- **Extras.** Making-of movies, trailers and deleted scenes, each as a file of its own beside the film, or none.
 - **Chapters** are kept.
 
-Extras and 3D are not copied yet.
+3D is not copied yet.
 
 ## When lazymkv is not sure
 
@@ -262,7 +263,7 @@ Then:
 
 | Command | What it does |
 |---|---|
-| `lazymkvctl status` | Every job, the settings and the self-test, at this moment |
+| `lazymkvctl status` | Every job with its expected times, the settings and the self-test, at this moment |
 | `lazymkvctl watch` | The same, live |
 | `lazymkvctl review JOB` | Show a held or filed job's sheet and answer its questions, a TV job's show, season and episodes included |
 | `lazymkvctl approve JOB` | Accept a held job as it stands |
@@ -295,7 +296,8 @@ Then:
   its prompts. The engine uses that login whenever the share refuses its own access. Do it again after the password
   changes. (Running `net use \\server\share` in an elevated prompt after each sign-in also works.)
 - **The engine's window.** Closing it stops the engine at once, whatever it is doing. `lazymkvctl stop` is the safe
-  way: it refuses while a step is running unless you add `--force`.
+  way: it refuses while a step is running unless you add `--force`. With `--wait` it lets the running step finish
+  first.
 - **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles, or finds no title of a TV disc it can
   plan, it copies the whole disc and asks you afterwards; a DVD is not copied. Scanning such a copy needs MakeMKV 2.1.0
   or later.

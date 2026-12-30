@@ -23,18 +23,27 @@
 # be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
 # came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
 #
+# Last, the watcher (the installer design, part 6.2): the engine is started once more, with --no-window, so the process
+# that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
+# is ended from outside and status is waited for once more, up to 60 s: the process that was started must still run and
+# have one new child, and <Data>\engine.log must say that the engine before ended by itself. Then lazymkvctl stop, and
+# the process that was started must exit 0 within 30 s. The engine takes its notification addresses from the user's
+# Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
+# restart.
+#
 # The owner and the list are set with icacls.exe, which ships with every Windows and behaves the same under Windows
 # PowerShell 5.1 and PowerShell 7, on a hosted runner (the job runs elevated) and in an administrator's SSH (Secure
 # Shell) session: /setowner to a group the elevated token holds needs no extra privilege, and its exit code says
 # whether every file took it. Then Get-Acl reads the result back, and the script fails unless -Root's list is
 # protected and holds exactly those two entries and every item of the tree is owned by Administrators.
 #
-# Whatever happens, the engine is not left running, -Data and the engine's standard error file are removed, and the
-# last line is exactly "SMOKE-DONE status=ok" (exit 0) or "SMOKE-DONE status=error" (exit 1). -Root is left for the
-# caller. The script prints no account name and no host name: access lists are printed in SDDL (Security Descriptor
-# Definition Language) form with every S-1-5-21-... SID (security identifier) written <sid>, the engine's and
-# lazymkvctl's messages with the account, host and domain names written <account>, <host> and <domain>, and the only
-# paths printed are the ones given as parameters and the names under them.
+# Whatever happens, no process that the script started is left running (the watcher is ended before its engine), -Data
+# and the engine's standard error file are removed, and the last line is exactly "SMOKE-DONE status=ok" (exit 0) or
+# "SMOKE-DONE status=error" (exit 1). -Root is left for the caller. The script prints no account name and no host
+# name: access lists are printed in SDDL (Security Descriptor Definition Language) form with every S-1-5-21-... SID
+# (security identifier) written <sid>, the engine's and lazymkvctl's messages with the account, host and domain names
+# written <account>, <host> and <domain>, and the only paths printed are the ones given as parameters and the names
+# under them.
 #
 # For Windows PowerShell 5.1 (the mini PC, Task 6) and PowerShell 7 (release.yml's package job), run elevated.
 # -Root and -Data must not exist; their parent folders must.
@@ -138,8 +147,53 @@ function Write-EngineErr([string]$Path) {
     }
 }
 
+# Asks lazymkvctl status until it answers, for at most 60 s, and returns the whole seconds that took. Fails when
+# $Started, the process the script started, exits first.
+function Wait-Status([string]$Ctl, [System.Diagnostics.Process]$Started) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = $null
+    while ($clock.Elapsed.TotalSeconds -lt 60) {
+        if ($Started.HasExited) { throw "the engine exited $($Started.ExitCode) before it answered status" }
+        $last = Invoke-Program $Ctl 'status' 15
+        if ($last.Code -eq 0) { return [int]$clock.Elapsed.TotalSeconds }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "lazymkvctl status did not answer within 60 s; it last exited $($last.Code): $($last.Err.Trim())"
+}
+
+# Asks lazymkvctl status until it says that no engine is running, for at most 30 s, and fails when it never does.
+function Wait-NoEngine([string]$Ctl) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = $null
+    while ($clock.Elapsed.TotalSeconds -lt 30) {
+        $last = Invoke-Program $Ctl 'status' 15
+        $said = ($last.Err.Trim() -split '\r?\n')[0]
+        if ($last.Code -eq 4 -and $said -eq 'lazymkvctl: no engine is running') { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "an engine still ran 30 s after lazymkvctl stop; status last exited $($last.Code): $($last.Err.Trim())"
+}
+
+# The engines that $Parent started and that run, as process objects that hold their handles: each lazymkv-engine.exe
+# whose parent has its number and that began no earlier than $Since, its start. Windows' conhost.exe can be its child
+# too. The caller holds $Parent's handle, so no other process has had that number since.
+function Get-ChildEngines([System.Diagnostics.Process]$Parent, $Since) {
+    $filter = "ParentProcessId = $($Parent.Id) AND Name = 'lazymkv-engine.exe'"
+    foreach ($row in @(Get-CimInstance -ClassName Win32_Process -Filter $filter)) {
+        if ($row.CreationDate -lt $Since) { continue }
+        $child = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+        if ($null -eq $child -or $child.ProcessName -ne 'lazymkv-engine') { continue }
+        try { $null = $child.Handle } catch { continue }
+        if ($child.HasExited) { continue }
+        Write-Output $child
+    }
+}
+
 $status = 'error'
+$ctl = $null
 $engine = $null
+$watcher = $null
+$watcherStarted = $null
 $engineErr = $null
 $mayRemove = $false
 $tree = $null
@@ -269,22 +323,7 @@ try {
     $null = $engine.Handle
     Write-Line "started the engine with --data $Data"
 
-    $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $answered = $false
-    $last = $null
-    while (-not $answered -and $clock.Elapsed.TotalSeconds -lt 60) {
-        if ($engine.HasExited) { throw "the engine exited $($engine.ExitCode) before it answered status" }
-        $last = Invoke-Program $ctl 'status' 15
-        if ($last.Code -eq 0) {
-            $answered = $true
-        } else {
-            Start-Sleep -Milliseconds 500
-        }
-    }
-    if (-not $answered) {
-        throw "lazymkvctl status did not answer within 60 s; it last exited $($last.Code): $($last.Err.Trim())"
-    }
-    Write-Line "the engine answered status after $([int]$clock.Elapsed.TotalSeconds) s"
+    Write-Line "the engine answered status after $(Wait-Status $ctl $engine) s"
 
     $selftest = Invoke-Program $ctl 'selftest' 300
     if ($selftest.Code -ne 0) { throw "lazymkvctl selftest exited $($selftest.Code): $($selftest.Err.Trim())" }
@@ -354,10 +393,80 @@ try {
     $engine.WaitForExit()
     if ($engine.ExitCode -ne 0) { throw "the engine exited $($engine.ExitCode) after lazymkvctl stop" }
     Write-Line 'the engine stopped and exited 0'
+
+    $watcher = Start-Process -FilePath $engineExe -ArgumentList ('--no-window --data "' + $Data + '"') `
+        -WindowStyle Hidden -RedirectStandardError $engineErr -PassThru
+    $null = $watcher.Handle
+    $watcherStarted = $watcher.StartTime
+    Write-Line "started the engine with --no-window --data $Data"
+    Write-Line "the watcher's engine answered status after $(Wait-Status $ctl $watcher) s"
+    $first = @(Get-ChildEngines $watcher $watcherStarted)
+    if ($first.Count -ne 1) { throw "the watcher has $($first.Count) engines as children, not one" }
+    Stop-Process -InputObject $first[0] -Force
+    if (-not $first[0].WaitForExit(30000)) { throw "the watcher's engine did not exit within 30 s of being ended" }
+    Write-Line "ended the watcher's engine from outside"
+    Write-Line "an engine answered status again after $(Wait-Status $ctl $watcher) s"
+    if ($watcher.HasExited) { throw "the watcher exited $($watcher.ExitCode) after its engine was ended" }
+    $second = @(Get-ChildEngines $watcher $watcherStarted)
+    if ($second.Count -ne 1) { throw "the watcher has $($second.Count) engines as children, not one" }
+    if ($second[0].Id -eq $first[0].Id) { throw 'the engine that was ended still has its process number' }
+    $log = Get-Content -LiteralPath (Join-Path $Data 'engine.log') -Raw
+    if (-not $log.Contains('ended by itself with the code')) {
+        throw 'engine.log does not say that the engine before ended by itself'
+    }
+
+    $stop = Invoke-Program $ctl 'stop' 60
+    if ($stop.Code -ne 0) { throw "lazymkvctl stop exited $($stop.Code): $($stop.Err.Trim())" }
+    if (-not $watcher.WaitForExit(30000)) { throw 'the watcher did not exit within 30 s of lazymkvctl stop' }
+    $watcher.WaitForExit()
+    if ($watcher.ExitCode -ne 0) { throw "the watcher exited $($watcher.ExitCode) after lazymkvctl stop" }
+    Write-Line 'the engine was started again, stopped, and the watcher exited 0'
     $status = 'ok'
 } catch {
     Write-Line "smoke: $($_.Exception.Message)"
 } finally {
+    if ($null -ne $watcher) {
+        # The watcher first, so that it starts no engine again. Ending it leaves its engine running.
+        try {
+            if (-not $watcher.HasExited) {
+                Write-Line 'the watcher is still running; killing it'
+                $status = 'error'
+                $watcher.Kill()
+                if (-not $watcher.WaitForExit(30000)) { Write-Line 'the watcher did not exit within 30 s of the kill' }
+            }
+        } catch {
+            Write-Line "could not stop the watcher: $($_.Exception.Message)"
+            $status = 'error'
+        }
+        # Its engine is looked for here again, since the script may have failed before it had its number.
+        try {
+            foreach ($child in @(Get-ChildEngines $watcher $watcherStarted)) {
+                if ($child.HasExited) { continue }
+                Write-Line "the watcher's engine is still running; killing it"
+                $status = 'error'
+                $child.Kill()
+                if (-not $child.WaitForExit(30000)) { Write-Line 'that engine did not exit within 30 s of the kill' }
+            }
+        } catch {
+            Write-Line "could not stop the watcher's engine: $($_.Exception.Message)"
+            $status = 'error'
+            # The engine is then asked to stop itself.
+            if ($null -ne $ctl) {
+                try {
+                    $stopped = Invoke-Program $ctl 'stop' 60
+                    if ($stopped.Code -eq 0) {
+                        # stop is answered while the engine still closes its files, some of them in -Data.
+                        Wait-NoEngine $ctl
+                        Write-Line 'lazymkvctl stop worked'
+                    } else {
+                        Write-Line "lazymkvctl stop did not work: it exited $($stopped.Code): $($stopped.Err.Trim())"
+                    }
+                } catch {
+                    Write-Line "lazymkvctl stop did not work: $($_.Exception.Message)"
+                }
+            }
+        }
+    }
     if ($null -ne $engine) {
         try {
             if (-not $engine.HasExited) {

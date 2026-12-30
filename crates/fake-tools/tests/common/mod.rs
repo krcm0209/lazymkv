@@ -19,7 +19,8 @@ use lazymkv_clients::{record_url, HttpTransport};
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use lazymkv_core::plan::tv::SeasonSession;
+use lazymkv_core::pace::{Pace, PaceKind, Sample};
+use lazymkv_core::plan::tv::{DiscFormat, SeasonSession};
 use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
 use lazymkv_core::review::ReviewReason;
@@ -29,7 +30,7 @@ use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
-use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness};
+use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness, NewsSeen};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
 use lazymkv_tools::Limits;
 use serde_json::{json, Value};
@@ -109,20 +110,25 @@ impl Client {
     /// The next line that is no push of `NEWS`, or None once the engine closed the connection. The news before it goes
     /// to `news`.
     pub fn line(&mut self) -> Option<String> {
-        if let Some(line) = self.passed.pop_front() {
-            return Some(line);
-        }
         // 20 s, 80 s under CI (Ruling R29.c2).
         let wait = WAIT * ci_factor();
-        let deadline = Instant::now() + wait;
+        match self.line_by(Instant::now() + wait) {
+            Ok(line) => Some(line),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+        }
+    }
+
+    /// `line` for a line that comes until `deadline`.
+    fn line_by(&mut self, deadline: Instant) -> Result<String, RecvTimeoutError> {
+        if let Some(line) = self.passed.pop_front() {
+            return Ok(line);
+        }
         loop {
-            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => match news_in(&line) {
-                    Some(envelope) => self.news.push_back(envelope),
-                    None => return Some(line),
-                },
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => panic!("no line from the engine within {wait:?}"),
+            let line = self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            match news_in(&line) {
+                Some(envelope) => self.news.push_back(envelope),
+                None => return Ok(line),
             }
         }
     }
@@ -296,6 +302,15 @@ impl Client {
         }
     }
 
+    /// `push` for a push that comes until `deadline`.
+    fn push_by(&mut self, deadline: Instant) -> Result<Envelope, RecvTimeoutError> {
+        if let Some(envelope) = self.pushes.pop_front() { return Ok(envelope); }
+        match read_reply(self.line_by(deadline)?.trim_end()).unwrap() {
+            Reply::Push(envelope) => Ok(envelope),
+            other => panic!("expected a push, got {other:?}"),
+        }
+    }
+
     pub fn snapshot(&mut self) -> Value {
         let envelope = self.push();
         assert_eq!(envelope.kind, "snapshot");
@@ -310,6 +325,28 @@ impl Client {
                 && job.map_or(true, |id| envelope.payload["id"] == json!(id)) {
                 return envelope.payload;
             }
+        }
+    }
+
+    /// The pushes up to the first one that is `last`, that one among them. A panic names `what` and the pushes read so
+    /// far, with the timeout, over all of them, or the closed connection.
+    pub fn until(&mut self, what: &str, last: impl Fn(&Envelope) -> bool) -> Vec<Envelope> {
+        let wait = WAIT * ci_factor();
+        let deadline = Instant::now() + wait;
+        let mut pushes = Vec::new();
+        loop {
+            match self.push_by(deadline) {
+                Ok(push) => pushes.push(push),
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the engine closed the connection before {what}: {pushes:?}")
+                }
+                Err(RecvTimeoutError::Timeout) => panic!("no {what} within {wait:?}: {pushes:?}"),
+            }
+            if pushes.last().is_some_and(&last) {
+                return pushes;
+            }
+            // A step that hangs on purpose can say the same again and again.
+            assert!(Instant::now() < deadline, "no {what} within {wait:?}: {pushes:?}");
         }
     }
 
@@ -635,6 +672,17 @@ pub fn hanging(h: &Harness, needle: &str, lines: u64) -> String {
     answers.to_string()
 }
 
+/// Makes the job `id` one from before the questions on what to keep, while the engine is stopped: its own settings
+/// without their answers. It is measured as it was then, so with the evidence off its one sound pass is the one that
+/// makes `streamhash.txt`, for each title and into the staged folder too. Moved here from engine_file_phase.rs by the
+/// plan for the expected times, whose engine_pace.rs needs such a job too.
+pub fn without_the_questions(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join("settings.json");
+    let mut own: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(own.as_object_mut().unwrap().remove("keep").is_some());
+    fs::write(&path, own.to_string()).unwrap();
+}
+
 /// The harness's own limits with `change` made. Moved here from engine_failures.rs, with `floor`, by Task 5 of the
 /// unreadable-title plan, whose own tests need both.
 pub fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
@@ -649,8 +697,8 @@ pub fn floor() -> Duration {
 }
 
 /// The harness's limits, but long enough that a run a test holds on purpose is never ended by a watchdog before the
-/// test stops the engine; set and started by a restart before any disc goes in. Moved here from engine_disc_phase.rs
-/// by Task 10 of phase 3's pull request 6, which holds an extraction.
+/// test stops the engine; set and started by a restart before any disc goes in. They hold across every later restart.
+/// Moved here from engine_disc_phase.rs by Task 10 of phase 3's pull request 6, which holds an extraction.
 pub fn hold_without_watchdogs(h: &Harness) {
     let held = Duration::from_secs(600);
     h.set_limits(Limits {
@@ -1027,6 +1075,63 @@ pub fn doc_title(doc: &ReviewDoc, key: &str) -> u32 {
     doc.titles.iter().find(|title| title.key == key).map(|title| title.scan_title).expect("the title on the sheet")
 }
 
+/// Makes `change` to the answer of the scenario `file` in the tools folder whose needles are `needles`. Used by
+/// engine_unread.rs, whose `spoil` undoes a change of `makemkvcon64.json`, and engine_extras.rs, as are the six helpers
+/// after it.
+pub fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnOnce(&mut Value)) {
+    let path = h.tools().join(file);
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut answers = scenario["responses"].as_array_mut().unwrap().iter_mut();
+    let answer = answers.find(|answer| answer["args_contain"] == json!(needles));
+    change(answer.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}")));
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
+/// its position in the file.
+pub fn answer_number(h: &Harness, needles: &[&str]) -> String {
+    let path = h.tools().join("makemkvcon64.json");
+    let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut answers = scenario["responses"].as_array().unwrap().iter();
+    let position = answers.position(|answer| answer["args_contain"] == json!(needles));
+    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
+}
+
+/// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that
+/// reads the file meanwhile gets the old one or the new one, never half of one (as `change_responses` does).
+pub fn put(path: &Path, bytes: &[u8]) {
+    let partial = path.with_extension("partial");
+    fs::write(&partial, bytes).unwrap();
+    fs::rename(&partial, path).unwrap();
+}
+
+/// The title key of every rip asked of makemkvcon, in order: the name of its last argument, the title folder
+/// `<staging>/<job>/rip/<key>`. It counts the rips of both drives and of both discs, whose keys are the same.
+pub fn rips(h: &Harness) -> Vec<String> {
+    let rips = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "mkv"));
+    rips.map(|spawn| Path::new(spawn.args.last().unwrap()).file_name().unwrap().to_str().unwrap().to_string()).collect()
+}
+
+/// The first job of `disc`, in any drive.
+pub fn job_of(h: &Harness, disc: &str) -> String {
+    format!("{}-1", h.fingerprint(disc).to_ascii_lowercase())
+}
+
+/// Inserts `disc` in `drive`, waits until its job is Filed or Failed, and settles: the job's ID. It is for a disc's
+/// first insertion only: a job that has ended before is in such a state already, and the wait would return at once.
+pub fn run_job(h: &Harness, drive: &str, disc: &str) -> String {
+    h.insert(drive, disc);
+    let id = job_of(h, disc);
+    h.wait("the job ends", |h| ["Filed", "Failed"].contains(&h.state_of(&id).as_str()));
+    h.settle();
+    id
+}
+
+/// The text of the job's job.log.
+pub fn job_log(h: &Harness, id: &str) -> String {
+    fs::read_to_string(h.job_dir(id).join("job.log")).unwrap()
+}
+
 /// `lazymkvctl` over the harness's test pipe with `stdin` as its input: the exit code, standard output and standard
 /// error. At a terminal when `interactive`, so `review` asks its questions and reads the answers from `stdin`.
 pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool) -> (i32, String, String) {
@@ -1040,4 +1145,101 @@ pub fn ctl_as(harness: &Harness, argv: &[&str], stdin: &[u8], interactive: bool)
     let env = Env { ctx: &ctx, connector: Some(&connector), stdin, out: out_to, err: err_to, interactive };
     let code = run(&argv, env);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+/// What the steps said so far of the long work of the job `id`, in order, for the expected times: "<kind> <title>
+/// <size>: <what>", with "-" for what the piece does not say. `what` is "measured" or "done" at its end, and at its
+/// beginning the first run that job.log names after it, which has to be the piece's own.
+pub fn news_of(h: &Harness, id: &str) -> Vec<String> {
+    let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap();
+    let run_after = |lines: usize| {
+        let run = log.lines().skip(lines).find_map(|line| line.strip_prefix("run "));
+        run.and_then(|run| run.split_once(": ")).map_or("no run", |(name, _)| name)
+    };
+    let line = |news: NewsSeen| {
+        let what = match (news.done, news.ms) {
+            (false, _) => run_after(news.log_lines),
+            (true, Some(_)) => "measured",
+            (true, None) => "done",
+        };
+        let (kind, title) = (json!(news.work.kind), news.work.title.unwrap_or_else(|| "-".to_string()));
+        let size = news.work.size.map_or_else(|| "-".to_string(), |size| size.to_string());
+        format!("{} {title} {size}: {what}", kind.as_str().unwrap())
+    };
+    h.news().into_iter().filter(|news| news.job == id).map(line).collect()
+}
+
+/// The news at the end of the measuring step for `movie-direct`'s film: each piece of the title is done, whether it
+/// ran or not, and then the menu map, which no agent program makes here.
+pub const TITLE_MEASURED: [&str; 5] = [
+    "subtitles t00-00800 4096: done",
+    "levels t00-00800 4096: done",
+    "checksums t00-00800 4096: done",
+    "reading t00-00800 -: done",
+    "menu_map - -: done",
+];
+
+/// Where the harness's clock stands until a test moves it, in Unix seconds: 2026-10-24 00:00:00, also in local time.
+pub const START: u64 = 1_792_800_000;
+
+/// Moves the harness's clock to `seconds` after `START`.
+pub fn clock_at(h: &Harness, seconds: u64) {
+    h.host().set_now_ms((START + seconds) * 1000);
+}
+
+/// What the tests of the expected times know of earlier discs: how many seconds a rip, the pass over the sound for the
+/// tuning evidence, and a remux took.
+pub const SPEEDS: [(PaceKind, u64); 3] = [(PaceKind::Rip, 3600), (PaceKind::Levels, 1200), (PaceKind::Remux, 1800)];
+
+/// A sample of `seconds`, a rip or a disc copy in tok0 from a Blu-ray.
+pub fn sample(kind: PaceKind, size: Option<u64>, seconds: u64) -> Sample {
+    let is_read = matches!(kind, PaceKind::Rip | PaceKind::Copy);
+    let (drive, disc) = (is_read.then(|| "tok0".to_string()), is_read.then_some(DiscFormat::BluRay));
+    Sample { kind, drive, disc, size, ms: seconds * 1000 }
+}
+
+/// Writes `pace.json` with `samples` and restarts the engine, which reads the file as it starts.
+pub fn with_samples(h: &Harness, samples: impl IntoIterator<Item = Sample>) {
+    let mut pace = Pace::default();
+    for sample in samples {
+        assert!(pace.add(sample.clone()), "{sample:?}");
+    }
+    fs::write(h.data().join("pace.json"), serde_json::to_vec(&pace).unwrap()).unwrap();
+    h.restart();
+}
+
+/// `with_samples` with ten equal samples of each kind of `speeds`, which took so many seconds: of 4096 bytes, the size
+/// of `movie-direct`'s title, but for a menu map, which has no size. Ten keep the few milliseconds of a stand-in's own
+/// run out of the median.
+pub fn with_speeds(h: &Harness, speeds: &[(PaceKind, u64)]) {
+    let ten = |&(kind, seconds): &(PaceKind, u64)| {
+        let size = (kind != PaceKind::MenuMap).then_some(4096);
+        std::iter::repeat_n(sample(kind, size, seconds), 10)
+    };
+    with_samples(h, speeds.iter().flat_map(ten));
+}
+
+/// `with_speeds` with `SPEEDS`. A test that runs on them has `keep_tuning_evidence` on, or no levels pass is to come.
+pub fn with_pace(h: &Harness) {
+    with_speeds(h, &SPEEDS);
+}
+
+/// The samples that the engine keeps in `pace.json`.
+pub fn samples(h: &Harness) -> Vec<Sample> {
+    Pace::read(&fs::read(h.data().join("pace.json")).unwrap()).unwrap().samples
+}
+
+/// The job `id` as a new client's snapshot has it.
+pub fn seen(h: &Harness, id: &str) -> Value {
+    let snapshot = Client::open(h).snapshot();
+    let job = snapshot["jobs"].as_array().unwrap().iter().find(|job| job["id"] == json!(id));
+    job.cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
+}
+
+/// The expected times in a job's summary: when its disc is out and when it is in the library, in seconds after `START`,
+/// and the words for both.
+pub fn times(summary: &Value) -> (Option<u64>, Option<u64>, &str) {
+    let after = |key: &str| summary.get(key).map(|unix| unix.as_u64().unwrap() - START);
+    let words = summary["expected"].as_str().unwrap_or_else(|| panic!("no words in {summary}"));
+    (after("expected_disc_out_unix"), after("expected_in_library_unix"), words)
 }

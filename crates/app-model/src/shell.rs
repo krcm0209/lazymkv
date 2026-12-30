@@ -82,6 +82,11 @@ impl Shell {
         Shell { window: Window::Closed, closed_once, asking: false, telling: false, quit: false }
     }
 
+    /// Whether the window is there, as far as the events tell.
+    pub fn is_open(&self) -> bool {
+        self.window == Window::Open
+    }
+
     /// The start of the app; `quiet` shows only the icon.
     pub fn begin(&mut self, quiet: bool) -> Vec<Command> {
         if quiet { Vec::new() } else { self.on(Event::Open) }
@@ -170,6 +175,25 @@ mod tests {
         assert_eq!(shell.on(Event::Open), [Command::FrontWindow]);
         assert_eq!(shell.on(Event::WindowClosed), []);
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+    }
+
+    #[test]
+    fn it_knows_whether_there_is_a_window() {
+        let mut shell = Shell::new(true);
+        assert!(!shell.is_open());
+        for (event, open) in [
+            (Event::Open, false),
+            (Event::WindowOpened, true),
+            (Event::CloseAsked, true),
+            (Event::WindowClosed, false),
+            // It closes before it was reported open.
+            (Event::Open, false),
+            (Event::WindowClosed, false),
+            (Event::WindowOpened, false),
+        ] {
+            shell.on(event);
+            assert_eq!(shell.is_open(), open, "{event:?}");
+        }
     }
 
     /// Windows may open the window of a program that Task Scheduler started behind the window in front.

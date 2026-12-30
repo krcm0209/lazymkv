@@ -5,6 +5,7 @@
 
 use lazymkv_core::job::Tool;
 use lazymkv_core::keep::{Pass, PassesFile};
+use lazymkv_core::pace::PaceKind;
 
 use crate::staged::{FOUND_BEFORE, SKIPPED_COMPLETE};
 
@@ -22,6 +23,17 @@ pub(crate) enum AudioRun {
     Levels { main: i64, cands: Vec<i64>, hashes: bool },
     /// The checksums of every sound track; `staged`: into the staged folder too.
     Hashes { staged: bool },
+}
+
+impl AudioRun {
+    /// The kind of work this run is timed as. None where no program reads the sound.
+    pub(crate) fn pace_kind(&self) -> Option<PaceKind> {
+        match self {
+            AudioRun::Nothing | AudioRun::NoAudio => None,
+            AudioRun::Evidence { .. } | AudioRun::Levels { .. } => Some(PaceKind::Levels),
+            AudioRun::Hashes { .. } => Some(PaceKind::Checksums),
+        }
+    }
 }
 
 /// What the measuring step does for one title.
@@ -117,6 +129,21 @@ mod tests {
             checksums: ChecksumsEntry { due: checksums, why: "made up".to_string(), only_for_menu: false },
             subtitles: entry(subtitles),
             menu_map: entry(true),
+        }
+    }
+
+    #[test]
+    fn a_run_is_timed_by_what_reads_the_sound() {
+        let levels = AudioRun::Levels { main: 1, cands: vec![2], hashes: true };
+        for (run, kind) in [
+            (AudioRun::Nothing, None),
+            (AudioRun::NoAudio, None),
+            (AudioRun::Evidence { asked: None }, Some(PaceKind::Levels)),
+            (levels, Some(PaceKind::Levels)),
+            (AudioRun::Hashes { staged: true }, Some(PaceKind::Checksums)),
+            (AudioRun::Hashes { staged: false }, Some(PaceKind::Checksums)),
+        ] {
+            assert_eq!(run.pace_kind(), kind, "{run:?}");
         }
     }
 

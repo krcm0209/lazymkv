@@ -18,7 +18,8 @@ use windows_sys::Win32::Security::{
     AccessCheck, CreateRestrictedToken, DuplicateTokenEx, SecurityIdentification, SetTokenInformation,
     TokenImpersonation, TokenIntegrityLevel, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
     LABEL_SECURITY_INFORMATION, LUA_TOKEN, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
-    SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    SECURITY_IMPERSONATION_LEVEL, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_APPEND_DATA,
@@ -158,21 +159,35 @@ impl Host for WinHost {
 /// The local time's offset from UTC (Coordinated Universal Time) in minutes at `unix_ms`, under the time zone's rule
 /// for that instant (design part 4.6); None when the instant is beyond `FILETIME` or a call fails.
 fn offset_minutes(unix_ms: u64) -> Option<i32> {
-    let ticks = unix_ms.checked_add(FILETIME_EPOCH_MS)?.checked_mul(TICKS_PER_MS)?;
+    let local = local_system_time(unix_ms)?;
+    let mut local_file = FILETIME::default();
+    // SAFETY: the call reads and writes live locals of the types it declares.
+    if unsafe { SystemTimeToFileTime(&local, &mut local_file) } == 0 {
+        return None;
+    }
+    let ticks = utc_ticks(unix_ms)?;
+    let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
+    i32::try_from((i128::from(local_ticks) - i128::from(ticks)) / TICKS_PER_MINUTE).ok()
+}
+
+/// `unix_ms` as `FILETIME` ticks; None beyond what they hold.
+fn utc_ticks(unix_ms: u64) -> Option<u64> {
+    unix_ms.checked_add(FILETIME_EPOCH_MS)?.checked_mul(TICKS_PER_MS)
+}
+
+/// The local date and time at `unix_ms`, under the time zone's rule for that instant; None as for `offset_minutes`.
+/// Def: the desktop app's status page, task 1, out of `offset_minutes`. Use: the same and `win::clock`.
+pub(super) fn local_system_time(unix_ms: u64) -> Option<SYSTEMTIME> {
+    let ticks = utc_ticks(unix_ms)?;
     let utc_file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let (mut utc, mut local, mut local_file) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     // SAFETY: each call reads and writes live locals of the types it declares; the null zone pointer selects the
     // current time zone.
     let converted = unsafe {
         FileTimeToSystemTime(&utc_file, &mut utc) != 0
             && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) != 0
-            && SystemTimeToFileTime(&local, &mut local_file) != 0
     };
-    if !converted {
-        return None;
-    }
-    let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
-    i32::try_from((i128::from(local_ticks) - i128::from(ticks)) / TICKS_PER_MINUTE).ok()
+    converted.then_some(local)
 }
 
 /// MakeMKV's registration key, `app_Key` under `HKCU\Software\MakeMKV` (design part 7.2), or None when it is unset,
@@ -290,24 +305,29 @@ fn descriptor_of(path: &Path) -> io::Result<LocalMemory> {
 /// identification-level impersonation token at medium integrity: the linked token when this process's token is the
 /// elevated half of a split token, else a limited copy of this process's token.
 fn filtered_token() -> io::Result<OwnedHandle> {
+    let own = process_token()?;
+    if elevation_type(own.as_raw_handle())? == ElevationType::Full {
+        linked_token(own.as_raw_handle())
+    } else {
+        limited_token(&own, SecurityIdentification)
+    }
+}
+
+/// This process's token, open with `TOKEN_QUERY` and `TOKEN_DUPLICATE`.
+pub(super) fn process_token() -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; the call writes the token's handle to
     // `raw`.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let own = owned(raw)?;
-    if elevation_type(own.as_raw_handle())? == ElevationType::Full {
-        linked_token(own.as_raw_handle())
-    } else {
-        limited_token(&own)
-    }
+    owned(raw)
 }
 
 /// A limited copy of `token`, open with `TOKEN_DUPLICATE`: `CreateRestrictedToken(LUA_TOKEN)` (LUA: limited user
-/// account) makes the Administrators group deny-only, `DuplicateTokenEx` makes it an identification-level impersonation
-/// token, which `AccessCheck` takes, and its integrity level is set to medium.
-fn limited_token(token: &OwnedHandle) -> io::Result<OwnedHandle> {
+/// account) makes the Administrators group deny-only, `DuplicateTokenEx` makes it an impersonation token of the level
+/// `level` (identification is enough for `AccessCheck`), and its integrity level is set to medium.
+pub(super) fn limited_token(token: &OwnedHandle, level: SECURITY_IMPERSONATION_LEVEL) -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = null_mut();
     // SAFETY: the token is open with TOKEN_DUPLICATE; no SID or privilege list is passed, so each count is 0 and each
     // pointer null; the call writes the new token's handle to `raw`.
@@ -328,7 +348,7 @@ fn limited_token(token: &OwnedHandle) -> io::Result<OwnedHandle> {
             restricted.as_raw_handle(),
             access,
             null(),
-            SecurityIdentification,
+            level,
             TokenImpersonation,
             &mut raw,
         )

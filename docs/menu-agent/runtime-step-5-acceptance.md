@@ -116,6 +116,12 @@ one after setting the folder's list back, the other by the file's name. lazymkv'
 Until such a folder is gone it plays no menu for that user, and its jobs go on without a menu map. By the owner's answer
 4 this step goes on, and the runner learns the two other ways in a pull request of its own before release 0.1.
 
+*Since 2026-12-29 (krcm0209/lazymkv#144)* the runner removes the first kind by itself, whatever is in the folder. The
+second way does not carry over whole: the proof knew the file's name because it had made the file, and the runner cannot
+list such a folder. So it removes one of the second kind only when it is empty. One that holds anything stays noted, no
+menu is played until it is gone, and the command below takes it away. The owner chose that on the same day. It was
+tested on a hosted runner, with a limited copy of the account's rights, and not on the Windows machine.
+
 **What a person can do until then** was tried as well. The same two folders were made once more, and the launcher could
 not remove them. In a command prompt with raised rights the plain `rmdir /s /q` that `agent-harness.md` names took each
 of them away at the first try. No other command was needed, so none was tried.
@@ -266,7 +272,7 @@ three that the clean-up itself had written had none. Read back after it: the eng
 31 files are still the package's; agent mode is off; the engine reports no problem; the other 23 jobs' records are
 unchanged; and no folder, one-off task or container profile of this step is left.
 
-## Rulings made while building (MR5-E1 to MR5-E10), not yet ruled on by the owner
+## Rulings made while building (MR5-E1 to MR5-E10), accepted by the owner on 2026-12-29
 
 - **MR5-E1 (a run with a wrong input is set aside, and all four tables start again).** The first containment run had
   two inputs that were wrong for its rows; no other table had run yet. Why: a table counts as a whole, and the owner was
@@ -306,4 +312,5 @@ unchanged; and no folder, one-off task or container profile of this step is left
 - Another Java than Temurin 8. The release does not allow Java 11 or 17 yet.
 - A reader at work, or a role that fails, in a run with a real agent program.
 - A folder that a disc's program made impossible to delete, in a run of the engine. The tables show the folder, the
-  documents name the command that takes it away, and lazymkv's own answer to it comes before release 0.1.
+  documents name the command that takes it away, and lazymkv's own answer to it comes before release 0.1. *Since
+  2026-12-29 (krcm0209/lazymkv#144)* that answer is there and has tests; no run of the engine has met such a folder.

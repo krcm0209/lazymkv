@@ -1,10 +1,13 @@
 //! lazymkv-tools: the makemkvcon, mkvmerge, ffprobe and ffmpeg drivers, their capture-style recorded runs under ProcessGuard, the tool lookup of design part 3.6, and the disc snapshot's file I/O moved from capture (design part 4.1, R-B2).
 
+/// The quick check of a finished file against its rip: the counts of the whole copy and three pieces compared packet by
+/// packet (FM-R16 to FM-R20). Def: FM-5. Use: FM-6, FM-13.
+pub mod copy_check;
 /// The ffmpeg driver: step 10a's argument lists and its runner (design parts 5.3, 5.7 step 10a; R5-code-27). Def:
 /// T5-13. Use: T5-17.
 pub mod ffmpeg;
-/// The ffprobe driver: the streams read of step 9, step 10's packet listing and step 10a's proxy check (design parts
-/// 5.3, 5.7, 5.11). Def: T14, T5-13. Use: T24, T5-14, T5-17.
+/// The ffprobe driver: the header read, the streams read of step 9, step 10's packet listing and step 10a's proxy
+/// check (design parts 5.3, 5.7, 5.11; FM-R4). Def: T14, T5-13, FM-3. Use: T24, T5-14, T5-17, FM-11 to FM-13.
 pub mod ffprobe;
 mod lookup;
 /// The makemkvcon drivers: the drive listing, the scan, the rip and the whole-disc copy (design parts 5.3, 5.4, 5.6;
@@ -27,13 +30,21 @@ pub mod mkvmerge;
 /// parts 5.3, 10.7, 10.8; K2). Def: T5-9. Use: T5-10, T5-15.
 pub mod ocr;
 mod record;
+mod run;
 mod snapshot;
+/// FFmpeg's copy of a rip's tracks: the finished file and the subtitle file, their arguments and their runs (FM-R6 to
+/// FM-R17). Def: FM-4. Use: FM-6, FM-12, FM-13.
+pub mod track_copy;
 /// The OCR worker's memory limit: `run_worker` through `lazymkv_platform::MemoryLimited` at a fixed 2 gibibytes
 /// (GiB) (design part 5.3; notes A1, A2 and call 10; T6-R2). Def: T6-1. Use: T6-1.
 pub mod worker_limit;
 
+pub use copy_check::{
+    copy_counts, count_differences, makemkv_count, picture_seconds, piece_args, piece_differences, pieces, read_piece,
+    CopyCounts, MakeMkvCount, Piece, PieceListing, TrackCount, TrackPair,
+};
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
-pub use ffprobe::{packets, packets_args, probe, probe_args, proxy_check_args};
+pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{
     backup_args, copy, drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args,
@@ -44,10 +55,12 @@ pub use menu_files::{keep_menu_files, size_text, MenuFilesKept, Stop, MENU_FILES
 pub use mkvmerge::{extract, extract_args, gui_progress, ident, ident_args, remux, remux_args};
 pub use ocr::{end_reason, frame_args, ocr_args, parse_frames, run_worker, FramesEnd, WorkerEnd, RTEN_NUM_THREADS};
 pub use record::{
-    run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, LineAction, Limits, RealClock,
-    RunResult, ToolCtx,
+    run_kept, run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, Keep, LineAction, Limits,
+    RealClock, RunResult, ToolCtx,
 };
+pub use run::{cut_short, mark_and_text, run_while_moving, Moving};
 pub use snapshot::{list_files, snapshot};
+pub use track_copy::{copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]

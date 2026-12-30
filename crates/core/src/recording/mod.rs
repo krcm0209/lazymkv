@@ -1,10 +1,11 @@
 //! The recording as the analysers see it (port spec 3.2): an in-memory tree of a recording directory or of the
 //! whole evidence directory, ordered as Python sorts `Path` objects, whose `list` and `glob` never return a folder
 //! named `golden` (spec section 5 reserves the name); the decoders and line splitters of the Python's readers; the
-//! Python spellings of strings and numbers; `Ordered`; and the recorder's file types (`files`). No I/O: `crates/dev`
-//! fills the tree from disk.
+//! Python spellings of strings and numbers; `Ordered`; the recorder's file types (`files`); and a file's header from
+//! `ffprobe`'s answer (`header`). No I/O: `crates/dev` fills the tree from disk.
 
 pub mod files;
+pub mod header;
 mod ordered;
 mod printable;
 mod python;

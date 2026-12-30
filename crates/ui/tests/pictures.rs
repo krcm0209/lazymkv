@@ -20,8 +20,10 @@ use gpui_kit::{
     Render, Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, rems, rgb, size,
 };
 use lazymkv_app_model::colors::{Rgb, look};
+use lazymkv_app_model::samples::samples;
+use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words;
-use lazymkv_ui::parts::{ButtonKind, button, sign};
+use lazymkv_ui::parts::{ButtonKind, button};
 use lazymkv_ui::{MainPage, Skin, register};
 
 #[path = "support/bmp.rs"]
@@ -29,8 +31,8 @@ mod bmp;
 #[path = "support/theme.rs"]
 mod theme;
 
-/// How long the drawing may take before it is given up.
-const LIMIT: Duration = Duration::from_secs(60);
+/// How long the drawing may take before it is given up. Each picture takes a third of a second and the time to draw it.
+const LIMIT: Duration = Duration::from_secs(240);
 
 /// Set in the started program, so that `draws_the_pictures` does something only there.
 const DRAWS: &str = "LAZYMKV_DRAWS_PICTURES";
@@ -48,9 +50,11 @@ const NO_FONTS: &str = "GPUI does not take the app's fonts";
 /// What a picture shows.
 #[derive(Clone, Copy)]
 enum Shows {
+    /// The status page from its top.
     Status,
+    /// The status page scrolled to its end.
+    End,
     Help,
-    UnlitSign,
     /// Two buttons of one kind, the second one under the mouse.
     Buttons,
     /// The status page with the mouse on the button that closes the window.
@@ -60,41 +64,86 @@ enum Shows {
     Trial,
 }
 
-/// A picture to make: its file's name, the window's size, Windows' text size, a contrast theme or not, and what it
-/// shows.
-struct Shot(&'static str, (f32, f32), u32, bool, Shows);
+/// A picture to make.
+struct Shot {
+    /// Its file's name.
+    file: String,
+    /// The window's width and height.
+    size: (f32, f32),
+    /// Windows' text size in percent.
+    text_percent: u32,
+    /// Whether Windows has a contrast theme.
+    contrast: bool,
+    shows: Shows,
+    /// The made-up state of the status page.
+    state: Status,
+}
 
-const SHOTS: &[Shot] = &[
-    Shot("page-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Status),
-    // One half of a screen that is 1920 by 1080.
-    Shot("page-960x1040.bmp", (960.0, 1040.0), 100, false, Shows::Status),
-    Shot("page-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Status),
-    Shot("page-1120x900-contrast.bmp", (1120.0, 900.0), 100, true, Shows::Status),
-    Shot("help-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Help),
-    Shot("unlit-sign.bmp", (1120.0, 320.0), 100, false, Shows::UnlitSign),
-    Shot("buttons.bmp", (640.0, 200.0), 100, false, Shows::Buttons),
-    // The only sight of the letters' color on a contrast theme's highlight: GPUI's test window has none.
-    Shot("buttons-contrast.bmp", (640.0, 200.0), 100, true, Shows::Buttons),
-    // Too low for the whole page, to have the bar alone. Its other two signs are in the color of a window that is not
-    // the active one, as in all of these pictures.
-    Shot("bar.bmp", (1120.0, 200.0), 100, false, Shows::CloseButton),
-    Shot("bar-contrast.bmp", (1120.0, 200.0), 100, true, Shows::CloseButton),
-    Shot("bar-text-200.bmp", (640.0, 300.0), 200, false, Shows::CloseButton),
-    // They show in which fonts Windows sets the letters that the app's own do not have.
+/// The made-up state with this name.
+fn sample(name: &str) -> Status {
+    let found = samples().into_iter().find(|(other, _)| *other == name);
+    found.unwrap_or_else(|| panic!("no state {name}")).1
+}
+
+/// Every picture. Those of the states have the state's name in theirs.
+fn shots() -> Vec<Shot> {
+    let shot = |file: &str, size, text_percent, contrast, shows, state: &Status| Shot {
+        file: format!("{file}.bmp"),
+        size,
+        text_percent,
+        contrast,
+        shows,
+        state: state.clone(),
+    };
+    let copying = sample("copying");
+    let mut shots = vec![
+        // The size the window opens with, and one half of a screen that is 1920 by 1080.
+        shot("page-1120x900", (1120.0, 900.0), 100, false, Shows::Status, &copying),
+        shot("page-960x1040", (960.0, 1040.0), 100, false, Shows::Status, &copying),
+        shot("help-1120x900", (1120.0, 900.0), 100, false, Shows::Help, &copying),
+        shot("buttons", (640.0, 200.0), 100, false, Shows::Buttons, &copying),
+        // The only sight of the letters' color on a contrast theme's highlight: GPUI's test window has none.
+        shot("buttons-contrast", (640.0, 200.0), 100, true, Shows::Buttons, &copying),
+        // Too low for the whole page, to have the bar alone. Its other two signs are in the color of a window that is
+        // not the active one, as in all of these pictures.
+        shot("bar", (1120.0, 200.0), 100, false, Shows::CloseButton, &copying),
+        shot("bar-contrast", (1120.0, 200.0), 100, true, Shows::CloseButton, &copying),
+        shot("bar-text-200", (640.0, 300.0), 200, false, Shows::CloseButton, &copying),
+    ];
+    // They show in which fonts Windows sets the letters that the app's own do not have. This state has no buttons, so
+    // the keyboard comes to the trial's card at once.
     #[cfg(feature = "demo")]
-    Shot("trial-1120x900.bmp", (1120.0, 900.0), 100, false, Shows::Trial),
-    #[cfg(feature = "demo")]
-    Shot("trial-640x700-text-200.bmp", (640.0, 700.0), 200, false, Shows::Trial),
-];
+    {
+        let state = sample("set_up_open");
+        shots.push(shot("trial-1120x900", (1120.0, 900.0), 100, false, Shows::Trial, &state));
+        shots.push(shot("trial-640x700-text-200", (640.0, 700.0), 200, false, Shows::Trial, &state));
+    }
+    // The design's pictures have this size.
+    let size = (1280.0, 910.0);
+    for (name, state) in samples() {
+        shots.push(shot(&format!("state-{name}"), size, 100, false, Shows::Status, &state));
+    }
+    for name in ["copying", "waiting", "not_running"] {
+        let state = sample(name);
+        shots.push(shot(&format!("state-{name}-contrast"), size, 100, true, Shows::Status, &state));
+        // Here the page is longer than the window.
+        for (shows, part) in [(Shows::Status, "top"), (Shows::End, "end")] {
+            shots.push(shot(&format!("state-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &state));
+            shots.push(shot(&format!("state-{name}-text-200-{part}"), size, 200, false, shows, &state));
+        }
+    }
+    shots
+}
 
 #[test]
 fn the_real_page_in_pictures() {
     let Some(folder) = bmp::folder() else {
         return;
     };
+    let files: Vec<_> = shots().into_iter().map(|shot| shot.file).collect();
     // None from an earlier run may pass for one of this run.
-    for Shot(name, ..) in SHOTS {
-        let old = folder.join(name);
+    for file in &files {
+        let old = folder.join(file);
         if old.exists() {
             fs::remove_file(&old).expect("an old picture is deleted");
         }
@@ -114,8 +163,8 @@ fn the_real_page_in_pictures() {
     let ended = wait(&mut child);
     let said = String::from_utf8_lossy(&fs::read(&log_file).expect("what the program said")).into_owned();
     if ended.is_some_and(|status| status.success()) {
-        for Shot(name, ..) in SHOTS {
-            assert!(folder.join(name).is_file(), "{name} is missing\n{said}");
+        for file in &files {
+            assert!(folder.join(file).is_file(), "{file} is missing\n{said}");
         }
         return;
     }
@@ -186,14 +235,15 @@ fn draws_the_pictures() {
 }
 
 async fn draw_all(folder: &Path, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
-    for shot in SHOTS {
-        draw(shot, folder.join(shot.0), cx).await?;
+    for shot in shots() {
+        let file = folder.join(&shot.file);
+        draw(shot, file, cx).await?;
     }
     Ok(())
 }
 
-async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
-    let &Shot(name, (width, height), text_percent, contrast, shows) = shot;
+async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<()> {
+    let Shot { file: name, size: (width, height), text_percent, contrast, shows, state } = shot;
     let look = if contrast { theme::contrast_look() } else { look(None) };
     let skin = Skin::new(look, text_percent);
     // The test moves GPUI's mouse. The machine's own may be anywhere.
@@ -209,20 +259,15 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     let options =
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, ..Default::default() };
     // GPUI has the window when it calls these, and draws it once before `open_window` is done.
-    let unlit_sign = |_: &mut Window, cx: &mut App| {
-        println!("\n{OPENED}");
-        cx.new(|_| UnlitSign)
-    };
     let page = |window: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
-        cx.new(|cx| MainPage::new(window, cx))
+        cx.new(|cx| MainPage::new(state, |_| (), window, cx))
     };
     let buttons = |_: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
         cx.new(|_| Buttons)
     };
     let window = match shows {
-        Shows::UnlitSign => cx.update(|cx| gpui_kit::open_window(options, cx, unlit_sign)).await?.0,
         Shows::Buttons => cx.update(|cx| gpui_kit::open_window(options, cx, buttons)).await?.0,
         _ => cx.update(|cx| gpui_kit::open_window(options, cx, page)).await?.0,
     };
@@ -231,7 +276,8 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
         // By keyboard, so that the picture has the focus ring as well.
         let keys: &[&str] = match shows {
-            Shows::Status | Shows::UnlitSign | Shows::Buttons | Shows::CloseButton => &[],
+            Shows::Status | Shows::Buttons | Shows::CloseButton => &[],
+            Shows::End => &["end"],
             Shows::Help => &["tab", "tab", "enter"],
             // To the card's first button, which brings the title above it into view too.
             #[cfg(feature = "demo")]
@@ -253,22 +299,6 @@ async fn draw(shot: &Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result
         bmp::write(&file, image.width() as usize, &pixels);
         Ok(())
     })?
-}
-
-/// The sign with its lights off. The page's own sign is lit for now.
-struct UnlitSign;
-
-impl Render for UnlitSign {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let skin = *cx.global::<Skin>();
-        window.set_rem_size(px(16.0 * skin.factor()));
-        let Rgb(red, green, blue) = skin.look.palette.black;
-        div()
-            .size_full()
-            .p(rems(1.5))
-            .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
-            .child(sign(words::SIGN_SMALL, words::SIGN_TITLE, false, &skin))
-    }
 }
 
 /// The id of the button that the mouse is on.

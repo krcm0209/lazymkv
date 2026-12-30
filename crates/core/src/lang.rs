@@ -27,6 +27,16 @@ pub fn norm_lang(code: Option<&str>) -> String {
     }
 }
 
+/// A language code in the form that the Matroska format asks for: "fra" is "fre", by `B_TO_T` read backwards; any other
+/// code stays as it is, in lower case (FM-R2). Def: FM-2. Use: FM-2, FM-4.
+pub fn bibliographic(code: &str) -> String {
+    let code = code.to_lowercase();
+    match B_TO_T.iter().find(|(_, terminology)| *terminology == code) {
+        Some((bibliographic, _)) => bibliographic.to_string(),
+        None => code,
+    }
+}
+
 /// The codes that name no language (spec 8.6). Py: audio_similarity.NO_LANGUAGE.
 pub const NO_LANGUAGE: [&str; 6] = ["", "-", "und", "zxx", "mul", "mis"];
 
@@ -225,6 +235,19 @@ mod tests {
         assert_eq!(norm_lang(Some("eng")), "eng");
         assert_eq!(norm_lang(Some("ZXX")), "zxx");
         assert_eq!(norm_lang(Some("fra")), "fra");
+    }
+
+    #[test]
+    fn bibliographic_reads_b_to_t_backwards_and_lowers_any_other_code() {
+        assert_eq!(bibliographic("fra"), "fre");
+        assert_eq!(bibliographic("FRA"), "fre");
+        assert_eq!(bibliographic("ENG"), "eng");
+        assert_eq!(bibliographic("und"), "und");
+        for (code, terminology) in B_TO_T {
+            assert_eq!(bibliographic(terminology), code);
+            assert_eq!(bibliographic(code), code);
+            assert_eq!(norm_lang(Some(&bibliographic(terminology))), terminology);
+        }
     }
 
     #[test]

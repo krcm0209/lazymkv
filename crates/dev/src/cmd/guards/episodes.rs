@@ -147,7 +147,7 @@ pub fn tv_disc(
     let plan = plan_today(&scanned, lookups).ok_or(Skipped::Unreadable)?;
     let mapped = !plan.titles.is_empty()
         && !plan.reviews.contains(&ReviewReason::TvUnmapped)
-        && plan.titles.iter().all(|title| matches!(title.role, PlannedRole::Episode(_)) && !title.suggested);
+        && plan.main_titles().all(|title| matches!(title.role, PlannedRole::Episode(_)) && !title.suggested);
     let files_today = mapped && asks_nothing(&plan);
     let mut disc = TvDisc { mapped, answered: mapped, files_today, episodes: Vec::new() };
     if !mapped {

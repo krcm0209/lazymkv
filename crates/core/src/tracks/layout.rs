@@ -6,12 +6,13 @@
 //! Tasks 8 (audio) and 10 (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file
 //! against the layout, Task 13 puts it in the `FileDecision`, Task 16 prints it.
 
-use crate::disc::{StreamKind, Title};
+use crate::disc::{Flags, StreamKind, Title};
 use crate::keep::{Answers, FirstSubtitles, Languages};
 use crate::lang::Wanted;
 use crate::tracks::audio::AudioDecision;
 use crate::tracks::subtitle::{language_of, place_of, SubtitleDecision};
 use crate::tracks::{SoundKind, SubtitleRole};
+use crate::verify::VerifyReport;
 
 /// One track of the final file (spec 8.10), with the values `mkvmerge` writes for it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -124,6 +125,38 @@ pub fn layout(
     Layout { tracks, chapters_kept: true }
 }
 
+/// Every stream of `title` that has a track in `staged.pairs` (KP6-R13), and the title's chapters: an extra's layout.
+/// MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `remux_args` refuses a stream
+/// without a track. The tracks keep the scan's order and their language tags and get no names. The first picture and
+/// the first sound track play; `forced` is set on a subtitle track the disc marks as forced only. Def: what-to-keep
+/// plan 6, T4.
+pub fn keep_all(title: &Title, staged: &VerifyReport) -> Layout {
+    let has_track = |number: u32| staged.pairs.iter().any(|&(stream, track)| stream == number && track.is_some());
+    let (mut picture, mut sound) = (true, true);
+    let tracks = title
+        .streams
+        .iter()
+        .filter(|stream| has_track(stream.number))
+        .map(|stream| OutputTrack {
+            stream: stream.number,
+            kind: stream.kind,
+            language: language_tag(stream.language.as_deref()),
+            name: None,
+            default: match stream.kind {
+                StreamKind::Video => std::mem::take(&mut picture),
+                StreamKind::Audio => std::mem::take(&mut sound),
+                StreamKind::Subtitles => false,
+            },
+            forced: stream.kind == StreamKind::Subtitles && stream.flags.has(Flags::FORCED),
+            hearing_impaired: false,
+            original: false,
+            commentary: false,
+            visual_impaired: false,
+        })
+        .collect();
+    Layout { tracks, chapters_kept: true }
+}
+
 /// Spec 8.10's default subtitle for the language of `Answers.first_subtitles` (the what-to-keep design, part 9.2):
 /// the forced track of that language when the default audio, whose language is `default_sound`, is in it; when it is
 /// not, its regular track, or the SDH track when no regular track is kept (the forced track is then not default). 8.10
@@ -177,7 +210,7 @@ fn default_sound(audio: &AudioDecision) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::codec::codec;
-    use crate::disc::{Flags, Stream};
+    use crate::disc::Stream;
     use crate::keep::{FirstSubtitles, Language, SubtitleLanguages};
     use crate::lang::wanted_languages;
     use crate::settings::Settings;
@@ -874,5 +907,83 @@ mod tests {
             r#"{"tracks":[{"stream":4,"kind":"subtitles","language":"eng","name":"English (SDH)","default":false,"forced":false,"hearing_impaired":true,"original":false}],"chapters_kept":true}"#
         );
         assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), one);
+    }
+
+    #[test]
+    fn an_extra_keeps_every_track_the_rip_has() {
+        let mut forced_only = stream(7, StreamKind::Subtitles, Some("eng"), PGS);
+        forced_only.flags = Flags(6144);
+        let title = title(
+            5,
+            vec![
+                stream(0, StreamKind::Video, None, AVC),
+                stream(1, StreamKind::Audio, Some("eng"), DTS_HD_MA),
+                // The simpler copy of stream 1.
+                stream(2, StreamKind::Audio, Some("eng"), AC3),
+                stream(3, StreamKind::Audio, Some("fra"), AC3),
+                stream(4, StreamKind::Subtitles, Some("eng"), PGS),
+                stream(5, StreamKind::Subtitles, Some("und"), PGS),
+                // Expected and missing from the file.
+                stream(6, StreamKind::Subtitles, Some("fra"), PGS),
+                forced_only,
+                // MakeMKV removed it as empty, so the rip's report does not pair it.
+                stream(8, StreamKind::Subtitles, Some("spa"), PGS),
+                stream(9, StreamKind::Video, None, MVC),
+                // A second picture that is in the file.
+                stream(10, StreamKind::Video, None, AVC),
+            ],
+        );
+        let kept = keep_all(&title, &staged(&[0, 1, 2, 3, 4, 5, 7, 10], &[6]));
+        let track = |stream: u32, kind, language: Option<&str>, default, forced| OutputTrack {
+            stream,
+            kind,
+            language: language.map(str::to_string),
+            name: None,
+            default,
+            forced,
+            hearing_impaired: false,
+            original: false,
+            commentary: false,
+            visual_impaired: false,
+        };
+        assert_eq!(
+            kept,
+            Layout {
+                tracks: vec![
+                    track(0, StreamKind::Video, None, true, false),
+                    track(1, StreamKind::Audio, Some("eng"), true, false),
+                    track(2, StreamKind::Audio, Some("eng"), false, false),
+                    track(3, StreamKind::Audio, Some("fra"), false, false),
+                    track(4, StreamKind::Subtitles, Some("eng"), false, false),
+                    track(5, StreamKind::Subtitles, None, false, false),
+                    track(7, StreamKind::Subtitles, Some("eng"), false, true),
+                    track(10, StreamKind::Video, None, false, false),
+                ],
+                chapters_kept: true,
+            }
+        );
+    }
+
+    /// A rip's report that pairs `found` with file tracks and lacks the expected `missing`.
+    fn staged(found: &[u32], missing: &[u32]) -> VerifyReport {
+        let paired = found.iter().map(|&stream| (stream, Some(i64::from(stream))));
+        let mut pairs: Vec<(u32, Option<i64>)> = paired.collect();
+        pairs.extend(missing.iter().map(|&stream| (stream, None)));
+        VerifyReport {
+            duration_ok: true,
+            expected_seconds: 7140.0,
+            file_seconds: 7140.0,
+            chapters_ok: true,
+            scan_chapters: 5,
+            file_chapters: 5,
+            tracks_ok: missing.is_empty(),
+            pairs,
+            extra_tracks: Vec::new(),
+            unknown_removed: Vec::new(),
+            mismatches: Vec::new(),
+            unchecked: Vec::new(),
+            read_errors: Vec::new(),
+            ok: missing.is_empty(),
+        }
     }
 }

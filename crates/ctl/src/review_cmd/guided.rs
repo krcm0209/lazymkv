@@ -10,8 +10,8 @@ use super::folder::file_name;
 use super::identity::{kind_word, Identified};
 use super::one_line::one_line;
 use super::{
-    Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_LINE_AGAIN, NO_PLAIN_LINE,
-    NO_TITLE_ANSWERED,
+    is_no_main_title, Session, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE, NO_CHANGE_FILED, NO_LINE_AGAIN,
+    NO_PLAIN_LINE, NO_TITLE_ANSWERED,
 };
 
 /// What the owner typed at an item's question.
@@ -97,7 +97,7 @@ impl Session<'_> {
             None => return self.nothing_changed(),
         }
         let mut named: Option<String> = None;
-        // The titles the owner has said are not wanted: their tracks are not asked (T34-R17).
+        // The titles the owner has said are not wanted, or extras: their tracks are not asked (T34-R17).
         let mut not_wanted: Vec<String> = Vec::new();
         for (key, item) in self.questions() {
             // Nothing is filed at the sheet's paths once a folder is answered that they are not in.
@@ -126,7 +126,7 @@ impl Session<'_> {
             } else if typed {
                 self.confirmed.push((item.id.clone(), word.clone()));
             }
-            if is_title && word == "not_wanted" {
+            if is_title && is_no_main_title(&word) {
                 not_wanted.push(key);
             }
         }

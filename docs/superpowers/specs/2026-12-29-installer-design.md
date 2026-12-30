@@ -150,6 +150,8 @@ Today a stop is refused while any step runs, and `--force` makes the job fail. A
 
 - `shutdown` gets a new field, `wait`. An engine from before knows no such field and answers as today.
 - While it waits, the engine answers everything as usual, shows its progress and takes no new disc. This is not today's state after `--force`, in which every request is turned away. It is a state of its own, asked at the same places where a new step would start.
+- Three steps still start, because they belong to the step before them: `VerifyFile`, `Eject` and, when it is the whole step, `DeletePartialFile` (WR-R12).
+- Answers that were given and wait for their turn, such as an approval or a Retry, are written to `kept-answers.json` at the stop and given again after the next start (WR-R18).
 - **It can be taken back.** If the program that asked goes away before the stop, the engine carries on with its queue. Windows does not end a program because the one that started it ended. So `setup stop` watches Setup's process and ends with it. Without that, an engine whose Setup was closed would stop an hour later with nobody there to start it.
 - With no step running it stops at once, as today.
 
@@ -201,7 +203,7 @@ Windows' list of apps starts the uninstaller. Inno Setup's uninstaller has no pa
 | 3. Tasks | `lazymkv.exe --remove-tasks --quiet` removes both, the earlier `lazymkv-engine`, and the folder `\lazymkv` in Task Scheduler. If one can't be removed, the removal stops here with the reason, and starts the engine again. A task that starts a program which is gone is worse than a removal that has to be tried again |
 | 4. Agent mode | `lazymkvctl setup undo` starts `lazymkvctl menu-remove` with the user's ordinary rights (`UserStarter`). Inno Setup can start a program as the user only while it installs, not while it removes, so our own way is needed. It runs always, since on a PC that never used agent mode it does no harm |
 | 5. After "Yes" | `setup undo --all` also deletes the stored passwords (every entry of Credential Manager whose name begins with `lazymkv:`), and has `menu-remove --runs` delete the agent's run folders. The run folders lie where any program can put a link, so nothing with raised rights deletes there |
-| 6. The app's folder | `app.log`, `app.previous.log` and `app-closed-once` in `C:\ProgramData\lazymkv-app` go by name, then the folder if it is empty |
+| 6. The app's folder | `app.log`, `app.previous.log`, `app-closed-once` and `app-zoom` (the app's text size, from its status page on) in `C:\ProgramData\lazymkv-app` go by name, then the folder if it is empty |
 | 7. After "Yes" | In the data folder, what is on lazymkv's list goes: every file and folder that the engine writes there. The list is one constant in Rust, `setup undo` works by it, and a test holds it against what the engine really writes. Only administrators can write there, and the engine refuses a data folder with a link in it |
 | 8. Files | Inno Setup removes the files and the Start menu entry that it made. A folder goes only if it is empty |
 
@@ -255,10 +257,12 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 - **A stop that was asked for is never undone,** also when a part of the engine fails during it. Otherwise the watcher would start an engine while Setup replaces its files.
 - At most 3 times in 10 minutes and 5 times in 24 hours. A disc that brings the engine down after half an hour of work would otherwise do so all night. Then the watcher ends and leaves the reason in `start-refused.json`: "lazymkv stopped by itself several times, so it was not started again." It writes there only after an engine of its own has run, since the engine checks that folder first.
 - **The app no longer starts a dead engine by itself.** Its three tries (app design 7.3) would begin anew each time the watcher has given up. It waits up to 30 seconds for the engine to come back, and then shows "lazymkv is not running" with the reason and the button "Start". A person who presses it starts a new count. This changes the app design, and the session that builds the app's third pull request has to know it (part 10).
+- A part of the engine that fails, the thread of the drives or the one that lets clients in, ends the engine, so that it does not go on half deaf. A rip that ran then starts again (WR-R8).
 - Task Manager ends a program with code 1. An engine that a person ends by hand so stays down.
 - The watcher holds no lock and talks to nobody. It uses no Job Object, because the app is the engine's child and must outlive it. If the watcher is killed, the engine goes on without one.
 - An engine started by hand without `--no-window` has no watcher.
-- Not known: which codes a sign-out gives, and what "End" in Task Scheduler does to the second process. Both are tried on Windows in the pull request that builds it.
+- "End" in Task Scheduler ends only the watcher, and the engine goes on without one (seen on CI, 2026-12-29).
+- Not known: what a sign-out gives. It is tried on the owner's PC with pull request 6 (9.2), not in the pull request that builds the watcher.
 
 **The message.** The new engine is told that it follows a crash. It sends one event, `engine_restarted`, with no job and no disc: "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this happens often, please report it." The webhooks get it at once. Windows' own messages are shown by the app, and just after a start no app is connected, so the engine keeps this one until the app has said `hello`. That is an exception to "Missed messages are not shown later" (TC-21, IC-20). A closed icon comes back too, since every start of the engine starts the app (EP-R11). `engine.log` gets the exit code.
 
@@ -268,7 +272,7 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 
 **When.** At its first start as another version than the last one that used the data folder, the engine makes the backup before it writes anything else. That version stands in `last-version.txt` in the data folder. If the file is missing and there are records, as on the maintainer's PC, it makes one too. So a backup also comes with an update by zip, and its code is tested on all three systems. Setup needs no part in it (IC-9).
 
-**What.** The settings, `drives.json`, `folders.json`, `remembered`, `sessions`, and of each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`. Not the recordings, which are large, are never rewritten by a new version, and are not needed to go on. Not the passwords, which are not in files.
+**What.** The settings, `drives.json`, `folders.json`, `remembered`, `sessions`, and of each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`, and `kept-answers.json`. Not the recordings, which are large, are never rewritten by a new version, and are not needed to go on. Not the passwords, which are not in files.
 
 **Where.** One file, `backups\<version>-<date>-<time>.tar` in the data folder. The data folder's rights fit already. Windows 11 opens such a file by itself. One file, and not a folder, because the engine looks at every entry of the data folder at each start.
 
@@ -316,6 +320,8 @@ Points 5 and 7 need three more calls of Task Scheduler's interface, for which `p
 - **No answer** is nothing: no message, one line in the log.
 - **Turning it off.** The setting `version_check`, on by default (IO-6), a switch on the page Help, and `lazymkvctl settings set`. Off means that no request is made.
 - **Never** does lazymkv fetch or start a Setup.
+
+**As built** (2026-12-29; rulings VN-R1 to VN-R16 in `docs/superpowers/plans/2026-12-29-installer-pr3-version-notice.md`, notes in `docs/phase5/version-notice.md`). The engine looks 5 minutes after a start and then every hour, and asks when the last request is a day old (VN-R1). The time is written before the request, so a try without an answer counts too (VN-R2). A version is told when it is newer than the program's own and than the last one told (VN-R10).
 
 **What to watch.** GitHub leaves out drafts and pre-releases. A release therefore has to be published as a full one, or nobody hears of it. A build with version 0.0.0 asks nothing.
 
@@ -502,7 +508,7 @@ The owner accepted all eight recommended answers on 2026-12-29.
 - **IC-17.** The logs' limits: 10 MB and one older file, 2 MB for the app, 5 MB for a job.
 - **IC-18.** Folders are compared by name everywhere, and by their real place only when a value is tried.
 - **IC-19.** With a refused folder in the settings no disc starts, also after an update.
-- **IC-20.** Two messages are kept until the app is there: lazymkv was started again, and a new version is out. The second comes once for each version.
+- **IC-20.** Two messages are kept until the app is there: lazymkv was started again, and a new version is out. The second comes once for each version. How the notice was built is in VN-R1 to VN-R16 of its plan.
 - **IC-21.** The answer from GitHub gives a number and never an address.
 - **IC-22.** Once the engine has stopped, a removal ends early only if a task can't be removed.
 - **IC-23.** `menu-remove` runs at each removal, whether agent mode was used or not.
@@ -511,12 +517,14 @@ The owner accepted all eight recommended answers on 2026-12-29.
 
 The calls of pull request 1 are SP-R1 to SP-R14 in `docs/superpowers/plans/2026-12-29-installer-pr1-small-protections.md`. Those made while it was built are SP-E1 to SP-E7 in `docs/phase5/small-protections.md`.
 
+The calls of pull request 2 are WR-R1 to WR-R21 in `docs/superpowers/plans/2026-12-29-installer-pr2-stopping-and-coming-back.md`. Those made while it was built are WR-E1 to WR-E11 in `docs/phase5/stopping-and-coming-back.md`.
+
 ## 16. What the plans have to settle
 
 - Whether Setup's window stays usable while it waits for our program. The help pages do not say. If it does not, `setup stop` runs beside it, and Setup looks every second whether it has ended.
 - Whether Inno Setup reads the standard output of a program that has a window (`lazymkv.exe --quiet`). If not, the tasks are made through `lazymkvctl setup`, by the same function.
 - Which exit codes a sign-out and a shutdown give the engine.
-- What "End" in Task Scheduler does to the watcher's engine.
+- What "End" in Task Scheduler does to the watcher's engine. Answered by pull request 2: it ends only the watcher, and the engine goes on.
 - Whether a stand-in job (9.1, item 4) or a mounted disc image is the simpler way to a busy engine on GitHub's PC.
 - What the uninstaller's exit codes are. The help pages do not say.
 

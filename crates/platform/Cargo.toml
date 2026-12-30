@@ -15,7 +15,10 @@ lazymkv-core = { path = "../core" }
 [target.'cfg(windows)'.dependencies]
 # Every Win32 call of platform::win (design parts 4.2, 4.3); the features are the API areas design part 4.3 names.
 windows-sys = { workspace = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
@@ -27,6 +30,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",

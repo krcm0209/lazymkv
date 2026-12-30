@@ -1,12 +1,14 @@
 //! The job-owner loop over ScriptedSteps (design parts 4.4, 5.4, 7.3; K8, L1a, L2).
 
 use super::*;
-use crate::testkit::{Harness, StepScript};
+use crate::testkit::{ci_factor, Harness, StepScript};
 use crate::StepResult;
 use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::plan::Mode;
 use serde_json::json;
+
+mod pace;
 
 fn ok(event: Event) -> StepScript {
     StepScript::Result(StepResult { event: Some(event), message: None })
@@ -138,6 +140,42 @@ fn a_second_drives_disc_queues_and_starts_at_the_first_jobs_ejected() {
     assert_eq!(token.holder(), None);
     assert!(!keeps_token(&State::Ripping, &[Action::WaitForDisc]));
     assert!(!keeps_token(&State::AwaitingSpace { return_to: Box::new(State::Planned { mode: Mode::Direct }) }, &[]));
+}
+
+/// WR-R14: while the token is paused no job gets it and its queue gives nothing, but the job that has it keeps it, and
+/// a MakeMKV check may take it.
+#[test]
+fn a_paused_token_goes_to_a_check_and_to_no_job() {
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Arrival(arrival("tok1", "B")));
+    token.pause(true);
+    assert!(token.take("a-1"), "its holder has it still");
+    assert!(token.after("a-1", &State::Ripping, &[Action::VerifyFile]).is_none());
+    let done = [Action::Notify { event: NotifyEvent::DiscDone }];
+    assert!(token.after("a-1", &State::Ejected { after_copy: false }, &done).is_none());
+    assert_eq!(token.holder(), None, "its holder gave it back");
+    assert!(!token.take("a-1"));
+    assert!(token.take(CHECK_HOLDER));
+    assert!(token.after(CHECK_HOLDER, &State::Discarded, &[]).is_none());
+    assert_eq!(token.holder(), None);
+    token.pause(false);
+    assert!(matches!(token.next_free(), Some(Waiting::Arrival(found)) if found.drive == "tok1"));
+    assert!(token.take("a-1"));
+}
+
+/// WR-R18: a stop keeps what waits for the token, but no arrival, since the disc is found in its drive again.
+#[test]
+fn the_tokens_queue_gives_its_events_and_keeps_its_arrivals() {
+    let mut token = DiscToken::default();
+    assert!(token.take("a-1"));
+    token.wait(Waiting::Return("c-1".to_string(), Event::NetworkRetry));
+    token.wait(Waiting::Arrival(arrival("tok1", "B")));
+    token.wait(Waiting::Retry("b-1".to_string()));
+    let events = [("c-1".to_string(), Event::NetworkRetry), ("b-1".to_string(), Event::Retry)];
+    assert_eq!(token.take_events(), events);
+    assert_eq!(token.take_events(), []);
+    assert!(token.queued_arrival("tok1"));
 }
 
 /// T36-R16, T36-R23: an extraction runs `makemkvcon`, so a job in Extracting keeps the disc phase's token through its
@@ -524,6 +562,13 @@ fn posted_edits_and_events_are_taken_once_in_order() {
     assert_eq!(record.message.as_deref(), Some("one then two"));
     let again = outbox.take("a-1");
     assert!(again.edits.is_empty() && again.first.is_empty());
+    // A step posts nothing once it is cancelled.
+    let cancel = CancelToken::default();
+    assert!(outbox.edit_unless(&cancel, "a-1", |record| record.message = None));
+    assert_eq!(outbox.take("a-1").edits.len(), 1);
+    cancel.cancel();
+    assert!(!outbox.edit_unless(&cancel, "a-1", |record| record.message = None));
+    assert!(outbox.take("a-1").edits.is_empty());
 }
 
 #[test]
@@ -653,6 +698,55 @@ fn a_no_event_step_gives_the_token_back_beside_a_stale_step_of_its_job() {
     h.insert("tok1", "disc-b");
     h.wait("disc-b scanning", |h| h.steps().calls().len() == 4);
     assert_eq!(h.steps().calls(), ["RunScan", "Plan", "Plan", "RunScan"]);
+}
+
+/// KP6-R7: a cancel among the extras ends in Filed with what the filing posted about the movie. While a stale step of
+/// the job is still listed, nothing that was posted is taken, so the job is not said to be filed: the cancel counts as
+/// for any step.
+#[test]
+fn a_cancelled_filing_beside_a_stale_step_is_not_filed() {
+    let stale = Duration::from_secs(5) * ci_factor();
+    for beside in [false, true] {
+        let planned = StepResult { event: Some(Event::PlanDone { mode: Mode::Direct }), message: None };
+        let mut script = disc_phase();
+        if beside {
+            script.insert(1, ("Plan", StepScript::After(stale, planned))); // stale once the disc is pulled
+        }
+        let decided =
+            Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true };
+        let filed = StepResult { event: Some(Event::FileDone), message: None };
+        script.extend([
+            ("Probe", ok(Event::ProbeDone)),
+            ("ExtractSubtitleEvidence", StepScript::Result(StepResult { event: None, message: None })),
+            ("Decide", ok(decided)),
+            ("CheckSpace", ok(Event::SpaceOk)),
+            ("Remux", ok(Event::RemuxDone)),
+            ("VerifyFile", ok(Event::FileVerified)),
+            ("File", StepScript::Reporting(Duration::from_secs(60), filed)), // ends in FileDone when it is cancelled
+        ]);
+        let h = Harness::new_scripted(script, json!({}));
+        h.insert("tok0", "disc-a");
+        h.run_until("Scanned");
+        let id = id_of(&h, "disc-a");
+        let mut record = h.record(&id);
+        record.plan = Some(crate::space::tests::plan_with_an_extra());
+        fs::write(h.job_dir(&id).join("state.json"), serde_json::to_string(&record).unwrap()).unwrap();
+        h.restart();
+        let running = |h: &Harness, tag: &str| h.steps().calls().last().map(String::as_str) == Some(tag);
+        let started = Instant::now();
+        if beside {
+            h.wait("planning", |h| running(h, "Plan"));
+            h.remove("tok0");
+            h.wait("MediaRemoved", |h| h.transitions(&id).last().unwrap().event == Some(Event::MediaRemoved));
+            h.insert("tok0", "disc-a");
+        }
+        h.wait("filing", |h| running(h, "File"));
+        let answer = request(&h, "cancel", json!({"job": id}));
+        assert!(!beside || started.elapsed() < stale, "the stale Plan ended first: {:?}", started.elapsed());
+        assert_eq!(answer["type"], "ok", "{answer}");
+        let state = h.record(&id).state;
+        assert_eq!(state == State::Filed, !beside, "{state:?}");
+    }
 }
 
 /// R22.7: only a job that waits for its disc gets MediaArrived (design part 5.4 step 3), so a second arrival of a disc
@@ -1047,6 +1141,7 @@ fn held_for_a_commentary(id: &str, settings: &Settings) -> (lazymkv_core::record
         rip_started_ms: None,
         copy_index: None,
         read_failures: 0,
+        left_out: None,
     }];
     record.plan = Some(planned);
     (record, scan)

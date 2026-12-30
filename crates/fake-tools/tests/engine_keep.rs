@@ -92,7 +92,7 @@ fn a_disc_put_in_before_the_answers_waits_and_the_last_answer_starts_it() {
     h.insert("tok0", DISC);
     asked_first(&h, "tok0", 1);
     let (mut c, snapshot) = client(&h);
-    assert_eq!(snapshot["keep_open"].as_array().unwrap().len(), 18, "{}", snapshot["keep_open"]);
+    assert_eq!(snapshot["keep_open"].as_array().unwrap().len(), 19, "{}", snapshot["keep_open"]);
     assert_eq!(snapshot["keep_open"][0], "scope");
     assert_eq!(snapshot["discs_waiting"], waiting(ANSWERS));
 
@@ -118,7 +118,7 @@ fn a_disc_put_in_before_the_answers_waits_and_the_last_answer_starts_it() {
     assert_eq!(ids.len(), 1);
     let own = json_of(&h.job_dir(&ids[0]).join("settings.json"));
     assert_eq!(own["keep"], serde_json::to_value(todays_answers()).unwrap());
-    assert_eq!(own["keep"]["asked"], 1);
+    assert_eq!(own["keep"]["asked"], 2);
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn a_known_disc_goes_on_while_a_question_is_open() {
     fs::write(h.tools().join("makemkvcon64.json"), fs::read(answers).unwrap()).unwrap();
     let (mut c, _) = client(&h);
     c.ok("settings_set", json!({"keep": null}));
-    c.until_overview(|o| o["keep_open"].as_array().unwrap().len() == 18);
+    c.until_overview(|o| o["keep_open"].as_array().unwrap().len() == 19);
 
     // The job that waits for its disc takes it.
     h.insert("tok0", DISC);
@@ -513,7 +513,7 @@ fn a_job_from_before_is_filed_and_the_next_disc_waits() {
     h.insert("tok1", "disc-b");
     asked_first(&h, "tok1", 1);
     let (mut c, snapshot) = client(&h);
-    assert_eq!(snapshot["keep_open"].as_array().unwrap().len(), 18);
+    assert_eq!(snapshot["keep_open"].as_array().unwrap().len(), 19);
     assert_eq!(snapshot["discs_waiting"], json!([{"drive": "tok1", "label": "DISC-B", "reason": ANSWERS}]));
 
     c.ok("review_action", json!({"job": id, "action": "approve"}));

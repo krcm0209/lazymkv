@@ -60,7 +60,8 @@ that moment, the line is added all the same, and the next line tries again.
   starts has another number, it makes the backup before it writes anything else there. Then it writes its own number
   into the file. A missing file counts as `0.0.0` and always means a backup, if there is anything to keep.
 - **What.** `settings.json`, `drives.json`, `folders.json`, the `.json` files in `remembered\` and `sessions\`, and of
-  each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`.
+  each job `settings.json`, `state.json`, `transitions.jsonl`, `review.json` and `review-labels.json`. Since the second
+  pull request also `kept-answers.json` (`stopping-and-coming-back.md`).
 - **What not.** The recordings, the logs, the copies of TMDb's and TheDiscDB's answers, and the passwords, which are in
   no file. A job's `folder.json` is not in it either: a folder that a person picked is also in `review.json` and, once
   the film or show is filed, in `folders.json`, as is one that was found by its ID. Any other is looked up again.
@@ -183,7 +184,7 @@ when a test writes another one.
 | Pull request | What it takes from here |
 |---|---|
 | 2, stopping and coming back | A failed backup is a refused start with exit code 1, which the watcher does not try again. `backup::before_start` has to stay the first thing in `start_until` |
-| 3, the version notice | `version-check.json` is new in the data folder. It decides whether the backup needs it |
+| 3, the version notice | `version-check.json` is new in the data folder. The backup does not take it, so an older version that is put back still knows what was told ([notes](version-notice.md)) |
 | 4, the set-up commands | `last-version.txt` for `setup check`, so that it refuses an older Setup (IC-5). lazymkv's own folders, as `Store::own` has them, for Setup's check. `backups\`, `last-version.txt` and `engine.previous.log` for the list of what the engine writes |
 | 5, the installer | CI's update writes an older number into `last-version.txt` and then looks for one backup (design, 9.1) |
 | 6, the proof on one PC | First a look at that PC's settings: everything beside and below `bin` is lazymkv's own now, so a staging folder there stops each new disc. A `subst` drive and a mapped drive are tried there, which CI can't do |

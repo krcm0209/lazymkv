@@ -11,13 +11,13 @@
             "binutils-mingw-w64-x86-64=2.41.90.20240122-1ubuntu1+11.4",
             "mingw-w64-x86-64-dev=11.0.1-3build1", "mingw-w64-common=11.0.1-3build1", "nasm=2.16.01-1build1",
             "make=4.3-4.1build2"],
-    "built": { "ffmpeg_exe_sha256": "38ae6affcd0dd91f2c4d2c69c4d6b7d2b6497d84b13b5711dd47b059be8545e9",
-               "ffprobe_exe_sha256": "3ece157938d65a7ea38076d0f64d24c989ec1610fcfcdabf0d0cf921df7b0992",
+    "built": { "ffmpeg_exe_sha256": "a55c1cc373f14d979c4ec522237309476f0fd191c86062e4caeda50e085fbf82",
+               "ffprobe_exe_sha256": "b8112c6e9da277fe85018179f6b1240d290d12f8c5d526817e84889a4be5957a",
                "verified": {
-                 "date": "2026-11-11",
-                 "inputs_sha256": "9304a35ef1b122ee23d6edbc17de72706467b005c4588d87f861966372d22aab",
-                 "ffmpeg_exe_sha256": "38ae6affcd0dd91f2c4d2c69c4d6b7d2b6497d84b13b5711dd47b059be8545e9",
-                 "ffprobe_exe_sha256": "3ece157938d65a7ea38076d0f64d24c989ec1610fcfcdabf0d0cf921df7b0992" } }
+                 "date": "2026-12-30",
+                 "inputs_sha256": "ed2a18d9aee0a9b730d5226d339a5d3ad7a0eb23a8c115103f0ff94c8e038a49",
+                 "ffmpeg_exe_sha256": "a55c1cc373f14d979c4ec522237309476f0fd191c86062e4caeda50e085fbf82",
+                 "ffprobe_exe_sha256": "b8112c6e9da277fe85018179f6b1240d290d12f8c5d526817e84889a4be5957a" } }
   },
   "menu_runtime": {
     "libbluray": { "version": "1.5.0",

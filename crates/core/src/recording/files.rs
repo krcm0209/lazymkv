@@ -77,8 +77,9 @@ pub struct ProbeSummary {
     pub subtitle_tracks: Option<i64>,
 }
 
-/// mkvmerge -J output, the parts read. Py: compare_tracks.file_rows/checks, exp11, levels_args.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+/// mkvmerge -J output, the parts read. `recording::header` builds this type and its parts too, from `ffprobe`'s answer
+/// and with only the properties that lazymkv reads. Py: compare_tracks.file_rows/checks, exp11, levels_args.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvmergeIdent {
     #[serde(default)]
     pub tracks: Vec<MkvTrack>,
@@ -89,14 +90,15 @@ pub struct MkvmergeIdent {
 }
 
 /// One track of mkvmerge -J.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct MkvTrack {
     pub id: i64,
     #[serde(rename = "type")]
     pub r#type: String,
     #[serde(default)]
     pub codec: String,
-    /// Every property as mkvmerge wrote it (language, audio_channels, tag_*, forced_track, track_name, ...).
+    /// Every property as mkvmerge wrote it (language, audio_channels, tag_*, forced_track, track_name, ...); from
+    /// `recording::header`, the ones lazymkv reads.
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
 }
@@ -116,21 +118,21 @@ impl MkvTrack {
 }
 
 /// One chapter edition of mkvmerge -J.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvChapters {
     #[serde(default)]
     pub num_entries: i64,
 }
 
 /// mkvmerge -J's container.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvContainer {
     #[serde(default)]
     pub properties: MkvContainerProperties,
 }
 
 /// duration in nanoseconds (0 when absent, as `.get("duration", 0)`).
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct MkvContainerProperties {
     #[serde(default)]
     pub duration: i64,

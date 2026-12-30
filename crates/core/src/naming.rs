@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::lookup::tmdb::{TmdbKind, Work};
+use crate::plan::extras::ExtraKind;
 use crate::review::{Note, Noted};
 use crate::settings::{EditionStyle, Settings};
 
@@ -534,6 +535,57 @@ fn episode_code(season: u32, episodes: &[u32]) -> String {
         (Some(first), _) => format!("S{season:02}E{first:02}"),
         _ => format!("S{season:02}"),
     }
+}
+
+/// What stands before an extra's name in a show's folder. `disc` is "Disc 2", or "Disc " and eight signs. Def:
+/// what-to-keep plan 6, T4.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowDisc {
+    pub season: Option<u32>,
+    pub disc: String,
+}
+
+/// TheDiscDB's name of an extra as it stands in a file name: without the marks that hide text (`is_hiding_mark`), then
+/// through `episode_title`. None for an extra without a name, and for a name of which nothing is left. Def:
+/// what-to-keep plan 6, T6. Use: `extra_name`, and the engine, which counts the extras without one.
+pub fn extra_title(name: Option<&str>) -> Option<String> {
+    let visible: String = name?.chars().filter(|c| !is_hiding_mark(*c)).collect();
+    Some(episode_title(&visible)).filter(|title| !title.is_empty())
+}
+
+/// An extra's file name without its ending. `number` counts the plan's extras without a name, from 1. An extra for
+/// which `extra_title` gives none is named by its number and its length, in minutes rounded to the nearest. In a show's
+/// folder the season stands before the name, and before a number the disc too. Def: what-to-keep plan 6, T4.
+pub fn extra_name(name: Option<&str>, number: usize, seconds: Option<u32>, show: Option<&ShowDisc>) -> String {
+    let named = extra_title(name);
+    let mut before = Vec::new();
+    if let Some(show) = show {
+        before.extend(show.season.map(|season| format!("Season {season:02}")));
+        if named.is_none() {
+            before.push(show.disc.clone());
+        }
+    }
+    let name = named.unwrap_or_else(|| match seconds {
+        Some(seconds) => format!("Extra {number:02} ({} min)", seconds.saturating_add(30) / 60),
+        None => format!("Extra {number:02}"),
+    });
+    if before.is_empty() {
+        name
+    } else {
+        format!("{} - {name}", before.join(" "))
+    }
+}
+
+/// The path in `kind`'s folder beside `main`, the final path of the film or of an episode. `copy` Some(2) adds " (2)",
+/// for which the name is cut first, so that the number is never lost. Def: what-to-keep plan 6, T4.
+pub fn extra_path(main: &NamedPath, kind: ExtraKind, name: &str, copy: Option<u32>) -> NamedPath {
+    let suffix = copy.map(|n| format!(" ({n})")).unwrap_or_default();
+    let stem = sanitise_within(name, false, COMPONENT_MAX_BYTES - EXTENSION.len() - suffix.len());
+    // The film's folder, or the show's (not the season's): the one place that chooses it (KP6-R8).
+    let mut components: Vec<String> = main.components.iter().take(1).cloned().collect();
+    components.push(kind.folder().to_string());
+    components.push(file_name(&format!("{stem}{suffix}")));
+    named(&main.root, components)
 }
 
 #[cfg(test)]
@@ -1557,5 +1609,67 @@ mod tests {
             r#"{"root":"/srv/media/Shows","components":["Example Show (2005) {tmdb-4343}","Season 03","Example Show (2005) - S03E16 - First Day.mkv"],"path":"/srv/media/Shows/Example Show (2005) {tmdb-4343}/Season 03/Example Show (2005) - S03E16 - First Day.mkv"}"#
         );
         assert_eq!(serde_json::from_str::<NamedPath>(&text).unwrap(), path);
+    }
+
+    #[test]
+    fn an_extra_is_named_by_thediscdb_or_by_its_number() {
+        assert_eq!(extra_name(Some("Making of: Part 1"), 1, Some(741), None), "Making of - Part 1");
+        assert_eq!(extra_name(None, 1, Some(741), None), "Extra 01 (12 min)");
+        assert_eq!(extra_name(None, 1, Some(750), None), "Extra 01 (13 min)");
+        assert_eq!(extra_name(Some("???"), 1, Some(741), None), "Extra 01 (12 min)");
+        assert_eq!(extra_name(None, 12, None, None), "Extra 12");
+    }
+
+    #[test]
+    fn a_show_s_extra_names_its_season_and_disc() {
+        let show = |season, disc: &str| ShowDisc { season, disc: disc.to_string() };
+        let second = show(Some(1), "Disc 2");
+        assert_eq!(extra_name(Some("Gag Reel"), 1, Some(741), Some(&second)), "Season 01 - Gag Reel");
+        assert_eq!(extra_name(None, 1, Some(741), Some(&second)), "Season 01 Disc 2 - Extra 01 (12 min)");
+        let signs = show(Some(1), "Disc 0a1b2c3d");
+        assert_eq!(extra_name(None, 1, Some(741), Some(&signs)), "Season 01 Disc 0a1b2c3d - Extra 01 (12 min)");
+        let unknown = show(None, "Disc 2");
+        assert_eq!(extra_name(None, 1, Some(741), Some(&unknown)), "Disc 2 - Extra 01 (12 min)");
+        assert_eq!(extra_name(Some("Gag Reel"), 1, Some(741), Some(&unknown)), "Gag Reel");
+    }
+
+    #[test]
+    fn an_extra_stands_in_the_film_s_folder() {
+        let parts = |parts: &[&str]| parts.iter().map(|part| part.to_string()).collect::<Vec<_>>();
+        let film = named("/library/Movies", parts(&["Film (2001) {tmdb-1}", "Film (2001) {tmdb-1} - 1080p.mkv"]));
+        let teaser = extra_path(&film, ExtraKind::Trailer, "Teaser", None);
+        assert_eq!(teaser.root, "/library/Movies");
+        assert_eq!(teaser.components, parts(&["Film (2001) {tmdb-1}", "Trailers", "Teaser.mkv"]));
+        assert_eq!(teaser.path, "/library/Movies/Film (2001) {tmdb-1}/Trailers/Teaser.mkv");
+
+        let episode = parts(&["Show (2001) {tmdb-2}", "Season 01", "Show (2001) - S01E01.mkv"]);
+        let gag = extra_path(&named("/library/Shows", episode), ExtraKind::Other, "Gag Reel", None);
+        assert_eq!(gag.components, parts(&["Show (2001) {tmdb-2}", "Other", "Gag Reel.mkv"]));
+
+        let second = extra_path(&film, ExtraKind::Trailer, "Teaser", Some(2));
+        assert_eq!(second.components.last().map(String::as_str), Some("Teaser (2).mkv"));
+
+        let long = extra_path(&film, ExtraKind::Other, &"a".repeat(300), Some(2));
+        let file = long.components.last().expect("a file name");
+        assert!(file.len() <= COMPONENT_MAX_BYTES, "{}", file.len());
+        assert!(file.ends_with(" (2).mkv"), "{file}");
+
+        // Three bytes for each letter: the cut falls between two of them.
+        let long = extra_path(&film, ExtraKind::Other, &"\u{65e5}".repeat(120), Some(2));
+        let file = long.components.last().expect("a file name");
+        let letters = file.strip_suffix(" (2).mkv").unwrap_or_else(|| panic!("{file}"));
+        assert!(letters.chars().all(|letter| letter == '\u{65e5}'), "{letters}");
+        assert!((COMPONENT_MAX_BYTES - 2..=COMPONENT_MAX_BYTES).contains(&file.len()), "{}", file.len());
+    }
+
+    /// A name that cleans to nothing is none, and so is one of marks that nobody sees: both are named by their number.
+    #[test]
+    fn a_name_that_says_nothing_is_no_name() {
+        for name in [None, Some(""), Some("???"), Some("\u{200b}\u{200e}"), Some("\u{feff} ?")] {
+            assert_eq!(extra_title(name), None, "{name:?}");
+            assert_eq!(extra_name(name, 2, Some(300), None), "Extra 02 (5 min)", "{name:?}");
+        }
+        assert_eq!(extra_title(Some("Gag\u{200b} Reel?")).as_deref(), Some("Gag Reel"));
+        assert_eq!(extra_name(Some("\u{200e}Teaser"), 1, None, None), "Teaser");
     }
 }

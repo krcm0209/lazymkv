@@ -34,6 +34,12 @@ use crate::{argument_error, Env};
 pub(crate) use discard::discard;
 use one_line::approval;
 
+/// Whether `word`, a title's role or the answer for it, makes it neither the film nor an episode: not wanted, or an
+/// extra, whose tracks are not asked about.
+fn is_no_main_title(word: &str) -> bool {
+    [NOT_WANTED, EXTRA].contains(&word)
+}
+
 /// The line that ends a review nothing came of: the owner said "not yet", or the input ended.
 pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
 /// The line after the engine's `ok` to the answers (ruling T32-R6): it says how to watch the job, and does not wait for
@@ -58,6 +64,10 @@ const REFILED: &str = "Accepted. The job is queued to file again; watch it with:
 const FILE_IT_AGAIN: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
 /// What is said of a filed job when no answer changes an item: nothing is asked and nothing is sent (ruling T33-R13).
 const NO_CHANGE_FILED: &str = "Your answers change nothing, so the job stays as it is filed.";
+/// The word for a title that is not wanted, as an answer and as the role that stands.
+const NOT_WANTED: &str = "not_wanted";
+/// The word for an extra (the what-to-keep design, plan 6, T7), used in the same way.
+const EXTRA: &str = "extra";
 /// The question after the last item's; Enter is "not yet" (ruling T32-E29).
 const FILE_IT_NOW: &str = "File it now?  y yes   n not yet   x discard the job     [Enter = n]";
 /// What is said before `FILE_IT_NOW` when no answer changes an item (ruling T32-E27).
@@ -306,7 +316,9 @@ impl Session<'_> {
         if self.doc.show.is_some() {
             return folder.into_iter().collect();
         }
-        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(|title| title.role != "not_wanted").collect();
+        // An extra is no title of the film.
+        let is_wanted = |title: &&DocTitle| !is_no_main_title(&title.role);
+        let wanted: Vec<&DocTitle> = self.doc.titles.iter().filter(is_wanted).collect();
         let mut unanswered = Vec::new();
         let identity_open = self.doc.points.iter().any(|point| {
             point.kind == PointKind::Identity
@@ -338,7 +350,7 @@ impl Session<'_> {
             return Vec::new();
         }
         let answered = |item: &Item| words.iter().any(|(id, _)| *id == item.id);
-        let dropped = self.not_wanted_keys(words);
+        let dropped = self.left_keys(words);
         self.questions()
             .into_iter()
             .filter(|(key, item)| item.kind == ItemKind::Collision && !answered(item) && !dropped.contains(key))
@@ -418,10 +430,10 @@ impl Session<'_> {
         (!repeated).then_some(kept)
     }
 
-    /// The keys of the titles that `words` answer `not_wanted`.
-    fn not_wanted_keys(&self, words: &[(String, String)]) -> Vec<String> {
+    /// The keys of the titles that `words` answer `not_wanted` or `extra`.
+    fn left_keys(&self, words: &[(String, String)]) -> Vec<String> {
         let given_up = |item: &Item| {
-            item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && word == "not_wanted")
+            item.kind == ItemKind::Title && words.iter().any(|(id, word)| *id == item.id && is_no_main_title(word))
         };
         self.doc.titles.iter().filter(|title| title.items.iter().any(given_up)).map(|title| title.key.clone()).collect()
     }
@@ -437,11 +449,11 @@ impl Session<'_> {
         if self.doc.show.is_some() {
             review_tv::every_title_named(&self.doc, &answers.overrides)?;
             let mut overrides = review_doc::naming_every_title(&self.doc, answers.overrides);
-            // A title answered not wanted gets no track answer, also one a group's answer repeated onto it.
+            // A title answered not wanted or an extra gets no track answer, also one a group's answer repeated onto it.
             let ignored: Vec<u32> = overrides
                 .titles
                 .iter()
-                .filter(|entry| entry.role == TitleRole::Ignored)
+                .filter(|entry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra))
                 .map(|entry| entry.title)
                 .collect();
             overrides.audio.retain(|entry| !ignored.contains(&entry.title));

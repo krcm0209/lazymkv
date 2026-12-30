@@ -13,6 +13,7 @@ use crate::check_text::CheckCode;
 use crate::job::{FailureClass, NotifyEvent, State};
 use crate::keep::Key;
 use crate::lookup::tmdb::TmdbIdentity;
+use crate::pace::PaceKind;
 use crate::plan::season::episodes_sentence;
 use crate::plan::Plan;
 use crate::record::JobRecord;
@@ -217,6 +218,9 @@ pub enum Request {
     Shutdown {
         /// Whether to stop with a job still running.
         force: bool,
+        /// Whether to stop once the running steps have ended, from the optional payload key `wait`; false without it.
+        /// `force` counts before it. Def and use: the installer's watcher, task 4.
+        wait: bool,
         /// Why the engine is stopped, from the optional payload key `reason`; `stop` without it. Def: the desktop
         /// app's engine part, task 1. Use: the desktop app's engine part, task 3.
         reason: StopReason,
@@ -381,10 +385,12 @@ struct RowsPayload {
     names: Vec<String>,
 }
 
-/// The payload of `shutdown`: `force` is required (Ruling T7-i), `reason` is optional.
+/// The payload of `shutdown`: `force` is required (Ruling T7-i), `wait` and `reason` are optional.
 #[derive(serde::Deserialize)]
 struct ShutdownPayload {
     force: bool,
+    #[serde(default)]
+    wait: bool,
     #[serde(default)]
     reason: StopReason,
 }
@@ -518,8 +524,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "run_selftest" => Request::RunSelftest { names: decode::<RowsPayload>(kind, payload)?.names },
         "history" => Request::History { before: decode::<HistoryPayload>(kind, payload)?.before },
         "shutdown" => {
-            let ShutdownPayload { force, reason } = decode(kind, payload)?;
-            Request::Shutdown { force, reason }
+            let ShutdownPayload { force, wait, reason } = decode(kind, payload)?;
+            Request::Shutdown { force, wait, reason }
         }
         "hello" => {
             let HelloPayload { client, version } = decode(kind, payload)?;
@@ -687,7 +693,8 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 }
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
-/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18).
+/// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18),
+/// `expected_disc_out_unix`, `expected_in_library_unix` and `expected`.
 /// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
@@ -728,29 +735,41 @@ pub struct JobSummary {
     /// `docs/phase2/engine.md`). The words are the engine's, so `job_summary` gives None. Always written. Def: the
     /// desktop app's engine part, task 14. Use: the desktop app.
     pub sentence: Option<String>,
+    /// When the disc is expected to be out, in Unix seconds. Absent when that cannot be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_disc_out_unix: Option<u64>,
+    /// When the film is expected to be in the library, in Unix seconds. Absent when that cannot be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_in_library_unix: Option<u64>,
+    /// The expected times as one sentence in the engine's local time, or why there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
 }
 
-/// What the plan's notes say of titles: each title it left out (`title_left_out`), and each label that names a cut
-/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7). Where a review or a
-/// remembered file assigned the titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
+/// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
+/// TheDiscDB does not list (`unlisted_label_cut`; the what-to-keep design, plan 3, Task 7), and the titles that are no
+/// extras since they are a loop (`extra_left_out`; plan 6, Task 3). Where a review or a remembered file assigned the
+/// titles, the plan's own choice is not said. Use: `job_summary`, `review_doc::build`.
 pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
     let assigned = plan.titles.iter().any(|title| title.remembered);
     let said = |noted: &&Noted| match noted.note {
         Note::TitleLeftOut => !assigned,
-        Note::UnlistedLabelCut => true,
+        Note::UnlistedLabelCut | Note::ExtraLeftOut => true,
         _ => false,
     };
     plan.notes.iter().filter(said).cloned().collect()
 }
 
 /// The summary of `record` (design part 9.3). `review_reasons` is `sorted_unique` over the plan's `reviews`, each
-/// title's `rip_reviews` and each title's `decision.reviews`; `class` and `message` are Some only when the state is
-/// `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling T7-d). `struggling` is false: the record
-/// does not hold the mark (T35-R12). `sentence` is None: its words are the engine's. `notes` are the record's, then
-/// `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
+/// title's `rip_reviews` and each title's `decision.reviews`, but not an extra's, which never holds a job; `class` and
+/// `message` are Some only when the state is `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling
+/// T7-d). `struggling` is false: the record does not hold the mark (T35-R12). `sentence` is None: its words are the
+/// engine's. So are the three expected keys, which take the measured speeds and a clock. `notes` are the record's,
+/// then `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
-    for title in &record.titles {
+    let is_extra = |key: &str| record.plan.as_ref().is_some_and(|plan| plan.is_extra(key));
+    for title in record.titles.iter().filter(|title| !is_extra(&title.key)) {
         reasons.extend(title.rip_reviews.iter().copied());
         reasons.extend(title.decision.iter().flat_map(|decision| decision.reviews.iter().copied()));
     }
@@ -774,6 +793,9 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         struggling: false,
         filed_unix: record.filed_unix,
         sentence: None,
+        expected_disc_out_unix: None,
+        expected_in_library_unix: None,
+        expected: None,
     }
 }
 
@@ -817,6 +839,10 @@ pub struct Overview {
     /// The questions on what to keep that are open (`Keep::open`; the what-to-keep design, part 8).
     #[serde(default)]
     pub keep_open: Vec<Key>,
+    /// What an update changed about what is kept (`keep::News::text`), for as long as it holds; not written otherwise.
+    /// Def: what-to-keep plan 6, Task 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_news: Option<String>,
     /// The discs that wait in a drive without a job, by drive (the what-to-keep design, part 8).
     #[serde(default)]
     pub discs_waiting: Vec<DiscWaiting>,
@@ -826,6 +852,10 @@ pub struct Overview {
     /// The optical drives; empty from an engine that does not say.
     #[serde(default)]
     pub drives: Vec<DriveSummary>,
+    /// The newest version of lazymkv, when it is newer than the engine. None when there is none or none is known, while
+    /// `version_check` is off, and from an engine that does not say. Def: the notice about new versions, task 3.
+    #[serde(default)]
+    pub new_version: Option<String>,
 }
 
 /// The engine that answers. Def: the desktop app's engine part, task 1. Use: the desktop app's engine part, task 2.
@@ -947,6 +977,12 @@ pub struct Progress {
     /// the desktop app's engine part, task 1. Use: the desktop app's engine part, task 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overall: Option<f64>,
+    /// The piece of the step that runs, in a step that has several; `fraction` is then that piece's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<PaceKind>,
+    /// The step's time limit in seconds, in a step that reports no fraction of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_s: Option<u64>,
 }
 
 /// The self-test's result (spec 4.5; design part 9.3; Ruling S8): one check per required program and place. Def: T7.
@@ -1052,6 +1088,8 @@ mod tests {
 
     use super::*;
     use crate::job::{FailureClass, NotifyEvent, State, WaitReason};
+    use crate::plan::extras::ExtraKind;
+    use crate::plan::{season, PlannedRole};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
     use crate::review::ReviewReason;
     use crate::settings::{Settings, SettingsProblem};
@@ -1127,7 +1165,7 @@ mod tests {
         TitleRecord { key: key.to_string(), scan_title: 0, rip_index: Some(0), attempts: 2, verified: true,
             verify_failures: 0, read_errors: vec![], rip_reviews, decision: None, filed: None,
             in_library: None, rip_started_ms: None,
-            copy_index: None, read_failures: 0 }
+            copy_index: None, read_failures: 0, left_out: None }
     }
 
     /// The error reply `parse_request` refused `line` with, read back.
@@ -1264,7 +1302,7 @@ mod tests {
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
             (r#"{"v":1,"type":"history","id":2,"payload":{}}"#, Request::History { before: None }),
             (r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":true}}"#,
-                Request::Shutdown { force: true, reason: StopReason::Stop }),
+                Request::Shutdown { force: true, wait: false, reason: StopReason::Stop }),
             (r#"{"v":1,"type":"command","id":2,"payload":{"words":["plan","--job","a-1"]}}"#,
                 Request::Command { words: vec!["plan".to_string(), "--job".to_string(), job()] }),
             (r#"{"v":1,"type":"review_action","id":2,"payload":{"job":"a-1","action":"approve"}}"#,
@@ -1426,7 +1464,8 @@ mod tests {
     #[test]
     fn pushes_carry_a_null_id_except_command_output() {
         let progress = Push::Progress(Progress { job: "abc-1".to_string(), step: "RipTitle".to_string(),
-            title: Some("t00-00800".to_string()), fraction: 0.5, overall: None });
+            title: Some("t00-00800".to_string()), fraction: 0.5, overall: None, part: None,
+            limit_s: None });
         assert_eq!(push_line(&progress, Some(9)),
             r#"{"v":1,"type":"progress","id":null,"payload":{"job":"abc-1","step":"RipTitle","title":"t00-00800","fraction":0.5}}"#);
         let output = Push::CommandOutput { stream: OutputStream::Stderr, line: "plan: refused".to_string() };
@@ -1461,6 +1500,33 @@ mod tests {
             r#""struggling":false,"filed_unix":null,"sentence":null}"#));
         let running = job_summary(&record(State::Ripping, Some("ripping t00-00800")));
         assert_eq!((running.class, running.message), (None, None));
+    }
+
+    #[test]
+    fn a_summary_without_an_estimate_is_what_it_was() {
+        let text = concat!(
+            r#"{"id":"abc-1","state":{"state":"Failed","class":"Unknown","from":{"state":"Scanned"}},"title":null,"#,
+            r#""fingerprint":"ABC","drive":"tok0","created_unix":1800000000,"updated_unix":1800000060,"#,
+            r#""review_reasons":[],"notes":[],"class":"Unknown","message":"cancelled by the owner","#,
+            r#""struggling":false,"filed_unix":null,"sentence":null}"#);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) };
+        let summary = job_summary(&record(failed, Some(CANCELLED)));
+        assert_eq!(serde_json::to_string(&summary).unwrap(), text);
+        let read: JobSummary = serde_json::from_str(text).unwrap();
+        assert_eq!((read.expected_disc_out_unix, read.expected_in_library_unix, read.expected), (None, None, None));
+    }
+
+    #[test]
+    fn a_summary_with_an_estimate_carries_three_keys() {
+        let mut summary = job_summary(&record(State::Ripping, None));
+        summary.expected_disc_out_unix = Some(1_800_003_600);
+        summary.expected_in_library_unix = Some(1_800_006_600);
+        summary.expected = Some("No estimate yet.".to_string());
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(text.ends_with(concat!(
+            r#""struggling":false,"filed_unix":null,"sentence":null,"expected_disc_out_unix":1800003600,"#,
+            r#""expected_in_library_unix":1800006600,"expected":"No estimate yet."}"#)), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
     }
 
     /// T42-R18: a TV plan that names an episode adds the key `episodes` after `title`; `title` stays the show's.
@@ -1533,6 +1599,34 @@ mod tests {
         assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
     }
 
+    /// An extra never holds a job (the what-to-keep design, part 9.5).
+    #[test]
+    fn an_extra_gives_the_job_no_reason() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1]), (1, &[2])]);
+        plan.titles[0].key = "t00-00800".to_string();
+        plan.titles[1].key = "t01-00801".to_string();
+        let mut rec = record(State::Ripping, None);
+        rec.titles = vec![
+            title("t00-00800", vec![ReviewReason::ReadErrors]),
+            title("t01-00801", vec![ReviewReason::VerifyFailed]),
+        ];
+        rec.plan = Some(plan.clone());
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::VerifyFailed, ReviewReason::ReadErrors]);
+        plan.titles[1].role = PlannedRole::Extra { kind: ExtraKind::Other, name: None };
+        rec.plan = Some(plan);
+        assert_eq!(job_summary(&rec).review_reasons, vec![ReviewReason::ReadErrors]);
+    }
+
+    /// The note about the loops is a fact of the disc, so it is said also where a review assigned the titles.
+    #[test]
+    fn the_note_of_the_loops_is_said_beside_assigned_titles() {
+        let mut plan = season::tests::named(Some("Stand-in Show"), Some(2011), &[(1, &[1])]);
+        plan.titles[0].remembered = true;
+        let noted = |note| Noted { note, stream: None, detail: "why".to_string() };
+        plan.notes = vec![noted(Note::TitleLeftOut), noted(Note::ExtraLeftOut)];
+        assert_eq!(notes_on_titles(&plan), vec![noted(Note::ExtraLeftOut)]);
+    }
+
     #[test]
     fn a_job_update_flattens_its_summary_beside_plan_and_collisions() {
         let update = JobUpdate { summary: job_summary(&record(State::Verified, None)), plan: None,
@@ -1559,12 +1653,14 @@ mod tests {
             secrets: BTreeMap::from([("tmdb_token".to_string(), SecretState { set: false, host: None })]),
             selftest: SelfTest::default(),
             keep_open: vec![Key::Cuts],
+            keep_news: Some("what is new".to_string()),
             discs_waiting: vec![DiscWaiting { drive: "D:".to_string(), label: None, reason: "why".to_string() }],
             engine: EngineInfo { version: "0.1.0".to_string(), started_unix: 1_800_000_000 },
             drives: vec![
                 drive("D:", Some("Made-up Drive"), DriveState::Disc, Some("MADE_UP_FILM")),
                 drive("E:", None, DriveState::Empty, None),
             ],
+            new_version: Some("0.2.0".to_string()),
         }
     }
 
@@ -1582,20 +1678,23 @@ mod tests {
         let line = push_line(&Push::Snapshot(Snapshot { jobs: vec![], overview: overview() }), None);
         let Ok(Reply::Push(envelope)) = read_reply(&line) else { panic!("not a push: {line}") };
         let keys: Vec<&str> = envelope.payload.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "discs_waiting", "engine",
-            "drives"]);
+        assert_eq!(keys, ["jobs", "settings", "problems", "secrets", "selftest", "keep_open", "keep_news",
+            "discs_waiting", "engine", "drives", "new_version"]);
+        // Without news there is no key.
+        let without = serde_json::to_value(Overview { keep_news: None, ..overview() }).unwrap();
+        assert_eq!(without.get("keep_news"), None);
     }
 
     #[test]
     fn a_snapshot_of_an_older_engine_reads_with_no_version() {
         let mut old = serde_json::to_value(Snapshot { jobs: vec![], overview: overview() }).unwrap();
-        for key in ["keep_open", "discs_waiting", "engine", "drives"] {
+        for key in ["keep_open", "keep_news", "discs_waiting", "engine", "drives", "new_version"] {
             old.as_object_mut().unwrap().remove(key);
         }
-        let Overview { keep_open, discs_waiting, engine, drives, .. } =
+        let Overview { keep_open, keep_news, discs_waiting, engine, drives, new_version, .. } =
             serde_json::from_value::<Snapshot>(old).unwrap().overview;
-        assert_eq!((keep_open, discs_waiting), (vec![], vec![]));
-        assert_eq!((engine, drives), (EngineInfo::default(), vec![]));
+        assert_eq!((keep_open, keep_news, discs_waiting), (vec![], None, vec![]));
+        assert_eq!((engine, drives, new_version), (EngineInfo::default(), vec![], None));
     }
 
     #[test]
@@ -1617,12 +1716,26 @@ mod tests {
         assert_eq!(read(r#"{"v":1,"type":"hello","id":1,"payload":{"client":"else","version":""}}"#),
             Request::Hello { client: ClientKind::Other, version: "".into() });
         assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false}}"#),
-            Request::Shutdown { force: false, reason: StopReason::Stop });
+            Request::Shutdown { force: false, wait: false, reason: StopReason::Stop });
         assert_eq!(read(r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"update"}}"#),
-            Request::Shutdown { force: false, reason: StopReason::Update });
+            Request::Shutdown { force: false, wait: false, reason: StopReason::Update });
         // An unknown reason is an error, as an unknown value is everywhere else.
         let lunch = r#"{"v":1,"type":"shutdown","id":2,"payload":{"force":false,"reason":"lunch"}}"#;
         assert!(parse_request(lunch).is_err());
+    }
+
+    #[test]
+    fn a_shutdown_waits_only_when_it_says_so() {
+        let read = |payload: &str| {
+            parse_request(&format!(r#"{{"v":1,"type":"shutdown","id":2,"payload":{payload}}}"#)).map(|(_, read)| read)
+        };
+        let update = |wait| Request::Shutdown { force: false, wait, reason: StopReason::Update };
+        assert_eq!(read(r#"{"force":false,"reason":"update"}"#).unwrap(), update(false));
+        assert_eq!(read(r#"{"force":false,"wait":false,"reason":"update"}"#).unwrap(), update(false));
+        assert_eq!(read(r#"{"force":false,"wait":true,"reason":"update"}"#).unwrap(), update(true));
+        // Taken for a plain one, it would be refused where it was to wait.
+        assert!(read(r#"{"force":false,"wait":"yes","reason":"update"}"#).is_err());
+        assert!(read(r#"{"force":false,"wait":null,"reason":"update"}"#).is_err());
     }
 
     #[test]
@@ -1674,9 +1787,23 @@ mod tests {
     #[test]
     fn progress_writes_the_whole_discs_part_after_the_steps() {
         let progress = Progress { job: "abc-1".to_string(), step: "CopyDisc".to_string(), title: None, fraction: 0.5,
-            overall: Some(0.5) };
+            overall: Some(0.5), part: None, limit_s: None };
         let line = push_line(&Push::Progress(progress), None);
         assert!(line.ends_with(r#""title":null,"fraction":0.5,"overall":0.5}}"#), "{line}");
+    }
+
+    #[test]
+    fn progress_names_its_part_and_its_limit() {
+        let plain = Progress { job: "abc-1".to_string(), step: "ExtractSubtitleEvidence".to_string(), title: None,
+            fraction: 0.5, overall: None, part: Some(PaceKind::Reading), limit_s: None };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(text.ends_with(r#""fraction":0.5,"part":"reading"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Progress>(&text).unwrap(), plain);
+        let limited = Progress { step: "MakeMenuMap".to_string(), fraction: 0.0, part: None, limit_s: Some(14_400),
+            ..plain };
+        let text = serde_json::to_string(&limited).unwrap();
+        assert!(text.ends_with(r#""fraction":0.0,"limit_s":14400}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Progress>(&text).unwrap(), limited);
     }
 
     #[test]
@@ -1708,6 +1835,7 @@ mod tests {
         value["discs_waiting"] = json!([]);
         value["engine"] = json!(EngineInfo::default());
         value["drives"] = json!([]);
+        value["new_version"] = json!(null);
         value["selftest"]["finished_unix"] = json!(null);
         assert_eq!(serde_json::to_value(&older).unwrap(), value);
         value["keep_open"] = json!(Key::ALL.map(Key::as_str));

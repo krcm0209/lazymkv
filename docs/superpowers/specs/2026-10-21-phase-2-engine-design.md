@@ -160,7 +160,7 @@ Phase 2 builds three of spec 4.1's four executables, `lazymkv-engine.exe`, `lazy
 
 ### 3.1 Starting the engine
 
-The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Amended after phase 3's acceptance (OR-4 and OR-10, `docs/phase3/engine-start.md`): the task has a sign-in trigger for the owner's own account, 30 seconds after the sign-in, and its action runs the engine with `--no-window`, which hides the engine's console window before anything else, so no window on the desktop can be closed to stop it. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
+The engine runs as a scheduled task in the owner's desktop session (P5). The task has no trigger; its principal is the owner's own account, logged on interactively, at the highest run level, which is spec 4.1's principal without the logon trigger. Amended after phase 3's acceptance (OR-4 and OR-10, `docs/phase3/engine-start.md`): the task has a sign-in trigger for the owner's own account, 30 seconds after the sign-in, and its action runs the engine with `--no-window`, which hides the engine's console window before anything else, so no window on the desktop can be closed to stop it. Amended 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): with `--no-window` the program is first a watcher, which starts itself once more as the engine and starts it again when it ended by itself. Phase 0's task `lazymkv-phase0` made every recording this way, because the shares, the saved credentials and the drive are reachable from the desktop session, and the share is denied over SSH.
 
 A PowerShell script, `scripts/engine-task.ps1`, modelled on phase 0's `run-interactive.ps1`, registers and starts the task under the name `lazymkv-engine`. P5 allows a script or a `lazymkvctl` command; a script does it because Task Scheduler's own interface is COM, which phase 2 leaves to phase 5 [ARCH-3]. The script refuses to act while the task is running. Otherwise, run over SSH through `scripts/box.sh` like every other command on the mini PC, it works in this order:
 
@@ -233,7 +233,9 @@ A new request, `shutdown`, stops the engine, and `lazymkvctl stop` sends it [ARC
 2. deletes each such job's partial final file in its library root's `.lazymkv-partial` folder;
 3. persists every job and exits.
 
-The rips and the rest of the staging data stay for Retry or phase 3's Discard (R-A1). In a console run, Ctrl+C is a forced shutdown. On exit the engine releases the mutex and closes the pipe, and the task ends. A logoff, or ending the task from Task Scheduler, stops the engine without the request; ProcessGuard's Job Objects then end its tools, and at the next start the engine performs what `core::job::resume` returns for each job [PIPE-1-interim].
+The rips and the rest of the staging data stay for Retry or phase 3's Discard (R-A1). In a console run, Ctrl+C is a forced shutdown. On exit the engine releases the mutex and closes the pipe, and the task ends. A logoff stops the engine without the request; ProcessGuard's Job Objects then end its tools, and at the next start the engine performs what `core::job::resume` returns for each job [PIPE-1-interim].
+
+Added 2026-12-29 (PU-10, `docs/phase5/stopping-and-coming-back.md`): `shutdown` with `wait` set, which `lazymkvctl stop --wait` sends, is not refused while a step runs. The running steps end, no other starts but `VerifyFile`, `Eject` and, when it is the whole step, `DeletePartialFile`, and the engine then stops; when no client that asked is still connected, it goes on. Answers that were given and wait for their turn are written to `kept-answers.json` at a `shutdown` and when a failed part ends the engine, and given again after the next start; a logoff writes none. Ending the task from Task Scheduler ends only the watcher (part 3.1), so the engine goes on.
 
 ### 3.9 What of spec 4.1 waits for phase 5
 
@@ -547,6 +549,8 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `<tuning_root>\recordings\<job id>\`, `<tuning_root>\dataset\<job id>\<title key>\` | The tuning folder's two trees [EVID-2] (part 7.5), described in spec 7 as amended (part 13) |
 | `%ProgramData%\lazymkv\settings.json` | Named by spec 4.5 |
 | `%ProgramData%\lazymkv\drives.json` | Named by spec 10.2; its format is in part 7.4 |
+| `%ProgramData%\lazymkv\kept-answers.json` | Answers that waited for their turn at a stop, read and deleted at the next start (part 3.8) (added 2026-12-29, `docs/phase5/stopping-and-coming-back.md`) |
+| `%ProgramData%\lazymkv\version-check.json` | When GitHub was asked for a new version last, the newest one and the one that was told (added 2026-12-29, `docs/phase5/version-notice.md`) |
 | `%ProgramData%\lazymkv\engine.log` | New in phase 2 (part 3.5) |
 | `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |
@@ -822,7 +826,7 @@ A job summary holds `id`, `state` (the `core::job::State` as it serialises), `ti
 | `rip_again` | spec 4.5 | yes |
 | `run_selftest` | spec 4.5 | yes |
 | `history` | new in phase 2 | yes [ENG-10] |
-| `shutdown` | new in phase 2 | yes [ARCH-15] (part 3.8) |
+| `shutdown` | new in phase 2 | yes [ARCH-15] (part 3.8); `wait` since 2026-12-29 |
 | `command` | new in phase 2 | yes (P23, part 9.5) |
 | `review_action` | spec 4.5 | `approve` with no changes only (P25); every other action refused with an error naming phase 3 (R-A8) |
 | `ui_quit` | spec 4.5 | refused with an error naming phase 5 (R-A8); phase 5a accepts it from the desktop app (spec 4.5) |
@@ -900,7 +904,7 @@ The command set follows ENG-14, narrowed by P2 and R-A1, with P25's `approve`.
 | `selftest` | engine | `run_selftest` |
 | `retry JOB`, `cancel JOB`, `rip-again JOB` | engine | `retry`, `cancel`, `rip_again` |
 | `approve JOB` | engine | `review_action` with `approve` and no overrides, accepting the shown reasons unchanged (P25) |
-| `stop [--force]` | engine | `shutdown` |
+| `stop [--force \| --wait]` | engine | `shutdown` |
 | `plan`, `decide`, `retune` | local, or the engine with `--job` or `--jobs` | the `dev` library, or `command` (part 9.5) |
 | `licenses` | local | Prints lazymkv's licence; the ocrs models' CC-BY-SA-4.0 licence and attribution; TMDb's attribution; the compiled-in crates' notices; and the bundled tools' licences when a `licenses\` folder sits beside the release's `bin\` (part 11.4) |
 | `export-models DIR` | local | Writes the two embedded model files out unmodified |

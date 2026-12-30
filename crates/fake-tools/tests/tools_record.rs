@@ -1,5 +1,5 @@
-//! tools::run_recorded against the stand-in (design parts 5.3, 7.2). The scenario sits beside the copied stand-in,
-//! so no environment variable is passed (S15).
+//! tools::run_recorded and tools::run_kept against the stand-in (design parts 5.3, 7.2; FM-3). The scenario sits
+//! beside the copied stand-in, so no environment variable is passed (S15).
 
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::settings::Settings;
@@ -7,7 +7,7 @@ use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_engine::testkit::BusyRetry;
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::{GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
-use lazymkv_tools::{run_recorded, with_suffix, CancelToken, LineAction, Limits, RunResult, ToolCtx};
+use lazymkv_tools::{run_kept, run_recorded, with_suffix, CancelToken, Keep, LineAction, Limits, RunResult, ToolCtx};
 use std::fs;
 use std::io::{self, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -278,6 +278,123 @@ fn a_panicking_line_callback_kills_the_child_and_run_recorded_panics() {
     let panicked = receiver.recv_timeout(Duration::from_secs(10)).expect("run_recorded did not return within 10 s");
     assert!(panicked, "run_recorded swallowed the panic");
     assert!(reaped.load(Ordering::SeqCst), "the child was not killed and waited for");
+}
+
+/// Runs the stand-in with `Keep::ErrorsOnly`, as `run` runs it with `run_recorded`, under `guard`.
+fn run_errors_only(
+    guard: &dyn ProcessGuard,
+    tool: &Path,
+    out: &Path,
+    limit: Option<Duration>,
+    cancel: CancelToken,
+    on_line: &mut dyn FnMut(&str) -> LineAction,
+) -> io::Result<(RunResult, Seen)> {
+    let host = FakeHost::new("2026-10-23", NOW);
+    let limits = Limits::from_settings(&Settings::default());
+    let seen = Mutex::new(Vec::new());
+    let on_output = |stream: OutputStream, line: &str| {
+        let name = if matches!(stream, OutputStream::Stdout) { "stdout" } else { "stderr" };
+        seen.lock().unwrap().push((name, line.to_string()));
+    };
+    let ctx = ToolCtx { guard, host: &host, limits: &limits, cancel, on_output: &on_output, on_progress: &|_: f64| {} };
+    let spawn = Spawn { program: tool.to_path_buf(), args: vec!["info".to_string()], ..Spawn::default() };
+    let result = run_kept(&ctx, &spawn, out, Keep::ErrorsOnly, limit, on_line)?;
+    Ok((result, seen.into_inner().unwrap()))
+}
+
+/// The names of the files in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn errors_only_keeps_no_output() {
+    let dir = Scratch::new("rec-errors-only");
+    let tool = stand_in(&dir, r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","stderr":"err.txt","exit_code":3}]}"#);
+    dir.write("out.txt", b"0,K__\r\ncaf\xe9\n2,no line end");
+    dir.write("err.txt", "warn\n");
+    let out = dir.0.join("job/piece-1-rip");
+    let guard = BusyRetry(StdProcessGuard);
+    let mut lines = Vec::new();
+
+    let (result, seen) = run_errors_only(&guard, &tool, &out, None, CancelToken::default(), &mut |line| {
+        lines.push(line.to_string());
+        LineAction::Continue
+    })
+    .unwrap();
+
+    assert_eq!(lines, ["0,K__", "caf\u{fffd}", "2,no line end"]);
+    assert_eq!(names(&dir.0.join("job")), ["piece-1-rip.exit.json", "piece-1-rip.stderr"]);
+    assert_eq!(fs::read(with_suffix(&out, ".stderr")).unwrap(), b"warn\n");
+    let exit: serde_json::Value = serde_json::from_slice(&fs::read(with_suffix(&out, ".exit.json")).unwrap()).unwrap();
+    assert_eq!((exit["exit_code"].clone(), exit["lines"].clone()), (serde_json::json!(3), serde_json::json!(3)));
+    assert!(result.stdout.is_empty());
+    assert_eq!((result.exit_code, result.lines, result.timed_out, result.cancelled), (Some(3), 3, false, false));
+    assert_eq!(seen, [("stderr", "warn".to_string())], "standard output is not handed to on_output");
+}
+
+/// The three ways to stop a run stop one that keeps no output too: the limit, the cancel and a line's own kill.
+#[test]
+fn errors_only_is_stopped_by_the_limit_a_cancel_and_a_line() {
+    let dir = Scratch::new("rec-errors-only-stop");
+    let tool = stand_in(&dir, r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","hang_after_line":1}]}"#);
+    dir.write("out.txt", "0,K__\n1,K__\n");
+    let guard = BusyRetry(StdProcessGuard);
+    let short = Some(Duration::from_millis(200));
+    let out = |name: &str| dir.0.join(name);
+
+    let (late, _) =
+        run_errors_only(&guard, &tool, &out("limit"), short, watchdog(), &mut |_| LineAction::Continue).unwrap();
+    let token = CancelToken::default();
+    let trigger = token.clone();
+    let (cancelled, _) = run_errors_only(&guard, &tool, &out("cancel"), BACKSTOP, token, &mut |_| {
+        trigger.cancel();
+        LineAction::Continue
+    })
+    .unwrap();
+    let (killed, _) =
+        run_errors_only(&guard, &tool, &out("kill"), BACKSTOP, CancelToken::default(), &mut |_| LineAction::Kill)
+            .unwrap();
+
+    assert_eq!((late.timed_out, late.cancelled), (true, false));
+    assert_eq!((cancelled.timed_out, cancelled.cancelled, cancelled.lines), (false, true, 1));
+    assert_eq!((killed.timed_out, killed.cancelled, killed.lines), (false, false, 1));
+    for run in [late, cancelled, killed] {
+        assert_ne!(run.exit_code, Some(0));
+        assert!(run.elapsed_ms < 10_000, "{}", run.elapsed_ms);
+    }
+}
+
+/// A run that keeps no output leaves no tool behind either when it cannot go on: a line callback that panics, and an
+/// error file that cannot be made because a folder has its name.
+#[test]
+fn errors_only_leaves_no_tool_running_after_a_panic_or_an_error() {
+    let dir = Scratch::new("rec-errors-only-reap");
+    let tool = stand_in(&dir, r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","hang_after_line":1}]}"#);
+    dir.write("out.txt", "0,K__\n1,K__\n");
+    fs::create_dir(dir.0.join("no-file.stderr")).unwrap();
+    for (name, panics) in [("panic", true), ("no-file", false)] {
+        let (tool, out) = (tool.clone(), dir.0.join(name));
+        let reaped = Arc::new(AtomicBool::new(false));
+        let guard = Reaping(Arc::clone(&reaped));
+        let (sender, receiver) = mpsc::channel();
+        // On its own thread, so that a run that never returns fails the test instead of hanging it.
+        std::thread::spawn(move || {
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                run_errors_only(&guard, &tool, &out, None, CancelToken::default(), &mut |_| {
+                    panic!("the line callback failed")
+                })
+                .is_err()
+            }));
+            let _ = sender.send(ran.map_err(|_| "panicked"));
+        });
+        let ran = receiver.recv_timeout(Duration::from_secs(10)).expect("run_kept did not return within 10 s");
+        assert_eq!(ran, if panics { Err("panicked") } else { Ok(true) }, "{name}");
+        assert!(reaped.load(Ordering::SeqCst), "{name}: the tool was not killed and waited for");
+    }
 }
 
 /// A process runner that refuses its first `busy` spawns with `ExecutableFileBusy`, as Linux does while another test

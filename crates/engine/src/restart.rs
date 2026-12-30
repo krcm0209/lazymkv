@@ -390,6 +390,7 @@ mod tests {
                 .map(|(id, fp, handled)| (id.to_string(), DriveRecord { fingerprint: fp.map(str::to_string), handled: *handled }))
                 .collect::<BTreeMap<_, _>>(),
             drive_incapable: vec![],
+            told_questions: None,
         }
     }
 

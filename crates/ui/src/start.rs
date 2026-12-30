@@ -46,7 +46,7 @@ pub(crate) fn refuse(sentence: &str) -> ExitCode {
 }
 
 /// `refuse`, for a reason that is only a technical detail.
-pub(crate) fn cannot_start(detail: &str) -> ExitCode {
+fn cannot_start(detail: &str) -> ExitCode {
     refuse(&words::with_detail(words::CANNOT_START, detail))
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn data_folder() -> Option<PathBuf> {
 }
 
 /// This program's tasks in Task Scheduler, for the programs in its own folder.
-fn scheduler() -> io::Result<SchTasks> {
+pub(crate) fn scheduler() -> io::Result<SchTasks> {
     let program = std::env::current_exe()?;
     Ok(SchTasks {
         set: build::tasks(),

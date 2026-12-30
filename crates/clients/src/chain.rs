@@ -739,6 +739,22 @@ mod tests {
     }
 
     #[test]
+    fn the_record_of_a_film_whose_name_ends_in_marks_is_asked_after_one_search() {
+        // Finding H1 of phase 4b: the answer for the whole name lists the film under its name without the marks.
+        let t = RecordedTransport::new();
+        let inputs = chain(Some(DISC_ID), Some("Example Film (EXT.) PT. 1"));
+        misses(&t);
+        t.answer(&search_of(&inputs), 200, &search_body(&[(900008, "Example Film", "2001-12-18")]));
+        t.answer(&record_url(movie(900008)), 200, &movie_body(900008, "Example Film", "2001-12-18"));
+        let mut book = LookupBook::default();
+        round(&t, &mut book, &inputs);
+        let whole = search_url("Example Film (EXT.) PT. 1");
+        assert_eq!(urls(&t), [dischash_url(FP), discid_url(DISC_ID), whole, record_url(movie(900008))]);
+        assert_eq!(book.answers.record.as_ref().map(|record| record.identity), Some(movie(900008)));
+        assert_eq!(book.pending(), (false, false));
+    }
+
+    #[test]
     fn the_record_is_the_one_film_when_every_other_plausible_result_is_tv() {
         // Ruling A2 of 2026-11-23: a film and a TV entry of the disc's name; the film's record is fetched.
         let t = RecordedTransport::new();

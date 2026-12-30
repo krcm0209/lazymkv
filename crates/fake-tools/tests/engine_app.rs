@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Client, WAIT};
+use common::{Client, START, WAIT};
+use lazymkv_clients::LATEST_RELEASE_URL;
+use lazymkv_core::ipc::Envelope;
 use lazymkv_core::job::Event;
 use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness, StepScript};
-use lazymkv_engine::{AppTimes, StepResult};
+use lazymkv_engine::{AppTimes, StepResult, VERSION_FIRST_LOOK_MINUTES, VERSION_LOOK_MINUTES};
 use lazymkv_platform::{AppProgram, SecretStore};
 use lazymkv_tools::makemkv::LISTING_SILENT;
 use lazymkv_tools::Limits;
@@ -313,7 +315,7 @@ fn a_stop_says_why() {
         h.insert("tok0", DISC_A);
         h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
     }
-    let ways: [(&str, &str, fn(&Harness, &mut Client)); 6] = [
+    let ways: [(&str, &str, fn(&Harness, &mut Client)); 7] = [
         ("shutdown for an update", "update", |_, c| ok(c, json!({"force": false, "reason": "update"}))),
         ("shutdown with no reason", "stop", |_, c| ok(c, json!({"force": false}))),
         ("force while a step runs", "stop", |h, c| {
@@ -326,6 +328,10 @@ fn a_stop_says_why() {
         }),
         ("the shutdown handle", "stop", |h, _| h.shutdown_handle().shutdown(false)),
         ("the end of the program", "stop", |h, _| h.restart()),
+        ("a part that fails", "restart", |h, _| {
+            h.fail_drives();
+            let _ = h.ended();
+        }),
     ];
     for (way, reason, stop) in ways {
         let h = scripted(vec![("RunScan", StepScript::Hang)]);
@@ -336,6 +342,78 @@ fn a_stop_says_why() {
         assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": reason})), "{way}");
         assert_eq!(news.iter().filter(|envelope| envelope.kind == "stopping").count(), 1, "{way}: {news:?}");
     }
+}
+
+/// WR-R8: without its drives' thread the engine would run on and see no disc.
+#[test]
+fn a_part_that_fails_ends_the_engine_unasked() {
+    let h = scripted(vec![]);
+    h.fail_drives();
+    let (asked, stopped) = h.ended();
+    assert!(!asked);
+    assert_eq!(stopped, Err("lazymkv-engine: an engine thread panicked".to_string()));
+    assert!(h.engine_log().contains("the drives' thread failed, so the engine ends"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_stop_that_was_asked_for_is_known_as_one() {
+    let h = scripted(vec![]);
+    let (mut c, _) = opened(&h);
+    c.ok("shutdown", json!({"force": false}));
+    assert_eq!(h.ended(), (true, Ok(())));
+}
+
+/// Else the watcher would start an engine again that somebody stopped. The step goes on after its cancel, so the forced
+/// shutdown still waits for it when the thread fails.
+#[test]
+fn a_part_that_fails_during_an_asked_stop_leaves_it_one() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    c.send("shutdown", json!({"force": true}));
+    // A request is refused only while the forced shutdown waits.
+    assert_eq!(c.err("history", json!({})), STOPPING);
+    h.fail_drives();
+    h.wait("the line of the failure", |h| {
+        h.engine_log().contains("the drives' thread failed while the engine stops")
+    });
+    assert_eq!(c.err("history", json!({})), STOPPING, "the shutdown still waited");
+    let (asked, stopped) = h.ended();
+    assert!(asked && stopped.is_err(), "{asked}, {stopped:?}");
+    let (last, news) = c.to_the_end();
+    let last = last.unwrap_or_else(|| panic!("the last line is no push of the news: {news:?}"));
+    assert_eq!((last.kind.as_str(), &last.payload), ("stopping", &json!({"reason": "stop"})));
+}
+
+/// The drives' thread fails, and the clients' thread after it, while `h`'s engine has yet to wait for something.
+fn both_failures_are_logged(h: &Harness) {
+    h.fail_drives();
+    h.wait("the first failure", |h| h.engine_log().contains("the drives' thread failed, so the engine ends"));
+    h.clients_failed();
+    let _ = h.ended();
+    assert!(h.engine_log().contains("the clients' thread failed while the engine stops"), "{}", h.engine_log());
+}
+
+#[test]
+fn a_part_that_fails_while_the_last_step_ends_is_logged() {
+    let slow = StepResult { event: None, message: None };
+    let h = scripted(vec![("RunScan", StepScript::After(Duration::from_secs(3) * ci_factor(), slow))]);
+    h.insert("tok0", DISC_A);
+    h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
+    both_failures_are_logged(&h);
+}
+
+/// No step runs, so nobody reads the messages while the engine waits for a start of the app.
+#[test]
+fn a_part_that_fails_at_the_very_end_of_a_stop_is_logged() {
+    let h = scripted(vec![]);
+    let app = h.use_app(QUICK);
+    app.start_takes(LONG_START * ci_factor());
+    h.restart();
+    h.wait("the start is under way", |_| app.starts() == 1);
+    both_failures_are_logged(&h);
 }
 
 /// The step goes on after its cancel, so the forced shutdown still waits for it when the program stops the engine.
@@ -469,6 +547,359 @@ fn the_message_of_a_waiting_disc_goes_to_the_clients_and_to_the_channels_that_ar
     h.deliver();
     h.restart();
     assert_eq!(posted(&h), [(HOOK_URL.to_string(), notice)]);
+}
+
+// ---- The message after a crash (the installer's watcher, task 3) ----
+
+const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. \
+                         If this happens often, please report it.";
+
+#[test]
+fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("0xC0000005");
+    h.restart();
+    let line = "the engine before this one ended by itself with the code 0xC0000005";
+    assert!(h.engine_log().contains(line), "{}", h.engine_log());
+
+    // Another client gets nothing, and does not use the message up.
+    let (mut other, _) = opened(&h);
+    other.ok("hello", hello_as("else"));
+    let (mut app, _) = opened(&h);
+    app.ok("hello", hello_as("app"));
+    let notice = app.next_notice();
+    assert_eq!(notice["event"], "engine_restarted");
+    assert_eq!(notice["message"], RESTARTED);
+    for key in ["job_id", "fingerprint", "title", "drive"] {
+        assert_eq!(notice[key], Value::Null, "{key}");
+    }
+    // Once: not to a second hello, not to the next app, and not after the next start.
+    app.ok("hello", hello_as("app"));
+    let (mut next, _) = opened(&h);
+    next.ok("hello", hello_as("app"));
+    h.restart();
+    let (mut later, _) = opened(&h);
+    later.ok("hello", hello_as("app"));
+    h.restart();
+    for client in [&mut other, &mut app, &mut next, &mut later] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+}
+
+/// `Client`'s reads set a notice aside until it is asked for, so the order is read from the lines themselves.
+#[test]
+fn the_message_of_a_crash_comes_after_the_ok_of_hello() {
+    let h = scripted(vec![]);
+    h.restarted_after("3");
+    h.restart();
+    let mut app = Client::open(&h);
+    app.send("hello", hello_as("app"));
+    let mut kinds: Vec<String> = Vec::new();
+    while !kinds.iter().any(|kind| kind == "notice") {
+        let line = app.lines.recv_timeout(WAIT * ci_factor()).expect("a line from the engine");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        kinds.extend(line["type"].as_str().filter(|kind| ["ok", "notice"].contains(kind)).map(str::to_string));
+    }
+    assert_eq!(kinds, ["ok", "notice"]);
+}
+
+#[test]
+fn the_message_of_a_crash_goes_to_the_webhooks_that_are_on_with_no_client() {
+    let (h, _) = with_webhooks();
+    h.restarted_after("3");
+    h.restart();
+    // A stop waits for the notifier, so no request can still come.
+    h.restart();
+    let both = posted(&h);
+    assert_eq!(both.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL, HOOK_URL]);
+    for (_, body) in &both {
+        assert_eq!((&body["event"], &body["message"]), (&json!("engine_restarted"), &json!(RESTARTED)));
+    }
+    let (mut c, _) = opened(&h);
+    c.ok("settings_set", json!({"messages": {"webhook": false}}));
+    h.restarted_after("3");
+    h.restart();
+    h.restart();
+    let after: Vec<(String, Value)> = posted(&h).split_off(2);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!((after[0].0.as_str(), &after[0].1["event"]), (HA_URL, &json!("engine_restarted")));
+}
+
+// ---- The notice about a new version (the installer's pull request 3) ----
+
+const DAY: u64 = 86_400;
+const CHECK_FILE: &str = "version-check.json";
+const IS_OUT: &str = "lazymkv 0.2.0 is out. You have 0.1.0. You can download it from the lazymkv page on GitHub. \
+                      Nothing is installed by itself.";
+
+/// Both webhooks, and an engine that takes itself for version 0.1.0.
+fn first_release() -> (Harness, Client) {
+    let (h, _) = with_webhooks();
+    h.own_version(Some("0.1.0"));
+    h.restart();
+    let (c, _) = opened(&h);
+    (h, c)
+}
+
+/// GitHub's newest release is `version`, once the answers before this one are used.
+fn release(h: &Harness, version: &str) {
+    let answer = json!({"tag_name": format!("v{version}"), "name": "Made up"}).to_string();
+    h.http().answer(LATEST_RELEASE_URL, 200, answer.as_bytes());
+}
+
+/// How often GitHub was asked.
+fn asked(h: &Harness) -> usize {
+    h.http().requests().iter().filter(|(url, _)| url == LATEST_RELEASE_URL).count()
+}
+
+/// The look whose timer lasts `minutes`, at `at` seconds after `START`. It has ended when the engine has answered a
+/// request sent after it; a request to GitHub that it made can still be under way.
+fn look(h: &Harness, c: &mut Client, minutes: u32, at: u64) {
+    common::clock_at(h, at);
+    h.timers().fire_lasting(minutes);
+    c.ok("history", json!({}));
+}
+
+/// What version-check.json holds; None while there is none.
+fn kept(h: &Harness) -> Option<Value> {
+    fs::read(h.data().join(CHECK_FILE)).ok().map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+/// Waits until the engine has noted an answer that names `version`.
+fn noted(h: &Harness, version: &str) {
+    h.wait("the answer is noted", |h| kept(h).is_some_and(|kept| kept["newest"] == version));
+}
+
+/// Changes one key of the harness's settings.json.
+fn set_in_file(h: &Harness, key: &str, value: Value) {
+    let path = h.data().join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings[key] = value;
+    fs::write(&path, settings.to_string()).unwrap();
+}
+
+/// The versions of the notices among `news`, all of which must be of this kind.
+fn versions_told(news: &[Envelope]) -> Vec<String> {
+    let notices = news.iter().filter(|envelope| envelope.kind == "notice").map(|envelope| &envelope.payload);
+    let version = |notice: &Value| notice["version"].as_str().unwrap_or_else(|| panic!("{notice}")).to_string();
+    notices.map(version).collect()
+}
+
+#[test]
+fn a_new_version_is_told_once_and_stays_in_the_overview() {
+    let (h, mut c) = first_release();
+    c.ok("hello", hello_as("app"));
+    release(&h, "0.2.0");
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    let notice = c.next_notice();
+    assert_eq!(notice, json!({"event": "new_version", "version": "0.2.0", "job_id": null, "fingerprint": null,
+        "title": null, "drive": null, "message": IS_OUT, "time": START}));
+    c.until_overview(|overview| overview["new_version"] == "0.2.0");
+    let file = json!({"format": "lazymkv version check v1", "asked_unix": START, "newest": "0.2.0", "told": "0.2.0"});
+    assert_eq!(kept(&h), Some(file));
+
+    // A stop waits for the notifier, so no request can still come.
+    h.restart();
+    assert_eq!(posted(&h), [(HA_URL.to_string(), notice.clone()), (HOOK_URL.to_string(), notice)]);
+    let (mut c, snapshot) = opened(&h);
+    assert_eq!((&snapshot["new_version"], asked(&h)), (&json!("0.2.0"), 1));
+    c.ok("hello", hello_as("app"));
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, DAY);
+    h.wait("GitHub is asked again", |h| asked(h) == 2);
+    h.settle();
+    h.restart();
+    assert_eq!(versions_told(&c.to_the_end().1), [""; 0]);
+    assert_eq!(posted(&h).len(), 2);
+}
+
+#[test]
+fn github_is_asked_once_a_day() {
+    let (h, mut c) = first_release();
+    release(&h, "0.1.0");
+    assert_eq!(h.timers().pending(), [VERSION_FIRST_LOOK_MINUTES]);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.1.0");
+    assert_eq!(h.timers().pending(), [VERSION_LOOK_MINUTES]);
+    look(&h, &mut c, VERSION_LOOK_MINUTES, DAY - 1);
+    h.restart();
+    let (mut c, snapshot) = opened(&h);
+    assert_eq!(snapshot["new_version"], Value::Null);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, DAY - 1);
+    // The time is written before GitHub is asked, so an old one says that no request is under way.
+    assert_eq!((kept(&h).unwrap()["asked_unix"].as_u64(), asked(&h)), (Some(START), 1));
+    look(&h, &mut c, VERSION_LOOK_MINUTES, DAY);
+    assert_eq!(kept(&h).unwrap()["asked_unix"].as_u64(), Some(START + DAY));
+    h.wait("GitHub is asked again", |h| asked(h) == 2);
+    h.settle();
+    h.restart();
+    assert_eq!((versions_told(&c.to_the_end().1), posted(&h)), (vec![], vec![]));
+}
+
+#[test]
+fn nothing_is_asked_before_it_may_be() {
+    let prepared = |h: &Harness, case: &str| match case {
+        "switched off" => set_in_file(h, "version_check", json!(false)),
+        "not set up" => set_in_file(h, "setup_done", json!(false)),
+        "damaged" => fs::write(h.data().join("settings.json"), r#"{"version_check": false, "x"#).unwrap(),
+        "no release" => h.own_version(Some("0.0.0")),
+        "no version" => h.own_version(None),
+        "all is well" => {}
+        other => panic!("{other}"),
+    };
+    for (case, asks) in [
+        ("switched off", false),
+        ("not set up", false),
+        ("damaged", false),
+        ("no release", false),
+        ("no version", false),
+        ("all is well", true),
+    ] {
+        let h = scripted(vec![]);
+        h.own_version(Some("0.1.0"));
+        prepared(&h, case);
+        h.restart();
+        release(&h, "0.2.0");
+        let (mut c, _) = opened(&h);
+        let looks = !["no release", "no version"].contains(&case);
+        assert_eq!(h.timers().pending() == [VERSION_FIRST_LOOK_MINUTES], looks, "{case}");
+        look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+        look(&h, &mut c, VERSION_LOOK_MINUTES, 2 * DAY);
+        assert_eq!(kept(&h).is_some(), asks, "{case}");
+        h.settle();
+        assert_eq!(asked(&h) > 0, asks, "{case}");
+    }
+}
+
+#[test]
+fn a_switch_that_is_turned_off_silences_an_answer_that_is_on_its_way() {
+    let (h, mut c) = first_release();
+    c.ok("hello", hello_as("app"));
+    release(&h, "0.2.0");
+    let gate = h.http().gate(LATEST_RELEASE_URL);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    h.wait("GitHub is asked", |h| asked(h) == 1);
+    c.ok("settings_set", json!({"version_check": false}));
+    gate.open();
+    h.settle();
+    assert_eq!(kept(&h).unwrap()["newest"], Value::Null);
+    c.ok("settings_set", json!({"version_check": true}));
+    look(&h, &mut c, VERSION_LOOK_MINUTES, DAY);
+    assert_eq!(c.next_notice()["version"], "0.2.0");
+    c.until_overview(|overview| overview["new_version"] == "0.2.0");
+    // The line goes with the switch, and comes back with it.
+    c.ok("settings_set", json!({"version_check": false}));
+    c.until_overview(|overview| overview["new_version"] == Value::Null);
+    c.ok("settings_set", json!({"version_check": true}));
+    c.until_overview(|overview| overview["new_version"] == "0.2.0");
+    h.restart();
+    assert_eq!(versions_told(&c.to_the_end().1), [""; 0]);
+    assert_eq!(posted(&h).len(), 2);
+}
+
+#[test]
+fn without_the_app_the_message_is_kept_and_a_newer_one_takes_its_place() {
+    let (h, mut c) = first_release();
+    release(&h, "0.2.0");
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.2.0");
+    release(&h, "0.3.0");
+    look(&h, &mut c, VERSION_LOOK_MINUTES, DAY);
+    noted(&h, "0.3.0");
+    h.wait("both webhooks have both", |h| h.http().posts().len() == 4);
+    let told: Vec<Value> = posted(&h).into_iter().map(|(_, body)| body["version"].clone()).collect();
+    assert_eq!(told, ["0.2.0", "0.2.0", "0.3.0", "0.3.0"]);
+    let (mut app, _) = opened(&h);
+    app.ok("hello", hello_as("app"));
+    assert_eq!(app.next_notice()["version"], "0.3.0");
+    let (mut next, _) = opened(&h);
+    next.ok("hello", hello_as("app"));
+    h.restart();
+    for client in [&mut c, &mut app, &mut next] {
+        assert_eq!(versions_told(&client.to_the_end().1), [""; 0]);
+    }
+}
+
+/// A message that is kept for the app is out of date when it speaks of a version that was taken back, or when the user
+/// wants to hear of none any more.
+#[test]
+fn a_kept_message_that_is_out_of_date_is_not_given_to_the_app() {
+    for (case, line) in [("taken back", json!("0.2.1")), ("switched off", Value::Null)] {
+        let (h, mut c) = first_release();
+        release(&h, "0.3.0");
+        look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+        noted(&h, "0.3.0");
+        if case == "taken back" {
+            release(&h, "0.2.1");
+            look(&h, &mut c, VERSION_LOOK_MINUTES, DAY);
+            noted(&h, "0.2.1");
+        } else {
+            c.ok("settings_set", json!({"version_check": false}));
+        }
+        h.settle();
+        let (mut app, snapshot) = opened(&h);
+        assert_eq!(snapshot["new_version"], line, "{case}");
+        app.ok("hello", hello_as("app"));
+        h.restart();
+        assert_eq!(versions_told(&app.to_the_end().1), [""; 0], "{case}");
+    }
+}
+
+#[test]
+fn a_message_of_a_crash_is_kept_beside_the_one_of_a_new_version() {
+    let (h, _) = first_release();
+    h.restarted_after("3");
+    h.restart();
+    release(&h, "0.2.0");
+    let (mut c, _) = opened(&h);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.2.0");
+    c.ok("hello", hello_as("app"));
+    let events = [c.next_notice()["event"].clone(), c.next_notice()["event"].clone()];
+    assert_eq!(events, ["engine_restarted", "new_version"]);
+}
+
+#[test]
+fn no_answer_is_one_line_in_the_log() {
+    let (h, mut c) = first_release();
+    h.http().answer(LATEST_RELEASE_URL, 404, br#"{"message": "Not Found"}"#);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    let line = "GitHub gave no version number: HTTP 404\n";
+    h.wait("the line in the log", |h| h.engine_log().contains(line));
+    look(&h, &mut c, VERSION_LOOK_MINUTES, 3600);
+    let file = json!({"format": "lazymkv version check v1", "asked_unix": START, "newest": null, "told": null});
+    assert_eq!((kept(&h), asked(&h)), (Some(file), 1));
+    h.restart();
+    assert_eq!(h.engine_log().matches("GitHub").count(), 1, "{}", h.engine_log());
+    assert_eq!((versions_told(&c.to_the_end().1), posted(&h)), (vec![], vec![]));
+}
+
+#[test]
+fn a_file_that_cannot_be_written_keeps_github_unasked() {
+    let (h, mut c) = first_release();
+    release(&h, "0.2.0");
+    // Neither a file nor a rename takes the place of a folder.
+    fs::create_dir(h.data().join(CHECK_FILE)).unwrap();
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    look(&h, &mut c, VERSION_LOOK_MINUTES, 3600);
+    let line = "version-check.json could not be written, so GitHub is not asked: ";
+    assert_eq!(h.engine_log().matches(line).count(), 1, "{}", h.engine_log());
+    h.settle();
+    assert_eq!(asked(&h), 0);
+}
+
+#[test]
+fn a_damaged_file_is_begun_anew() {
+    let (h, _) = first_release();
+    release(&h, "0.2.0");
+    fs::write(h.data().join(CHECK_FILE), "{").unwrap();
+    h.restart();
+    let line = "version-check.json is dropped, so GitHub is asked anew: ";
+    assert_eq!(h.engine_log().matches(line).count(), 1, "{}", h.engine_log());
+    let (mut c, _) = opened(&h);
+    look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.2.0");
+    assert_eq!(kept(&h).unwrap()["told"], "0.2.0");
 }
 
 /// Its row passes and says so, and nobody is asked, also for an address that would not pass.

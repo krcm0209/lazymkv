@@ -73,6 +73,11 @@ pub use tasks::{RunError, TaskKind, TaskSet, TaskSpec, TaskState};
 pub mod cmdline;
 pub use cmdline::{windows_command_line, windows_env_block};
 
+/// The command line that opens lazymkvctl in a console window of its own (SP-R22), compiled and tested on every
+/// system. `win::open_in_console` starts it. Def: the desktop app's status page, task 1.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod console;
+
 mod plain;
 pub use plain::{is_plain_single, read_plain, PLAIN_MORE_THAN_ONE_LINK, PLAIN_NOT_A_PLAIN_FILE, PLAIN_TOO_LARGE};
 
@@ -459,6 +464,25 @@ pub fn add_folder_entry(folder: &Path, sid: &str) -> io::Result<()> {
     }
 }
 
+/// Opens up the folder `names`, one name for each folder below `base`, and every folder below it, so that this user can
+/// remove them: each gets a list with every right for this user, the administrators and the system. A folder whose list
+/// this user may not change is removed instead, by its name, which works when it is empty; else it stays as it is.
+/// `base` is the caller's own folder and is not changed. Nothing is reached through a link or a junction, neither one
+/// below `base` on the way nor one below the folder, and no file's list is changed, since a file can have a second name
+/// somewhere else. An error when the folder itself is none, or lies behind a link. What stays shut below it is no
+/// error: the removal that follows says so. Elsewhere than Windows an error of kind `Unsupported`.
+pub fn open_up_folders(base: &Path, names: &[&str]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        win::open_up_folders(base, names)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (base, names);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Keeps the machine from sleeping while a job runs (spec 4.3, design part 4.2). Calls nest: the machine may sleep
 /// again once every `acquire` has had its `release`. Def: T8. Use: T22.
 pub trait KeepAwake: Send + Sync {
@@ -631,8 +655,9 @@ pub trait Autostart {
     fn install(&self) -> Result<(), String>;
     /// Removes the tasks, which needs raised rights. Ok also when they are not there.
     fn remove(&self) -> Result<(), String>;
-    /// Starts the task `kind` now. The app's any program of the user may start; the engine's needs raised rights, and
-    /// `Failed` comes without them. Ok says that the start was accepted, not that the program runs.
+    /// Starts the task `kind` now; for the engine's, the older task that the set replaces when its own is not there.
+    /// The app's any program of the user may start; the engine's needs raised rights, and `Failed` comes without them.
+    /// Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
     /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
     /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.

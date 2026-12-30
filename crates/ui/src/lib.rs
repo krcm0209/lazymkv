@@ -5,12 +5,14 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use lazymkv_app_model::scale::window_size;
+use lazymkv_app_model::status::{Press, Status};
 use lazymkv_app_model::words;
 
 #[cfg(windows)]
 mod app;
 #[cfg(feature = "demo")]
 pub mod demo;
+mod in_view;
 mod page;
 pub mod parts;
 #[cfg(all(windows, not(feature = "demo")))]
@@ -18,6 +20,8 @@ mod release;
 mod skin;
 #[cfg(windows)]
 mod start;
+#[cfg(windows)]
+mod threads;
 
 // The names this build goes by, and nothing of the other's.
 #[cfg(all(windows, feature = "demo"))]
@@ -30,9 +34,13 @@ pub use skin::{Skin, register};
 #[cfg(windows)]
 pub use start::start;
 
-/// Opens the app's window in the middle of the screen. `gpui_kit::init` and [`register`] ran before, and the app has
-/// its graphics.
-pub fn open_window(cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainPage>)>> {
+/// Opens the app's window in the middle of the screen, with `status` on the status page. A press on one of that page's
+/// buttons goes to `on_press`. `gpui_kit::init` and [`register`] ran before, and the app has its graphics.
+pub fn open_window(
+    status: Status,
+    on_press: impl Fn(Press) + 'static,
+    cx: &mut App,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainPage>)>> {
     let screen = cx.primary_display().map(|display| display.visible_bounds().size);
     let sizes = window_size(screen.map(|room| (f32::from(room.width), f32::from(room.height))));
     let pixels = |(width, height): (f32, f32)| size(px(width), px(height));
@@ -45,12 +53,13 @@ pub fn open_window(cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Enti
         titlebar: Some(titlebar),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainPage::new(window, cx)))
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainPage::new(status, on_press, window, cx)))
 }
 
 #[cfg(test)]
 mod tests {
     use gpui_kit::{TestAppContext, VisualTestContext};
+    use lazymkv_app_model::samples::samples;
 
     use super::*;
 
@@ -59,7 +68,9 @@ mod tests {
     async fn the_window_shows_the_programs_name(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         cx.update(register).expect("the fonts are taken");
-        let (window, _) = cx.update(open_window).await.expect("the window opens");
+        // Not a state whose sign has the program's name on it as well.
+        let (_, status) = samples().remove(0);
+        let (window, _) = cx.update(|cx| open_window(status, |_| (), cx)).await.expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_accessibility_activation();
         // GPUI's test screen has 1920 by 1080 points.
