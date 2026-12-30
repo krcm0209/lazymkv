@@ -8,6 +8,7 @@ use common::{
     with_pace, ProbeHold, FINAL, SKETCHES, START,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::lookup::Kind;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -1194,4 +1195,84 @@ fn the_shared_questions_answer_a_real_engine() {
     assert_eq!(answers["identity"], json!({"kind": "movie", "id": 900001}), "{answers}");
     assert_eq!(answers["titles"], json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]));
     assert!(harness.library().join(FINAL).is_file());
+}
+
+/// The review page's answers, the review of its second half (ruling RF-E40). A movie's disc was copied whole, so the
+/// movie is sent with the answers though the user only pressed Enter (RF-R16). lazymkv has its record from when the
+/// disc was put in, so the answers are taken while TMDb does not answer. Another movie still needs TMDb, and is
+/// refused.
+#[test]
+fn the_jobs_own_movie_is_taken_while_tmdb_does_not_answer() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let movie = |id: i64| lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id });
+    for number in [900001, 900009] {
+        harness.http().fail(&movie(number), lazymkv_clients::TransportError::Timeout);
+    }
+    let asked = || harness.http().requests().into_iter().filter(|(url, _)| *url == movie(900001)).count();
+    let before = asked();
+
+    let title = format!("{} title=feature", harness.record(&id).titles[0].key);
+    let other = ["review", id.as_str(), "--all", "--answer", "identity=movie 900009", "--answer", &title, "--yes"];
+    let (code, out, err) = ctl_as(&harness, &other, b"", false);
+    let silent = "TMDb did not answer (no answer within 10 s), so movie 900009 could not be checked";
+    assert_eq!((code, err), (1, format!("lazymkvctl: {silent}; nothing was changed\n")), "{out}");
+    assert_eq!(harness.state_of(&id), "NeedsReview");
+
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The titles are extracted from the copy now.\n"), "{out}");
+    assert_eq!(asked(), before, "TMDb is not asked for the movie that the job has");
+    filed(&harness, &id);
+    assert_eq!(saved(&harness, &id)["identity"], json!({"kind": "movie", "id": 900001}));
+    assert!(harness.library().join(FINAL).is_file());
+}
+
+/// The same where the record came too late for the plan, which took the movie's disc for a show (T44-R12): with the
+/// answers the plan is made again, and it reads the record that the job has.
+#[test]
+fn a_plan_made_again_reads_the_record_of_the_jobs_own_movie() {
+    let all = ["movie-direct", "movie-direct-three-alike", "movie-direct-record-late"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    harness.scan_waits_for_lookups(false);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let plan = harness.record(&id).plan.unwrap();
+    let own = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    assert_eq!((plan.kind, plan.identity.tmdb), (Kind::Tv, Some(own)));
+    harness.http().fail(&lazymkv_clients::record_url(own), lazymkv_clients::TransportError::Timeout);
+    let mut line = vec!["review", id.as_str(), "--answer", "identity=movie 900001"];
+    for title in ["t00-00800 title=not_wanted", "t01-00801 title=feature", "t02-00802 title=not_wanted"] {
+        line.extend(["--answer", title]);
+    }
+    line.push("--yes");
+    let (code, out, err) = ctl_as(&harness, &line, b"", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    filed(&harness, &id);
+    assert_eq!(harness.record(&id).plan.unwrap().kind, Kind::Movie);
+    assert!(harness.library().join(FINAL).is_file());
+}
+
+/// A copied disc is held before its job asks again for a lookup that failed, so the record of the job's own movie can
+/// still lack there. With nothing in hand TMDb is asked, as for another movie.
+#[test]
+fn the_jobs_own_movie_without_its_record_is_asked_for() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-record-late"];
+    // The scan waits in vain for the record, so the plan has the search's answer on a slow machine too.
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let own = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    assert_eq!(harness.record(&id).plan.and_then(|plan| plan.identity.tmdb), Some(own));
+    let url = lazymkv_clients::record_url(own);
+    let asked = || harness.http().requests().into_iter().filter(|(sent, _)| *sent == url).count();
+    assert_eq!(asked(), 1, "the record has not come yet");
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(asked(), 2);
+    filed(&harness, &id);
 }
