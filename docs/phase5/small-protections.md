@@ -196,7 +196,11 @@ SP-R1 to SP-R14 stand in the plan. These were made while it was built, and the o
 
 ## What CI measured
 
-**The check of the folders** (2026-12-30). `the_look_is_timed_over_5000_files` prints how long it takes, old and new.
+**The check of the folders** (2026-12-30). Over 5,000 small files it takes 191 ms on GitHub's Windows computer. The calls
+that it replaces took 240 ms, in turn with it in the same test (`the_look_is_timed_over_5000_files`, at 924b7499).
+
+**A folder in use for months** (2026-12-30). A script that only reads went over the two folders of a real installation,
+with some 4,650 files. By the rights and owners it read, the new check refuses none of them, and there was no link.
 
 **The first pull request.**
 
