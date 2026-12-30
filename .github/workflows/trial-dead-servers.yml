@@ -1,0 +1,83 @@
+name: Trial, dead download servers
+
+# Temporary: shows that the kept copies are used when the addresses do not answer. Not for main.
+on:
+  push:
+    branches: [claude/sleepy-shamir-6fc1a8]
+
+permissions:
+  contents: read
+
+env:
+  HOSTS: ffmpeg.org download.videolan.org download.savannah.gnu.org mkvtoolnix.download github.com
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/kept-downloads
+        with:
+          fill: 'true'
+
+  build:
+    needs: fill
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ffmpeg, menu-runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/kept-downloads
+      - name: Block the servers
+        run: |
+          for host in $HOSTS; do printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host"; done | sudo tee -a /etc/hosts
+          jq -r 'del(.models) | .. | objects | select(has("url")) | .url' packaging/tools.json > "$RUNNER_TEMP/urls"
+          while read -r url; do
+            if /usr/bin/curl --fail --silent --show-error --location --head --max-time 20 "$url"; then
+              echo "::error::$url still answers"; exit 1
+            fi
+          done < "$RUNNER_TEMP/urls"
+      - name: Build
+        run: |
+          export PATH="$PWD/.github/actions/kept-downloads/bin:$PATH"
+          bash packaging/${{ matrix.part }}/build.sh "$RUNNER_TEMP/out1"
+      - name: The programs are the manifest's
+        run: |
+          case "${{ matrix.part }}" in
+            ffmpeg) bash packaging/release/gate.sh hashes "$RUNNER_TEMP/out1/ffmpeg.exe" "$RUNNER_TEMP/out1/ffprobe.exe" ;;
+            *) bash packaging/release/gate.sh menu-runtime-hashes "$RUNNER_TEMP/out1" ;;
+          esac
+
+  windows:
+    needs: fill
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/kept-downloads
+      - name: Block the servers, then fetch what the release and the tests fetch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = "$env:SystemRoot\System32\drivers\etc\hosts"
+          Add-Content -LiteralPath $file -Value ($env:HOSTS.Split(' ') | ForEach-Object { "127.0.0.1 $_"; "::1 $_" })
+          & ipconfig /flushdns
+          . .\packaging\release\archive.ps1
+          $manifest = Get-Content -LiteralPath packaging\tools.json -Raw | ConvertFrom-Json
+          $pins = @($manifest.mkvtoolnix.portable, $manifest.mkvtoolnix.source, $manifest.ffmpeg.source,
+            $manifest.ffmpeg.zlib, $manifest.menu_runtime.libbluray, $manifest.menu_runtime.freetype)
+          foreach ($pin in $pins) {
+            & curl.exe --fail --silent --show-error --location --head --max-time 20 $pin.url
+            if ($LASTEXITCODE -eq 0) { throw "$($pin.url) still answers" }
+          }
+          $null = Get-Mkvmerge $manifest "$env:RUNNER_TEMP\mkvtoolnix-download" "$env:RUNNER_TEMP\mkvmerge"
+          $sources = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\sources"
+          foreach ($pin in $pins[1..5]) { Get-Pinned $pin.url $pin.sha256 (Join-Path $sources (Get-UrlLeaf $pin.url)) }
+          exit 0
