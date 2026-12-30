@@ -24,7 +24,11 @@ use crate::skin::Skin;
 
 /// The names that let one trial program run at a time.
 pub fn names() -> AppNames {
-    AppNames { mutex: r"Local\lazymkv-trial".into(), show_event: r"Local\lazymkv-trial-show".into() }
+    AppNames {
+        mutex: r"Local\lazymkv-trial".into(),
+        show_event: r"Local\lazymkv-trial-show".into(),
+        close_event: r"Global\lazymkv-trial-close".into(),
+    }
 }
 
 /// The trial's one task. The engine's is not touched.
@@ -248,6 +252,7 @@ mod tests {
         let (names, tasks) = (names(), tasks());
         assert_ne!(names, AppNames::release());
         assert_ne!(names.mutex, names.show_event); // Windows keeps both kinds of names in one place
+        assert_ne!(names.close_event, AppNames::release().close_event);
         assert_ne!(tasks.folder, TaskSet::release().folder);
         assert_eq!((tasks.kinds, tasks.earlier), (vec![TaskKind::App], None));
     }

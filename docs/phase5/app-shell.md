@@ -227,7 +227,7 @@ no cost was named.
 | SH-E15 | The tasks belong to Administrators and not to the user. An owner can always change who may do what. | – |
 | SH-E16 | The user may start the app's task and only read the engine's. The right to start a task is also the right to end it, and a program without rights must not stop a disc in work. That the app's own task can be ended is accepted. | One more question from Windows, if something without rights ever has to start the engine. |
 | SH-E17 | The small points of the fifth task's review were taken at once. | – |
-| SH-E18 | The tasks are made through Task Scheduler's own programming interface and not with `schtasks.exe`. That one left the old owner and the old rights on a task that was there. Looking up, starting and removing stay with `schtasks.exe`. | One small module with unsafe code. |
+| SH-E18 | The tasks are made through Task Scheduler's own programming interface and not with `schtasks.exe`. That one left the old owner and the old rights on a task that was there. Looking up, starting and removing stay with `schtasks.exe`. (Since the installer's part 4 removing and reading go through the interface too, TS-R1.) | One small module with unsafe code. |
 | SH-E19 | When a message box is not above other windows in CI, the test compares it with a window of its own. SH-E24 and SH-E25 replaced this. | – |
 | SH-E20 | The app sets `SystemRoot` and `windir` to the folder that Windows itself names. The user's environment can hold another one, and a program with highest rights might load parts of Windows from there. | Nothing. |
 | SH-E21 | Two small points went into the same commit. | – |
@@ -334,22 +334,25 @@ So both files give our own crates the same version of every crate they name. The
   after a zoom.
 - **Every later control:** a look under the mouse and one while it is pressed (SH-E34).
 
-**The pull request with the installer:**
+**The pull request with the installer** (where each point was answered: [the set-up's notes](tasks-and-setup.md) and the
+design `docs/superpowers/specs/2026-12-29-installer-design.md`, part 6.5):
 
-- the program's folder, and `--install-tasks` for real. Each step of it can take up to 30 seconds;
-- `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then;
+- the program's folder, and `--install-tasks` for real. Each step of it can take up to 30 seconds. Part 4 built `--quiet` and
+  the folder; the program's folder comes with pull request 5;
+- `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then. Pull request 5;
 - `--install-tasks` gives the engine's task only `--no-window`. A task that the script made with `-Data` also has
-  `--data DIR`. That must be carried over or refused, or the engine looks for its data in the usual folder;
+  `--data DIR`. That must be carried over or refused, or the engine looks for its data in the usual folder. Refused
+  (TS-R3, TS-R7);
 - the engine's task names the user by the account's number (SID). Windows takes it, but nobody has seen it fire at
-  sign-in;
+  sign-in. Still open: the proof on a real PC (the design, 9.2);
 - an ordinary program can make the folder `\lazymkv` in Task Scheduler first. What it can do there then is not known. In
   the trial the folder had Task Scheduler's own rights, by which any signed-in user may write to it. The task in it had
-  ours;
+  ours. Such a folder is made anew with our rights (TS-R4);
 - a task of our name whose rights leave out Administrators: can it be removed? If not, each installation fails with an
-  error, and nothing is taken over;
+  error, and nothing is taken over. It can't, and the error is a sentence (TS-R8);
 - when a removal and the look-up after it both fail, the task counts as gone. For the earlier task `lazymkv-engine` that
-  could leave two engine tasks without an error;
-- the uninstaller also removes the folder `lazymkv-app`.
+  could leave two engine tasks without an error. Only Windows' code for "not there" counts now (TS-R2);
+- the uninstaller also removes the folder `lazymkv-app`. `lazymkvctl setup undo` does.
 
 ## What stays open
 

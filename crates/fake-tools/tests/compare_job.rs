@@ -105,6 +105,7 @@ fn saved(h: &Harness, id: &str, words: &[&str], file: &str) -> (PathBuf, Vec<Str
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = lazymkv_dev::dispatch(&ctx, &spawned, &mut out, &mut err);
     assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()), "{spawned:?}");
+    h.puts(file);
     let path = h.data().join(file);
     fs::write(&path, out).unwrap();
     (path, spawned)

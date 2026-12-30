@@ -24,6 +24,8 @@ pub enum Event {
     CloseAnswered(bool),
     /// What [`Command::Tell`] said is no longer on screen.
     Told,
+    /// Setup tells the app to end. It is not asked about.
+    EndAsked,
 }
 
 impl Event {
@@ -138,6 +140,10 @@ impl Shell {
                 } else {
                     vec![Command::Tell(words::NO_WINDOW)]
                 }
+            }
+            (Event::EndAsked, _) => {
+                self.quit = true;
+                vec![Command::Quit]
             }
             (Event::Told, _) => {
                 self.telling = false;
@@ -320,6 +326,27 @@ mod tests {
         assert_eq!(shell.on(Event::CloseAnswered(false)), []);
         assert_eq!(shell.on(Event::CloseAsked), [Command::AskClose]);
         assert_eq!(shell.on(Event::CloseAnswered(true)), [Command::Quit]);
+    }
+
+    /// Setup asks nothing (TS-R13).
+    #[test]
+    fn setup_ends_the_app_in_every_state() {
+        let states: [&[Event]; 4] = [
+            &[],
+            &[Event::Open],
+            &[Event::Open, Event::WindowOpened],
+            &[Event::Open, Event::WindowOpened, Event::CloseAsked],
+        ];
+        for before in states {
+            let mut shell = Shell::new(false);
+            for event in before {
+                shell.on(event.clone());
+            }
+            assert_eq!(shell.on(Event::EndAsked), [Command::Quit], "{before:?}");
+            for event in [Event::WindowClosed, Event::Open, Event::CloseAnswered(true), Event::EndAsked] {
+                assert_eq!(shell.on(event.clone()), [], "{before:?} then {event:?}");
+            }
+        }
     }
 
     #[test]

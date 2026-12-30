@@ -1,5 +1,6 @@
 //! What the engine knows of lazymkv's newest release, and what it says of it (the installer's design, part 6.6). The
-//! engine keeps it in `version-check.json`. Pure: nothing here reads a file or a clock, or asks anybody.
+//! engine keeps it in `version-check.json`. Also which of two versions is the older one, for Setup (part 5.4). Pure:
+//! nothing here reads a file or a clock, or asks anybody.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,9 @@ use crate::settings::version_triple;
 
 /// The format of `version-check.json`.
 pub const VERSION_CHECK_FORMAT: &str = "lazymkv version check v1";
+/// The file in the engine's data folder that names the version that used it last. The engine writes it, and
+/// `lazymkvctl setup check` reads it. Def: the installer's tasks, task 5, out of the engine's `backup`. Use: both.
+pub const LAST_VERSION_FILE: &str = "last-version.txt";
 /// The time between two requests, in seconds.
 const DAY: u64 = 86_400;
 
@@ -36,6 +40,18 @@ impl OwnVersion {
 
     fn is_older_than(&self, number: (u32, u32, u32)) -> bool {
         self.number < number || (self.number == number && self.unfinished)
+    }
+}
+
+/// Whether the version `this` is older than the version `than`, so that it may not read what that one left. False when
+/// either has no number (`OwnVersion::read`; TS-R18), and between two versions of one number that both have an ending
+/// with `-`, since two endings are not compared. Def: the installer's tasks, task 5. Use: `lazymkvctl setup check`.
+pub fn is_older(this: &str, than: &str) -> bool {
+    match (OwnVersion::read(this), OwnVersion::read(than)) {
+        (Some(this), Some(than)) => {
+            this.number < than.number || (this.number == than.number && this.unfinished && !than.unfinished)
+        }
+        _ => false,
     }
 }
 
@@ -141,6 +157,31 @@ mod tests {
         ] {
             let check = VersionCheck { newest: Some(seen.to_string()), ..VersionCheck::default() };
             assert_eq!(check.out(&own(have)), newer.then_some(seen), "{have} {seen}");
+        }
+    }
+
+    /// Two endings of the same number are not compared, so neither is older.
+    #[test]
+    fn a_version_is_older_only_when_both_have_a_number() {
+        for (this, than, older) in [
+            ("0.1.0", "0.2.0", true),
+            ("0.9.0", "0.10.0", true),
+            ("0.2.0-rc.1", "0.10.0-rc.1", true),
+            ("0.1.0-rc.1", "0.1.0", true),
+            ("0.1.0-rc.1", "0.1.0+build.7", true),
+            ("0.1.0", "0.1.0", false),
+            ("0.2.0", "0.1.9", false),
+            ("0.1.0", "0.1.0-rc.1", false),
+            ("0.1.0-rc.1", "0.1.0-rc.2", false),
+            ("0.1.0-rc.2", "0.1.0-rc.1", false),
+            ("0.1.0+build.7", "0.1.0", false),
+            ("0.0.0", "0.1.0", false),
+            ("0.1.0", "0.0.0", false),
+            ("unknown", "0.1.0", false),
+            ("0.1.0", "unknown", false),
+            ("0.1.0", "", false),
+        ] {
+            assert_eq!(is_older(this, than), older, "{this} {than}");
         }
     }
 

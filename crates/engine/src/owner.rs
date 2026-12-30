@@ -28,7 +28,7 @@ use lazymkv_core::ipc::{
     error_line, is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential,
     ChannelResult, ClientKind, DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate,
     Notification, OutputStream, Overview, Plain, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason,
-    Stopping, Tried, CANCELLED, SECRET_NAMES, WEBHOOK_SECRETS,
+    Stopping, Tried, CANCELLED, SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -55,7 +55,8 @@ use lazymkv_core::review_stamp;
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{
-    configured_root, own_folder_problems, ChangeRefused, Messages, Settings, SettingsProblem,
+    configured_root, is_absolute_root, own_folder, own_folder_problems, ChangeRefused, Messages, OwnFolder, Settings,
+    SettingsProblem,
 };
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
@@ -87,7 +88,7 @@ use crate::ipc_server::{
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, search_needs_a_name, secret_states,
     session_action_unknown, session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset,
-    steps_running, waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, STOPPING, UI_QUIT_REFUSED,
+    steps_running, waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam, RUNNER_SECONDS};
 use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
@@ -482,12 +483,12 @@ pub fn start(config: EngineConfig, services: Services) -> io::Result<EngineHandl
 /// `start` with the testkit's hooks: the stop hook, and the persist faults the store meets. At a new version's first
 /// start it keeps the settings and records before anything else writes to the data folder (`backup::before_start`),
 /// and gives back that call's Err. It writes the engine.log line `engine started (lazymkv <version>)` with the backup's
-/// lines after it and deletes `<data>\work\`, runs the MakeMKV check to its end (design part 3.7, S79, PF-28) and then
-/// the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a restart's EngineRestart
-/// lines are persisted by then (design part 3.5); the IPC server's serve thread starts last (Task 26). With agent mode
-/// on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With `services.steps` None it
-/// runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises, the last scan's Java use
-/// and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
+/// lines after it and deletes `<data>\work\` (`remove_work_folder`), runs the MakeMKV check to its end (design part
+/// 3.7, S79, PF-28) and then the restart sequence (design part 5.10, Ruling S70; `Owner::load`) before it returns, so a
+/// restart's EngineRestart lines are persisted by then (design part 3.5); the IPC server's serve thread starts last
+/// (Task 26). With agent mode on, a thread of its own opens the release's menu runtime to the container (MR3-R10). With
+/// `services.steps` None it runs the real runner, `RealSteps` (Task 23), over the owner's Outbox, the space promises,
+/// the last scan's Java use and the MakeMKV state, which the owner keeps for the self-test. Def: T22. Use: T22.
 pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: TestHooks) -> io::Result<EngineHandle> {
     let Services { platform, http, notify, timers, steps, app } = services;
     let clock = Arc::clone(&platform.host);
@@ -1616,14 +1617,50 @@ fn title_of(record: &JobRecord) -> Option<String> {
 /// B1 (the worker's folder), T5-R4: the work folder a stopped or crashed run left, deleted before any step runs;
 /// NotFound is no error, and any other error writes the engine.log line `the work folder <path> could not be removed:
 /// <error>` and the engine starts as usual (no step reads a work folder it did not make in this run).
+///
+/// A folder that the user chose is never deleted, as `lazymkvctl setup undo` promises for this one too. So the work
+/// folder stays, with a line that says why, when a folder of the settings is it or lies in it, by name, and when the
+/// settings do not say where such a folder is.
 fn remove_work_folder(store: &Store, data: &Path) {
     let work = data.join(staged::WORK);
+    if fs::symlink_metadata(&work).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return;
+    }
+    let stays = match store.settings_file() {
+        Ok((settings, _)) => chosen_in(&settings, &work),
+        Err(_) => Some("the settings could not be read".to_string()),
+    };
+    if let Some(why) = stays {
+        store.log(&format!("the work folder {} stays, because {why}", work.display()));
+        return;
+    }
     match fs::remove_dir_all(&work) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             store.log(&format!("the work folder {} could not be removed: {error}", work.display()));
         }
         _ => {}
     }
+}
+
+/// The first folder of `settings` that is `folder` or lies in it, by name (`own_folder`), or can be, since its path is
+/// no whole one: its key and its path, and which of the two it is.
+fn chosen_in(settings: &Settings, folder: &Path) -> Option<String> {
+    // The data folder of a developer's engine can be a relative path.
+    let folder = [std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf()).display().to_string()];
+    let roots = [
+        ("staging_root", &settings.staging_root),
+        ("movies_root", &settings.movies_root),
+        ("tv_root", &settings.tv_root),
+        ("tuning_root", &settings.tuning_root),
+    ];
+    roots.into_iter().find_map(|(key, root)| {
+        let root = configured_root(root.as_deref())?;
+        // `/films` has no drive on Windows.
+        if !is_absolute_root(root) || (cfg!(windows) && !Path::new(root).is_absolute()) {
+            return Some(format!("{key} {root} is no whole path"));
+        }
+        matches!(own_folder(root, &folder), Some(OwnFolder::Inside(_))).then(|| format!("{key} {root} lies in it"))
+    })
 }
 
 /// The settings a loaded job keeps, from its own settings.json (ENG-19), else the engine's, and with them its answers

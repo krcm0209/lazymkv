@@ -1,7 +1,7 @@
-//! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, registers the tasks
-//! through Task Scheduler's own interface (`task_service`), and looks them up, reads, starts and removes them with
-//! Windows' schtasks.exe. When that finds no task, the interface says whether Task Scheduler answers at all. The steps
-//! and their order are in `crate::tasks`.
+//! The desktop app's tasks on Windows (its design, part 7.1): `SchTasks` checks the programs, makes and removes the
+//! tasks and their folder through Task Scheduler's own interface (`task_service`), and starts the tasks and looks how
+//! they stand with Windows' schtasks.exe. When that finds no task, the interface says whether Task Scheduler answers at
+//! all. The steps and their order are in `crate::tasks`.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -10,22 +10,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::folder::windows_folder;
-use super::task_service::{reach, register_task};
+use super::task_service::{reach, Service};
 use super::{own_token, JobProcessGuard};
-use crate::tasks::{answer_within, refuse_changeable, run_to_end, Ended};
+use crate::tasks::{refuse_changeable, run_to_end, Ended};
 use crate::{did_not_answer, within, Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
-/// How long one registration may take, one look at Task Scheduler itself, and one run of schtasks.exe.
-const LIMIT: Duration = Duration::from_secs(30);
+/// How long one call to Task Scheduler itself may take, and one run of schtasks.exe.
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
 /// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
 /// rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the names of the set.
 /// `install` first checks that each program is there and that no ordinary program could change it (Ruling SH-R13), and
-/// changes nothing when one fails; then it removes each task that is there and makes it anew, so that content, owner
-/// and access list are ours, whoever made a task of that name before (Ruling SH-E23); last it removes the earlier task.
-/// The set's folder in Task Scheduler gets the access list that Windows lets it inherit and not that of our tasks, as
-/// the trial showed; one that is there keeps its own. `remove` leaves it there, empty, since schtasks.exe cannot remove
-/// one.
+/// changes nothing when one fails. Then it makes the tasks and their folder in Task Scheduler (`TaskSet::install`), so
+/// that content, owner and access list are ours, whoever made something of that name before. `remove` takes away the
+/// tasks, the earlier one too, and the folder (`TaskSet::uninstall`).
 /// Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
@@ -49,12 +47,11 @@ impl Autostart for SchTasks {
             refuse_changeable(&spec.program, &*self.host)
                 .map_err(|reason| format!("{reason}, so no task is made for it (SH-R13)"))?;
         }
-        // Until here nothing was changed.
-        self.set.register(&specs, &register, &schtasks)
+        self.set.install(&specs, &Service)
     }
 
     fn remove(&self) -> Result<(), String> {
-        self.set.unregister(&schtasks)
+        self.set.uninstall(&Service)
     }
 
     fn run(&self, kind: TaskKind) -> Result<(), RunError> {
@@ -82,14 +79,7 @@ impl SchTasks {
     }
 }
 
-/// Makes the task `task` with `register_task`, at most for `LIMIT` and on a thread of its own, since the caller's
-/// may be a window's, which has COM in another form.
-fn register(task: &str, xml: &str, sddl: &str) -> Result<(), String> {
-    let (task, xml, sddl) = (task.to_string(), xml.to_string(), sddl.to_string());
-    answer_within(LIMIT, move || register_task(&task, &xml, &sddl))
-}
-
-/// Whether Task Scheduler itself answers, asked as `register` does it. Err names the step that failed, or the limit.
+/// Whether Task Scheduler itself answers, asked as `Service` does it. Err names the step that failed, or the limit.
 fn look() -> Result<(), String> {
     within(LIMIT, reach).unwrap_or_else(|| Err(did_not_answer("Task Scheduler", LIMIT)))
 }
@@ -103,7 +93,7 @@ pub(super) fn system_folder() -> Result<PathBuf, String> {
 /// Runs schtasks.exe with `arguments` to its end, at most for `LIMIT`, as `JobProcessGuard` starts every program: with
 /// only the variables of `CHILD_ENV_NAMES`, no window and no input, in a Job Object of its own, so that ending it ends
 /// nothing else. A program that a task starts is not in that Job Object, since Task Scheduler starts it.
-fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
+pub(super) fn schtasks(arguments: &[&str]) -> Result<Ended, String> {
     let system = system_folder()?;
     let spawn = Spawn {
         program: system.join("schtasks.exe"),
@@ -131,7 +121,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::security::{owner_allowed, task_sddl, test_name, ADMINISTRATORS_SID, SYSTEM_SID};
-    use crate::tasks::task_xml;
+    use crate::tasks::{task_xml, TaskService, TasksFolder, DATA_OF_ITS_OWN};
     use crate::win::app::tests::{limit, value, Stand, AS_APP};
     use crate::win::job::tests::{ended_within, open_process};
     use crate::win::{protect_data_folder, read_descriptor, Descriptor, ReadBack, WinHost};
@@ -198,11 +188,29 @@ pub(crate) mod tests {
             assert!(there(task));
         }
 
-        /// Registers the earlier task, as an older version left it. Its program is Windows' own: a run that is cut off
-        /// leaves no task with raised rights whose program anyone can change.
+        /// Registers the earlier task, as an older version left it.
         fn make_earlier(&self) {
-            let spec = TaskSpec { program: stand_in(), ..self.tasks.spec(TaskKind::Engine, &self.user) };
+            self.make_earlier_with("--no-window");
+        }
+
+        /// The same with these arguments. Its program is Windows' own: a run that is cut off leaves no task with raised
+        /// rights whose program anyone can change.
+        fn make_earlier_with(&self, arguments: &str) {
+            let arguments = arguments.to_string();
+            let spec = TaskSpec { program: stand_in(), arguments, ..self.tasks.spec(TaskKind::Engine, &self.user) };
             self.register(self.earlier(), &task_xml(&spec));
+        }
+
+        /// The same for this process's account under the name `user`, where the task usually has its number.
+        pub(crate) fn make_earlier_of(&self, user: &str) {
+            let spec = TaskSpec { program: stand_in(), ..self.tasks.spec(TaskKind::Engine, &self.user) };
+            let id = |user: &str| format!("<UserId>{user}</UserId>");
+            self.register(self.earlier(), &task_xml(&spec).replace(&id(&self.user), &id(user)));
+        }
+
+        /// What Task Scheduler says of the tasks' folder; None when it is not there.
+        fn folder(&self) -> Option<TasksFolder> {
+            Service.folder(&self.tasks.set.folder).unwrap()
         }
 
         /// Registers both tasks as a program of the user could: the user owns them and may do everything with them.
@@ -224,7 +232,8 @@ pub(crate) mod tests {
         /// Makes only the engine's task, whose program gets `arguments` in place of the engine's.
         pub(crate) fn make_engine(&self, arguments: String) {
             let spec = TaskSpec { arguments, ..self.tasks.spec(TaskKind::Engine, &self.user) };
-            let made = register(&self.name("engine"), &task_xml(&spec), &task_sddl(TaskKind::Engine, &self.user));
+            let sddl = task_sddl(TaskKind::Engine, &self.user);
+            let made = Service.register(&self.name("engine"), &task_xml(&spec), &sddl);
             assert_eq!(made, Ok(()));
         }
 
@@ -382,13 +391,58 @@ pub(crate) mod tests {
         trial.check_descriptors();
     }
 
-    /// Rulings SH-E15 and SH-E23: who owned the tasks that were there before has no hold on the new ones.
+    /// Rulings SH-E15 and SH-E23: who owned the tasks that were there before has no hold on the new ones. Their folder
+    /// is one that schtasks.exe made, to which every user may write.
     #[test]
     fn tasks_that_the_user_owns_are_taken_over() {
         let trial = Trial::protected();
         trial.make_theirs();
+        assert!(!trial.folder().unwrap().ours, "proves nothing: the folder is ours already");
         assert_eq!(trial.tasks.install(), Ok(()));
         trial.check_descriptors();
+        assert!(trial.folder().unwrap().ours);
+    }
+
+    /// The app's own repair does this while the app and the engine run, which the old tasks started.
+    #[test]
+    fn a_folder_is_made_anew_while_a_program_of_its_task_runs() {
+        let trial = Trial::protected();
+        trial.make_theirs();
+        assert_eq!(Service.delete(&trial.name("engine")), Ok(()));
+        let pair = Pair::start(&trial, 4322);
+        assert!(!trial.folder().unwrap().ours, "proves nothing: the folder is ours already");
+        let before = pair.running().unwrap();
+
+        assert_eq!(trial.tasks.install(), Ok(()));
+        assert!(trial.folder().unwrap().ours);
+        for (_, name) in TASKS {
+            assert!(there(&trial.name(name)), "{name} is not there");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(pair.running().unwrap(), before, "the programs of the old task did not go on");
+    }
+
+    /// The content comes from Task Scheduler, which writes it in its own way.
+    #[test]
+    fn an_earlier_task_with_a_data_folder_is_refused_and_stays() {
+        let trial = Trial::protected();
+        trial.make_earlier_with(r#"--no-window "--data" "D:\Zoé & Co""#);
+        assert_eq!(trial.tasks.install(), Err(DATA_OF_ITS_OWN.to_string()));
+        assert!(there(trial.earlier()), "the earlier task was removed");
+        assert_eq!(trial.folder(), None);
+    }
+
+    #[test]
+    fn the_removal_takes_the_earlier_task_and_the_folder() {
+        let trial = Trial::protected();
+        assert_eq!(trial.tasks.install(), Ok(()));
+        trial.make_earlier();
+        assert_eq!(trial.tasks.remove(), Ok(()));
+        assert!(!there(trial.earlier()), "the earlier task is still there");
+        for (_, name) in TASKS {
+            assert!(!there(&trial.name(name)), "{name} is still there");
+        }
+        assert_eq!(trial.folder(), None);
     }
 
     #[test]
@@ -412,17 +466,45 @@ pub(crate) mod tests {
         let kept = || (trial.descriptor("app").1, trial.content("app").1);
         let before = kept();
         let xml = task_xml(&trial.tasks.spec(TaskKind::App, &trial.user));
-        let done = register(&trial.name("app"), &xml, &task_sddl(TaskKind::App, &trial.user));
+        let done = Service.register(&trial.name("app"), &xml, &task_sddl(TaskKind::App, &trial.user));
         assert_eq!(done, Err("RegisterTask failed with 0x800700b7".into()));
         assert_eq!(kept(), before);
+    }
+
+    /// Task Scheduler, which is given a content that is no XML.
+    struct NoXml;
+
+    impl TaskService for NoXml {
+        fn xml(&self, task: &str) -> Result<Option<String>, String> {
+            Service.xml(task)
+        }
+
+        fn register(&self, task: &str, _: &str, sddl: &str) -> Result<(), String> {
+            Service.register(task, "no XML", sddl)
+        }
+
+        fn delete(&self, task: &str) -> Result<(), String> {
+            Service.delete(task)
+        }
+
+        fn folder(&self, name: &str) -> Result<Option<TasksFolder>, String> {
+            Service.folder(name)
+        }
+
+        fn make_folder(&self, name: &str, sddl: &str) -> Result<(), String> {
+            Service.make_folder(name, sddl)
+        }
+
+        fn delete_folder(&self, name: &str) -> Result<bool, String> {
+            Service.delete_folder(name)
+        }
     }
 
     #[test]
     fn a_content_that_task_scheduler_refuses_is_an_error_with_its_step_and_code() {
         let trial = Trial::protected();
         let specs = [trial.tasks.spec(TaskKind::App, &trial.user)];
-        let no_xml = |task: &str, _: &str, sddl: &str| register(task, "no XML", sddl);
-        let error = trial.tasks.set.register(&specs, &no_xml, &schtasks).unwrap_err();
+        let error = trial.tasks.set.install(&specs, &NoXml).unwrap_err();
         let start = format!("registering the task {}: RegisterTask failed with 0x8", trial.name("app"));
         let digits = error.strip_prefix(&start).and_then(|rest| rest.split(';').next()).unwrap_or_default();
         assert!(digits.len() == 7 && digits.chars().all(|digit| digit.is_ascii_hexdigit()), "{error}");
@@ -500,26 +582,60 @@ pub(crate) mod tests {
         }
     }
 
-    /// What runs of the next test's two programs, one `<program> <process id>` for each, in small letters. Its count of
-    /// pings tells them from every other program. The question needs no module of PowerShell, whose folders the program
-    /// that runs the tests may have changed.
-    fn waiting_and_waited_for() -> Result<Vec<String>, String> {
-        let script = "([wmisearcher]'SELECT Name, ProcessId FROM Win32_Process WHERE CommandLine LIKE ''%-n 4321 %'' \
-                      AND (Name = ''cmd.exe'' OR Name = ''ping.exe'')').Get() | \
-                      ForEach-Object { '{0} {1}' -f $_.Name, $_.ProcessId }";
-        let powershell = r"WindowsPowerShell\v1.0\powershell.exe";
-        let said = output_of(powershell, &["-NoProfile", "-NonInteractive", "-Command", script])?.to_lowercase();
-        let found: Vec<String> = said.lines().map(|line| line.trim().to_string()).collect();
-        let known = |line: &String| line.starts_with("cmd.exe ") || line.starts_with("ping.exe ");
-        if found.iter().all(known) { Ok(found) } else { Err(said) }
+    /// Two programs of Windows in the place of the watcher and its engine: cmd.exe, which a task starts, waits for
+    /// ping.exe.
+    struct Pair {
+        /// The count of pings, which tells the two from every other program. Each test has its own, since tests run
+        /// at the same time.
+        pings: u32,
     }
 
-    /// Ends what is left of the next test's two programs. It ignores every error, as `Trial`'s drop does.
-    struct EndsBoth;
+    impl Pair {
+        /// Registers an engine's task that starts them, starts it, and waits until both run.
+        fn start(trial: &Trial, pings: u32) -> Pair {
+            let spec = TaskSpec {
+                program: system_folder().unwrap().join("cmd.exe"),
+                arguments: format!("/d /c ping.exe -n {pings} 127.0.0.1"),
+                ..trial.tasks.spec(TaskKind::Engine, &trial.user)
+            };
+            let sddl = task_sddl(TaskKind::Engine, &trial.user);
+            assert_eq!(Service.register(&trial.name("engine"), &task_xml(&spec), &sddl), Ok(()));
+            let pair = Pair { pings };
+            assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));
+            let begun = Instant::now();
+            loop {
+                let running = pair.running().unwrap();
+                if running.len() == 2 {
+                    return pair;
+                }
+                assert!(begun.elapsed() < Duration::from_secs(60), "{running:?} runs: {}", trial.state("engine"));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
 
-    impl Drop for EndsBoth {
+        /// What runs of the two, one `<program> <process id>` for each, in small letters and in order. The question
+        /// needs no module of PowerShell, whose folders the program that runs the tests may have changed.
+        fn running(&self) -> Result<Vec<String>, String> {
+            let query = format!(
+                "SELECT Name, ProcessId FROM Win32_Process WHERE CommandLine LIKE ''%-n {} %'' \
+                 AND (Name = ''cmd.exe'' OR Name = ''ping.exe'')",
+                self.pings
+            );
+            let each = "ForEach-Object { '{0} {1}' -f $_.Name, $_.ProcessId }";
+            let script = format!("([wmisearcher]'{query}').Get() | {each}");
+            let powershell = r"WindowsPowerShell\v1.0\powershell.exe";
+            let said = output_of(powershell, &["-NoProfile", "-NonInteractive", "-Command", &script])?.to_lowercase();
+            let mut found: Vec<String> = said.lines().map(|line| line.trim().to_string()).collect();
+            found.sort();
+            let known = |line: &String| line.starts_with("cmd.exe ") || line.starts_with("ping.exe ");
+            if found.iter().all(known) { Ok(found) } else { Err(said) }
+        }
+    }
+
+    /// Ends what is left of the two. It ignores every error, as `Trial`'s drop does.
+    impl Drop for Pair {
         fn drop(&mut self) {
-            for program in waiting_and_waited_for().unwrap_or_default() {
+            for program in self.running().unwrap_or_default() {
                 if let Some((_, id)) = program.split_once(' ') {
                     let _ = output_of("taskkill.exe", &["/F", "/PID", id]);
                 }
@@ -533,31 +649,13 @@ pub(crate) mod tests {
     #[test]
     fn the_end_of_a_task_leaves_the_engine_running() {
         let trial = Trial::protected();
-        let spec = TaskSpec {
-            program: system_folder().unwrap().join("cmd.exe"),
-            arguments: "/d /c ping.exe -n 4321 127.0.0.1".to_string(),
-            ..trial.tasks.spec(TaskKind::Engine, &trial.user)
-        };
-        let engine = trial.name("engine");
-        let made = register(&engine, &task_xml(&spec), &task_sddl(TaskKind::Engine, &trial.user));
-        assert_eq!(made, Ok(()));
-        let _ends_both = EndsBoth;
-        assert_eq!(trial.tasks.run(TaskKind::Engine), Ok(()));
-        let begun = Instant::now();
-        loop {
-            let running = waiting_and_waited_for().unwrap();
-            if running.len() == 2 {
-                break;
-            }
-            assert!(begun.elapsed() < Duration::from_secs(60), "{running:?} runs: {}", trial.state("engine"));
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        let pair = Pair::start(&trial, 4321);
 
-        let ended = schtasks(&["/End", "/TN", &engine]).unwrap();
+        let ended = schtasks(&["/End", "/TN", &trial.name("engine")]).unwrap();
         assert_eq!(ended.code, Some(0), "{}", ended.said);
         let begun = Instant::now();
         let left = loop {
-            let left = waiting_and_waited_for().unwrap();
+            let left = pair.running().unwrap();
             if !left.iter().any(|line| line.starts_with("cmd.exe ")) {
                 break left;
             }
@@ -566,7 +664,7 @@ pub(crate) mod tests {
         };
         assert!(matches!(&left[..], [line] if line.starts_with("ping.exe ")), "{left:?}");
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!(waiting_and_waited_for().unwrap(), left, "the program that it waits for did not go on");
+        assert_eq!(pair.running().unwrap(), left, "the program that it waits for did not go on");
     }
 
     #[test]

@@ -186,6 +186,8 @@ Four commands for the installer, left out of the README's table. Each prints one
 
 New calls into Windows for these commands: the list of stored passwords (`creds.rs` can only read, write and delete one it knows), a look at the data folder that changes nothing, and Task Scheduler's own interface (6.5). The account of the desktop, the start with ordinary rights and the names of accounts are there.
 
+**As built** (2026-12-30; notes in `docs/phase5/tasks-and-setup.md`). The commands exit 0, 1 (with the sentence), 2 (wrong arguments), 3 (`stop` alone: working on a disc) or 4 (not on Windows); Setup's codes 7, 100 and 101 are the script's. "Signed in" is the user of Setup's own Windows session, not the desktop's process, which Windows may not let another account look at (TS-R14). The installed version comes from Setup as `--installed`, and the last one from `last-version.txt` (TS-R18). `stop` also takes `--wait`, `--remove` and `--watch`. The app's event is `Global\lazymkv-app-close`, since a `Local\` name is one session's (TS-R11).
+
 ### 5.7 Removal
 
 Windows' list of apps starts the uninstaller. Inno Setup's uninstaller has no pages, only boxes and a bar. First comes its own question whether to remove lazymkv, then ours:
@@ -212,6 +214,8 @@ Steps 4 to 7 are all done by `setup undo`, and none of them stops a removal. Wha
 **Never touched, whatever the answer:** the movie, TV, staging and tuning folders, MakeMKV and its key, Java, and any file in the program's folder that lazymkv did not put there.
 
 The uninstaller has no line that deletes with a wildcard, and CI looks for one in the script. A silent removal keeps the settings unless it gets the switch `/ALL`.
+
+**As built** (2026-12-30; `setup undo` and the tasks; notes in `docs/phase5/tasks-and-setup.md`). `setup undo` does nothing while the engine or the app runs. `menu-remove` and `menu-remove --runs` are two starts, so that one failure does not hide the other (TS-R25). A folder that the user chose for movies, shows, staging or tuning, and that lies in the data folder, stays, and `settings.json` with it. A removal takes the app's task, the earlier one, the engine's and then the folder, which stays if it holds something of somebody else. `setup undo` deletes in a folder in `C:\ProgramData` only while it holds it open, so that no other program can put a link in its place meanwhile (TS-E14).
 
 ## 6. The protections of PU-10
 
@@ -310,6 +314,8 @@ If the file can't be renamed at that moment, the engine writes on and tries agai
 | 8. The uninstaller also removes `lazymkv-app` | 5.7, step 6 |
 
 Points 5 and 7 need three more calls of Task Scheduler's interface, for which `platform` has the beginnings (`task_service.rs`). The same interface deletes the empty folder at a removal, which `schtasks.exe` can't.
+
+**As built** (2026-12-30; notes in `docs/phase5/tasks-and-setup.md`). Points 3, 5, 6, 7 and 8 are built as above; 2 and 4 are pull requests 5 and 6. A folder is ours if Administrators or SYSTEM own it and the user's ordinary rights can't write to it. A task that leaves out administrators can't be read or removed: it is not listed, and its folder can't be deleted. A folder that holds something Windows does not show stays at a removal, and an installation that has to make it anew says so.
 
 ### 6.6 The notice about a new version
 
@@ -522,7 +528,7 @@ The calls of pull request 2 are WR-R1 to WR-R21 in `docs/superpowers/plans/2026-
 ## 16. What the plans have to settle
 
 - Whether Setup's window stays usable while it waits for our program. The help pages do not say. If it does not, `setup stop` runs beside it, and Setup looks every second whether it has ended.
-- Whether Inno Setup reads the standard output of a program that has a window (`lazymkv.exe --quiet`). If not, the tasks are made through `lazymkvctl setup`, by the same function.
+- Whether Inno Setup reads the standard output of a program that has a window (`lazymkv.exe --quiet`). If not, the tasks are made through `lazymkvctl setup`, by the same function. Answered in part by pull request 4: a test reads the sentence through a pipe from the real program (TS-R10). Whether Inno Setup reads it is still open.
 - Which exit codes a sign-out and a shutdown give the engine.
 - What "End" in Task Scheduler does to the watcher's engine. Answered by pull request 2: it ends only the watcher, and the engine goes on.
 - Whether a stand-in job (9.1, item 4) or a mounted disc image is the simpler way to a busy engine on GitHub's PC.
@@ -545,6 +551,6 @@ The calls of pull request 2 are WR-R1 to WR-R21 in `docs/superpowers/plans/2026-
 - "More info" in SmartScreen's box and the browser's words are from general knowledge. So is under which account MSI's raised steps run. Microsoft's page gives only "run with elevated privileges".
 - What Smart App Control says to the user, and whether it judges Setup and each program alike.
 - How Inno Setup protects its temporary folder.
-- Whether Task Scheduler deletes a folder that still holds a task, and what the maker of a folder can do with it.
+- Whether Task Scheduler deletes a folder that still holds a task, and what the maker of a folder can do with it. Answered by CI in pull request 4: it does not (0x80070091), and once the folder is made anew with our rights its maker can neither make a folder in it nor delete it.
 - The engine's task at a real sign-in.
 - Whether a box with words of our own works in the uninstaller. If not, two plain questions do.

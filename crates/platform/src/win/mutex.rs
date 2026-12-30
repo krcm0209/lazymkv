@@ -136,13 +136,24 @@ fn with_owner<T>(handle: HANDLE, read: impl FnOnce(PSID) -> Option<T>) -> Option
 /// The account `sid` names, as `<domain>\<name>` or `<name>` when the domain is empty, or None when the SID has no
 /// name or the lookup fails (Ruling T3-2-b).
 fn account_name(sid: PSID) -> Option<String> {
+    let (domain, name) = look_up_account(sid).ok()?;
+    Some(if domain.is_empty() { name } else { format!(r"{domain}\{name}") })
+}
+
+/// The domain and the name of the account `sid`, which is a valid SID; the domain may be empty. Err is Windows' code,
+/// `ERROR_NONE_MAPPED` when there is no such account. Def: the installer's tasks, task 5, out of `account_name`. Use:
+/// the same and `win::ThisPc`.
+pub(super) fn look_up_account(sid: PSID) -> Result<(String, String), u32> {
     let (mut name_length, mut domain_length, mut kind) = (0u32, 0u32, 0);
     // SAFETY: `sid` points at a valid SID; null buffers with lengths 0 ask only for the lengths, which the call writes.
     let sized = unsafe {
         LookupAccountSidW(null(), sid, null_mut(), &mut name_length, null_mut(), &mut domain_length, &mut kind)
     };
-    if sized != 0 || last_error() != ERROR_INSUFFICIENT_BUFFER {
-        return None;
+    match last_error() {
+        // The call cannot succeed without buffers, and then its last error would mean nothing.
+        _ if sized != 0 => return Err(ERROR_SUCCESS),
+        ERROR_INSUFFICIENT_BUFFER => {}
+        code => return Err(code),
     }
     let mut name = vec![0u16; name_length.max(1) as usize];
     let mut domain = vec![0u16; domain_length.max(1) as usize];
@@ -160,11 +171,11 @@ fn account_name(sid: PSID) -> Option<String> {
         )
     };
     if found == 0 {
-        return None;
+        return Err(last_error());
     }
     let name = String::from_utf16_lossy(&name[..name_length as usize]);
     let domain = String::from_utf16_lossy(&domain[..domain_length as usize]);
-    Some(if domain.is_empty() { name } else { format!(r"{domain}\{name}") })
+    Ok((domain, name))
 }
 
 #[cfg(test)]

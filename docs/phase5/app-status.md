@@ -475,7 +475,8 @@ and an entry for a person comes first. The words have to fit the set-up (SP-E90)
 **The review page:** "Answer" leads there instead of to the console window, "Change something" on a ticket, and "movie"
 in the rest of the sheet.
 
-**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them.
+**The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them. Done by `lazymkvctl setup undo`,
+by the list `APP_FILES` in `core` ([the set-up's notes](tasks-and-setup.md)).
 
 **Later work in the engine:**
 

@@ -23,9 +23,10 @@ name: Release
 # packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
-# resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). The zip, the
-# source archives, the build settings, the model files, their attribution and SHA256SUMS are uploaded as the artifact
-# lazymkv-release-dry-run, kept 14 days (call 14).
+# resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). At its end
+# lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the source archives, the build
+# settings, the model files, their attribution and SHA256SUMS are uploaded as the artifact lazymkv-release-dry-run, kept
+# 14 days (call 14).
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh

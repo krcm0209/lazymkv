@@ -403,7 +403,7 @@ pub(crate) mod tests {
         let host = Arc::new(FakeHost::new("2026-12-28", 0));
         let app = DesktopApp::new(PathBuf::from(r"C:\bin\lazymkv.exe"), &QUIET_APP, names.clone(), host);
         assert!(!app.runs());
-        let instance = AppInstance::take(&names, Box::new(|| {})).expect("the names are free");
+        let instance = AppInstance::take(&names, Box::new(|| {}), Box::new(|| {})).expect("the names are free");
         assert!(app.runs());
         within(limit(), move || drop(instance));
         assert!(!app.runs());

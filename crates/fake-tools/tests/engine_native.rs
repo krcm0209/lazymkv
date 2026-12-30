@@ -16,7 +16,7 @@ use lazymkv_core::testsupport::Scratch;
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::{skip, Ctx};
 use lazymkv_engine::native::{run_with, NativeOptions, ENGINE_RUNNING, NOT_ELEVATED};
-use lazymkv_engine::testkit::{ci_factor, Harness, MemorySink};
+use lazymkv_engine::testkit::{ci_factor, not_on_the_list, Harness, MemorySink};
 use lazymkv_platform::security::{test_name, TokenFacts};
 use lazymkv_platform::fakes::{MemorySecrets, RecordingEjector, ScriptedDrives};
 use lazymkv_platform::win::{own_token, program_data, EngineMutex, PipeServer, WinHost};
@@ -220,8 +220,10 @@ fn a_native_engine_refuses_a_held_pipe_name() {
     let held = PipeServer::bind(&pipe).expect("another process's pipe");
     let (code, err) = refused(&data, options(&mutex, &pipe));
     drop(held);
+    let unknown = not_on_the_list(&data);
     let _ = fs::remove_dir_all(&data);
     assert_eq!((code, err), (1, format!("lazymkv-engine: another process holds the pipe {pipe} (design part 3.3)\n")));
+    assert_eq!(unknown, [""; 0], "the uninstaller knows what a refused start leaves (TS-R27)");
     assert!(EngineMutex::take(&mutex).is_ok(), "the refusal released the mutex");
 }
 
