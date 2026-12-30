@@ -308,13 +308,16 @@ fn codec_difference(codecs: &[String], track: &MkvTrack, found: &mut Compared) {
     }
 }
 
-/// mkvmerge's name for a DTS stream whose header says its sound was made as 6.1.
+/// The name of a DTS stream whose sound was made as 6.1, from either program that reads a file's header. `mkvmerge`
+/// goes by the stream's own mark. `ffprobe` gives the name only when the core carries the rear centre channel as a
+/// block of its own, XCh, and "DTS" otherwise.
 const DTS_ES: &str = "DTS-ES";
 
 /// Whether these counts are the two programs' counts of one DTS-ES track: 6 in the scan (MakeMKV counts the 5.1 core)
-/// and 7 in the file (mkvmerge adds the rear centre channel when the core carries it as a block of its own, XCh; a
-/// DTS-ES track without that block is 6 on both sides). Only for a scan codec that may have the name (`codecs`, which
-/// for a known codec means `Family::Dts`). Seen on one 4K disc. Spec 6.2 step 7.
+/// and 7 in the file (`mkvmerge` and `ffprobe` add the rear centre channel when it is a block of its own; a DTS-ES
+/// track without that block is 6 on both sides, and `ffprobe` calls it "DTS"). Only for a scan codec that may have the
+/// name (`codecs`, which for a known codec means `Family::Dts`). Seen with `mkvmerge` on one 4K disc; what `ffprobe`
+/// says is from FFmpeg's published source, and no rip of ours has shown it. Spec 6.2 step 7.
 fn dts_es_rear_channel(codecs: &[String], channels: u32, got: Option<i64>, track: &MkvTrack) -> bool {
     channels == 6 && got == Some(7) && track.codec == DTS_ES && codecs.iter().any(|name| name == DTS_ES)
 }
@@ -718,6 +721,7 @@ mod tests {
 
     use crate::disc::{disc, Flags, StreamKind, Title};
     use crate::recording::files::{MkvmergeIdent, Selection, SubsIndexEntry};
+    use crate::recording::header::file_header;
     use crate::recording::{MemTree, PathKey};
     use crate::review::ReviewReason;
     use crate::robot::{parse, Scan};
@@ -1714,6 +1718,29 @@ mod tests {
         // "DTS-ES" with 7. Three other "DTS-ES" tracks of the same file have 6 on both sides.
         for count in [6, 7] {
             assert_eq!(rip_and_final(DTS, "6", "DTS-ES", Some(count)), [Vec::<String>::new(), Vec::new()], "{count}");
+        }
+    }
+
+    /// Not seen in a recording: by FFmpeg's published source `ffprobe` gives a DTS-ES track the profile "DTS-ES" with 7
+    /// channels when the core carries the rear centre channel as a block of its own, and the profile "DTS" with 6 when
+    /// it does not. MakeMKV counts 6 for both.
+    #[test]
+    fn a_dts_es_track_verifies_by_ffprobes_header_with_the_rear_channel_and_without() {
+        let title = title_of(&audio_scan(DTS, "6"), 0);
+        for (profile, channels) in [("DTS-ES", 7), ("DTS", 6)] {
+            let answer = json!({
+                "streams": [
+                    {"index": 0, "codec_name": "h264", "codec_type": "video", "tags": {"language": "eng"}},
+                    {"index": 1, "codec_name": "dts", "profile": profile, "codec_type": "audio", "channels": channels,
+                     "tags": {"language": "eng"}},
+                ],
+                "chapters": [{"id": 1}],
+                "format": {"duration": "600.000000"},
+            });
+            let header = file_header(answer.to_string().as_bytes()).unwrap();
+            assert_eq!(header.tracks[1].codec, profile);
+            let report = verify_rip(&title, &header, &[0, 1], None, false);
+            assert_eq!((report.ok, report.mismatches), (true, Vec::<String>::new()), "{profile} {channels}");
         }
     }
 
