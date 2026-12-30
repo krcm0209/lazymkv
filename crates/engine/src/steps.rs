@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,11 +82,11 @@ use lazymkv_platform::{
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
     backup_args, copy, copy_counts, copy_final, count_differences, cut_short, drive_list_args, ffprobe, final_args,
-    find_tool, ident, ident_args, list_drives, makemkv_count, mark_and_text, pass_ceiling, picture_seconds, piece_args,
-    piece_differences, pieces, probe, probe_args, read_piece, rip, rip_args, run_ffmpeg, save_debug_log, scan,
-    scan_args, snapshot, track_hash_args, with_suffix, CancelToken, CopyCounts, CopyOutcome, Limits, MakemkvFlags,
-    Piece, PieceListing, RipOutcome, RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
-    TrackPair,
+    find_tool, has_makemkv_numbers, ident, ident_args, list_drives, met_a_hole, miscounted, pass_ceiling,
+    picture_seconds, piece_args, piece_differences, pieces, probe, probe_args, read_piece, rip, rip_args, run_ffmpeg,
+    save_debug_log, scan, scan_args, snapshot, track_hash_args, track_pairs, with_suffix, CancelToken, CopyCounts,
+    CopyOutcome, Limits, MakemkvFlags, Piece, PieceListing, RipOutcome, RipWatch, RunResult, ScanOutcome, Side, Source,
+    StagingHealth, Struggle, ToolCtx, TrackPair, HOLE,
 };
 use serde_json::{json, Value};
 
@@ -182,6 +183,9 @@ const PARTIAL_HEADER: &str = "partial-header.json";
 
 /// What `check_copy` compared of a title and what it found, in the title's folder.
 const COPY_CHECK: &str = "copy-check.json";
+
+/// How the names of the listings of `check_copy` begin, in the title's folder: `piece-1-rip`, `piece-1-file`.
+const PIECE: &str = "piece-";
 
 /// What a title's copy printed, in the title's folder. FFmpeg's report of the copy is in its `.stderr`.
 const REMUX_OUT: &str = "remux-ffmpeg.txt";
@@ -833,6 +837,14 @@ fn ended_by_itself(code: Option<i32>) -> bool {
     code.is_some_and(|code| code > 1)
 }
 
+/// Removes `header`, a title's `header.json`, when it was read and does not parse, as a crash leaves it. One that
+/// cannot be read now stays: that says nothing of what is in it. Def: FM-13. Use: FM-13.
+fn remove_a_broken_header(header: &Path) {
+    if fs::read(header).is_ok_and(|bytes| file_header(&bytes).is_err()) {
+        let _ = fs::remove_file(header);
+    }
+}
+
 /// Whether a title of this role gets no decision: one that is not wanted (T34-R5), and an extra (KP6-R10).
 fn has_no_decision(role: &PlannedRole) -> bool {
     *role == PlannedRole::NotWanted || role.is_extra()
@@ -914,8 +926,9 @@ impl From<String> for Unlisted {
     }
 }
 
-/// Why a finished file does not pass as a copy of its rip (`check_copy`). What comes of it is the caller's to say: a
-/// film is not filed (FM-R20), an extra is left out. Def: FM-13. Use: FM-13.
+/// Why a finished file does not pass as a copy of its rip (`check_copy`), with a sentence that calls the two files `the
+/// rip` and `the finished file`. What comes of it is the caller's to say: a film is not filed (FM-R20), an extra is
+/// left out. Def: FM-13. Use: FM-13.
 enum CopyFault {
     /// The two files differ, or FFmpeg's report of the copy does not say that they are the same.
     Differs(String),
@@ -926,19 +939,31 @@ enum CopyFault {
     Cancelled,
 }
 
-/// What `ffmpeg` says of a place in the rip that it cannot read. It goes on behind it and ends with 0 (FM-R16).
-const HOLE: &str = "invalid as first byte of an EBML number";
-
-/// Whether `ffmpeg` met a hole in the rip, by its report of the copy. The name of a track stands in a line marked
-/// `[info]` there, and is none. Def: FM-13. Use: `check_copy`.
-fn met_a_hole(report: &str) -> bool {
-    report.lines().map(mark_and_text).any(|(mark, text)| matches!(mark, None | Some("error")) && text.contains(HOLE))
+/// A driver's sentence about `file` with `the rip` or `the finished file` in the place of the file's name, since the
+/// rip's may hold the disc's. Def: FM-13. Use: FM-13.
+pub(crate) fn renamed(message: &str, file: &Path, side: Side) -> String {
+    match file.file_name() {
+        Some(name) => message.replace(name.to_string_lossy().as_ref(), side.name()),
+        None => message.to_string(),
+    }
 }
 
-/// `message` with `what` in the place of the name of `file`, by which a driver's sentence calls it. Def: FM-13. Use:
-/// `check_copy`.
-fn renamed(message: &str, file: &Path, what: &str) -> String {
-    message.replace(file.file_name().unwrap_or_default().to_string_lossy().as_ref(), what)
+/// `renamed` for a read that failed while there are two files to read: `the rip: ` or `the finished file: ` stands
+/// before a sentence that does not name the file, as `ffprobe exited with code 1`. Def: FM-13. Use: FM-13.
+fn read_failed(message: &str, file: &Path, side: Side) -> String {
+    let said = renamed(message, file, side);
+    if said == message { format!("{}: {message}", side.name()) } else { said }
+}
+
+impl CopyFault {
+    /// Its sentence; None for a cancel.
+    fn sentence(&self) -> Option<&str> {
+        match self {
+            CopyFault::Differs(message) | CopyFault::FileUnread(message) => Some(message),
+            CopyFault::RipUnread(error) => Some(&error.message),
+            CopyFault::Cancelled => None,
+        }
+    }
 }
 
 /// `list` of the folder `dir` bounded by `shares.listing_limit()`, with `shares.before_listing(dir)` called first on
@@ -2875,7 +2900,10 @@ impl Step<'_> {
         self.check_cancel()?;
         let header = match read {
             Ok(header) => header,
-            Err(message) => return Ok(self.unverified(key, "the rip's header read failed", &[staging], message)),
+            Err(message) => {
+                let message = renamed(&message, file, Side::Rip);
+                return Ok(self.unverified(key, "the rip's header read failed", &[staging], message));
+            }
         };
         let (scan, typed) = match self.planned_scan() {
             Ok(read) => read,
@@ -3602,29 +3630,26 @@ impl Step<'_> {
         read.unwrap_or_else(|error| Err(format!("ffprobe could not run: {error}")))
     }
 
-    /// Whether the title `key` has a `header.json` that reads. A job that an older engine ripped has `mkvmerge.json` in
-    /// its place. One that does not read, as a crash leaves it, is removed here, before the caller looks for `ffprobe`
-    /// and the rip: when one of the two is missing, every other reader would take the broken file for the rip's header
+    /// Whether the title `key` has a `header.json`, once a broken one is removed (`remove_a_broken_header`). A job that
+    /// an older engine ripped has `mkvmerge.json` in its place. The caller asks before it looks for `ffprobe` and the
+    /// rip: when one of the two is missing, every other reader would take the broken file for the rip's header
     /// (`staged_header`). Def: FM-12. Use: `remux`, `extra_header`.
-    fn has_header(&self, key: &str) -> bool {
+    fn has_header_that_is_not_broken(&self, key: &str) -> bool {
         let header = self.job.job_dir.join(key).join(HEADER);
-        let reads = fs::read(&header).is_ok_and(|bytes| file_header(&bytes).is_ok());
-        if !reads {
-            let _ = fs::remove_file(&header);
-        }
-        reads
+        remove_a_broken_header(&header);
+        header.exists()
     }
 
-    /// The rip's header read into `<key>/header.json`, for a title without one (`has_header`). `mkvmerge.json` does not
-    /// do for the copy: it lacks the marks that `final_args` writes, and `mkvmerge` counts chapters and names some
-    /// sound formats in its own way (FM-R28). When the read fails or is stopped, `header.json` goes again, since every
-    /// later step would take it for the rip's (`staged_header`). The caller reads the cancel token after it. Def:
-    /// FM-12. Use: `remux`, `extra_header`.
+    /// The rip's header read into `<key>/header.json`, for a title without one (`has_header_that_is_not_broken`).
+    /// `mkvmerge.json` does not do for the copy: it lacks the marks that `final_args` writes, and `mkvmerge` counts
+    /// chapters and names some sound formats in its own way (FM-R28). When the read fails or is stopped, `header.json`
+    /// goes again, since every later step would take it for the rip's (`staged_header`). The caller reads the cancel
+    /// token after it. Def: FM-12. Use: `remux`, `extra_header`.
     fn read_header(&self, key: &str, ffprobe: &Path) -> Result<(), Unlisted> {
         let raw = self.staged_file(key)?;
         self.run_header(key, HEADER, ffprobe, &raw).map(|_| ()).map_err(|message| {
             let _ = fs::remove_file(self.job.job_dir.join(key).join(HEADER));
-            message.into()
+            read_failed(&message, &raw, Side::Rip).into()
         })
     }
 
@@ -4679,7 +4704,7 @@ impl Step<'_> {
                     Ok(()) => {}
                 }
             }
-            let has_header = self.has_header(key);
+            let has_header = self.has_header_that_is_not_broken(key);
             // VerifyFile reads the new file with it, so nothing is copied while it is missing.
             let ffprobe = self.usable(Tool::Ffprobe)?;
             if !has_header {
@@ -4694,7 +4719,7 @@ impl Step<'_> {
             let args = args.map_err(|error| unknown(failed, error))?;
             // Without its size the copy runs as well, and only reports no progress.
             let raw_bytes = fs::metadata(&raw).map_or(0, |meta| meta.len());
-            let ran = self.run_remux(key, &ffmpeg, &args, raw_bytes);
+            let ran = self.run_remux(key, &ffmpeg, &args, &raw, raw_bytes);
             self.check_cancel()?;
             if let Err(message) = ran {
                 return Ok(self.share_or_unknown(failed, &roots, message));
@@ -4704,14 +4729,21 @@ impl Step<'_> {
     }
 
     /// The copy of the title `key`'s rip, of `raw_bytes`, into its partial file with the arguments `args`, recorded as
-    /// `<key>/remux-ffmpeg.txt`. What was found of an earlier copy goes first (`copy-check.json`). Err is its sentence.
-    /// The caller reads the cancel token after it, before it judges the error (FM-R31). Use: `remux`, `remux_extra`.
-    /// Changed: FM-12, FM-13.
-    fn run_remux(&self, key: &str, ffmpeg: &Path, args: &[String], raw_bytes: u64) -> Result<(), String> {
+    /// `<key>/remux-ffmpeg.txt`. What the check of an earlier copy left goes first (`remove_check`). Err is its
+    /// sentence, which calls `raw` `the rip`. The caller reads the cancel token after it, before it judges the error
+    /// (FM-R31). Use: `remux`, `remux_extra`. Changed: FM-12, FM-13.
+    fn run_remux(
+        &self,
+        key: &str,
+        ffmpeg: &Path,
+        args: &[String],
+        raw: &Path,
+        raw_bytes: u64,
+    ) -> Result<(), String> {
         let out = self.job.job_dir.join(key).join(REMUX_OUT);
         let name = format!("{key}/{REMUX_OUT}");
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-        let _ = fs::remove_file(self.job.job_dir.join(key).join(COPY_CHECK));
+        self.remove_check(key);
         let piece = title_piece(PaceKind::Remux, self.job.record.plan.as_ref(), key);
         self.begins(&piece);
         self.started(&name, ffmpeg, args);
@@ -4724,7 +4756,20 @@ impl Step<'_> {
         if let Ok(Ok(())) = &ran {
             self.is_over(piece, exit_file(&out).map(|(_, ms)| ms));
         }
-        ran.unwrap_or_else(|error| Err(format!("the remux could not run: {error}")))
+        let ran = ran.unwrap_or_else(|error| Err(format!("the remux could not run: {error}")));
+        ran.map_err(|message| renamed(&message, raw, Side::Rip))
+    }
+
+    /// Removes what `check_copy` left of an earlier copy of the title `key`: `copy-check.json` and the files of its
+    /// listings (`PIECE`), of which the next check may write fewer. Def: FM-13. Use: `run_remux`.
+    fn remove_check(&self, key: &str) {
+        let folder = self.job.job_dir.join(key);
+        let _ = fs::remove_file(folder.join(COPY_CHECK));
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(PIECE) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// `mkvmerge -J` of `file`, recorded as `<key>/<name>` of the job folder. Err is its sentence. The caller reads the
@@ -4751,10 +4796,12 @@ impl Step<'_> {
     /// cancel token is read after each run, before its error is judged (FM-R31). Progress goes on under the title's
     /// key, an equal part for each listing.
     ///
-    /// A track without MakeMKV's numbers gives a line in job.log: for it only what FFmpeg read and what it wrote is
-    /// compared. These two agree also when FFmpeg passed over a hole in the rip, so then its line about one
-    /// (`met_a_hole`) is a failed read of the rip. In the sentences the rip is "the rip", since its name may hold the
-    /// disc's. Def: FM-13. Use: FM-13.
+    /// A track without MakeMKV's numbers gives a line in job.log: its packets are counted only by what FFmpeg read and
+    /// what it wrote. These two agree also when FFmpeg passed over a hole in the rip, so then its line about one
+    /// (`met_a_hole`) is a failed read of the rip.
+    ///
+    /// FM-R34: a file that is compared whole has to list as many packets as FFmpeg read or wrote (`miscounted`), else
+    /// its read has failed. Def: FM-13. Use: FM-13.
     fn check_copy(
         &self,
         key: &str,
@@ -4764,34 +4811,22 @@ impl Step<'_> {
         ffprobe: &Path,
         partial: &Path,
     ) -> Result<(), CopyFault> {
-        let mut pairs = Vec::new();
-        for (finished, track) in (0..).zip(&layout.tracks) {
-            let rip = staged.pairs.iter().find(|(stream, _)| *stream == track.stream).and_then(|(_, id)| *id);
-            let Some(rip) = rip.and_then(|id| u32::try_from(id).ok()) else {
-                let message = format!("stream {} has no track in the staged file", track.stream);
-                return Err(CopyFault::RipUnread(message.into()));
-            };
-            pairs.push(TrackPair { rip, finished, kind: track.kind });
-        }
+        let pairs = track_pairs(layout, staged).map_err(|message| CopyFault::RipUnread(message.into()))?;
         // Without the report no track is named in it, which is a difference (`count_differences`).
         let report = fs::read(with_suffix(&self.job.job_dir.join(key).join(REMUX_OUT), ".stderr")).unwrap_or_default();
         let report = String::from_utf8_lossy(&report);
-        let without_numbers = |pair: &&TrackPair| {
-            let track = header.tracks.iter().find(|track| track.id == i64::from(pair.rip));
-            let count = track.map(makemkv_count).unwrap_or_default();
-            count.packets.is_none() && (count.bytes.is_none() || count.text)
-        };
-        let lacking = pairs.iter().filter(without_numbers).count();
+        let lacking = pairs.iter().filter(|pair| !has_makemkv_numbers(pair, header)).count();
         if lacking > 0 {
             self.log(&format!(
-                "{key}: the rip's header lacks MakeMKV's numbers for {lacking} of the {} tracks, so for these only \
-                 what ffmpeg read and what it wrote is compared",
+                "{key}: the rip's header lacks MakeMKV's numbers for {lacking} of the {} tracks, so the packet counts \
+                 of these are compared only between what ffmpeg read and what it wrote",
                 pairs.len()
             ));
             if met_a_hole(&report) {
                 let message = format!(
                     "ffmpeg could not read a part of the rip ({HOLE}), and the rip's header lacks MakeMKV's numbers, \
-                     which would show what is missing"
+                     which would show what is missing. Retry copies the same rip and fails the same way: the disc has \
+                     to be ripped again"
                 );
                 return Err(CopyFault::RipUnread(message.into()));
             }
@@ -4804,7 +4839,9 @@ impl Step<'_> {
             let raw = self.staged_file(key);
             let unless_cancelled = || if self.cancel.is_cancelled() { Err(CopyFault::Cancelled) } else { Ok(()) };
             unless_cancelled()?;
-            let raw = raw.map_err(CopyFault::RipUnread)?;
+            let raw = raw.map_err(|Unlisted { message, timed_out }| {
+                CopyFault::RipUnread(Unlisted { message: format!("{}: {message}", Side::Rip.name()), timed_out })
+            })?;
             let in_rip: Vec<u32> = pairs.iter().map(|pair| pair.rip).collect();
             let in_file: Vec<u32> = pairs.iter().map(|pair| pair.finished).collect();
             let seconds = picture_seconds(header);
@@ -4812,15 +4849,22 @@ impl Step<'_> {
             let done = |listings: usize| (self.progress)(Some(key), listings as f64 / (2 * wanted.len()) as f64);
             for piece in wanted {
                 let n = compared + 1;
-                let rip = self.list_piece(&format!("{key}/piece-{n}-rip"), ffprobe, &raw, *piece, seconds, &in_rip);
+                let whole = |side: Side, listing: PieceListing| match miscounted(&pairs, side, &listing, &counts) {
+                    Some(message) if *piece == Piece::Whole => Err(message),
+                    _ => Ok(listing),
+                };
+                let name = format!("{key}/{PIECE}{n}-rip");
+                let rip = self.list_piece(&name, ffprobe, &raw, *piece, seconds, &in_rip);
                 unless_cancelled()?;
-                let rip = rip.map_err(|message| CopyFault::RipUnread(renamed(&message, &raw, "the rip").into()))?;
+                let rip = rip.map_err(|message| read_failed(&message, &raw, Side::Rip));
+                let rip = rip.and_then(|rip| whole(Side::Rip, rip));
+                let rip = rip.map_err(|message| CopyFault::RipUnread(message.into()))?;
                 done(2 * n - 1);
-                let file =
-                    self.list_piece(&format!("{key}/piece-{n}-file"), ffprobe, partial, *piece, seconds, &in_file);
+                let name = format!("{key}/{PIECE}{n}-file");
+                let file = self.list_piece(&name, ffprobe, partial, *piece, seconds, &in_file);
                 unless_cancelled()?;
-                let file = file
-                    .map_err(|message| CopyFault::FileUnread(renamed(&message, partial, "the finished file")))?;
+                let file = file.map_err(|message| read_failed(&message, partial, Side::Finished));
+                let file = file.and_then(|file| whole(Side::Finished, file)).map_err(CopyFault::FileUnread)?;
                 done(2 * n);
                 compared = n;
                 differences = piece_differences(&pairs, *piece, seconds, &rip, &file);
@@ -4889,12 +4933,13 @@ impl Step<'_> {
     /// of its partial file, recorded as `<key>/partial-header.json`, then `verify_final` against the decision's layout,
     /// the scan title and the staged file's report, then the comparison with the rip (`check_copy`). The first title
     /// with a difference gives FileVerifyFailed { Unknown } with its sentence, also in job.log, and nothing is filed
-    /// (FM-R20). A read that fails gives the same with its own. It is classed first by `reach` of the root whose file
-    /// was read (`share_or_unknown`, T35-R14), as is a partial file whose size cannot be read: the staging root for the
-    /// rip, the title's library root for the partial file, and both for a difference from the rip. While that root does
-    /// not answer the event is Output with ShareUnreachable. No ffprobe gives ToolMissing { Ffprobe }. When every
-    /// title passes, each title's `filed` records its final path and its partial file's size with `mtime_unix` 0, the
-    /// verified size that File reads after a restart (RP-7, design part 6.5); File then records the filed file's own.
+    /// (FM-R20). A read that fails gives the same with its own, which says which of the two files it was. It is classed
+    /// first by `reach` of the root whose file was read (`share_or_unknown`, T35-R14), as is a partial file whose size
+    /// cannot be read: the staging root for the rip, the title's library root for the partial file, and both for a
+    /// difference from the rip. While that root does not answer the event is Output with ShareUnreachable. No ffprobe
+    /// gives ToolMissing { Ffprobe }. When every title passes, each title's `filed` records its final path and its
+    /// partial file's size with `mtime_unix` 0, the verified size that File reads after a restart (RP-7, design part
+    /// 6.5); File then records the filed file's own.
     ///
     /// The `filing.json` of an earlier filing goes first (KP6-R14), so that File files every title anew. One that
     /// cannot be removed gives FileVerifyFailed { Unknown } with `<path>: <error>`.
@@ -4919,7 +4964,11 @@ impl Step<'_> {
             let read = self.run_header(key, PARTIAL_HEADER, &ffprobe, &partial);
             self.check_cancel()?;
             let library = [Some(path.root.as_str())];
-            let finished = read.map_err(|message| self.share_or_unknown(failed, &library, message))?;
+            let finished = read.map_err(|message| {
+                let message = read_failed(&message, &partial, Side::Finished);
+                self.log(&format!("{key}: {message}"));
+                self.share_or_unknown(failed, &library, message)
+            })?;
             let staged = self.staged_report(&scan, &typed, planned).map_err(|error| unknown(failed, error))?;
             let title = typed.title(planned.title).map_err(|error| unknown(failed, error))?;
             let report = verify_final(&decision.layout, title, &staged, &finished);
@@ -4929,15 +4978,18 @@ impl Step<'_> {
                 return Ok(unknown(failed, message));
             }
             let header = self.staged_header(key).map_err(|error| unknown(failed, error))?;
-            match self.check_copy(key, &decision.layout, &staged, &header, &ffprobe, &partial) {
-                Ok(()) => {}
-                Err(CopyFault::Cancelled) => return Err(cancelled()),
-                Err(CopyFault::Differs(message)) => {
-                    self.log(&format!("{key}: {message}"));
-                    return Ok(self.share_or_unknown(failed, &[staging, library[0]], message));
+            if let Err(fault) = self.check_copy(key, &decision.layout, &staged, &header, &ffprobe, &partial) {
+                if let Some(said) = fault.sentence() {
+                    self.log(&format!("{key}: {said}"));
                 }
-                Err(CopyFault::RipUnread(error)) => return Ok(self.unlisted(failed, &[staging], error)),
-                Err(CopyFault::FileUnread(message)) => return Ok(self.share_or_unknown(failed, &library, message)),
+                return match fault {
+                    CopyFault::Cancelled => Err(cancelled()),
+                    CopyFault::Differs(message) => {
+                        Ok(self.share_or_unknown(failed, &[staging, library[0]], message))
+                    }
+                    CopyFault::RipUnread(error) => Ok(self.unlisted(failed, &[staging], error)),
+                    CopyFault::FileUnread(message) => Ok(self.share_or_unknown(failed, &library, message)),
+                };
             }
             let size = fs::metadata(&partial).map(|meta| meta.len());
             let size = size.map_err(|error| {
@@ -5398,8 +5450,10 @@ impl Step<'_> {
 
     /// What can be known of `extras` before the first is filed: which of them hold a track that is a copy of another
     /// one, and which are another one again. Their headers say which leave that open (`repeats::to_read`), and only
-    /// those are read, once (the design of 2026-12-30). One that cannot be read is filed with every track, and job.log
-    /// says why. Err is ShareLost. Changed: FM-13 (the headers of an old job's extras are read first).
+    /// those are read, once (the design of 2026-12-30). One that cannot be read is compared with none, and job.log says
+    /// why: `file_extra` files it with every track, or leaves it out when what stopped the read stops its copy too, as
+    /// a missing FFmpeg does (FM-R25). Err is ShareLost. Changed: FM-13 (the headers of an old job's extras are read
+    /// first).
     fn read_extras(
         &self,
         work: &ExtrasWork<'_>,
@@ -5420,11 +5474,11 @@ impl Step<'_> {
         for extra in extras {
             match self.extra_header(work, &extra.key, &staging) {
                 Ok(()) => compared.rips.extend(self.extra_rip(work, extra)),
-                Err(NotFiled::Lost(message)) => return Err(with(Event::ShareLost, message)),
-                // `file_extra` meets the cancel too, and leaves out each extra.
-                Err(NotFiled::Stopped) => break,
-                // `file_extra` tries it again, and says why the extra is left out.
-                Err(NotFiled::LeftOut(_) | NotFiled::NoPlace { .. }) => {}
+                Err(why) => {
+                    if self.not_compared(&extra.key, why)?.is_break() {
+                        break;
+                    }
+                }
             }
         }
         let to_read = repeats::to_read(&compared.rips, answers);
@@ -5433,15 +5487,28 @@ impl Step<'_> {
                 Ok(sums) => {
                     compared.sums.insert(rip.key.clone(), sums);
                 }
-                Err(NotFiled::Lost(message)) => return Err(with(Event::ShareLost, message)),
-                // `file_extra` meets the cancel too, and leaves out each extra.
-                Err(NotFiled::Stopped) => break,
-                Err(NotFiled::LeftOut(why) | NotFiled::NoPlace { why, .. }) => {
-                    self.log(&format!("{}: its tracks were not compared: {why}", rip.key));
+                Err(why) => {
+                    if self.not_compared(&rip.key, why)?.is_break() {
+                        break;
+                    }
                 }
             }
         }
         Ok(compared)
+    }
+
+    /// What `read_extras` does after a read of the extra `key` that failed: it goes on with the next one, and job.log
+    /// says why this one is not compared; it ends after a cancel, which `file_extra` meets too, where it leaves out
+    /// each extra. Err is ShareLost. Def: FM-13. Use: `read_extras`.
+    fn not_compared(&self, key: &str, why: NotFiled) -> Result<ControlFlow<()>, StepResult> {
+        match why {
+            NotFiled::Lost(message) => Err(with(Event::ShareLost, message)),
+            NotFiled::Stopped => Ok(ControlFlow::Break(())),
+            NotFiled::LeftOut(why) | NotFiled::NoPlace { why, .. } => {
+                self.log(&format!("{key}: its tracks were not compared: {why}"));
+                Ok(ControlFlow::Continue(()))
+            }
+        }
     }
 
     /// The rip of `extra` as the scan and the header in the job folder describe it. None when one of them cannot be
@@ -5760,7 +5827,7 @@ impl Step<'_> {
     /// The extra `key` has a `header.json` (FM-R28): the rip of an old job is read again before anything is compared
     /// with it, as a main title's is before its copy. Def: FM-13. Use: `read_extras`, `file_extra`.
     fn extra_header(&self, work: &ExtrasWork<'_>, key: &str, roots: &[Option<&str>]) -> Result<(), NotFiled> {
-        if self.has_header(key) {
+        if self.has_header_that_is_not_broken(key) {
             return Ok(());
         }
         let read = self.read_header(key, &self.tool_for_extras(work, Tool::Ffprobe)?);
@@ -5912,7 +5979,7 @@ impl Step<'_> {
             }
         }
         let args = final_args(partial, &new.layout, &new.staged, &new.header, &raw).map_err(NotFiled::LeftOut)?;
-        let ran = self.run_remux(key, &ffmpeg, &args, bytes);
+        let ran = self.run_remux(key, &ffmpeg, &args, &raw, bytes);
         self.not_stopped()?;
         ran.map_err(failed)?;
         let read = self.run_ident(key, PARTIAL_IDENT, &mkvmerge, partial);
@@ -6670,7 +6737,7 @@ fn deepest_root<'a>(roots: impl Iterator<Item = &'a str>, path: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lazymkv_core::testsupport::{default_profile_xml, ustar_build, Scratch, ScratchExt};
+    use lazymkv_core::testsupport::{default_profile_xml, header_json, ustar_build, Scratch, ScratchExt};
 
     /// Engine M8 (T43-E45): with the Shows folder set inside the Movies folder, a file under the Shows folder has the
     /// Shows folder as its root, in either order of the two, so the Shows folder is never removed as a film's folder.
@@ -6683,6 +6750,46 @@ mod tests {
         let film = "M:/Media/Made Up (2001)/Made Up (2001).mkv";
         assert_eq!(deepest_root([movies, shows].into_iter(), film), Some(movies));
         assert_eq!(deepest_root([movies, shows].into_iter(), "N:/Elsewhere/f.mkv"), None);
+    }
+
+    /// Only what is in the file makes it a broken one: a header that cannot be read at the moment stays.
+    #[test]
+    fn only_a_header_that_does_not_parse_is_removed() {
+        let folders = Scratch::new("steps-broken-header");
+        let ident = r#"{"tracks": [], "chapters": [], "container": {"properties": {"duration": 1000000000}}}"#;
+        let good = folders.write_path("good/header.json", &header_json(ident));
+        let broken = folders.write_path("broken/header.json", r#"{ "streams": ["#);
+        let left = |path: &Path| {
+            remove_a_broken_header(path);
+            path.exists()
+        };
+        assert_eq!([&good, &broken, &folders.0.join("none/header.json")].map(|path| left(path)), [true, false, false]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = folders.write_path("locked/header.json", r#"{ "streams": ["#);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+            // An administrator reads it all the same.
+            if fs::read(&locked).is_err() {
+                assert!(left(&locked));
+            }
+        }
+    }
+
+    /// The rip's name may hold the disc's, and a sentence that names no file says whose read it was.
+    #[test]
+    fn a_failed_read_names_one_of_the_two_files() {
+        let raw = Path::new("staging").join("title_t00.mkv");
+        for (message, side, said) in [
+            ("ffprobe could not read title_t00.mkv to its end (Read error)", Side::Rip,
+                "ffprobe could not read the rip to its end (Read error)"),
+            ("ffprobe exited with code 1", Side::Rip, "the rip: ffprobe exited with code 1"),
+            ("title_t00.mkv holds no picture", Side::Finished, "the finished file holds no picture"),
+            ("ffprobe exited with code 1", Side::Finished, "the finished file: ffprobe exited with code 1"),
+        ] {
+            assert_eq!(read_failed(message, &raw, side), said);
+        }
+        assert_eq!(renamed("ffmpeg exited with code 1", &raw, Side::Rip), "ffmpeg exited with code 1");
     }
 
     /// KP6-E15. Windows ends a run at its limit with the exit code 1; elsewhere such a run has none.

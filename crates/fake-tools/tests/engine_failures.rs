@@ -551,7 +551,7 @@ fn subtitles_cut_short_decide_nothing() {
         fs::write(&path, format!("[in#0/matroska,webm @ 0x1] [error] Read error\n{report}")).unwrap();
         (h, c)
     };
-    let said = "ffmpeg could not read title_t00.mkv to its end (Read error)";
+    let said = "ffmpeg could not read the rip to its end (Read error)";
 
     let (h, mut c) = cut_short();
     insert(&h);
@@ -578,15 +578,15 @@ fn a_partial_files_check_with_the_library_lost_waits_in_awaiting_share() {
     let loss = lose_at_spawn(&h, &common::FILE_HEADER);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("ffprobe exited with code 1; {}", unanswered(&library));
+    let message = format!("the finished file: ffprobe exited with code 1; {}", unanswered(&library));
     let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
 }
 
 /// FM-R9, FM-R18: `ffprobe` ends with 0 after a read error in the middle of a file. A piece that was listed so far is
 /// a failed read, never a difference. It is the rip's or the finished file's, so the staging root or the library root
-/// is asked: the job waits for that share, or fails while it answers. The rip's file name may hold the disc's name, so
-/// the sentence does not.
+/// is asked, and that one alone: the job waits for that share, and fails while it answers, whatever the other one does.
+/// The rip's file name may hold the disc's name, so the sentence does not.
 #[test]
 fn a_listing_cut_short_waits_for_the_share() {
     for (needles, file) in [(common::RIP_LISTED, "the rip"), (common::FILE_LISTED, "the finished file")] {
@@ -607,8 +607,16 @@ fn a_listing_cut_short_waits_for_the_share() {
         insert(&h);
         fails_as_unknown(&h, &mut c, State::Remuxing, &said);
 
+        let of_the_rip = needles == common::RIP_LISTED;
         let (h, mut c) = cut_short();
-        let lost = root(if needles == common::RIP_LISTED { h.staging() } else { h.library() });
+        let other = root(if of_the_rip { h.library() } else { h.staging() });
+        let loss = lose_at_spawn(&h, &needles);
+        insert(&h);
+        loss.lose(&h, &other);
+        fails_as_unknown(&h, &mut c, State::Remuxing, &said);
+
+        let (h, mut c) = cut_short();
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
         let loss = lose_at_spawn(&h, &needles);
         insert(&h);
         loss.lose(&h, &lost);

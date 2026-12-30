@@ -103,17 +103,31 @@ pub fn count_differences(pairs: &[TrackPair], header: &MkvmergeIdent, counts: &C
     pairs.iter().filter_map(|pair| count_difference(pair, header, counts)).collect()
 }
 
+/// Whether the rip's header has any of MakeMKV's numbers that `count_differences` compares for the track of `pair`.
+/// Without one FFmpeg's two are compared alone, which agree also when it passed over a hole in the rip. Def: FM-13.
+/// Use: FM-13.
+pub fn has_makemkv_numbers(pair: &TrackPair, header: &MkvmergeIdent) -> bool {
+    makemkv_numbers(pair, header) != (None, None)
+}
+
+/// MakeMKV's packets and bytes of the pair's track in the rip, as far as they are there and count: its bytes do not for
+/// text subtitles.
+fn makemkv_numbers(pair: &TrackPair, header: &MkvmergeIdent) -> (Option<u64>, Option<u64>) {
+    let track = header.tracks.iter().find(|track| track.id == i64::from(pair.rip));
+    let count = track.map(makemkv_count).unwrap_or_default();
+    let text = pair.kind == StreamKind::Subtitles && count.text;
+    (count.packets, count.bytes.filter(|_| !text))
+}
+
 fn count_difference(pair: &TrackPair, header: &MkvmergeIdent, counts: &CopyCounts) -> Option<String> {
     let name = pair.name();
     let (Some(read), Some(written)) = (counts.read.get(&pair.rip), counts.written.get(&pair.finished)) else {
         return Some(format!("ffmpeg's report does not name {name}"));
     };
-    let track = header.tracks.iter().find(|track| track.id == i64::from(pair.rip));
-    let makemkv = track.map(makemkv_count).unwrap_or_default();
-    let text = pair.kind == StreamKind::Subtitles && makemkv.text;
+    let (packets, bytes) = makemkv_numbers(pair, header);
     for (what, makemkvs, read, written) in [
-        ("packets", makemkv.packets, read.packets, written.packets),
-        ("bytes", makemkv.bytes.filter(|_| !text), read.bytes, written.bytes),
+        ("packets", packets, read.packets, written.packets),
+        ("bytes", bytes, read.bytes, written.bytes),
     ] {
         // MakeMKV's number stands for the rip; FFmpeg's own only when that one is missing or says nothing against it.
         if let Some(rip) = makemkvs.into_iter().chain([read]).find(|rip| *rip != written) {
@@ -344,6 +358,21 @@ mod tests {
             assert_eq!(count_differences(&PAIRS, &header, &counts()), Vec::<String>::new());
             assert_eq!(count_differences(&PAIRS, &header, &fewer),
                 ["track 2 (audio): 1200 packets in the rip, 1199 in the file"]);
+        }
+    }
+
+    /// One of the two numbers is enough, but not the bytes of text alone.
+    #[test]
+    fn a_track_has_makemkvs_numbers_when_one_of_them_counts() {
+        let [_, sound, subtitles] = PAIRS;
+        for (codec, packets, bytes, has) in [
+            ("VobSub", "60", "7000", true), ("VobSub", "", "7000", true), ("VobSub", "60", "", true),
+            ("VobSub", "", "", false), ("VobSub", "+60", "N/A", false),
+            ("SubRip/SRT", "60", "7000", true), ("SubRip/SRT", "", "7000", false),
+        ] {
+            let header = header(&[(4, codec, packets, bytes)]);
+            assert_eq!(has_makemkv_numbers(&subtitles, &header), has, "{codec} {packets} {bytes}");
+            assert!(!has_makemkv_numbers(&sound, &header), "the header does not name track 2");
         }
     }
 

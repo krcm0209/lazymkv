@@ -1640,20 +1640,24 @@ fn a_share_lost_at_the_rename_files_the_extra_once() {
 
 /// A program that is gone once the film is filed holds the job for no extra, and nothing is copied that could not be
 /// checked then. `ffprobe` is asked for only when an older engine has ripped the extras, and a half header that such an
-/// engine left goes before it is looked for.
+/// engine left goes before it is looked for. Once the program is back, filing the job again brings the extras.
 #[test]
 fn without_a_tool_the_extras_are_left_out() {
     for tool in ["mkvmerge", "ffmpeg", "ffprobe"] {
         let h = keeping_extras();
         let program = h.tools().join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+        let gone = program.with_extension("gone");
         let job = h.job_dir(&job_of(&h, DISC));
-        h.file_rename_with(move |_, _| {
-            fs::rename(&program, program.with_extension("gone")).unwrap();
-            if tool == "ffprobe" {
-                EXTRAS.iter().for_each(|key| swap_header_in(&job.join(key)));
-                fs::write(job.join(EXTRAS[1]).join("header.json"), "{ \"streams\": [").unwrap();
+        h.file_rename_with({
+            let (program, gone) = (program.clone(), gone.clone());
+            move |_, _| {
+                fs::rename(&program, &gone).unwrap();
+                if tool == "ffprobe" {
+                    EXTRAS.iter().for_each(|key| swap_header_in(&job.join(key)));
+                    fs::write(job.join(EXTRAS[1]).join("header.json"), "{ \"streams\": [").unwrap();
+                }
+                None
             }
-            None
         });
         let id = run_job(&h, "tok0", DISC);
         assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
@@ -1662,6 +1666,14 @@ fn without_a_tool_the_extras_are_left_out() {
         assert_eq!(remuxes(&h), [1, 0, 0, 0], "{tool}");
         let header = h.job_dir(&id).join(EXTRAS[1]).join("header.json");
         assert_eq!(header.exists(), tool != "ffprobe", "{tool}");
+
+        h.file_rename_with(|_, _| None);
+        fs::rename(&gone, &program).unwrap();
+        review(&h, &id, "refinalise", another_film(&h));
+        assert_eq!(refiling_end(&h, &id, 1), "Filed", "{tool}: {:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(in_library(&h), beside(ANOTHER_FOLDER, &ALL_AGAIN), "{tool}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([2, 1, 1, 1], vec![]), "{tool}");
     }
 }
 
@@ -1739,13 +1751,59 @@ fn an_old_extra_that_cannot_be_read_is_left_out() {
         h.settle();
         let (left, why): (&[&str], &str) = match cancelled {
             true => (&EXTRAS, "it was stopped"),
-            false => (&EXTRAS[1..2], "ffprobe exited with code 1"),
+            false => (&EXTRAS[1..2], "the rip: ffprobe exited with code 1"),
         };
         let said: Vec<String> = left.iter().map(|key| format!("{key}: left out: {why}")).collect();
         assert_eq!(notes(&h, &id), said);
         let there: &[&str] = if cancelled { &[] } else { &[MAKING, UNNAMED] };
         assert_eq!(in_library(&h), beside(FOLDER, there));
         assert!(!folder.join("header.json").exists() && folder.join("mkvmerge.json").is_file(), "{cancelled}");
+    }
+}
+
+/// FM-R28: a share that is lost while the header of an old job's extra is read holds the job, and an engine that stops
+/// meanwhile reads it again. Either way every extra is filed in the end, and only once.
+#[test]
+fn an_old_extra_is_read_again_after_a_lost_share_or_a_stop() {
+    for stopped in [false, true] {
+        let h = keeping_extras();
+        hold_without_watchdogs(&h);
+        let id = stopped_before_the_filing(&h);
+        let folder = h.job_dir(&id).join(EXTRAS[1]);
+        swap_header_in(&folder);
+        fs::remove_file(h.tools().join("ffprobe-files.calls.json")).unwrap();
+        let needles = ["stream_disposition", "title_t02.mkv"];
+        first_answer(&h, "ffprobe-files.json", &needles, |header| match stopped {
+            true => header["hang_after_line"] = json!(0),
+            false => header["exit_code"] = json!(1),
+        });
+        if stopped {
+            let scenario: Value =
+                serde_json::from_slice(&fs::read(h.tools().join("ffprobe-files.json")).unwrap()).unwrap();
+            let mut answers = scenario["responses"].as_array().unwrap().iter();
+            let at = answers.position(|answer| answer["args_contain"] == json!(needles)).unwrap();
+            h.restart();
+            common::wait_answered(&h, "ffprobe-files", &at.to_string());
+            h.restart();
+        } else {
+            let staging = h.staging().to_str().unwrap().to_string();
+            let lost = lose_at_spawn(&h, &needles);
+            h.restart();
+            lost.lose(&h, &staging);
+            h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+            h.settle();
+            let message = h.record(&id).message.unwrap_or_default();
+            assert!(message.starts_with("t02-00902: ") && message.contains(&staging), "{message}");
+            assert!(!folder.join("header.json").exists());
+            assert_eq!(in_library(&h), beside(FOLDER, &[]));
+            h.shares().set_reach(&staging, Reach::Reachable);
+            h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+        }
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]), "{stopped}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 1, 1], vec![]), "{stopped}");
+        assert!(folder.join("header.json").is_file(), "{stopped}");
     }
 }
 

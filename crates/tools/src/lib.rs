@@ -40,8 +40,8 @@ pub mod track_copy;
 pub mod worker_limit;
 
 pub use copy_check::{
-    copy_counts, count_differences, makemkv_count, picture_seconds, piece_args, piece_differences, pieces, read_piece,
-    CopyCounts, MakeMkvCount, Piece, PieceListing, TrackCount, TrackPair,
+    copy_counts, count_differences, has_makemkv_numbers, makemkv_count, miscounted, picture_seconds, piece_args,
+    piece_differences, pieces, read_piece, CopyCounts, MakeMkvCount, Piece, PieceListing, Side, TrackCount, TrackPair,
 };
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args, track_hash_args};
 pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
@@ -58,9 +58,11 @@ pub use record::{
     run_kept, run_recorded, run_recorded_in, tee_lines, with_suffix, CancelToken, Clock, Keep, LineAction, Limits,
     RealClock, RunResult, ToolCtx,
 };
-pub use run::{cut_short, mark_and_text, run_while_moving, Moving};
+pub use run::{cut_short, mark_and_text, met_a_hole, run_while_moving, Moving, HOLE};
 pub use snapshot::{list_files, snapshot};
-pub use track_copy::{copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, COPY_STALLED};
+pub use track_copy::{
+    copied_bytes, copy_final, copy_subtitles, evidence_args, final_args, track_pairs, COPY_STALLED,
+};
 pub use worker_limit::{read_frames, run_worker_limited, WORKER_MEMORY_LIMIT};
 
 #[cfg(test)]

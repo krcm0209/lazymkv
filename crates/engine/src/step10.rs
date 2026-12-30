@@ -16,14 +16,14 @@ use lazymkv_core::subtitle::bitmap::evidence::{
 use lazymkv_core::subtitle::text::{is_text_codec, packet_events, READING};
 use lazymkv_platform::write_atomic;
 use lazymkv_tools::{
-    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, ocr_args, run_worker_limited, with_suffix, ToolCtx,
-    WorkerEnd, WORKER_MEMORY_LIMIT,
+    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, ocr_args, run_worker_limited, with_suffix, Side,
+    ToolCtx, WorkerEnd, WORKER_MEMORY_LIMIT,
 };
 use serde_json::{json, Value};
 
 use crate::look::while_looking;
 use crate::staged::{copy_checked, copy_tree_checked, move_checked, UnitError};
-use crate::steps::{code_text, ended_line, exit_file, not_run_line, run_line, shown};
+use crate::steps::{code_text, ended_line, exit_file, not_run_line, renamed, run_line, shown};
 
 /// A title that needs step 10 when the engine has no worker beside it (design part 10.7; T5-R8). Def: T5-15.
 /// Use: T5-15.
@@ -183,7 +183,7 @@ fn extract_into(
     summary.evidence_ms = Some(ctx.host.now_ms().saturating_sub(started));
     match ran {
         Err(error) => return Err(UnitError::Failed(format!("ffmpeg could not run: {error}"))),
-        Ok(Err(message)) => return Err(UnitError::Failed(message)),
+        Ok(Err(message)) => return Err(UnitError::Failed(renamed(&message, raw, Side::Rip))),
         Ok(Ok(())) => {}
     }
 

@@ -759,11 +759,12 @@ fn an_old_rip_that_cannot_be_read_stops_the_remux() {
         let failed = Box::new(State::Remuxing);
         let (state, message) = if lost {
             loss.lose(&h, &staging);
-            let message = format!("ffprobe exited with code 1; {staging} does not answer (gone)");
+            let message = format!("the rip: ffprobe exited with code 1; {staging} does not answer (gone)");
             (State::AwaitingShare { return_to: failed }, message)
         } else {
             drop(loss);
-            (State::Failed { class: FailureClass::Unknown, from: failed }, "ffprobe exited with code 1".to_string())
+            let message = "the rip: ffprobe exited with code 1".to_string();
+            (State::Failed { class: FailureClass::Unknown, from: failed }, message)
         };
         h.wait("the step's end", |h| h.state_of(&id) == state.as_str());
         h.settle();
@@ -873,24 +874,17 @@ fn no_film_is_copied_without_ffprobe() {
     h.wait("Filed", |h| h.state_of(&id) == "Filed");
 }
 
-/// The check of `h`'s film hangs at each listing that has `needles`, until `let_go`: the job's ID.
+/// The check of `h`'s film hangs at the first listing that has `needles`: the job's ID, once the stand-in has taken the
+/// answer that makes it hang. Every later listing ends, since the stand-in gives that answer once.
 fn hanging_in_the_check(h: &Harness, needles: [&str; 2]) -> String {
     common::hold_without_watchdogs(h);
     let answer = json!({"args_contain": needles, "stdout": "packets.csv", "hang_after_line": 1});
     common::answer_first(h, "ffprobe-files.json", answer);
     h.insert("tok0", DISC);
     let id = common::job_of(h, DISC);
-    let hangs = move |spawn: &Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
-    h.wait("the hanging listing", |h| h.spawns().iter().any(hangs));
+    common::wait_answered(h, "ffprobe-files", "0");
     assert!(partial(h, &id).is_file() && !final_path(h).exists());
     id
-}
-
-/// The next listing that has `needles` ends.
-fn let_go(h: &Harness, needles: [&str; 2]) {
-    common::change_answer(h, "ffprobe-files.json", &needles, |answer| {
-        answer.as_object_mut().unwrap().remove("hang_after_line");
-    });
 }
 
 /// The partial file of the title `KEY`.
@@ -904,7 +898,6 @@ fn partial(h: &Harness, id: &str) -> PathBuf {
 fn a_restart_in_the_check_copies_again() {
     let h = harness(&["movie-direct"], settings());
     let id = hanging_in_the_check(&h, common::FILE_LISTED);
-    let_go(&h, common::FILE_LISTED);
     h.restart();
     let record = wait_for_file_end(&h, &id);
     assert_eq!(record.state, State::Filed, "{:?}", record.message);
@@ -923,7 +916,6 @@ fn a_forced_stop_in_the_check_copies_again() {
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
     assert_eq!(record.message.as_deref(), Some("cancelled by the owner"));
     assert!(!final_path(&h).exists());
-    let_go(&h, common::FILE_LISTED);
     h.restart();
     let mut c = Client::open(&h);
     c.snapshot();
@@ -933,8 +925,10 @@ fn a_forced_stop_in_the_check_copies_again() {
     assert_eq!((common::remuxes_run(&h).len(), common::pieces_listed(&h).len()), (2, 2 + 6));
 }
 
-/// FM-R31: a cancel ends the check at once, whichever file is being read. No further piece is listed, nothing is said
-/// of a difference or of a read that failed, and nothing is filed.
+/// A cancel in the check ends the job as cancelled, whichever file is being read. The owner of the job says so whatever
+/// the step answers, so this does not show that the step looks for the cancel before it judges the error (FM-R31). What
+/// it shows of the step is that the hanging listing is killed, that no further piece is listed and that nothing is said
+/// of a difference. Nothing is filed, and after a retry the film is.
 #[test]
 fn a_cancel_ends_the_check() {
     for (needles, listed) in [(common::RIP_LISTED, 1), (common::FILE_LISTED, 2)] {
@@ -951,7 +945,6 @@ fn a_cancel_ends_the_check() {
         assert!(!final_path(&h).exists() && !h.job_dir(&id).join(KEY).join("copy-check.json").exists());
         let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
         assert!(!log.contains("differs from the rip"), "{log}");
-        let_go(&h, needles);
         c.ok("retry", json!({"job": id}));
         let record = wait_for_file_end(&h, &id);
         assert_eq!(record.state, State::Filed, "{needles:?}: {:?}", record.message);

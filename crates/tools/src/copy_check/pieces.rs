@@ -13,7 +13,7 @@ use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::recording::files::MkvmergeIdent;
 use lazymkv_core::robot::duration_seconds;
 
-use super::TrackPair;
+use super::{CopyCounts, Side, TrackPair};
 use crate::record::{Keep, ToolCtx};
 use crate::run::{code_text, not_read_to_its_end, run_while_moving, Moving};
 
@@ -189,7 +189,8 @@ pub struct PieceListing {
 }
 
 impl PieceListing {
-    /// How many packets of the track `stream` were listed; 0 for one that was not asked for. Def: FM-7. Use: FM-7.
+    /// How many packets of the track `stream` were listed; 0 for one that was not asked for. Def: FM-7. Use: FM-7,
+    /// FM-13.
     pub fn packets(&self, stream: u32) -> usize {
         self.tracks.get(&stream).map_or(0, Vec::len)
     }
@@ -409,6 +410,27 @@ fn difference_from(at: usize, wanted: &[Packet], finished: &[Packet], part: Part
     None
 }
 
+/// What speaks against `listing`, that of a whole file (`Piece::Whole`), when it does not hold as many packets of each
+/// kept track as FFmpeg read of the rip or wrote into the finished file: `ffprobe listed 1199 packets of track 3
+/// (audio) in the rip, and ffmpeg read 1200`. `ffprobe` can stop in the middle of a file without a word (FM-R9), and
+/// the listing of a whole file has no end that shows it, as those of the first and the middle piece have. So this is a
+/// failed read of that file and no difference (FM-R34). Def: FM-13. Use: FM-13.
+pub fn miscounted(pairs: &[TrackPair], side: Side, listing: &PieceListing, counts: &CopyCounts) -> Option<String> {
+    pairs.iter().find_map(|pair| {
+        let (track, counts, done) = match side {
+            Side::Rip => (pair.rip, &counts.read, "read"),
+            Side::Finished => (pair.finished, &counts.written, "wrote"),
+        };
+        let listed = listing.packets(track) as u64;
+        let counted = counts.get(&track).map_or(0, |count| count.packets);
+        let sentence = || {
+            let (track, file) = (pair.name(), side.name());
+            format!("ffprobe listed {listed} packets of {track} in {file}, and ffmpeg {done} {counted}")
+        };
+        (listed != counted).then(sentence)
+    })
+}
+
 fn packets_differ(time: Option<i64>) -> String {
     format!("the packets at {} differ", clock(time))
 }
@@ -425,6 +447,7 @@ fn clock(time: Option<i64>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::TrackCount;
     use super::*;
     use serde_json::json;
 
@@ -737,6 +760,41 @@ mod tests {
     }
 
     /// The first sentence: another hash, size or mark, a packet that is not there, and one too many.
+    /// FM-R34: in both files `ffprobe` may stop at one place without a word, and the lists are equal then.
+    #[test]
+    fn a_whole_file_is_held_against_ffmpegs_counts() {
+        let rip = rip();
+        let short: Vec<Made> = rip.iter().filter(|packet| packet.pts < Some(100_000)).cloned().collect();
+        let list = |film: &[Made]| listing(&lines(film), Piece::Whole).unwrap();
+        let (whole, copied) = (list(&rip), list(&copy(&rip)));
+        let count = |packets: u64| TrackCount { packets, bytes: 1 };
+        let all = |sound: u64, text: u64| {
+            CopyCounts {
+                read: [(0, count(3000)), (1, count(3000)), (2, count(sound)), (3, count(text))].into(),
+                written: [(0, count(3000)), (1, count(sound)), (2, count(3000)), (3, count(text))].into(),
+            }
+        };
+        let counts = all(3000, 30);
+        assert_eq!(miscounted(&PAIRS, Side::Rip, &whole, &counts), None);
+        assert_eq!(miscounted(&PAIRS, Side::Finished, &copied, &counts), None);
+        assert_eq!(piece_differences(&PAIRS, Piece::Whole, SECONDS, &list(&short), &list(&copy(&short))), [""; 0]);
+        for (side, listing) in [(Side::Rip, list(&short)), (Side::Finished, list(&copy(&short)))] {
+            let done = if side == Side::Rip { "read" } else { "wrote" };
+            let name = side.name();
+            let said = format!("ffprobe listed 1000 packets of track 1 (video) in {name}, and ffmpeg {done} 3000");
+            assert_eq!(miscounted(&PAIRS, side, &listing, &counts), Some(said));
+        }
+        // More than FFmpeg read is as wrong, and each track is looked at by its number in that file.
+        assert_eq!(miscounted(&PAIRS, Side::Rip, &whole, &all(2999, 30)).unwrap(),
+            "ffprobe listed 3000 packets of track 2 (audio) in the rip, and ffmpeg read 2999");
+        assert_eq!(miscounted(&PAIRS, Side::Finished, &copied, &all(3000, 31)).unwrap(),
+            "ffprobe listed 30 packets of track 4 (subtitles) in the finished file, and ffmpeg wrote 31");
+        // The rip's other tracks do not matter.
+        let mut more = counts;
+        more.read.insert(4, count(7));
+        assert_eq!(miscounted(&PAIRS, Side::Rip, &whole, &more), None);
+    }
+
     #[test]
     fn packets_that_differ_are_named_by_their_time() {
         for (piece, time, clock) in [

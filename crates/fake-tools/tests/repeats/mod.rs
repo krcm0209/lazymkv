@@ -158,15 +158,41 @@ fn an_extra_that_cannot_be_compared_is_filed_whole() {
     assert_eq!(notes(&h, &id), Vec::<String>::new());
 }
 
+/// FM-R28: the header of an old job's extra is read again before the extras are compared, and once more when the extra
+/// is filed. One that is read only the second time is filed with every track, and job.log says why.
+#[test]
+fn an_old_extra_that_is_read_at_the_second_try_says_that_it_was_not_compared() {
+    let h = two_names();
+    whole(&h, EXTRAS[0], true);
+    let id = stopped_before_the_filing(&h);
+    swap_header_in(&h.job_dir(&id).join(EXTRAS[0]));
+    fs::remove_file(h.tools().join("ffprobe-files.calls.json")).unwrap();
+    let failed = |answer: &mut Value| answer["exit_code"] = json!(1);
+    first_answer(&h, "ffprobe-files.json", &["stream_disposition", "title_t01.mkv"], failed);
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[ANOTHER, MAKING, TEASER]));
+    assert_eq!(EXTRAS.map(|key| sounds(&h, key)), ["1,2,3", "1", "1"]);
+    let line = format!("t01-00901: {NOT_COMPARED}the rip: ffprobe exited with code 1");
+    assert_eq!(logged(&h, &id, &line), 1, "{}", job_log(&h, &id));
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
+}
+
 /// FFmpeg both compares the extras and copies them. When it is gone once the movie is filed, job.log says of the two
-/// that they were not compared, and nothing says of one that it repeats the other.
+/// that they were not compared, and nothing says of one that it repeats the other. Once it is back, filing the job
+/// again brings the one that repeats nothing.
 #[test]
 fn without_ffmpeg_no_extra_is_taken_for_a_repeat() {
     let h = twice();
     let ffmpeg = h.tools().join(exe_name(Tool::Ffmpeg));
-    h.file_rename_with(move |_, _| {
-        fs::rename(&ffmpeg, ffmpeg.with_extension("gone")).unwrap();
-        None
+    let gone = ffmpeg.with_extension("gone");
+    h.file_rename_with({
+        let (ffmpeg, gone) = (ffmpeg.clone(), gone.clone());
+        move |_, _| {
+            let _ = fs::rename(&ffmpeg, &gone);
+            None
+        }
     });
     let id = run_job(&h, "tok0", DISC);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
@@ -179,6 +205,16 @@ fn without_ffmpeg_no_extra_is_taken_for_a_repeat() {
         assert_eq!(reasons, vec!["ffmpeg was not found"; times], "{log}");
     }
     assert_eq!(notes(&h, &id), EXTRAS.map(|key| format!("{key}: left out: ffmpeg was not found")));
+
+    h.file_rename_with(|_, _| None);
+    fs::rename(&gone, &ffmpeg).unwrap();
+    review(&h, &id, "refinalise", another_film(&h));
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(compared(&h), [EXTRAS[0], EXTRAS[1]]);
+    assert_eq!(remuxes(&h).iter().sum::<usize>(), 2 + 2, "{:?}", notes(&h, &id));
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(!note.contains("not found"), "{note}");
 }
 
 /// Makes the first read of `key` break off as the real FFmpeg does: exit code 0, an error line, and checksums of what

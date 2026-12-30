@@ -36,9 +36,9 @@ use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
     copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, extract, extract_args,
-    final_args, header, ident, layouts_args, packets, packets_args, piece_args, piece_differences, pieces, probe,
-    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, CancelToken, Limits,
-    Piece, ToolCtx, TrackPair,
+    final_args, header, ident, layouts_args, miscounted, packets, packets_args, piece_args, piece_differences, pieces,
+    probe, proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, CancelToken,
+    Limits, Piece, Side, ToolCtx, TrackPair,
 };
 use serde_json::json;
 
@@ -726,8 +726,10 @@ impl Copying {
         count_differences(pairs, &self.header(raw), &copy_counts(&read(&self.path("copy.txt.stderr"))))
     }
 
-    /// What the pieces of a film of `seconds` say against the finished file.
+    /// What the pieces of a film of `seconds` say against the finished file, that of the last copy. The lists of a film
+    /// that is compared whole also hold as many packets as FFmpeg read and wrote (FM-R34).
     fn compared(&self, raw: &Path, pairs: &[TrackPair], seconds: u64) -> Vec<String> {
+        let counts = copy_counts(&read(&self.path("copy.txt.stderr")));
         let mut said = Vec::new();
         for piece in pieces(seconds) {
             let list = |file: &Path, tracks: Vec<u32>| {
@@ -737,6 +739,10 @@ impl Copying {
             };
             let rip = list(raw, pairs.iter().map(|pair| pair.rip).collect());
             let finished = list(&self.path("film.mkv.partial"), pairs.iter().map(|pair| pair.finished).collect());
+            if *piece == Piece::Whole {
+                let lists = [(Side::Rip, &rip), (Side::Finished, &finished)];
+                said.extend(lists.into_iter().filter_map(|(side, list)| miscounted(pairs, side, list, &counts)));
+            }
             said.extend(piece_differences(pairs, *piece, seconds, &rip, &finished));
         }
         said

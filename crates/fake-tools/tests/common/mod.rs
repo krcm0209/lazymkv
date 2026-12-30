@@ -938,16 +938,22 @@ impl LoseAtSpawn {
     }
 }
 
-/// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its
-/// answers, so a run a test made hang does hang, and only then may the test put the answers back. The count file is
-/// read leniently, as the stand-in may be writing it.
+/// Waits until the stand-in makemkvcon has taken its response `response` once (`wait_answered`).
 pub fn wait_taken(h: &Harness, response: &str) {
-    let path = h.tools().join("makemkvcon64.calls.json");
+    wait_answered(h, "makemkvcon64", response);
+}
+
+/// Waits until a stand-in has taken the response `response` of its answer file `<name>.json` once: it counts a run only
+/// after it read its answers, so a run a test made hang does hang, and only then may the test put the answers back. The
+/// spawn alone does not show that, since the stand-in reads them after it. The count file is read leniently, as the
+/// stand-in may be writing it.
+pub fn wait_answered(h: &Harness, name: &str, response: &str) {
+    let path = h.tools().join(format!("{name}.calls.json"));
     let taken = |_: &Harness| {
         let counts = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         counts.is_some_and(|counts| counts[response].as_u64() == Some(1))
     };
-    h.wait(&format!("makemkvcon64 response {response}"), taken);
+    h.wait(&format!("{name} response {response}"), taken);
 }
 
 /// Sends `words` as a `command`, runs the words the relay gave the stand-in lazymkvctl through the real `lazymkv-dev`,

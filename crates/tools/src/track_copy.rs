@@ -13,6 +13,7 @@ use lazymkv_core::recording::files::MkvmergeIdent;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 
+use crate::copy_check::TrackPair;
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{Keep, LineAction, RunResult, ToolCtx};
 use crate::run::{
@@ -63,12 +64,24 @@ fn copy_args(raw: &Path, ids: &[i64], chapters: bool, options: Vec<String>, to: 
     args
 }
 
+/// The tracks of `layout` in the rip and in the finished file, in the layout's order. `staged` maps each layout stream
+/// to the raw file's track (S60); `Err` when a stream has none. Def: FM-13. Use: FM-13.
+pub fn track_pairs(layout: &Layout, staged: &VerifyReport) -> Result<Vec<TrackPair>, String> {
+    let pair = |(finished, track): (u32, &OutputTrack)| {
+        let raw = staged.pairs.iter().find(|(stream, _)| *stream == track.stream).and_then(|(_, id)| *id);
+        let rip = raw.and_then(|id| u32::try_from(id).ok());
+        let rip = rip.ok_or_else(|| format!("stream {} has no track in the staged file", track.stream))?;
+        Ok(TrackPair { rip, finished, kind: track.kind })
+    };
+    (0..).zip(&layout.tracks).map(pair).collect()
+}
+
 /// The arguments of the copy of one staged title into its finished file (design part 5.7 step 13; spec 8.10): the
 /// layout's tracks in the layout's order, each with its language in the form that Matroska asks for (FM-R2), its name
 /// and all its marks, so that nothing MakeMKV wrote is left over (FM-R8), and the chapters when the layout keeps them.
-/// `staged` maps each layout stream to the raw file's track (S60); it gives `Err` when its tracks did not match the
-/// scan title or a layout stream has no track. `header` is the rip's: it says which video tracks get `DECODING_ORDER`,
-/// see `order_filters` (FM-R12). Def: FM-4. Changed: FM-12. Use: FM-6, FM-12.
+/// `staged` gives each layout stream's track in the raw file (`track_pairs`); it gives `Err` when its tracks did not
+/// match the scan title or a layout stream has no track. `header` is the rip's: it says which video tracks get
+/// `DECODING_ORDER`, see `order_filters` (FM-R12). Def: FM-4. Changed: FM-12. Use: FM-6, FM-12.
 pub fn final_args(
     partial: &Path,
     layout: &Layout,
@@ -79,16 +92,7 @@ pub fn final_args(
     if !staged.tracks_ok {
         return Err("the staged file's tracks did not match its scan title, so no track ID is known".to_string());
     }
-    let mut ids = Vec::new();
-    for track in &layout.tracks {
-        let id = staged
-            .pairs
-            .iter()
-            .find(|(stream, _)| *stream == track.stream)
-            .and_then(|(_, id)| *id)
-            .ok_or_else(|| format!("stream {} has no track in the staged file", track.stream))?;
-        ids.push(id);
-    }
+    let ids: Vec<i64> = track_pairs(layout, staged)?.iter().map(|pair| pair.rip.into()).collect();
     let mut options = order_filters(layout, &ids, header)?;
     for (place, track) in layout.tracks.iter().enumerate() {
         options.extend([
@@ -281,6 +285,22 @@ mod tests {
 
     fn args_of(layout: &Layout, staged: &VerifyReport, header: &MkvmergeIdent) -> Result<Vec<String>, String> {
         final_args(Path::new("film.mkv.partial"), layout, staged, header, Path::new("raw.mkv"))
+    }
+
+    /// The check after the copy and the copy's arguments take the tracks from one place.
+    #[test]
+    fn each_kept_track_has_its_number_in_both_files() {
+        let tracks = vec![track(0, StreamKind::Video, None, None), track(5, StreamKind::Subtitles, None, None),
+            track(2, StreamKind::Audio, None, None)];
+        let layout = Layout { tracks, chapters_kept: true };
+        let pair = |rip: u32, finished: u32, kind: StreamKind| TrackPair { rip, finished, kind };
+        let film = [(0, Some(0)), (1, Some(1)), (2, Some(3)), (3, None), (5, Some(4))];
+        assert_eq!(track_pairs(&layout, &staged(&film, true)),
+            Ok(vec![pair(0, 0, StreamKind::Video), pair(4, 1, StreamKind::Subtitles), pair(3, 2, StreamKind::Audio)]));
+        for lacking in [&[(0, Some(0)), (2, Some(3))][..], &[(0, Some(0)), (2, Some(3)), (5, None)]] {
+            let refused = track_pairs(&layout, &staged(lacking, true)).unwrap_err();
+            assert_eq!(refused, "stream 5 has no track in the staged file");
+        }
     }
 
     #[test]

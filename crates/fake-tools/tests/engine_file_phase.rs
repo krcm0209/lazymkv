@@ -4849,16 +4849,16 @@ mod copy_check {
         assert!(!log.contains("MakeMKV's numbers"), "{log}");
     }
 
-    /// FM-R16: a rip without MakeMKV's numbers is no failure. Then only what FFmpeg read and wrote is compared, and
-    /// job.log says so.
+    /// FM-R16: a rip without MakeMKV's numbers is no failure. Its packets are then counted only by what FFmpeg read and
+    /// wrote, and job.log says so.
     #[test]
     fn a_rip_without_makemkvs_numbers_is_filed_with_a_line_in_the_log() {
         let h = harness(&[], json!({}));
         let id = run_to_its_end(&h);
         assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
         let line = format!(
-            "{KEY}: the rip's header lacks MakeMKV's numbers for 2 of the 2 tracks, so for these only what ffmpeg read \
-             and what it wrote is compared"
+            "{KEY}: the rip's header lacks MakeMKV's numbers for 2 of the 2 tracks, so the packet counts of these are \
+             compared only between what ffmpeg read and what it wrote"
         );
         assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
     }
@@ -4906,6 +4906,124 @@ mod copy_check {
         assert_eq!(check(&h, &id)["tracks"], json!([{"rip": 0, "file": 0}, {"rip": 1, "file": 1}]));
     }
 
+    /// What an earlier check left in the film's folder goes before the film is copied again, also when that copy then
+    /// fails.
+    #[test]
+    fn what_an_earlier_check_left_goes_before_the_next_copy() {
+        let h = harness(&["movie-direct-copy-differs"], json!({}));
+        let (id, _) = not_filed(&h);
+        let folder = h.job_dir(&id).join(KEY);
+        let of_a_check = || {
+            let names = files_under(&folder).into_iter();
+            names.filter(|name| name.starts_with("piece-") || name == "copy-check.json").collect::<Vec<_>>()
+        };
+        assert_eq!(of_a_check().len(), 1 + 2 * 2, "{:?}", of_a_check());
+        common::change_answer(&h, "ffmpeg-files.json", &common::REMUX, |copy| copy["exit_code"] = json!(1));
+        Client::open(&h).ok("retry", json!({"job": id}));
+        let failed = |h: &Harness| events(h, &id).iter().any(|event| matches!(event, Event::RemuxFailed { .. }));
+        h.wait("the failed copy", failed);
+        h.settle();
+        assert_eq!(h.record(&id).message.as_deref(), Some("ffmpeg exited with code 1"));
+        assert_eq!(of_a_check(), Vec::<String>::new());
+    }
+
+    /// FM-R9, FM-R34: a film that is compared whole is held against FFmpeg's counts, since `ffprobe` can stop without a
+    /// word in both files at one place. Another number is a failed read of that file, and no difference.
+    #[test]
+    fn a_short_film_is_listed_with_all_its_packets() {
+        // By MakeMKV's length of its pictures the film has three minutes. Each listing holds two packets of a track.
+        let short = |packets: u32| {
+            let h = harness(&[], json!({}));
+            let mut rip = json_of(&h.tools().join("ident-raw.json"));
+            rip["tracks"][0]["properties"]["tag_duration"] = json!("00:03:00.000000000");
+            common::write_header(&h, common::RAW_HEADERS, &rip);
+            report(&h, |report| report.replace("1000 packets", &format!("{packets} packets")));
+            h
+        };
+        let h = short(2);
+        let id = run_to_its_end(&h);
+        assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+        assert_eq!((common::pieces_listed(&h).len(), &check(&h, &id)["pieces"]), (2, &json!(1)));
+
+        for counted in [1, 3] {
+            let h = short(counted);
+            let (id, message) = not_filed(&h);
+            let said = format!("ffprobe listed 2 packets of track 1 (video) in the rip, and ffmpeg read {counted}");
+            assert_eq!(message, said);
+            assert_eq!(common::pieces_listed(&h).len(), 1);
+            assert!(job_log(&h, &id).contains(&format!("{KEY}: {said}")), "{}", job_log(&h, &id));
+            assert!(!h.job_dir(&id).join(KEY).join("copy-check.json").exists());
+        }
+
+        // The finished file's list of the sound ends one packet early. By the packets alone that is a difference.
+        let h = short(2);
+        let packets = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+        let fewer: Vec<&str> = packets.lines().filter(|line| !line.starts_with("1,8000000,")).collect();
+        fs::write(h.tools().join("fewer.csv"), fewer.join("\n")).unwrap();
+        let answer = json!({"args_contain": common::FILE_LISTED, "stdout": "fewer.csv"});
+        common::answer_first(&h, "ffprobe-files.json", answer);
+        let (_, message) = not_filed(&h);
+        assert_eq!(message, "ffprobe listed 1 packets of track 2 (audio) in the finished file, and ffmpeg wrote 2");
+    }
+
+    /// A read that failed says in the message and in job.log whose it was, also where `ffprobe`'s sentence does not
+    /// name the file.
+    #[test]
+    fn a_read_that_fails_says_which_file_it_was() {
+        for (needles, file) in [
+            (common::RIP_LISTED, "the rip"),
+            (common::FILE_LISTED, "the finished file"),
+            (common::FILE_HEADER, "the finished file"),
+        ] {
+            let h = harness(&[], json!({}));
+            let answer = json!({"args_contain": needles, "stdout": "packets.csv", "exit_code": 1});
+            common::answer_first(&h, "ffprobe-files.json", answer);
+            let (id, message) = not_filed(&h);
+            assert_eq!(message, format!("{file}: ffprobe exited with code 1"), "{needles:?}");
+            assert!(job_log(&h, &id).contains(&format!("{KEY}: {message}")), "{}", job_log(&h, &id));
+        }
+    }
+
+    /// The rip's file name may hold the disc's name, so the sentence about its copy does not.
+    #[test]
+    fn a_copy_cut_short_does_not_name_the_rip() {
+        let h = harness(&[], json!({}));
+        report(&h, |report| format!("[in#0/matroska,webm @ 0x1] [error] Read error\n{report}"));
+        let id = run_to_its_end(&h);
+        let said = "ffmpeg could not read the rip to its end (Read error)";
+        assert_eq!(h.record(&id).message.as_deref(), Some(said));
+    }
+
+    /// Both titles are the film's, and the difference is in the second: then the first is not filed either.
+    #[test]
+    fn a_difference_in_the_second_title_files_neither() {
+        let h = harness(&["movie-direct-rivals"], json!({}));
+        let packets = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+        let hash = "murmur3:00000000000000000000000000000001";
+        fs::write(h.tools().join("other.csv"), packets.replacen(hash, "murmur3:other", 1)).unwrap();
+        let answer = json!({"args_contain": ["-show_data_hash", "t01-00801.mkv.partial"], "stdout": "other.csv"});
+        common::answer_first(&h, "ffprobe-files.json", answer);
+        let id = common::held(&h, "movie-direct");
+        common::rivals(&h, None);
+        let answers = json!({"titles": [{"title": 0, "role": "feature"},
+                                        {"title": 1, "role": "cut", "edition": "Extended Cut"}]});
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answers}));
+        h.wait("its end", |h| ["Filed", "Failed"].contains(&common::logged_state(h, &id).as_str()));
+        h.settle();
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) };
+        assert_eq!(record.state, failed, "{:?}", record.message);
+        let difference = "track 1 (video): the packets at 0:00:00 differ";
+        assert_eq!(record.message, Some(format!("{DIFFERS}{difference}")));
+        let found = |key: &str| json_of(&h.job_dir(&id).join(key).join("copy-check.json"))["differences"].clone();
+        assert_eq!((found(KEY), found("t01-00801")), (json!([]), json!([difference])));
+        let films: Vec<_> = files_under(h.library()).into_iter().filter(|name| name.ends_with(".mkv")).collect();
+        assert_eq!(films, Vec::<String>::new());
+        assert!(record.titles.iter().all(|title| title.in_library.is_none()));
+    }
+
     /// FM-R16: without MakeMKV's numbers nothing else shows that something of the rip is missing. With them the counts
     /// do, and FFmpeg's line alone is no failure.
     #[test]
@@ -4914,8 +5032,10 @@ mod copy_check {
         report(&h, |report| format!("{HOLE}{report}"));
         let (id, message) = not_filed(&h);
         let said = "ffmpeg could not read a part of the rip (invalid as first byte of an EBML number), and the rip's \
-                    header lacks MakeMKV's numbers, which would show what is missing";
+                    header lacks MakeMKV's numbers, which would show what is missing. Retry copies the same rip and \
+                    fails the same way: the disc has to be ripped again";
         assert_eq!(message, said);
+        assert!(job_log(&h, &id).contains(&format!("{KEY}: {said}")), "{}", job_log(&h, &id));
         assert!(!h.job_dir(&id).join(KEY).join("copy-check.json").exists(), "nothing was compared");
 
         let h = harness(&[], json!({}));
@@ -4933,7 +5053,8 @@ mod copy_check {
         assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
     }
 
-    /// FM-R9: `ffprobe` can stop without a word and with exit code 0. Two empty listings are equal, and prove nothing.
+    /// FM-R9: `ffprobe` can stop without a word and with exit code 0. An empty listing is a failed read of that file,
+    /// whichever it is, and no difference from the other's.
     #[test]
     fn an_empty_listing_is_no_pass() {
         for (needles, file) in [(common::RIP_LISTED, "the rip"), (common::FILE_LISTED, "the finished file")] {
@@ -4957,7 +5078,7 @@ mod copy_check {
         let record = h.record(&id);
         let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) };
         assert_eq!(record.state, failed, "{:?}", record.message);
-        let message = format!("{} holds 0 .mkv files, not one", rip.parent().unwrap().display());
+        let message = format!("the rip: {} holds 0 .mkv files, not one", rip.parent().unwrap().display());
         assert_eq!(record.message, Some(message));
         fs::rename(&aside, &rip).unwrap();
         retried(&h, &id);

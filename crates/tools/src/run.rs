@@ -165,11 +165,24 @@ pub fn cut_short(out: &Path) -> Option<&'static str> {
 /// `[panic]`, or one without a mark, as `ffprobe -v error` writes them. At `level+verbose` FFmpeg also prints the names
 /// of tracks and chapters, marked `[info]`. Def: FM-4. Use: FM-3, FM-4.
 pub(crate) fn cut_short_in(line: &str) -> Option<&'static str> {
-    let (mark, text) = mark_and_text(line);
-    if !matches!(mark, None | Some("error" | "fatal" | "panic")) {
-        return None;
-    }
+    let text = error_in(line)?;
     CUT_SHORT.into_iter().find(|seen| text.contains(seen))
+}
+
+/// The text of a line of errors that is marked `[error]`, `[fatal]` or `[panic]`, or not marked; None for any other.
+fn error_in(line: &str) -> Option<&str> {
+    let (mark, text) = mark_and_text(line);
+    matches!(mark, None | Some("error" | "fatal" | "panic")).then_some(text)
+}
+
+/// What `ffmpeg` says of a place in the rip that it cannot read. It goes on behind it and ends with exit code 0
+/// (FM-R16), so for `cut_short` it is none of the texts. Def: FM-13. Use: FM-13.
+pub const HOLE: &str = "invalid as first byte of an EBML number";
+
+/// Whether `ffmpeg` met a hole in the rip, by the text of a copy's `<out>.stderr`. Only an error counts, as in
+/// `cut_short_in`: the name of a track stands in a line marked `[info]` there. Def: FM-13. Use: FM-13.
+pub fn met_a_hole(stderr: &str) -> bool {
+    stderr.lines().filter_map(error_in).any(|text| text.contains(HOLE))
 }
 
 /// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything; None when it gives nothing
@@ -247,6 +260,18 @@ mod tests {
             std::fs::write(with_suffix(&out, ".stderr"), record).unwrap();
             assert_eq!(first_said(&out, rule).unwrap(), said, "{}", String::from_utf8_lossy(record));
         }
+    }
+
+    /// A hole is told of by an error, whichever its level. A track may have the same text for its name.
+    #[test]
+    fn a_hole_is_an_error_with_its_text() {
+        let line = |mark: &str| format!("[matroska,webm @ 0x1] {mark}0x00 at pos 9 (0x9) {HOLE}\n");
+        for (mark, hole) in [("[error] ", true), ("[fatal] ", true), ("[panic] ", true), ("", true),
+            ("[warning] ", false), ("[info] ", false), ("[verbose] ", false)] {
+            assert_eq!(met_a_hole(&format!("[verbose] odd\n{}[verbose] odd\n", line(mark))), hole, "{mark}");
+        }
+        assert!(!met_a_hole("") && !met_a_hole("[error] Read error\n"));
+        assert_eq!(cut_short_in(&line("[error] ")), None, "the read went on behind it");
     }
 
     #[test]
