@@ -542,8 +542,6 @@ unsafe fn object<T>(
 /// which starts a thread of its own.
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
     use crate::security::{tasks_folder_sddl, test_name};
     use crate::win::resist::as_ordinary_user;
@@ -719,13 +717,9 @@ mod tests {
         assert!(made.found().ours);
     }
 
-    /// For CI's log. Not through `eprintln!`, which the test harness keeps to itself when a test passes.
-    fn print(line: String) {
-        std::io::stderr().write_all(format!("{line}\n").as_bytes()).unwrap();
-    }
-
-    /// TS-R8: a task as an ordinary program could leave it. The folder's list does not name it, and neither it nor the
-    /// folder can be removed. It stays on the machine, so only GitHub's, which is thrown away, gets one.
+    /// TS-R8: a task as an ordinary program could leave it. The folder's list does not name it, it cannot be read, and
+    /// neither it nor the folder can be removed. It stays on the machine, so only GitHub's, which is thrown away, gets
+    /// one.
     #[test]
     fn a_task_that_leaves_out_administrators() {
         if std::env::var_os("GITHUB_ACTIONS").is_none() {
@@ -734,29 +728,23 @@ mod tests {
         let made = Made::folder("service-alone");
         let task = made.inside("alone");
         assert_eq!(Service.register(&task, &content(false), &format!("O:{}D:P(A;;FA;;;SY)", user())), Ok(()));
-        let xml = Service.xml(&task).map(|found| found.map(|_| "its XML"));
-        print(format!("TS-R8, the task without administrators: Service.xml {xml:?}"));
+        assert_eq!(Service.xml(&task), Err("GetTask failed with 0x80070005".into()));
         assert_eq!(Service.delete(&task), Err("DeleteTask failed with 0x80070005".into()));
         assert!(made.found().holds.is_empty());
         assert_eq!(Service.delete_folder(&made.name), Ok(false));
     }
 
-    /// The design, part 6.5, point 5: a folder as an ordinary program could leave it is made anew, or the error names
-    /// it. CI says which; the assertions then name it.
+    /// The design, part 6.5, point 5: a folder as an ordinary program could leave it is made anew.
     #[test]
     fn a_folder_that_leaves_out_administrators() {
         let made = Made::nothing("service-shut");
         let (name, user) = (&made.name, user());
         let _com = Com::start().map_err(String::from).unwrap();
         let shut = as_ordinary_user(|| make_folder(name, &format!("O:{user}D:P(A;OICI;FA;;;{user})")));
-        let found = Service.folder(name);
-        let deleted = Service.delete_folder(name);
-        let anew = Service.make_folder(name, &tasks_folder_sddl(&user));
-        // Its owner can take it away when administrators cannot. A folder made anew goes with `made`.
-        let by_owner = deleted.is_err().then(|| as_ordinary_user(|| delete_folder(name)));
-        print(format!(
-            "TS-R8, the folder without administrators: made by the user {shut:?}, Service.folder {found:?}, \
-             Service.delete_folder {deleted:?}, Service.make_folder {anew:?}, removed by its owner {by_owner:?}"
-        ));
+        assert_eq!(shut, Ok(()));
+        assert_eq!(made.found(), TasksFolder { ours: false, holds: Vec::new() });
+        assert_eq!(Service.delete_folder(name), Ok(true));
+        assert_eq!(Service.make_folder(name, &tasks_folder_sddl(&user)), Ok(()));
+        assert!(made.found().ours);
     }
 }

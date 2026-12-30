@@ -55,7 +55,8 @@ fn a_quiet_refusal_is_written_and_shows_no_box() {
     assert!(ran.said.starts_with(words::TASKS_NOT_MADE), "{}", ran.said);
     assert!(ran.said.contains("lazymkv-engine.exe is not there"), "{}", ran.said);
 
-    let unknown = run(&["--remove-tasks", "--quiet", "--nonsense"]);
+    // Never with `--remove-tasks`, which would remove the tasks of this PC if the unknown word were let through.
+    let unknown = run(&["--install-tasks", "--quiet", "--nonsense"]);
     assert_eq!(unknown.code, Some(2));
     assert!(unknown.said.contains("--nonsense"), "{}", unknown.said);
     // One line end after the sentence, and nothing else.
