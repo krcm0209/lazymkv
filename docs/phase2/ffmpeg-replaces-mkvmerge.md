@@ -8,7 +8,7 @@ These notes belong to the plan [2026-12-28-ffmpeg-replaces-mkvmerge.md](../super
 
 ### The proof on real rips
 
-The proof ran on the mini PC on 2026-12-29 and 2026-12-30, with the two programs that ship (built by CI, their hashes equal to `ffmpeg.built` in `packaging/tools.json`). Everything that was measured passed; the look at two of the three finished films is still open.
+The proof ran on the mini PC on 2026-12-29 and 2026-12-30, with the two programs that ship (built by CI, their hashes equal to `ffmpeg.built` in `packaging/tools.json`). Everything that was measured passed, and the owner found nothing wrong in the three finished films.
 
 **The build itself.** `ffmpeg-check.ps1` (part 11.3 of the design) found it equal to phase 0's results in every part that decides: the level series, the sound hashes, the proxy's packets, the six rows of packet listings, and the output of `golden check` and `retune` before and after. As with the build before it, 13 keys of the picture track differ in the listing, since the build has no decoder for pictures; nothing reads them.
 
@@ -43,7 +43,7 @@ What differs in the headers, and why it is left so:
 - One reserved bit of the HEVC set-up data is 0 in place of 1.
 - The DVD's picture shape is written as the ratio 4:3 in place of 640x480. The owner's player shows it as 4:3.
 
-**The look.** The three copies lie in a folder on the staging share for the owner's players. The DVD's was played on 2026-12-29: its picture is 4:3. The other two are still to be played.
+**The look.** The owner played the three copies from a folder on the staging share. The DVD's was played on 2026-12-29: its picture is 4:3. The other two were played on 2026-12-30 in VLC on a Mac, and both play fine. VLC shows neither Dolby Vision nor Atmos, so nobody has yet seen those two come on in a player; that the copy has them is known from the marks and the packets, which are equal to the rip's.
 
 **Never seen in a rip:** VC-1 (question 5 of the plan), FLAC, AAC, MP2 and DTS-HD High Resolution. For VC-1 the plan asks for a disc before the second pull request. Until one was tried, such a film is either copied right or refused at its first pictures (FM-R12).
 
