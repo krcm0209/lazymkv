@@ -44,7 +44,7 @@ pub use copy_check::{
     piece_differences, pieces, read_piece, CopyCounts, MakeMkvCount, Piece, PieceListing, Side, TrackCount, TrackPair,
 };
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args, track_hash_args};
-pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
+pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args, HeaderError};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{
     backup_args, copy, drive_index, drive_list_args, list_drives, rip, rip_args, save_debug_log, scan, scan_args,

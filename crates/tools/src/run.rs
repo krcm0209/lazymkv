@@ -185,9 +185,16 @@ pub fn met_a_hole(stderr: &str) -> bool {
     stderr.lines().filter_map(error_in).any(|text| text.contains(HOLE))
 }
 
+/// Whether `<out>.stderr` holds an error with any text. A record that is missing or cannot be read holds none that is
+/// known. Def: FM-13. Use: FM-13.
+pub(crate) fn said_an_error(out: &Path) -> bool {
+    let error = |line: &str| error_in(line).filter(|text| !text.trim().is_empty()).map(|_| "an error");
+    first_said(out, error).is_ok_and(|said| said.is_some())
+}
+
 /// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything; None when it gives nothing
 /// for any line. `Err` when the record is missing or cannot be read, which says nothing of what it held. Def: FM-4.
-/// Use: FM-3, FM-4.
+/// Use: FM-3, FM-4, FM-13.
 pub(crate) fn first_said(
     out: &Path,
     said_in: impl Fn(&str) -> Option<&'static str>,

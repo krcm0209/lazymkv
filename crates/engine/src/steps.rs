@@ -28,7 +28,7 @@ use lazymkv_core::audio::rule::RULE_VERSION;
 use lazymkv_core::decision::{
     filed_role, remember, same_path_reviews, Disposition, FileDecision, Made, COPY_LABEL_MAX, KEEP_BOTH_COPY,
 };
-use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, Title, TitleSource};
+use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, StreamKind, Title, TitleSource};
 use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
 use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
@@ -82,10 +82,10 @@ use lazymkv_platform::{
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
     backup_args, copy, copy_counts, copy_final, count_differences, cut_short, drive_list_args, ffprobe, final_args,
-    find_tool, has_makemkv_numbers, ident, ident_args, list_drives, met_a_hole, miscounted, pass_ceiling,
-    picture_seconds, piece_args, piece_differences, pieces, probe, probe_args, read_piece, rip, rip_args, run_ffmpeg,
-    save_debug_log, scan, scan_args, snapshot, track_hash_args, track_pairs, with_suffix, CancelToken, CopyCounts,
-    CopyOutcome, Limits, MakemkvFlags, Piece, PieceListing, RipOutcome, RipWatch, RunResult, ScanOutcome, Side, Source,
+    find_tool, has_makemkv_numbers, list_drives, met_a_hole, miscounted, pass_ceiling, picture_seconds, piece_args,
+    piece_differences, pieces, probe, probe_args, read_piece, rip, rip_args, run_ffmpeg, save_debug_log, scan,
+    scan_args, snapshot, track_hash_args, track_pairs, with_suffix, CancelToken, CopyCounts, CopyOutcome, HeaderError,
+    Limits, MakemkvFlags, Piece, PieceListing, RipOutcome, RipWatch, RunResult, ScanOutcome, Side, Source,
     StagingHealth, Struggle, ToolCtx, TrackPair, HOLE,
 };
 use serde_json::{json, Value};
@@ -190,11 +190,8 @@ const PIECE: &str = "piece-";
 /// What a title's copy printed, in the title's folder. FFmpeg's report of the copy is in its `.stderr`.
 const REMUX_OUT: &str = "remux-ffmpeg.txt";
 
-/// `mkvmerge -J` of an extra's partial file, in the extra's folder.
-const PARTIAL_IDENT: &str = "partial-mkvmerge.json";
-
-/// `mkvmerge -J` of the last file that was found at a path an extra could take.
-const FOUND_IDENT: &str = "found-mkvmerge.json";
+/// `ffprobe`'s header of the last file that was found at a path an extra could take, in the extra's folder.
+const FOUND_HEADER: &str = "found-header.json";
 
 /// The checksum of each track of an extra's rip, in the title's folder (`Step::extra_sums`).
 const EXTRA_HASHES: &str = "extra-streamhash.txt";
@@ -827,14 +824,6 @@ fn placed_already(partial: &Path, entry: &FiledFile) -> Result<bool, String> {
         #[cfg(windows)]
         Some(_) => Ok(false),
     }
-}
-
-/// Whether a run of `mkvmerge -J` that gave no header has ended by itself, by the exit code it left: then the file is
-/// one that mkvmerge cannot read (KP6-E15). Only a code above 1 says so. A run that was killed at its limit has the
-/// code 1 on Windows (`TerminateJobObject`) and none elsewhere, and one that did not start has none. 0 and 1 are also
-/// the codes of a run that went well, whose output then does not read.
-fn ended_by_itself(code: Option<i32>) -> bool {
-    code.is_some_and(|code| code > 1)
 }
 
 /// Removes `header`, a title's `header.json`, when it was read and does not parse, as a crash leaves it. One that
@@ -2900,8 +2889,8 @@ impl Step<'_> {
         self.check_cancel()?;
         let header = match read {
             Ok(header) => header,
-            Err(message) => {
-                let message = renamed(&message, file, Side::Rip);
+            Err(error) => {
+                let message = renamed(&String::from(error), file, Side::Rip);
                 return Ok(self.unverified(key, "the rip's header read failed", &[staging], message));
             }
         };
@@ -3615,9 +3604,10 @@ impl Step<'_> {
     }
 
     /// `ffprobe`'s header of `file`, recorded as `<key>/<name>`: `header.json` for the rip, `partial-header.json` for
-    /// the finished file (FM-R4). Err is its sentence. The caller reads the cancel token after it. Def: FM-12. Use:
-    /// `verify_staged`, `read_header`, `verify_partial`. Changed: FM-13.
-    fn run_header(&self, key: &str, name: &str, ffprobe: &Path, file: &Path) -> Result<MkvmergeIdent, String> {
+    /// the finished file (FM-R4), and `found-header.json` for a file of the library. The caller reads the cancel token
+    /// after it. Def: FM-12. Use: `verify_staged`, `read_header`, `verify_partial`, `remux_extra`, `found_at`,
+    /// `has_copies`. Changed: FM-13.
+    fn run_header(&self, key: &str, name: &str, ffprobe: &Path, file: &Path) -> Result<MkvmergeIdent, HeaderError> {
         let out = self.job.job_dir.join(key).join(name);
         let name = format!("{key}/{name}");
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
@@ -3627,7 +3617,7 @@ impl Step<'_> {
             Ok(_) => self.ended_from_file(&name, &out),
             Err(error) => self.not_run(&name, error),
         }
-        read.unwrap_or_else(|error| Err(format!("ffprobe could not run: {error}")))
+        read.unwrap_or_else(|error| Err(HeaderError::NotRead(format!("ffprobe could not run: {error}"))))
     }
 
     /// Whether the title `key` has a `header.json`, once a broken one is removed (`remove_a_broken_header`). A job that
@@ -3647,9 +3637,9 @@ impl Step<'_> {
     /// token after it. Def: FM-12. Use: `remux`, `extra_header`.
     fn read_header(&self, key: &str, ffprobe: &Path) -> Result<(), Unlisted> {
         let raw = self.staged_file(key)?;
-        self.run_header(key, HEADER, ffprobe, &raw).map(|_| ()).map_err(|message| {
+        self.run_header(key, HEADER, ffprobe, &raw).map(|_| ()).map_err(|error| {
             let _ = fs::remove_file(self.job.job_dir.join(key).join(HEADER));
-            read_failed(&message, &raw, Side::Rip).into()
+            read_failed(&String::from(error), &raw, Side::Rip).into()
         })
     }
 
@@ -4772,21 +4762,6 @@ impl Step<'_> {
         }
     }
 
-    /// `mkvmerge -J` of `file`, recorded as `<key>/<name>` of the job folder. Err is its sentence. The caller reads the
-    /// cancel token after it, before it judges the error. Use: `remux_extra`, `found_at`, `has_copies`.
-    fn run_ident(&self, key: &str, name: &str, mkvmerge: &Path, file: &Path) -> Result<MkvmergeIdent, String> {
-        let out = self.job.job_dir.join(key).join(name);
-        let name = format!("{key}/{name}");
-        let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-        self.started(&name, mkvmerge, &ident_args(file));
-        let read = self.ctx(&no_progress, |ctx| ident(ctx, mkvmerge, file, &out));
-        match &read {
-            Ok(_) => self.ended_from_file(&name, &out),
-            Err(error) => self.not_run(&name, error),
-        }
-        read.unwrap_or_else(|error| Err(format!("mkvmerge -J could not run: {error}")))
-    }
-
     /// Compares the finished file `partial` of the title `key` with its rip (FM-R16, FM-R18 to FM-R20): the packets and
     /// bytes in FFmpeg's report of the copy, with MakeMKV's numbers in `header`, the rip's; then the pieces, each
     /// listed from the rip and then from the finished file (`list_piece`), as `<key>/piece-<n>-rip` and
@@ -4842,10 +4817,10 @@ impl Step<'_> {
             let raw = raw.map_err(|Unlisted { message, timed_out }| {
                 CopyFault::RipUnread(Unlisted { message: format!("{}: {message}", Side::Rip.name()), timed_out })
             })?;
-            let in_rip: Vec<u32> = pairs.iter().map(|pair| pair.rip).collect();
-            let in_file: Vec<u32> = pairs.iter().map(|pair| pair.finished).collect();
+            let in_rip: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Rip)).collect();
+            let in_file: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Finished)).collect();
             let seconds = picture_seconds(header);
-            let wanted = pieces(seconds);
+            let wanted = pieces(seconds, &pairs);
             let done = |listings: usize| (self.progress)(Some(key), listings as f64 / (2 * wanted.len()) as f64);
             for piece in wanted {
                 let n = compared + 1;
@@ -4891,12 +4866,12 @@ impl Step<'_> {
         file: &Path,
         piece: Piece,
         seconds: u64,
-        streams: &[u32],
+        tracks: &[(u32, StreamKind)],
     ) -> Result<PieceListing, String> {
         let out = self.job.job_dir.join(name);
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
         self.started(name, ffprobe, &piece_args(file, piece, seconds));
-        let read = self.ctx(&no_progress, |ctx| read_piece(ctx, ffprobe, file, piece, seconds, streams, &out));
+        let read = self.ctx(&no_progress, |ctx| read_piece(ctx, ffprobe, file, piece, seconds, tracks, &out));
         match &read {
             Ok(_) => self.ended_from_file(name, &out),
             Err(error) => self.not_run(name, error),
@@ -4964,8 +4939,8 @@ impl Step<'_> {
             let read = self.run_header(key, PARTIAL_HEADER, &ffprobe, &partial);
             self.check_cancel()?;
             let library = [Some(path.root.as_str())];
-            let finished = read.map_err(|message| {
-                let message = read_failed(&message, &partial, Side::Finished);
+            let finished = read.map_err(|error| {
+                let message = read_failed(&String::from(error), &partial, Side::Finished);
                 self.log(&format!("{key}: {message}"));
                 self.share_or_unknown(failed, &library, message)
             })?;
@@ -5680,11 +5655,11 @@ impl Step<'_> {
         looks: &[FileLook],
     ) -> Result<bool, NotFiled> {
         let [new, _with_every_track] = looks else { return Ok(false) };
-        let mkvmerge = match self.tool_for_extras(work, Tool::Mkvmerge) {
+        let ffprobe = match self.tool_for_extras(work, Tool::Ffprobe) {
             Err(NotFiled::LeftOut(_)) => return Ok(false),
             found => found?,
         };
-        let header = self.run_ident(key, FOUND_IDENT, &mkvmerge, Path::new(&own.path));
+        let header = self.run_header(key, FOUND_HEADER, &ffprobe, Path::new(&own.path));
         self.not_stopped()?;
         Ok(header.is_ok_and(|header| FileLook::of(&header).tracks != new.tracks))
     }
@@ -5886,9 +5861,9 @@ impl Step<'_> {
             && chosen.iter().all(|language| in_file(language) >= needed(language))
     }
 
-    /// What stands at `place` for the extra `one`. The header of a foreign file is kept as `<key>/found-mkvmerge.json`.
-    /// Err is a cancel, a root that does not answer, no mkvmerge, or a file that was not read to its end (KP6-E15): it
-    /// could be this extra, and a second one beside it is worse than none.
+    /// What stands at `place` for the extra `one`. The header of a foreign file is kept as `<key>/found-header.json`.
+    /// Err is a cancel, a root that does not answer, no ffprobe, or a file that was not read to its end (KP6-E15,
+    /// FM-R27): it could be this extra, and a second one beside it is worse than none.
     fn found_at(
         &self,
         work: &ExtrasWork<'_>,
@@ -5932,12 +5907,13 @@ impl Step<'_> {
         if let Some((_, look)) = work.looks.borrow().get(path).filter(|(read, _)| *read == stamp) {
             return Ok(Found::Foreign(look.clone()));
         }
-        let mkvmerge = self.tool_for_extras(work, Tool::Mkvmerge)?;
-        let found = match self.run_ident(key, FOUND_IDENT, &mkvmerge, target) {
+        let ffprobe = self.tool_for_extras(work, Tool::Ffprobe)?;
+        let found = match self.run_header(key, FOUND_HEADER, &ffprobe, target) {
             Ok(header) => Found::Foreign(Some(FileLook::of(&header))),
-            // mkvmerge has ended by itself, so the file is one that it cannot read.
-            Err(message) if ended_by_itself(self.exit_code_of(key, FOUND_IDENT)) => unread(message)?,
-            Err(message) => return Err(self.extra_failed(key, roots, format!("{path}: {message}"))),
+            Err(HeaderError::Unreadable(message)) => unread(message)?,
+            Err(HeaderError::NotRead(message)) => {
+                return Err(self.extra_failed(key, roots, format!("{path}: {message}")));
+            }
         };
         if let Found::Foreign(look) = &found {
             work.looks.borrow_mut().insert(path.to_string(), (stamp, look.clone()));
@@ -5950,8 +5926,10 @@ impl Step<'_> {
         exit_file(&self.job.job_dir.join(key).join(name)).and_then(|(code, _)| code)
     }
 
-    /// The extra remuxed into its partial file, once the library has room for it, and the new file checked
-    /// (`verify_final`). Ok is the new file's size.
+    /// The extra remuxed into its partial file, once the library has room for it, and the new file checked as a film's
+    /// is: its header, recorded as `<key>/partial-header.json`, with `verify_final`, and then the comparison with the
+    /// rip (`check_copy`). A difference and a read that failed leave the extra out (FM-R25). Ok is the new file's size.
+    /// Changed: FM-13.
     fn remux_extra(
         &self,
         work: &ExtrasWork<'_>,
@@ -5970,8 +5948,9 @@ impl Step<'_> {
             _ => {}
         }
         self.room_for_extra(work, key, bytes, roots)?;
-        let mkvmerge = self.tool_for_extras(work, Tool::Mkvmerge)?;
         let ffmpeg = self.tool_for_extras(work, Tool::Ffmpeg)?;
+        // Without it nothing could be checked, so nothing is copied.
+        let ffprobe = self.tool_for_extras(work, Tool::Ffprobe)?;
         if let Some(folder) = partial.parent() {
             match fs::create_dir(folder) {
                 Err(error) if !folder.is_dir() => return Err(failed(shown(folder, error))),
@@ -5982,9 +5961,9 @@ impl Step<'_> {
         let ran = self.run_remux(key, &ffmpeg, &args, &raw, bytes);
         self.not_stopped()?;
         ran.map_err(failed)?;
-        let read = self.run_ident(key, PARTIAL_IDENT, &mkvmerge, partial);
+        let read = self.run_header(key, PARTIAL_HEADER, &ffprobe, partial);
         self.not_stopped()?;
-        let header = read.map_err(failed)?;
+        let header = read.map_err(|error| failed(read_failed(&String::from(error), partial, Side::Finished)))?;
         let (_, typed) = work.scan.as_ref().map_err(|error| NotFiled::LeftOut(error.clone()))?;
         let title = typed.title(extra.title).map_err(NotFiled::LeftOut)?;
         let report = verify_final(&new.layout, title, &new.staged, &header);
@@ -5992,6 +5971,12 @@ impl Step<'_> {
             let message = report.mismatches.join("; ");
             return Err(NotFiled::LeftOut(format!("the partial file's verification failed: {message}")));
         }
+        let checked = self.check_copy(key, &new.layout, &new.staged, &new.header, &ffprobe, partial);
+        checked.map_err(|fault| match fault {
+            CopyFault::Cancelled => NotFiled::Stopped,
+            CopyFault::RipUnread(error) => self.extra_unlisted(key, roots, error),
+            CopyFault::Differs(message) | CopyFault::FileUnread(message) => failed(message),
+        })?;
         fs::metadata(partial).map(|meta| meta.len()).map_err(|error| failed(shown(partial, error)))
     }
 
@@ -6790,13 +6775,6 @@ mod tests {
             assert_eq!(read_failed(message, &raw, side), said);
         }
         assert_eq!(renamed("ffmpeg exited with code 1", &raw, Side::Rip), "ffmpeg exited with code 1");
-    }
-
-    /// KP6-E15. Windows ends a run at its limit with the exit code 1; elsewhere such a run has none.
-    #[test]
-    fn a_killed_run_has_not_ended_by_itself() {
-        let codes = [Some(2), Some(1), Some(0), None];
-        assert_eq!(codes.map(ended_by_itself), [true, false, false, false]);
     }
 
     /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).

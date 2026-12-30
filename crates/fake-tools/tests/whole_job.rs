@@ -290,7 +290,8 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     );
 }
 
-/// FM-13: from the disc to the filed film no `mkvmerge` runs, not even for its version. The job has no extras.
+/// FM-13: from the disc to the filed film no `mkvmerge` runs, not even for its version. The job has no extras;
+/// one that has some is in engine_extras.rs (`no_mkvmerge_runs_in_a_job_with_extras`).
 #[test]
 fn no_mkvmerge_runs_in_a_whole_job() {
     let (harness, _) = filed_job();

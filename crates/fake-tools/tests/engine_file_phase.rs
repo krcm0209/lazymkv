@@ -4758,7 +4758,7 @@ mod copy_check {
 
     use lazymkv_core::ipc::Envelope;
     use lazymkv_core::recording::header::file_header;
-    use lazymkv_tools::{header_args, picture_seconds, piece_args, pieces, with_suffix};
+    use lazymkv_tools::{header_args, picture_seconds, piece_args, with_suffix, Piece};
 
     use super::*;
 
@@ -4831,11 +4831,10 @@ mod copy_check {
         let spawns = h.spawns();
         let at = spawns.iter().position(|spawn| spawn.args == header_args(&partial)).expect("the file's header");
         let seconds = picture_seconds(&file_header(&fs::read(folder.join("header.json")).unwrap()).unwrap());
-        let wanted: Vec<Vec<String>> = pieces(seconds)
-            .iter()
-            .flat_map(|piece| [&raw, &partial].map(|file| piece_args(file, *piece, seconds)))
+        let wanted: Vec<Vec<String>> = [Piece::Start, Piece::Middle, Piece::End]
+            .into_iter()
+            .flat_map(|piece| [&raw, &partial].map(|file| piece_args(file, piece, seconds)))
             .collect();
-        assert_eq!(wanted.len(), 6);
         assert_eq!(spawns[at + 1..].iter().map(|spawn| spawn.args.clone()).collect::<Vec<_>>(), wanted);
         assert!(spawns[at..].iter().all(|spawn| spawn.program == h.tools().join(exe_name(Tool::Ffprobe))));
         let track = |n: u32| json!({"rip": n, "file": n, "packets": 1000, "bytes": 4_000_000});

@@ -90,7 +90,6 @@ fn whole(h: &Harness, key: &str, first_alone: bool) {
         }
     };
     let (number, partial) = (&key[1..3], format!("{key}.mkv.partial"));
-    set("mkvmerge.json", &["-J", &partial], "stdout", format!("whole-ident-{number}.json"));
     set("ffprobe-files.json", &["stream_disposition", &partial], "stdout", format!("header-whole-{number}.json"));
     set("ffmpeg-files.json", &remux_of(key), "stderr", format!("whole-report-{number}.txt"));
 }
@@ -98,8 +97,6 @@ fn whole(h: &Harness, key: &str, first_alone: bool) {
 /// Gives the library's file `file` the header of the new file of the title `number`: with every track of its rip when
 /// `form` is `whole`, and without the copies when it is `partial`.
 fn stands_there(h: &Harness, file: &str, form: &str, number: &str) {
-    let old = |answer: &mut Value| answer["stdout"] = json!(format!("{form}-ident-{number}.json"));
-    change_answer(h, "mkvmerge.json", &["-J", file], old);
     header_answer(h, file, |answer| answer["stdout"] = json!(format!("header-{form}-{number}.json")));
 }
 
@@ -369,6 +366,51 @@ fn an_extra_filed_with_every_track_is_made_again() {
     assert!(note.starts_with("t02-00902: left out: ") && note.ends_with(THERE), "{note}");
 }
 
+/// FM-13: from the disc to the last filed extra no `mkvmerge` runs, not even for its version. The job reads what it has
+/// ripped and made, its own file that is made again, and a file that somebody has put in the place of another one.
+#[test]
+fn no_mkvmerge_runs_in_a_job_with_extras() {
+    let h = two_names();
+    let id = filed_whole(&h);
+    fs::write(h.library().join(FOLDER).join(MAKING), THEIRS).unwrap();
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(remuxes(&h), [2, 2, 1, 1]);
+    for key in [EXTRAS[0], EXTRAS[1]] {
+        assert!(h.job_dir(&id).join(key).join("found-header.json").is_file(), "{key}");
+    }
+    let is_mkvmerge = |spawn: &Spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
+    let runs: Vec<Spawn> = h.spawns().into_iter().filter(is_mkvmerge).collect();
+    assert!(runs.is_empty(), "{runs:?}");
+}
+
+/// FM-R3: the job's own file, without the copies, is one that an older engine made with `mkvmerge`, which calls its
+/// sound "AC-3 Dolby Surround EX", as it called the rip's. `ffprobe` says AC-3 of both now, so the file has nothing
+/// that the new one would not have, and it stays.
+#[test]
+fn an_older_engine_s_file_without_copies_is_not_made_again() {
+    let h = two_names();
+    let old_name = |file: &Path| {
+        let old = fs::read_to_string(file).unwrap();
+        assert!(old.contains(r#""AC-3""#), "{old}");
+        put(file, old.replace(r#""AC-3""#, r#""AC-3 Dolby Surround EX""#).as_bytes());
+    };
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    let old = EXTRAS.map(|key| title(&h.record(&id), key).in_library.clone());
+    old_name(&h.tools().join("partial-ident-01.json"));
+    let folder = h.job_dir(&id).join(EXTRAS[0]);
+    swap_header_in(&folder);
+    old_name(&folder.join("mkvmerge.json"));
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(remuxes(&h), [2, 1, 1, 1], "{}", job_log(&h, &id));
+    assert_eq!(EXTRAS.map(|key| title(&h.record(&id), key).in_library.clone()), old);
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
+}
+
 /// The file it has is better than none, and nothing was left out.
 #[test]
 fn an_extra_that_cannot_be_made_again_keeps_its_file() {
@@ -397,8 +439,8 @@ fn a_cancel_while_the_file_of_an_extra_is_read_leaves_the_file() {
     hold_without_watchdogs(&h);
     let id = filed_whole(&h);
     let old = title(&h.record(&id), EXTRAS[0]).in_library.clone();
-    let needles = ["-J", "Another One.mkv"];
-    change_answer(&h, "mkvmerge.json", &needles, |answer| answer["hang_after_line"] = json!(0));
+    let needles = ["stream_disposition", "Another One.mkv"];
+    change_answer(&h, "ffprobe-files.json", &needles, |answer| answer["hang_after_line"] = json!(0));
     review(&h, &id, "refinalise", the_film_again());
     let is_read = |spawn: Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
     h.wait("its file is read", |h| h.spawns().into_iter().any(is_read));
@@ -674,7 +716,6 @@ fn extras_of_a_show_repeat_too() {
         let of_title_5 = |answer: &mut Value| {
             answer["stdout"] = json!(answer["stdout"].as_str().unwrap().replace("t06", "t05"));
         };
-        change_answer(&h, "mkvmerge.json", &["-J", file], of_title_5);
         header_answer(&h, file, of_title_5);
     }
     let ffmpeg = h.tools().join("ffmpeg.json");

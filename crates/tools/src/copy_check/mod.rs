@@ -26,6 +26,14 @@ pub struct TrackPair {
 }
 
 impl TrackPair {
+    /// The track's number and kind in one of the two files, as `read_piece` asks for it. Def: FM-13. Use: FM-13.
+    pub fn on(&self, side: Side) -> (u32, StreamKind) {
+        match side {
+            Side::Rip => (self.rip, self.kind),
+            Side::Finished => (self.finished, self.kind),
+        }
+    }
+
     /// The track in the sentences of the check: `track 3 (audio)`, by its number in the finished file, counted from 1.
     fn name(&self) -> String {
         format!("track {} ({})", u64::from(self.finished) + 1, self.kind.as_str())

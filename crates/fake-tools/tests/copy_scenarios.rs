@@ -23,7 +23,8 @@ use lazymkv_tools::ffmpeg::progress_args;
 use lazymkv_tools::{
     backup_args, copy_counts, count_differences, evidence_args, final_args, header_args, layouts_args, packets_args,
     piece_args, piece_differences, pieces, probe_args, proxy_check_args, read_piece, rip_args, scan_args,
-    streamhash_args, track_hash_args, CancelToken, Limits, MakemkvFlags, Piece, Source, ToolCtx, TrackPair,
+    streamhash_args, track_hash_args, CancelToken, Limits, MakemkvFlags, Piece, Side, Source, ToolCtx,
+    TrackPair,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -876,14 +877,14 @@ fn one_packet_list_passes_every_piece() {
                 let kind = [StreamKind::Video, StreamKind::Audio, StreamKind::Subtitles][at.min(2)];
                 TrackPair { rip: *rip, finished: *finished, kind }
             }).collect();
-            for &piece in pieces(seconds) {
-                let read = |streams: Vec<u32>| {
+            for &piece in pieces(seconds, &pairs) {
+                let read = |side: Side| {
+                    let tracks: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(side)).collect();
                     let (file, out) = (tools.join("rip.mkv"), scratch.0.join("piece"));
-                    read_piece(&ctx, &program, &file, piece, seconds, &streams, &out).unwrap()
+                    read_piece(&ctx, &program, &file, piece, seconds, &tracks, &out).unwrap()
                         .unwrap_or_else(|message| panic!("{seconds} s, {piece:?}: {message}"))
                 };
-                let rip = read(pairs.iter().map(|pair| pair.rip).collect());
-                let finished = read(pairs.iter().map(|pair| pair.finished).collect());
+                let (rip, finished) = (read(Side::Rip), read(Side::Finished));
                 let differences = piece_differences(&pairs, piece, seconds, &rip, &finished);
                 assert_eq!(differences, Vec::<String>::new(), "{seconds} s, {piece:?}, {tracks:?}");
                 // The piece is not passed for want of packets: its ends hold one of every track.

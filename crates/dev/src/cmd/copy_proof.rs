@@ -34,7 +34,7 @@ use lazymkv_platform::{native_guard, Host, ProcessGuard};
 use lazymkv_tools::{
     copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, picture_seconds,
     piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits, MakeMkvCount, Piece,
-    PieceListing, ToolCtx, TrackCount, TrackPair,
+    PieceListing, Side, ToolCtx, TrackCount, TrackPair,
 };
 use serde_json::{Map, Value};
 
@@ -255,7 +255,7 @@ impl Proof<'_> {
     /// The header of a file, and the answer of `ffprobe` that it was read from, which stands in the record `out`.
     fn header(&self, file: &Path, out: &Path) -> Result<(MkvmergeIdent, Value), String> {
         const ODD: &str = "the header of a file does not read";
-        let read = header(self.tools, &self.asked.ffprobe, file, out);
+        let read = header(self.tools, &self.asked.ffprobe, file, out).map(|read| read.map_err(String::from));
         // The sentence about an answer that does not read begins with its record, and may repeat a title from it.
         let private = |why: &String| why.starts_with(&out.display().to_string());
         let header =
@@ -318,9 +318,9 @@ impl Proof<'_> {
             return Ok(());
         }
 
-        let in_rip: Vec<u32> = pairs.iter().map(|pair| pair.rip).collect();
-        let in_copy: Vec<u32> = pairs.iter().map(|pair| pair.finished).collect();
-        for piece in pieces(seconds) {
+        let in_rip: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Rip)).collect();
+        let in_copy: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Finished)).collect();
+        for piece in pieces(seconds, &pairs) {
             let place = place(*piece);
             let of_rip = self.piece(&format!("{place}, rip"), &asked.rip, *piece, seconds, &in_rip)?;
             let of_copy = self.piece(&format!("{place}, copy"), &copy, *piece, seconds, &in_copy)?;
@@ -331,17 +331,18 @@ impl Proof<'_> {
         Ok(())
     }
 
-    /// Reads a piece of a file and prints the packets of `streams`, in this order. None when it could not be read,
+    /// Reads a piece of a file and prints the packets of `tracks`, in this order. None when it could not be read,
     /// which is a fault, but the other pieces are still worth reading; `Err` after a cancel.
-    fn piece(&mut self, name: &str, file: &Path, piece: Piece, seconds: u64, streams: &[u32])
+    fn piece(&mut self, name: &str, file: &Path, piece: Piece, seconds: u64, tracks: &[(u32, StreamKind)])
         -> Result<Option<PieceListing>, String> {
         let out = self.asked.records().join("piece.txt");
         let started = Instant::now();
-        let read = read_piece(self.tools, &self.asked.ffprobe, file, piece, seconds, streams, &out);
+        let read = read_piece(self.tools, &self.asked.ffprobe, file, piece, seconds, tracks, &out);
         let took = since(started);
         match self.ended("ffprobe", read) {
             Ok(listing) => {
-                let packets: Vec<String> = streams.iter().map(|stream| listing.packets(*stream).to_string()).collect();
+                let packets: Vec<String> =
+                    tracks.iter().map(|(track, _)| listing.packets(*track).to_string()).collect();
                 self.say(&format!("{name}: {took}, packets by track {}", packets.join(" ")));
                 Ok(Some(listing))
             }

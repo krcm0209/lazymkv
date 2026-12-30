@@ -38,7 +38,7 @@ use lazymkv_tools::{
     copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, extract, extract_args,
     final_args, header, ident, layouts_args, miscounted, packets, packets_args, piece_args, piece_differences, pieces,
     probe, proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, CancelToken,
-    Limits, Piece, Side, ToolCtx, TrackPair,
+    HeaderError, Limits, Piece, Side, ToolCtx, TrackPair,
 };
 use serde_json::json;
 
@@ -731,14 +731,15 @@ impl Copying {
     fn compared(&self, raw: &Path, pairs: &[TrackPair], seconds: u64) -> Vec<String> {
         let counts = copy_counts(&read(&self.path("copy.txt.stderr")));
         let mut said = Vec::new();
-        for piece in pieces(seconds) {
-            let list = |file: &Path, tracks: Vec<u32>| {
+        for piece in pieces(seconds, pairs) {
+            let list = |file: &Path, side: Side| {
+                let tracks: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(side)).collect();
                 let out = self.path("piece.txt");
                 let run = |ctx: &ToolCtx| read_piece(ctx, &self.ffprobe, file, *piece, seconds, &tracks, &out);
                 self.env.run(run).unwrap().unwrap()
             };
-            let rip = list(raw, pairs.iter().map(|pair| pair.rip).collect());
-            let finished = list(&self.path("film.mkv.partial"), pairs.iter().map(|pair| pair.finished).collect());
+            let rip = list(raw, Side::Rip);
+            let finished = list(&self.path("film.mkv.partial"), Side::Finished);
             if *piece == Piece::Whole {
                 let lists = [(Side::Rip, &rip), (Side::Finished, &finished)];
                 said.extend(lists.into_iter().filter_map(|(side, list)| miscounted(pairs, side, list, &counts)));
@@ -847,6 +848,14 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
     assert_eq!(finished.chapters.iter().map(|edition| edition.num_entries).collect::<Vec<_>>(), [3]);
     let seconds = finished.container.properties.duration as f64 / 1e9;
     assert!((seconds - 3.0).abs() <= 2.0, "{seconds} s");
+
+    // FM-R27: of a file that is none of its kinds it says so, whatever the exit code would mean.
+    for (name, bytes) in [("text.mkv", &b"no film"[..]), ("empty.mkv", b"")] {
+        let file = copying.path(name);
+        std::fs::write(&file, bytes).unwrap();
+        let read = copying.env.run(|ctx| header(ctx, &copying.ffprobe, &file, &copying.path("odd.json"))).unwrap();
+        assert!(matches!(read, Err(HeaderError::Unreadable(_))), "{name}: {read:?}");
+    }
 }
 
 /// FM-R7: FFmpeg writes over what a broken-off copy left, and tells its progress up to the end (FM-R11).
@@ -1051,6 +1060,8 @@ fn real_ffmpeg_copies_a_title_without_pictures() {
         assert!(!wanted.is_empty(), "track {} of the rip has no packets", pair.rip);
         assert_eq!(packets(&finished, pair.finished), wanted, "track {} of the rip", pair.rip);
     }
+    // FM-R33: it is compared whole, also when it is as long as a film.
+    assert_eq!(copying.compared(&raw, &pairs(&layout), 300), NONE);
 }
 
 /// Whether the sentence of a failed copy names one of FFmpeg's two texts about times (FM-R17). The exit code before it
@@ -1068,7 +1079,7 @@ fn real_ffprobe_reads_the_same_pieces_of_both_files() {
     let layout = swapped();
     assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
     assert_eq!(copying.compared(&raw, &pairs(&layout), 300), NONE);
-    assert_eq!(pieces(300), [Piece::Start, Piece::Middle, Piece::End]);
+    assert_eq!(pieces(300, &pairs(&layout)), [Piece::Start, Piece::Middle, Piece::End]);
     // Where the first and the last picture of each piece may lie, and the part that is compared, in seconds.
     for (piece, first, last, part) in [
         (Piece::Start, 0..=0, 50..=61, 0..50),

@@ -441,8 +441,9 @@ impl Listing {
 
     /// The tracks 0 and 1 of the short film.
     fn run(&self) -> Result<PieceListing, String> {
+        let tracks = [(0, StreamKind::Video), (1, StreamKind::Audio)];
         run_within(&self.limits, &self.guard, &self.cancel, &|_| {}, |ctx| {
-            read_piece(ctx, &self.program, &self.film(), Piece::Whole, 30, &[0, 1], &self.out())
+            read_piece(ctx, &self.program, &self.film(), Piece::Whole, 30, &tracks, &self.out())
         })
         .unwrap()
     }

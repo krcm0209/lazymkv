@@ -12,7 +12,7 @@ use lazymkv_core::recording::header::file_header;
 
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{LineAction, ToolCtx};
-use crate::run::{code_text, not_read_to_its_end, run_header, run_paused};
+use crate::run::{code_text, not_read_to_its_end, run_header, run_paused, said_an_error};
 
 /// `["-v","error","-show_streams","-show_format","-of","json",<raw>]` (design part 5.7 step 9). Def: T14. Use: T14,
 /// T24.
@@ -50,23 +50,52 @@ pub fn header_args(file: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Why `header` gave none, each with its sentence (FM-R27). Def: FM-13. Use: FM-13.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderError {
+    /// `ffprobe` ended by itself and said what is wrong: it cannot read this file.
+    Unreadable(String),
+    /// The read did not come to its end, or nobody knows, which says nothing of the file. A cancel is one.
+    NotRead(String),
+}
+
+impl From<HeaderError> for String {
+    fn from(error: HeaderError) -> String {
+        match error {
+            HeaderError::Unreadable(message) | HeaderError::NotRead(message) => message,
+        }
+    }
+}
+
 /// The header of `file` with `ffprobe`, in the shape `mkvmerge -J` gave (FM-R1), under `limits.header`, below normal
 /// priority, recorded into `out`. Exit code 0 parses the standard output, unless `not_read_to_its_end` has a sentence:
 /// the answer may then lack chapters or tags (FM-R9). It has none for a read error other than EIO, of which `ffprobe`
-/// says nothing. A cancel, the time limit or any other exit code gives the `Err` text, as with `probe`. Def: FM-3.
-/// Use: FM-11 to FM-13.
-pub fn header(ctx: &ToolCtx, program: &Path, file: &Path, out: &Path) -> io::Result<Result<MkvmergeIdent, String>> {
+/// says nothing. A cancel, the time limit or any other exit code gives the `Err` text, as with `probe`.
+///
+/// `Unreadable` is only a run that ended by itself with another exit code and wrote an error (`said_an_error`). A run
+/// that Windows killed ends with 1 too, as one does that cannot read the file, but it says nothing (FM-R27). Def: FM-3.
+/// Changed: FM-13. Use: FM-11 to FM-13.
+pub fn header(
+    ctx: &ToolCtx,
+    program: &Path,
+    file: &Path,
+    out: &Path,
+) -> io::Result<Result<MkvmergeIdent, HeaderError>> {
     let label = "ffprobe";
     let run = match run_header(ctx, program, &header_args(file), out, label)? {
         Ok(run) => run,
-        Err(message) => return Ok(Err(message)),
+        Err(message) => return Ok(Err(HeaderError::NotRead(message))),
     };
     Ok(if run.exit_code != Some(0) {
-        Err(format!("{label} exited with code {}", code_text(run.exit_code)))
+        let message = format!("{label} exited with code {}", code_text(run.exit_code));
+        Err(match run.exit_code.is_some() && said_an_error(out) {
+            true => HeaderError::Unreadable(message),
+            false => HeaderError::NotRead(message),
+        })
     } else if let Some(message) = not_read_to_its_end(label, file, out) {
-        Err(message)
+        Err(HeaderError::NotRead(message))
     } else {
-        file_header(&run.stdout).map_err(|error| format!("{}: {error}", out.display()))
+        file_header(&run.stdout).map_err(|error| HeaderError::NotRead(format!("{}: {error}", out.display())))
     })
 }
 

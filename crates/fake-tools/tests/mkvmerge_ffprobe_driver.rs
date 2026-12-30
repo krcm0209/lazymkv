@@ -15,7 +15,7 @@ use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::mkvmerge::STALLED;
 use lazymkv_tools::{
     cut_short, exe_name, extract, extract_args, header, header_args, ident, packets, packets_args, probe, remux,
-    run_while_moving, with_suffix, CancelToken, Keep, Limits, Moving, ToolCtx,
+    run_while_moving, with_suffix, CancelToken, HeaderError, Keep, Limits, Moving, ToolCtx,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -372,8 +372,45 @@ fn a_header_read_that_fails_says_so() {
         &[("header.json", HEADER.as_bytes()), ("empty.json", b"{\n\n}\n")]);
     let out = scratch.0.join("job/t00-00800/header.json");
     let read = |name: &str| env.run(|ctx| header(ctx, &program, &scratch.0.join(name), &out)).unwrap().unwrap_err();
-    assert_eq!(read("broken.mkv"), "ffprobe exited with code 1");
-    assert_eq!(read("empty.mkv"), format!("{}: the header holds no chapter list", out.display()));
+    assert_eq!(read("broken.mkv"), HeaderError::NotRead("ffprobe exited with code 1".to_string()));
+    let message = format!("{}: the header holds no chapter list", out.display());
+    assert_eq!(read("empty.mkv"), HeaderError::NotRead(message));
+}
+
+/// FM-R27: `ffprobe` ends with 1 for a file that it cannot read, and a run that Windows killed has 1 as well. Only what
+/// it wrote tells them apart.
+#[test]
+fn a_file_that_ffprobe_cannot_read_is_told_from_one_that_was_not_read() {
+    let scratch = Scratch::new("header-unreadable");
+    let env = Env::new();
+    let program = stand_in(&scratch, "ffprobe", r#"{"responses":[
+        {"args_contain":["-show_entries","bad.mkv"],"stderr":"bad.txt","exit_code":1},
+        {"args_contain":["-show_entries","odd.mkv"],"stderr":"bad.txt","exit_code":7},
+        {"args_contain":["-show_entries","killed.mkv"],"stdout":"header.json","exit_code":1},
+        {"args_contain":["-show_entries","blank.mkv"],"stderr":"blank.txt","exit_code":1},
+        {"args_contain":["-show_entries","cut.mkv"],"stdout":"header.json","stderr":"cut.txt"},
+        {"args_contain":["-show_entries","slow.mkv"],"stderr":"bad.txt","hang_after_line":0}]}"#,
+        &[("header.json", HEADER.as_bytes()), ("blank.txt", b"\r\n\n"),
+            ("bad.txt", b"bad.mkv: Invalid data found when processing input\n"),
+            ("cut.txt", b"[matroska,webm @ 0x78b9018000] Read error\n")]);
+    let out = scratch.0.join("job/t00-00800/found-header.json");
+    let read = |env: &Env, name: &str| {
+        env.run(|ctx| header(ctx, &program, &scratch.0.join(name), &out)).unwrap().unwrap_err()
+    };
+    let unreadable = |message: &str| HeaderError::Unreadable(message.to_string());
+    let not_read = |message: String| HeaderError::NotRead(message);
+    assert_eq!(read(&env, "bad.mkv"), unreadable("ffprobe exited with code 1"));
+    assert_eq!(read(&env, "odd.mkv"), unreadable("ffprobe exited with code 7"));
+    assert_eq!(read(&env, "killed.mkv"), not_read("ffprobe exited with code 1".to_string()));
+    assert_eq!(read(&env, "blank.mkv"), not_read("ffprobe exited with code 1".to_string()));
+    let cut = "ffprobe could not read cut.mkv to its end (Read error)";
+    assert_eq!(read(&env, "cut.mkv"), not_read(cut.to_string()));
+    let mut hasty = Env::new();
+    hasty.limits.header = Duration::from_millis(300);
+    let late = "ffprobe did not finish within 0.3 s and was killed";
+    assert_eq!(read(&hasty, "slow.mkv"), not_read(late.to_string()));
+    env.cancel.cancel();
+    assert_eq!(read(&env, "slow.mkv"), not_read(CANCELLED.to_string()));
 }
 
 /// FM-R13: a program may print a line every so often while its work stands still. The stand-in prints one line a
@@ -508,7 +545,8 @@ fn a_header_read_cut_short_is_an_error() {
         &[("header.json", HEADER.as_bytes()), ("cut.txt", b"[matroska,webm @ 0x78b9018000] Read error\n")]);
     let out = scratch.0.join("job/t00-00800/header.json");
     let read = env.run(|ctx| header(ctx, &program, &scratch.0.join("staging/film.mkv"), &out)).unwrap();
-    assert_eq!(read, Err("ffprobe could not read film.mkv to its end (Read error)".to_string()));
+    let message = "ffprobe could not read film.mkv to its end (Read error)".to_string();
+    assert_eq!(read, Err(HeaderError::NotRead(message)));
 }
 
 #[test]

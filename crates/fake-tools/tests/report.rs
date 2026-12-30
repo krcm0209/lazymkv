@@ -337,9 +337,20 @@ fn extras() -> Vec<Job> {
     fs::write(trailers.join("The first teaser.mkv"), b"another trailer").unwrap();
     let id = film_in(&h, "Filed");
     assert!(trailers.join("The first teaser (2).mkv").is_file());
-    let job = folders.read(&h, "extras", &id);
+    let mut job = folders.read(&h, "extras", &id);
     let has = |name: &str| job.files.files.iter().any(|(file, _)| file == name);
-    assert!(has("filing.json") && has("t02-00902/found-mkvmerge.json"));
+    assert!(has("filing.json") && has("t02-00902/found-header.json"));
+    // The first extra is one that an older engine filed: `mkvmerge` read the headers of its rip and of its new file.
+    for (file, bytes) in &mut job.files.files {
+        for (new, old) in [("header.json", "mkvmerge.json"), ("partial-header.json", "partial-mkvmerge.json")] {
+            let Some(rest) = file.strip_prefix(&format!("t01-00901/{new}")) else { continue };
+            if rest.is_empty() {
+                *bytes = common::mkvmerges_header(bytes).into_bytes();
+            }
+            *file = format!("t01-00901/{old}{rest}");
+            break;
+        }
+    }
     vec![job]
 }
 

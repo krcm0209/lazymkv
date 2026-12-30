@@ -28,7 +28,7 @@ const EDGE: i64 = 500;
 /// A piece of a film. Def: FM-5. Use: FM-5, FM-6, FM-13.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece {
-    /// The whole of a short film.
+    /// The whole of a short film, and of a title without pictures.
     Whole,
     /// The first minute, compared up to its 50th second. It is counted from the film's first packet.
     Start,
@@ -50,12 +50,14 @@ pub fn picture_seconds(rip: &MkvmergeIdent) -> u64 {
     }
 }
 
-/// The pieces that are compared of a film of `seconds`. Here and in the functions below that is `picture_seconds` of
-/// the rip, for the finished file too. Each piece has to hold pictures, so the pictures say where the last one lies.
-/// Sound and subtitles that run on after the last picture are still read and compared, since `End` has no end. Def:
-/// FM-5. Use: FM-5, FM-6, FM-13.
-pub fn pieces(seconds: u64) -> &'static [Piece] {
-    if seconds < SHORT_FILM { &[Piece::Whole] } else { &[Piece::Start, Piece::Middle, Piece::End] }
+/// The pieces that are compared of a film of `seconds` whose tracks are `pairs`. Here and in the functions below
+/// `seconds` is `picture_seconds` of the rip, for the finished file too. Each piece has to hold pictures, so the
+/// pictures say where the last one lies. Sound and subtitles that run on after the last picture are still read and
+/// compared, since `End` has no end. A title without pictures, as an extra of sound alone, is compared whole: nothing
+/// would show that a piece of it was read to its end (FM-R33). Def: FM-5. Use: FM-5, FM-6, FM-13.
+pub fn pieces(seconds: u64, pairs: &[TrackPair]) -> &'static [Piece] {
+    let has_pictures = pairs.iter().any(|pair| pair.kind == StreamKind::Video);
+    if has_pictures && seconds >= SHORT_FILM { &[Piece::Start, Piece::Middle, Piece::End] } else { &[Piece::Whole] }
 }
 
 impl Piece {
@@ -210,13 +212,13 @@ struct Reading {
 }
 
 impl Reading {
-    /// Of `streams` the first is the video track.
-    fn new(file: &Path, streams: &[u32]) -> Reading {
+    fn new(file: &Path, tracks: &[(u32, StreamKind)]) -> Reading {
+        let video = tracks.iter().find(|(_, kind)| *kind == StreamKind::Video);
         Reading {
             file: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            video: streams.first().copied(),
+            video: video.map(|(stream, _)| *stream),
             listing: PieceListing {
-                tracks: streams.iter().map(|stream| (*stream, Vec::new())).collect(),
+                tracks: tracks.iter().map(|(stream, _)| (*stream, Vec::new())).collect(),
                 first: None,
             },
             last: None,
@@ -280,11 +282,20 @@ impl Reading {
     /// before that part's end, or at the film's end before its start: `ffprobe` can stop in the middle of a file
     /// without a word (FM-R9). A packet of any track shows how far it read, since one picture may stand still for
     /// longer than the edge of a piece.
+    ///
+    /// A title without pictures, listed whole, has to hold a packet of a track that is kept, and none needs a time
+    /// (FM-R33). Whether it holds all of them is for `miscounted` to say.
     fn end(self, piece: Piece, seconds: u64) -> Result<PieceListing, String> {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
         let (part, place, file) = (piece.part(seconds, self.listing.first), piece.place(), self.file);
+        if self.video.is_none() && piece == Piece::Whole {
+            return match self.listing.tracks.values().all(Vec::is_empty) {
+                true => Err(format!("{file} holds no packet of a track that is kept")),
+                false => Ok(self.listing),
+            };
+        }
         let pictures = self.video.and_then(|video| self.listing.tracks.get(&video)).into_iter().flatten();
         let Some(first) = pictures.filter_map(|picture| picture.time).min() else {
             let none = if piece == Piece::Whole { "holds no picture" } else { "holds no picture in the piece" };
@@ -300,23 +311,24 @@ impl Reading {
     }
 }
 
-/// Lists `piece` of `file` with `ffprobe`, below normal priority and with no time limit; `seconds` as in `pieces`. Of
-/// `streams`, the tracks that are kept, the first is the video track; every other one may be empty. Of the run only
-/// `<out>.stderr` and `<out>.exit.json` are stored (FM-R20). `Err` holds, in this order: `CANCELLED`; `ffprobe printed
-/// no packet for stall_timeout_s and was killed`; `ffprobe exited with code <c>`; the sentence of `not_read_to_its_end`
-/// (FM-R9); the number of the first line that does not read, never its text, or that of a picture without any time
-/// (FM-R19); and that there is no picture, that the read stopped before the end of the part that is compared, or that
-/// it began after its start. Def: FM-5. Use: FM-5, FM-6, FM-13.
+/// Lists `piece` of `file` with `ffprobe`, below normal priority and with no time limit; `seconds` as in `pieces`.
+/// `tracks` are those that are kept, by their number in this file. Every one but the first video track may be empty;
+/// without a video track, not all of them (FM-R33). Of the run only `<out>.stderr` and `<out>.exit.json` are stored
+/// (FM-R20). `Err` holds, in this order: `CANCELLED`; `ffprobe printed no packet for stall_timeout_s and was killed`;
+/// `ffprobe exited with code <c>`; the sentence of `not_read_to_its_end` (FM-R9); the number of the first line that
+/// does not read, never its text, or that of a picture without any time (FM-R19); and that there is no picture, or no
+/// packet at all of a title without pictures, that the read stopped before the end of the part that is compared, or
+/// that it began after its start. Def: FM-5. Changed: FM-13. Use: FM-5, FM-6, FM-13.
 pub fn read_piece(
     ctx: &ToolCtx,
     ffprobe: &Path,
     file: &Path,
     piece: Piece,
     seconds: u64,
-    streams: &[u32],
+    tracks: &[(u32, StreamKind)],
     out: &Path,
 ) -> io::Result<Result<PieceListing, String>> {
-    let mut reading = Reading::new(file, streams);
+    let mut reading = Reading::new(file, tracks);
     let args = piece_args(file, piece, seconds);
     let ended = run_while_moving(ctx, ffprobe, &args, out, Keep::ErrorsOnly, &mut |line| reading.line(line))?;
     let run = match ended {
@@ -417,10 +429,11 @@ fn difference_from(at: usize, wanted: &[Packet], finished: &[Packet], part: Part
 /// failed read of that file and no difference (FM-R34). Def: FM-13. Use: FM-13.
 pub fn miscounted(pairs: &[TrackPair], side: Side, listing: &PieceListing, counts: &CopyCounts) -> Option<String> {
     pairs.iter().find_map(|pair| {
-        let (track, counts, done) = match side {
-            Side::Rip => (pair.rip, &counts.read, "read"),
-            Side::Finished => (pair.finished, &counts.written, "wrote"),
+        let (counts, done) = match side {
+            Side::Rip => (&counts.read, "read"),
+            Side::Finished => (&counts.written, "wrote"),
         };
+        let (track, _) = pair.on(side);
         let listed = listing.packets(track) as u64;
         let counted = counts.get(&track).map_or(0, |count| count.packets);
         let sentence = || {
@@ -541,7 +554,12 @@ mod tests {
 
     /// The listing that `read_piece` makes of `printed`, for all four tracks.
     fn listing(printed: &str, piece: Piece) -> Result<PieceListing, String> {
-        let mut reading = Reading::new(&Path::new("staging").join("film.mkv"), &[0, 1, 2, 3]);
+        let audio = StreamKind::Audio;
+        listing_of(&[(0, StreamKind::Video), (1, audio), (2, audio), (3, StreamKind::Subtitles)], printed, piece)
+    }
+
+    fn listing_of(tracks: &[(u32, StreamKind)], printed: &str, piece: Piece) -> Result<PieceListing, String> {
+        let mut reading = Reading::new(&Path::new("staging").join("film.mkv"), tracks);
         for line in printed.lines() {
             reading.line(line);
         }
@@ -572,7 +590,7 @@ mod tests {
     fn a_short_film_is_one_piece() {
         let whole = [Piece::Whole];
         for (seconds, expected) in [(0, &whole[..]), (239, &whole), (240, &FILM), (7200, &FILM)] {
-            assert_eq!(pieces(seconds), expected, "{seconds}");
+            assert_eq!(pieces(seconds, &PAIRS), expected, "{seconds}");
         }
     }
 
@@ -1033,6 +1051,43 @@ mod tests {
         }
     }
 
+    /// FM-R33: a title may be sound alone. It is compared whole, however long it is, and no packet of it needs a time.
+    #[test]
+    fn a_title_without_pictures_is_compared_whole() {
+        let pairs = [TrackPair { rip: 1, finished: 0, kind: StreamKind::Audio },
+            TrackPair { rip: 2, finished: 1, kind: StreamKind::Subtitles }];
+        for seconds in [0, 30, 240, 7200] {
+            assert_eq!(pieces(seconds, &pairs), [Piece::Whole], "{seconds}");
+            assert_eq!(pieces(seconds, &pairs[..0]), [Piece::Whole], "{seconds}");
+        }
+        let list = |side: Side, printed: &str, piece: Piece| {
+            let tracks: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(side)).collect();
+            listing_of(&tracks, printed, piece)
+        };
+        let rip = "1,0,0,32,5,K__,murmur3:a\n1,N/A,N/A,32,6,K__,murmur3:b\n";
+        let whole = list(Side::Rip, rip, Piece::Whole).unwrap();
+        assert_eq!([1, 2].map(|track| whole.packets(track)), [2, 0], "one of the tracks may be empty");
+        let untimed = list(Side::Rip, "1,N/A,N/A,N/A,5,K__,murmur3:a\n", Piece::Whole).unwrap();
+        assert_eq!(untimed.packets(1), 1);
+
+        // Nothing of a track that is kept: `ffprobe` can stop without a word (FM-R9), and this may hold for both files.
+        for nothing in ["", "0,0,0,41,9,K__,murmur3:a\n5,0,0,32,5,K__,murmur3:b\n"] {
+            let said = list(Side::Rip, nothing, Piece::Whole).unwrap_err();
+            assert_eq!(said, "film.mkv holds no packet of a track that is kept", "{nothing}");
+        }
+        // A piece has to hold pictures, which say how far it was read.
+        assert_eq!(list(Side::Rip, rip, Piece::Start).unwrap_err(),
+            "film.mkv holds no picture in the piece at its start");
+
+        let copy = "0,0,0,32,5,K__,murmur3:a\n0,32,32,32,6,K__,murmur3:b\n";
+        let differences = |copy: &str| {
+            piece_differences(&pairs, Piece::Whole, 7200, &whole, &list(Side::Finished, copy, Piece::Whole).unwrap())
+        };
+        assert_eq!(differences(copy), [""; 0]);
+        let differs = "track 1 (audio): the packets at 0:00:00 differ";
+        assert_eq!(differences(&copy.replace("murmur3:b", "murmur3:c")), [differs]);
+    }
+
     /// `ffprobe` can stop in the middle of a file with exit code 0 and no word (FM-R9), and it may land too late.
     #[test]
     fn a_piece_that_stops_early_is_an_error() {
@@ -1150,7 +1205,7 @@ mod tests {
             for piece in [Piece::Whole, Piece::Start, Piece::Middle, Piece::End] {
                 piece_args(Path::new("a.mkv"), piece, seconds);
                 let list = || {
-                    let mut reading = Reading::new(Path::new("a.mkv"), &[0]);
+                    let mut reading = Reading::new(Path::new("a.mkv"), &[(0, StreamKind::Video)]);
                     reading.line("0,0,0,41,9,K__,murmur3:a");
                     reading.line("0,60000,0,41,9,K__,murmur3:b");
                     reading.end(piece, seconds)
