@@ -234,7 +234,7 @@ pub const NO_ESTIMATE: &str = "no estimate yet";
 /// Under the bulbs, before the first share of the copy.
 pub const NOTE_JUST_STARTED: &str = "The copy has just started.";
 /// Under the bulbs; `{when}` is [`IN_ABOUT_MINUTES`] or [`IN_A_FEW_MINUTES`].
-pub const NOTE_COPIED: &str = "{percent}% copied. You can take the disc out {when}.";
+pub const NOTE_COPIED: &str = "{percent}% copied. The disc comes out {when}.";
 /// Under the bulbs, while the engine has no time for the disc.
 pub const NOTE_NO_ESTIMATE: &str = "{percent}% copied. There is no estimate yet for the disc.";
 /// Under the bulbs, while the drive reads badly.
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn a_sentence_is_filled_in_one_pass() {
         let places = [("percent", "62"), ("when", "in a few minutes")];
-        assert_eq!(filled(NOTE_COPIED, &places), "62% copied. You can take the disc out in a few minutes.");
+        assert_eq!(filled(NOTE_COPIED, &places), "62% copied. The disc comes out in a few minutes.");
         // A title is somebody else's text: what looks like a place in it is none (SP-E27).
         let places = [("title", "{state} {title} {"), ("state", "Copying")];
         assert_eq!(filled(NEW_STATE, &places), "{state} {title} {: Copying");

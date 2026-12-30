@@ -456,10 +456,10 @@ fn copying_shows_the_share_and_the_times() {
     assert_eq!(page.bulbs, Some(Bulbs { percent: 62 }));
     assert_eq!(page.bulbs.as_ref().map(|bulbs| bulbs.lit(40)), Some(25));
     assert_eq!(page.digits.rows, [("Disc out", "8:40 PM".to_string()), ("In your library", "9:05 PM".to_string())]);
-    let note = "62% copied. You can take the disc out in about 20 minutes.";
+    let note = "62% copied. The disc comes out in about 20 minutes.";
     assert_eq!(page.note.as_deref(), Some(note));
     let soon = Times { disc_out: Some(NOW + 60), in_library: None };
-    let note = "98% copied. You can take the disc out in a few minutes.";
+    let note = "98% copied. The disc comes out in a few minutes.";
     assert_eq!(copied_to(0.98, soon).page().note.as_deref(), Some(note));
 }
 
@@ -501,7 +501,7 @@ fn a_time_that_is_a_little_late_is_still_shown() {
         let page = copying.page_at(at(20, minute));
         (row(&page, "Disc out").unwrap_or_default().to_string(), page.note.unwrap_or_default())
     };
-    let soon = "98% copied. You can take the disc out in a few minutes.";
+    let soon = "98% copied. The disc comes out in a few minutes.";
     assert_eq!(shown(42), ("8:40 PM".into(), soon.into()));
     let none = "98% copied. There is no estimate yet for the disc.";
     assert_eq!(shown(46), ("no estimate yet".into(), none.into()));

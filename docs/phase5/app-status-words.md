@@ -138,7 +138,7 @@ Sizes:
 | Text | When |
 |---|---|
 | The copy has just started. | nothing is known of the copy yet |
-| {percent}% copied. You can take the disc out {when}. | 62% copied. You can take the disc out in about 20 minutes. |
+| {percent}% copied. The disc comes out {when}. | 62% copied. The disc comes out in about 20 minutes. |
 | in about {minutes} minutes | for `{when}` in the line above |
 | in a few minutes | the same, when less than five minutes are left, or the time is just past |
 | {percent}% copied. There is no estimate yet for the disc. | nobody knows yet how long it takes |
