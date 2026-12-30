@@ -178,8 +178,11 @@ zlib_header_version="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"$/\1/p' "$zlib_pr
 [ "$zlib_header_version" = "$zlib_version" ] \
   || fail "zlib.h says version '$zlib_header_version', not the pinned $zlib_version"
 
-# Design part 11.2's line, then only the two flags that point the build at this zlib (notes call 3). The commas are
-# FFmpeg's own list separators inside one argument, not array separators.
+# Design part 11.2's line with the setts filter and the pipe protocol added, then only the two flags that point the
+# build at this zlib (notes call 3). The commas are FFmpeg's own list separators inside one argument, not array
+# separators.
+# The setts bitstream filter is there because it keeps the times of reordered pictures when a rip is copied.
+# The pipe protocol is there because it lets the engine read the copy's progress from standard output.
 # shellcheck disable=SC2054
 configure_args=(
   --enable-cross-compile --target-os=mingw32 --arch=x86_64
@@ -194,8 +197,9 @@ configure_args=(
   --enable-parser=mlp,dca,ac3,aac,mpegaudio,flac
   --enable-encoder=flac,pcm_s16le
   --enable-muxer=matroska,null,streamhash
+  --enable-bsf=setts
   --enable-filter=pan,aresample,highpass,lowpass,asetnsamples,astats,ametadata,aformat,anull,asplit,volume
-  --enable-protocol=file
+  --enable-protocol=file,pipe
   --extra-cflags="-I$zlib_prefix/include"
   --extra-ldflags="-L$zlib_prefix/lib"
 )
@@ -222,6 +226,11 @@ grep -qx 'License: LGPL version 2.1 or later' "$root/configure-summary.txt" \
   || fail "configure did not report the licence LGPL version 2.1 or later"
 for define in 'CONFIG_ZLIB 1' 'CONFIG_GPL 0' 'CONFIG_VERSION3 0' 'CONFIG_NONFREE 0' 'HAVE_W32THREADS 1'; do
   grep -qx "#define $define" config.h || fail "config.h lacks '#define $define'"
+done
+# configure only warns about a part it does not know, so the two parts added to design part 11.2's line are checked in
+# the file that holds the components' defines.
+for define in 'CONFIG_SETTS_BSF 1' 'CONFIG_PIPE_PROTOCOL 1'; do
+  grep -qx "#define $define" config_components.h || fail "config_components.h lacks '#define $define'"
 done
 
 echo "== building FFmpeg $ffmpeg_version"

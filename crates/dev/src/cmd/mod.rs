@@ -43,5 +43,7 @@ pub mod guards;
 pub mod play_count;
 /// The problem report of a job, opened and replayed (PU-11).
 pub mod report;
+/// FFmpeg's copy and the quick check tried on one real rip (FM-R9 to FM-R20).
+pub mod copy_proof;
 #[cfg(feature = "ocr-trial")]
 pub mod ocr_trial;
