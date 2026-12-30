@@ -160,8 +160,8 @@ mod tests {
             "ffmpeg did not finish within 0.3 s and was killed");
     }
 
-    /// The file and not a pipe (KP5-R10): lazymkv's own ffmpeg is built with the `file` protocol alone
-    /// (`packaging/ffmpeg/build.sh:198`), so a pipe would pass with a full ffmpeg and fail in the release.
+    /// The file and not a pipe, as decided in KP5-R10, when lazymkv's own ffmpeg was built with the `file` protocol
+    /// alone. Since `track_copy` it has `pipe` too (`packaging/ffmpeg/build.sh`), and this pass keeps its file.
     #[test]
     fn progress_goes_to_a_file_and_never_to_a_pipe() {
         assert_eq!(progress_args(), ["-progress", "progress.txt", "-stats_period", "5"]);
