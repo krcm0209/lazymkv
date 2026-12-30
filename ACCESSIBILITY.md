@@ -48,8 +48,9 @@ needs a window that does not.
 ### The desktop app
 
 The app is being built and is in no release. So far it is a window with a status page and a Help page that holds one
-sentence, an icon beside the clock, and Windows messages. The table and the list below are about the window. Later pages
-have to meet the same aims. The tests of the status page use made-up states of it.
+sentence, an icon beside the clock, and Windows messages. The table and the list below are about the window; only the
+table's row on the keyboard and the last point of the list also speak of the icon. Later pages have to meet the same
+aims. The tests of the status page use made-up states of it.
 
 | | Tested by CI | Tried by hand | Not tried |
 |---|---|---|---|

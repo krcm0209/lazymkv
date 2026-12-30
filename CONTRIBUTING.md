@@ -95,6 +95,16 @@ engine looks for mkvmerge, ffprobe and ffmpeg in this order:
 A `resources` or `PATH` folder counts only when a process that is not elevated cannot write to it. From there, follow
 the README's [Getting started](README.md#getting-started) from step 3.
 
+**The desktop app** is a workspace of its own, which the command above does not build:
+
+```powershell
+cargo build --manifest-path crates/ui/Cargo.toml --locked --release
+```
+
+That gives `lazymkv.exe` in `crates\ui\target\release`, or in `release` of the folder that `CARGO_TARGET_DIR` names. The
+maintainer's `scripts/engine-task.ps1` copies the app from the folder it copies the other programs from. After the first
+command alone it installs no app, or an old one that is still there. So build the app again before each deploy.
+
 **Agent mode from a source build.** Agent mode is off by default, and none of this is needed without it. A source build
 has no menu runtime, so name a runtime file in `tool_paths.menu_runtime`
 ([its two forms](docs/menu-agent/menu-command.md#the-runtime-file)). A file of the second form needs a sixth program
@@ -186,7 +196,7 @@ A pull request that changes something the desktop app is built from also runs `.
 
 | Job | What it does |
 |---|---|
-| `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program and, shortly, the shipped one. |
+| `app` | On Windows only: tests the app, builds it and the trial program, keeps both and pictures of the pages as artifacts, and really starts the trial program and, for a short time, the shipped one. |
 
 A pull request that touches `crates/`, `packaging/`, the manifests or the toolchain pin also runs the Release dry run,
 which assembles the zip and starts the launcher and the engine from it on a Windows runner. FFmpeg and the menu runtime

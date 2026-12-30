@@ -45,7 +45,9 @@ fails when the list is too short.
 The other workflows run for these reasons:
 
 - **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print. The desktop
-  app is in the release, so a change of it runs the dry run too, and its `app` job builds it once more.
+  app is in the release, so a change of it runs the dry run too, and its `app` job builds it once more. The trial run of
+  the zip fails when the engine does not start the app. The zip is unpacked directly below `%ProgramFiles%` for that,
+  since the engine starts no app from below a folder that an ordinary program could change.
 - **`ffmpeg.yml` and `menu-runtime.yml`** run on their own only on `main`. On a pull request the Release dry run calls
   them, and a second run beside it would check nothing more.
 - **`menu-launch.yml`** runs for the launcher's own inputs, on any branch.

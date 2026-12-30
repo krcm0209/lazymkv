@@ -212,6 +212,9 @@ Then:
    .\lazymkv-engine.exe
    ```
 
+   An engine that you start like this does not start the desktop app. If you want it, open `lazymkv.exe` in the same
+   folder yourself.
+
 4. **Tell it where things go.** In a second elevated PowerShell, in the same `bin` folder, save this as
    `my-settings.json` with your own paths, and load it:
 

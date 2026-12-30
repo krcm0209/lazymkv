@@ -162,6 +162,10 @@ If the engine cannot start, it may leave `start-refused.json` there too: the tim
 next start that works removes it. The first start of a new version keeps a copy of the settings and records there, in
 the folder `backups`; the newest three copies stay.
 
+The desktop app keeps its own log in another folder, `C:\ProgramData\lazymkv-app`: when it lost the connection to the
+engine, for example, or could not open its window. The log names no film, no show and no folder. The app also remembers
+its zoom there, and that you have closed its window once. If you remove lazymkv by hand, delete that folder too.
+
 ## MakeMKV
 
 [MakeMKV](https://www.makemkv.com/) is a separate program that you install yourself, and it uses the internet on its

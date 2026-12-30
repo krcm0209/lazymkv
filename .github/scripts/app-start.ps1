@@ -1,5 +1,5 @@
 # Starts the desktop app's trial program (crates/ui with the feature demo) as its task would, and looks at what it does,
-# and then, shortly, the shipped program:
+# and then, for a short time, the shipped program:
 #
 # 1. The first start gets --elevated --probe <file> and has 60 s to write the line `started`, then 60 s more to write
 #    `window open`.

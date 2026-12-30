@@ -60,7 +60,7 @@ These stand in its place:
 | Reading the disc | the disc is read |
 | Copying from the disc | the disc is copied |
 | You can put the next one in | the disc is copied, and the work on the copy goes on |
-| The drive did not let it go | the disc is copied, and the drive did not open |
+| The drive did not let it go | the disc is copied, just now or earlier, and the drive did not open |
 | Take it out by hand | the disc was not copied, and the drive did not open |
 | Waiting for {what} | a disc waits; the next table has the words for `{what}` |
 | Put the disc in again | the disc was taken out before its copy was done |
@@ -409,7 +409,7 @@ These can stand after a question, or alone:
 | This is no Blu-ray or DVD movie disc, so I leave it alone. | **changed** | this is no Blu-ray or DVD film disc, so I leave it alone. |
 | The drive shows no files on it. Take it out, clean it and put it in again. | | |
 | I could not read its list of files. Take it out, clean it and put it in again. | | |
-| I am done with the disc, but the drive did not let it go. Take it out by hand. | the disc is copied | |
+| I am done with the disc, but the drive did not let it go. Take it out by hand. | the disc is copied, just now or earlier | |
 | The drive did not let the disc go. Take it out by hand. | the disc was not copied | |
 
 ### Windows' messages

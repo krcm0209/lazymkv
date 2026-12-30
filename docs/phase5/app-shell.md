@@ -71,7 +71,7 @@ the two lock files. The job `notices` also makes the licence notices of the app'
    mouse and presses its buttons and some keys through Windows, as a hand would. It goes by what the window says is
    under the mouse, by the colors on the screen, and by the picture that the window gave the mouse last. The runner has
    a mouse, but Windows does not draw it there.
-5. Since pull request 3 it then starts the shipped program too, shortly.
+5. Since pull request 3 it then starts the shipped program too, for a short time.
 
 | Step | First run, without a cache | Run on `cc870217`, with the cache |
 |---|---|---|
