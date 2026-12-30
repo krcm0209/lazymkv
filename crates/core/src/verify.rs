@@ -1,14 +1,13 @@
 //! Verification of a ripped title against the scan and of a remuxed final file against the decision's layout (design
 //! spec 6.2 step 7, 6.4 step 14, 9.4 messages 2003 and 4047; RP11). `verify_rip` checks MakeMKV's output: the duration
-//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count (fewer
-//! chapters than the scan's is a note), and the tracks as an ordered match on type,
-//! output codec (attributes 41 and 42), language and channels, with a text-converted caption track expected right
-//! after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over the selection) not expected; a codec the
-//! table does not know is not compared, and the report says so. Read errors (`MSG:2003`) are carried with their count
-//! and offsets, never the drive's name. `verify_final` checks the remuxed file against the layout of 8.10, each track's
-//! codec and channels against the scan stream it comes from, and its chapters against the staged file's. A report's
-//! pairs map file track ids back to scan streams, so the subtitle evidence
-//! of 6.4 step 10 and the text rule's decisions are keyed by scan stream. Built on `reconcile`'s row builders
+//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count (fewer chapters than the scan's is a note),
+//! and the tracks as an ordered match on type, output codec (attributes 41 and 42), language and channels, with a
+//! text-converted caption track expected right after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over
+//! the selection) not expected; a codec the table does not know is not compared, and the report says so. Read errors
+//! (`MSG:2003`) are carried with their count and offsets, never the drive's name. `verify_final` checks the remuxed
+//! file against the layout of 8.10, each track's codec and channels against the scan stream it comes from, and its
+//! chapters against the staged file's. A report's pairs map file track ids back to scan streams, so the subtitle
+//! evidence of 6.4 step 10 and the text rule's decisions are keyed by scan stream. Built on `reconcile`'s row builders
 //! (`expected_rows`, `removed_streams`), which stay the phase 0 rule, untouched (RP6). Written from the spec (RP20); no
 //! I/O (RP19): callers hand in parsed values, text or a `Tree`. Used by Tasks 13, 16 and 18.
 
@@ -401,11 +400,10 @@ fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
 
 /// 6.2 step 7: duration_ok against the title's seconds; chapters `ident.chapters.first().map_or(0, |c| c.num_entries)`
 /// compared with `title.chapters` by rip_chapters (fewer is an `unchecked` sentence); the ordered match of
-/// expected_tracks (removed from
-/// `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of `codecs`; an `unchecked`
-/// sentence, not a difference, for a codec the table does not know), language
-/// (`norm_lang` of property `language` on both sides; not on video) and channels (property `audio_channels`);
-/// read_errors of `rip_log`. `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
+/// expected_tracks (removed from `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of
+/// `codecs`; an `unchecked` sentence, not a difference, for a codec the table does not know), language (`norm_lang` of
+/// property `language` on both sides; not on video) and channels (property `audio_channels`); read_errors of `rip_log`.
+/// `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
 /// `Disc::is_dvd`. Without a rip log nothing is removed and no read error is known.
 pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
     let removed = rip_log.map(removed_streams).unwrap_or_default();
@@ -1538,6 +1536,25 @@ mod tests {
         }
         let one = report_of_chapters(1, &[]);
         assert!(one.ok && one.unchecked.is_empty(), "{:?}", one.unchecked);
+    }
+
+    #[test]
+    fn the_codec_sentence_stands_before_the_chapters_sentence() {
+        let title = Title { chapters: 22, ..title_of(&audio_scan(("A_OPUS", "Opus", "Opus"), "2"), 0) };
+        let tracks = vec![
+            track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng"})),
+            track(1, "audio", "Opus", json!({"language": "eng", "audio_channels": 2})),
+        ];
+        let report = verify_rip(&title, &file(tracks, &[21], 600_000_000_000), &[0, 1], None, false);
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(
+            report.unchecked,
+            [
+                "track 1: codec not compared, the codec table does not know the scan's codec (file Opus)",
+                "chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is \
+                 left out",
+            ]
+        );
     }
 
     #[test]

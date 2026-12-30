@@ -889,6 +889,26 @@ fn a_repeated_chapter_mark_is_ripped_once() {
     assert_eq!(log.matches(sentence).count(), 1, "{log}");
 }
 
+/// T8-a: every compared rip gets its notes in job.log, also one that fails for another reason. Both rips here lack the
+/// sound track and list one chapter fewer than the scan.
+#[test]
+fn a_failed_rip_gets_its_chapter_note_too() {
+    let h = harness(&["movie-direct-verify-twice"], json!({}));
+    let path = h.tools().join("ident-raw.json");
+    let header = fs::read_to_string(&path).unwrap();
+    let fewer = header.replace(r#""num_entries":12"#, r#""num_entries":11"#);
+    assert_ne!(fewer, header);
+    fs::write(path, fewer).unwrap();
+    let id = run_to(&h, "Ejected");
+    assert_eq!(h.record(&id).titles[0].verify_failures, 2);
+    let log = job_log_of(&h, &id);
+    let note = format!(
+        "{KEY}: chapters: the scan counts 12, the file lists 11; a mark at or before the time of an earlier one is \
+         left out"
+    );
+    assert_eq!(log.matches(&note).count(), 2, "{log}");
+}
+
 /// Review round 1, V9 (design part 5.3, spec 6.2 step 7): a header read that fails in Ripping is the rip's failure,
 /// classed Unknown with its sentence, never a verification failure: no silent re-rip and no eject.
 #[test]
