@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use lazymkv_core::refusal::{Refusal, RefusalCode};
 use lazymkv_core::remembered::{CollisionAnswer, Overrides};
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{LabelKind, ReviewDoc, ReviewLabel, REVIEW_FILE, REVIEW_FORMAT};
@@ -53,18 +54,27 @@ pub(crate) struct ReviewFile {
     pub reviews: Vec<Reviewed>,
 }
 
+/// The bytes of `<job_dir>/review.json`, Ok(None) when there is none. A file that is there and cannot be read is never
+/// none: a job that was answered would pass for one that nobody answered. The Err is `<path>: <reason>`. Def: the
+/// review page's answers, task 2 (from `read`). Use: `read`, `Owner::stamp_of`.
+pub(crate) fn bytes(job_dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = job_dir.join(REVIEW_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// `<job_dir>/review.json` read back (phase 3 design, parts 6.4, 6.5): Ok(None) when there is none; else its bytes (a
 /// leading byte-order mark skipped, as `--overrides`' reader skips it) as JSON, its format and answers through
 /// `review_overrides` (another format, or an answer key the strict reader does not know, is refused) and its `reviews`.
 /// Every Err is `<path>: <reason>`. Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
 pub(crate) fn read(job_dir: &Path) -> Result<Option<ReviewFile>, String> {
-    let path = job_dir.join(REVIEW_FILE);
-    let shown = path.display().to_string();
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{shown}: {error}")),
+    let Some(bytes) = bytes(job_dir)? else {
+        return Ok(None);
     };
+    let shown = job_dir.join(REVIEW_FILE).display().to_string();
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let value: Value = serde_json::from_slice(text).map_err(|error| format!("{shown}: {error}"))?;
     let overrides = review_overrides(&value, &shown)?;
@@ -157,29 +167,41 @@ fn label_words(kind: LabelKind) -> &'static [&'static str] {
     }
 }
 
+/// The id of the item that `given` labels, as `review_doc::check` names one: `<title key> audio <stream>` or `<title
+/// key> sub <stream>`, and `title <n> ...` without a `key`, for a scan title the sheet does not show. Def: P3-T8 (from
+/// `label_entries`, the review page's answers, task 1).
+pub(crate) fn labelled_item(given: &ReviewLabel, key: Option<&str>) -> String {
+    let word = match given.kind {
+        LabelKind::Audio => "audio",
+        LabelKind::Subtitle => "sub",
+    };
+    match key {
+        Some(key) => format!("{key} {word} {}", given.stream),
+        None => format!("title {} {word} {}", given.title, given.stream),
+    }
+}
+
 /// The entries `labels` give at `time_unix`, each checked against `doc` (phase 3 design, part 6.6): a label names a
-/// track item of its kind on the sheet (its id as `review_doc::check` names one: `<title key> audio <stream>` or
-/// `<title key> sub <stream>`, `title <n> ...` for a scan title the sheet does not show), else Err
-/// `no item "<id>" on this sheet`; and its word is one `label_words` allows, else Err `"<word>" is not a label for <id>`.
+/// track item of its kind on the sheet (`labelled_item`), else Err `no item "<id>" on this sheet`, which is about that
+/// id; and its word is one `label_words` allows, else Err `"<word>" is not a label for <id>`.
 /// Def: P3-T8. Use: P3-T12, P3-T14, P3-T16.
-pub(crate) fn label_entries(doc: &ReviewDoc, labels: &[ReviewLabel], time_unix: u64) -> Result<Vec<LabelEntry>, String> {
+pub(crate) fn label_entries(
+    doc: &ReviewDoc,
+    labels: &[ReviewLabel],
+    time_unix: u64,
+) -> Result<Vec<LabelEntry>, Refusal> {
     labels
         .iter()
         .map(|given| {
-            let word = match given.kind {
-                LabelKind::Audio => "audio",
-                LabelKind::Subtitle => "sub",
-            };
             let shown = doc.titles.iter().find(|title| title.scan_title == given.title);
-            let id = match shown {
-                Some(title) => format!("{} {word} {}", title.key, given.stream),
-                None => format!("title {} {word} {}", given.title, given.stream),
-            };
+            let id = labelled_item(given, shown.map(|title| title.key.as_str()));
             let (title, item) = shown
                 .and_then(|title| title.items.iter().find(|item| item.id == id).map(|item| (title, item)))
-                .ok_or_else(|| format!("no item \"{id}\" on this sheet"))?;
+                .ok_or_else(|| {
+                    Refusal::new(RefusalCode::NotOnSheet, format!("no item \"{id}\" on this sheet")).about(&id)
+                })?;
             if !label_words(given.kind).contains(&given.label.as_str()) {
-                return Err(format!("\"{}\" is not a label for {id}", given.label));
+                return Err(format!("\"{}\" is not a label for {id}", given.label).into());
             }
             Ok(LabelEntry {
                 time_unix,
@@ -235,9 +257,10 @@ mod tests {
 
     use lazymkv_core::remembered::{Collision, Overrides, SubtitleOverride, SubtitleTrackOverride};
     use lazymkv_core::review::ReviewReason;
-    use lazymkv_core::review_doc::{LabelKind, REVIEW_FILE, REVIEW_FORMAT};
+    use lazymkv_core::review_doc::{LabelKind, DOC_FORMAT, REVIEW_FILE, REVIEW_FORMAT};
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_core::tracks::SubtitleRole;
+    use serde_json::json;
 
     /// The owner's answer for scan title 0's subtitle `stream`.
     fn subtitle(stream: u32, action: SubtitleOverride) -> SubtitleTrackOverride {
@@ -310,6 +333,36 @@ mod tests {
             label: "commentary".to_string(),
             verdict: "regular".to_string(),
         }
+    }
+
+    /// RF-R6: a label of a track that the sheet does not have is about that track, by the id an answer would name it
+    /// by. A word that is no label is the asking program's error and has no code.
+    #[test]
+    fn a_label_of_an_item_that_is_not_on_the_sheet_names_it() {
+        let doc: ReviewDoc = serde_json::from_value(json!({
+            "format": DOC_FORMAT, "job": "made-up-1", "held": "gate", "since_unix": 0,
+            "identity": {"step": "none", "confidence": 0.0, "candidates": []},
+            "reasons": [], "notes": [], "points": [],
+            "titles": [{"key": "t00-00800", "scan_title": 0, "role": "feature", "items": [
+                {"id": "t00-00800 sub 3", "kind": "subtitle", "title": 0, "stream": 3, "describe": "English",
+                 "stands": "regular", "answers": ["regular", "drop"], "evidence": []},
+            ]}],
+        }))
+        .unwrap();
+        let entries = |title: u32, stream: u32, kind: LabelKind, word: &str| {
+            label_entries(&doc, &[ReviewLabel { title, stream, kind, label: word.to_string() }], 100)
+        };
+        assert_eq!(entries(0, 3, LabelKind::Subtitle, "commentary").unwrap(), [label(100, 3)]);
+        for (title, stream, kind, id) in [
+            (0, 4, LabelKind::Subtitle, "t00-00800 sub 4"),
+            (0, 3, LabelKind::Audio, "t00-00800 audio 3"),
+            (7, 3, LabelKind::Subtitle, "title 7 sub 3"),
+        ] {
+            let refusal = Refusal::new(RefusalCode::NotOnSheet, format!("no item \"{id}\" on this sheet"));
+            assert_eq!(entries(title, stream, kind, "commentary"), Err(refusal.about(id)));
+        }
+        let refusal = "\"drop\" is not a label for t00-00800 sub 3".to_string();
+        assert_eq!(entries(0, 3, LabelKind::Subtitle, "drop"), Err(refusal.into()));
     }
 
     #[test]

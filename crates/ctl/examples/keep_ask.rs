@@ -8,7 +8,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::thread;
 
 use lazymkv_core::ipc::{
-    parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest, Snapshot,
+    error_line, parse_request, push_line, reply_error, reply_ok, EngineInfo, Overview, Push, Request, SelfTest,
+    Snapshot,
 };
 use lazymkv_core::settings::{ChangeRefused, Settings};
 use lazymkv_ctl::{run, Env};
@@ -66,17 +67,18 @@ fn engine(ipc: &MemoryIpc) {
 fn answer(settings: &mut Settings, line: &str) -> String {
     let (id, changes) = match parse_request(line) {
         Ok((id, Request::SettingsSet { changes })) => (id, changes),
-        Ok((id, _)) => return reply_error(id, "this stand-in answers the questions on what to keep alone", &[]),
-        Err(message) => return reply_error(None, &message, &[]),
+        Ok((id, _)) => return error_line(id, "this stand-in answers the questions on what to keep alone"),
+        Err(message) => return error_line(None, &message),
     };
     match settings.changed(changes) {
         Ok(changed) => {
             *settings = changed;
             reply_ok(id, serde_json::to_value(&*settings).unwrap_or_default())
         }
-        Err(ChangeRefused::Unreadable(message)) => reply_error(id, &message, &[]),
+        Err(ChangeRefused::Unreadable(message)) => error_line(id, &message),
         Err(ChangeRefused::Problems(problems)) => {
-            reply_error(id, &format!("settings_set refused: {} problems", problems.len()), &problems)
+            let message = format!("settings_set refused: {} problems", problems.len());
+            reply_error(id, &message.into(), &problems)
         }
     }
 }

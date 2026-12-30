@@ -488,6 +488,7 @@ mod tests {
             expected: None,
             plain: None,
             disc: None,
+            answered: false,
         }
     }
 

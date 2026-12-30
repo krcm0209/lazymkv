@@ -1118,7 +1118,7 @@ mod tests {
         assert!(question.contains(LIGHTHOUSE) && *about == delete());
         let commands = app.on(Event::Confirmed(delete(), true));
         let requests: Vec<Request> = commands.iter().map(|command| sent(command).1).collect();
-        assert_eq!(requests, [Request::Discard { job: "lighthouse".into(), remember: None }]);
+        assert_eq!(requests, [Request::Discard { job: "lighthouse".into(), remember: None, stamp: None }]);
     }
 
     /// SP-E3.

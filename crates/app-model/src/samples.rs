@@ -309,6 +309,7 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         expected: None,
         plain: None,
         disc: None,
+        answered: false,
     }
 }
 

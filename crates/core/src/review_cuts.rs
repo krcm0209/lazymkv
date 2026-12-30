@@ -193,9 +193,19 @@ pub(crate) fn as_filed(plan: &Plan, short: ShortFilm) -> ShortFilm {
 /// `longer_title_line` when the scan has a title long enough to be the film. Def: phase 4b, Task 10. Use: `review_doc`,
 /// the engine's messages.
 pub fn held_short_line(plan: &Plan, disc: &Disc, settings: &Settings, short: ShortFilm) -> String {
-    match long_enough(disc, settings, short.runtime_min).is_empty() {
-        true => short_film_line(&short),
-        false => longer_title_line(&as_filed(plan, short)),
+    let long = long_enough(disc, settings, short.runtime_min);
+    let held = held_short(plan, short, &long);
+    match long.is_empty() {
+        true => short_film_line(&held),
+        false => longer_title_line(&held),
+    }
+}
+
+/// The lengths that `held_short_line` says, where `long` are the titles long enough to be the film.
+pub(crate) fn held_short(plan: &Plan, short: ShortFilm, long: &[u32]) -> ShortFilm {
+    match long.is_empty() {
+        true => short,
+        false => as_filed(plan, short),
     }
 }
 
@@ -278,8 +288,11 @@ mod tests {
                 commentary_stays: false,
                 special: false,
                 out_by_rules: false,
+                second_path: None,
+                file: None,
             }],
             episode: None,
+            tracks: Vec::new(),
         }
     }
 
