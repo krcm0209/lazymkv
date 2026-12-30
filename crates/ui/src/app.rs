@@ -22,6 +22,7 @@ use lazymkv_app_model::colors::look;
 use lazymkv_app_model::link::LinkCommand;
 use lazymkv_app_model::log::{AppLog, crash, window_failed};
 use lazymkv_app_model::shell::{Command, Event, Shell};
+use lazymkv_app_model::start::Said;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::{kept, session, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
@@ -78,7 +79,7 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
     let (sender, happened) = async_channel::unbounded();
     let instance = match take_names(&sender).map_err(why_not) {
         Ok(instance) => instance,
-        Err(Some(sentence)) => return refuse(&sentence),
+        Err(Some(sentence)) => return refuse(Said::Box, &sentence),
         Err(None) => {
             if !quiet {
                 win::signal_app(&build::names(), SECOND_START);
@@ -95,7 +96,7 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
     let Ok(application) = std::panic::catch_unwind(gpui_kit::application) else {
         records.could_not_start();
         drop(instance);
-        return refuse(words::CANNOT_START);
+        return refuse(Said::Box, words::CANNOT_START);
     };
     // Why the app could not start or go on, when it could not.
     let refusal = Refusal::default();
@@ -112,7 +113,7 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
     });
     // GPUI is done, so a box can come up on this thread again.
     match refusal.take() {
-        Some(sentence) => refuse(&sentence),
+        Some(sentence) => refuse(Said::Box, &sentence),
         None => ExitCode::SUCCESS,
     }
 }
