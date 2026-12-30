@@ -17,7 +17,7 @@ use super::{
     PageButton, Pending, Press, View,
 };
 use crate::checks::title_of_problem;
-use crate::picture::{needs_disc, Aside, AsideKind, KnownJob, Picture};
+use crate::picture::{asks, needs_disc, Aside, AsideKind, KnownJob, Picture};
 use crate::words;
 
 /// The key of the entry about a new question on what to keep.
@@ -28,12 +28,12 @@ pub(super) fn card(view: &View) -> Card {
     if entries.is_empty() {
         return text("waiting", words::CARD_WAITING, &[words::WAITING_NONE], None);
     }
-    let held = view.picture.jobs().any(|job| matches!(job.summary.state, State::NeedsReview { .. }));
+    let is_asked = view.picture.jobs().any(|job| asks(&job.summary));
     let all_stopped =
         view.set_up_open() || !view.overview.discs_waiting.is_empty() || !view.overview.problems.is_empty();
     // "This one" has to be a disc, and the new question is the last entry above the line (SP-E89).
     let below_a_disc = entries.last().is_none_or(|entry| entry.key != KEEP_NEWS);
-    let below = (held && !all_stopped && below_a_disc).then(|| words::WAITING_BELOW.into());
+    let below = (is_asked && !all_stopped && below_a_disc).then(|| words::WAITING_BELOW.into());
     Card { id: "waiting", heading: words::CARD_WAITING.into(), calls: true, body: Body::Entries { entries, below } }
 }
 
@@ -113,6 +113,10 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<(Entry, bool)> {
     let button = |label, press: Press, main| view.pending.button(label, press, main);
     let (told, details) = told_by_engine(job);
     let (own_words, buttons, needs_you) = match &job.summary.state {
+        // The engine has the answer, and goes on by itself when the work before it is done (SP-E85).
+        State::NeedsReview { .. } if !asks(&job.summary) => {
+            return Some((entry(id.clone(), view.title(job), words::ANSWERED.into(), Vec::new()), false));
+        }
         State::NeedsReview { .. } => {
             let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
             (waiting_for(words::WAITS_FOR_ANSWERS), vec![answer], true)

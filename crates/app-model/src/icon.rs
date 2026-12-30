@@ -323,6 +323,26 @@ mod tests {
         assert_eq!(told(view(&in_line)), shows(TrayIcon::Working, "The Paper Lighthouse: 62%"));
     }
 
+    /// SP-E85: its entry is still in the card, and says that it goes on.
+    #[test]
+    fn a_disc_that_was_answered_needs_nobody() {
+        let answered = || JobSummary { answered: true, ..held() };
+        let story = quiet().job(held()).job(answered());
+        assert_eq!(told(view(&story)), shows(TrayIcon::Ready, "Ready for a disc"));
+        assert_eq!(entries(&story.page()), [KETTLES]);
+        let working = copied_to(0.62, EXPECTED).job(answered());
+        assert_eq!(told(view(&working)), shows(TrayIcon::Working, "The Paper Lighthouse: 62%"));
+        // Another disc still asks, whichever of the two came first.
+        for minute in [30, 50] {
+            let harbour = JobSummary { created_unix: at(19, minute), title: Some(HARBOUR.into()), ..held() };
+            let both = quiet().job(answered()).job(JobSummary { id: "harbour".into(), ..harbour });
+            assert_eq!(entries(&both.page()).len(), 2);
+            assert_eq!(told(view(&both)), shows(TrayIcon::NeedsYou, "Needs you: Winter at Tin Harbour"));
+        }
+        // The answer could not be saved.
+        assert_eq!(told(view(&story.job(held()))), shows(TrayIcon::NeedsYou, "Needs you: Seven Quiet Kettles"));
+    }
+
     /// It has come out, and its movie is in the library. "Copy it again" is an offer, which the page has for as long as
     /// no other disc comes into that drive, so the icon does not call for it (SP-E91).
     #[test]

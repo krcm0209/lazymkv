@@ -404,6 +404,11 @@ pub fn sure_title(job: &JobSummary) -> Option<&str> {
     (!job.review_reasons.iter().any(|reason| doubtful.contains(reason))).then_some(title)
 }
 
+/// Whether `job` is held with a question that nobody has answered yet. The engine says when it has the answer (SP-E85).
+pub fn asks(job: &JobSummary) -> bool {
+    matches!(job.state, State::NeedsReview { .. }) && !job.answered
+}
+
 /// What the jobs are sorted by.
 fn age(job: &KnownJob) -> (u64, &str) {
     (job.summary.created_unix, &job.summary.id)

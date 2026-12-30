@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E83 and SP-E87 to SP-E97.
+SP-E80 to SP-E83, SP-E85 and SP-E87 to SP-E97.
 
 ## What this pull request delivers
 
@@ -20,7 +20,8 @@ The app talks to the engine, and its status page shows what lazymkv is doing.
   added today.
 - Buttons go on with a waiting disc, stop a copy, delete a failed copy, copy a disc once more, check again, and start
   or restart lazymkv. Before it stops or deletes, lazymkv asks.
-- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them.
+- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them. Since
+  3b a disc that was answered says "Answered. It goes on in a moment." until lazymkv goes on with it (SP-E85).
 - A screen reader is told once of a new state, of a disc or a question that comes to wait for you, and of a check of
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
@@ -85,6 +86,7 @@ icon calls for nothing that is not on the page. These stand in the card and do n
 
 - a job that waits for the network folder, the internet or the databases, which come back by themselves;
 - a failed job that waits for its turn after "Try again" (SP-E68);
+- a disc whose question was answered, until lazymkv goes on with it (SP-E85);
 - the new question on what to keep (SP-E82);
 - a disc that lazymkv does not copy, once it is out of its drive, and a disc that was copied before, until "Copy it
   again" is pressed (SP-E91). Such an entry stays until the next disc comes into that drive, and nothing has to be done
@@ -115,7 +117,9 @@ messages from them:
 - **When:** five seconds after the notice. Another one about the same job within that time joins it, and a text that is
   equal is said once. Messages about no job are never joined (SP-E83).
 - **What takes one back:** a `resumed` within the five seconds, shown or not, takes back the text that the job waits,
-  and the end of the app takes back all. A lost connection takes back none, since what the engine said stays true.
+  and the end of the app takes back all. An answer within that time takes back the question, as soon as the engine says
+  that it has the answer or that the job goes on (SP-E85). The other texts about the job are still shown. A lost
+  connection takes back none, since what the engine said stays true.
 
 **A click** opens the window or brings it to the front, and leads to what the page has of that job at that moment: its
 entry in "Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no
@@ -306,6 +310,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E81 | While an update's new question on what to keep is not answered, "Waiting for you" has a last entry for it: "What to keep", with what is new and "Answer". Whoever keeps everything has nothing to answer and gets no entry, since it would never go. "Other discs go on while this one waits." never stands because of it (SP-E89). | Who keeps everything and misses the one message reads it only in `lazymkvctl keep`. |
 | SP-E82 | That entry does not make the icon say "Needs you", since no disc waits for it. | Nothing. |
 | SP-E83 | Messages without a job are never joined with another, and a click on one only opens the window. Two texts that are equal are said once. The five seconds count from the first message of the job. | Two messages in a row. |
+| SP-E85 | Done on 2026-12-30, once `main` had [the review's answers](review-answers.md) (krcm0209/lazymkv#154). From the moment in which the engine has an answer until it goes on with that disc, the disc's entry says "Answered. It goes on in a moment." and has no button and no details. The icon and Windows' messages do not call for it, and "Other discs go on while this one waits." does not stand because of it. The app only shows the engine's `answered`, which is true too of a disc that the answer on another disc's folder set free. When the answer can't be saved, the question is back. A filed disc that was answered again has only its ticket. | While a long copy runs, "in a moment" can be an hour. An answer can still be corrected in that time, but only with `lazymkvctl review`. |
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
@@ -375,6 +380,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 - done: `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)).
   The page passes it over; Windows' message says it, and `docs/privacy.md` and `SECURITY.md` name the app beside the
   webhook. The line in Help comes with Help;
+- done: a disc that was answered says so (SP-E85);
 - done: the icon's four states, its tooltip and the lines of its menu ([above](#the-icon));
 - done: Windows' messages, and a click that leads to its job ([above](#windows-messages));
 - done: the app in the release zip, with the fonts' licences and the app's notices; `release.yml` leaves out nothing of

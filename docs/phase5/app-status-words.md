@@ -184,7 +184,8 @@ This card stands first while no disc is in work.
 |---|---|
 | Waiting for you | the heading |
 | Nothing. If lazymkv is not sure about a disc, it asks you here. | nothing waits |
-| Other discs go on while this one waits. | below a disc with a question; left out while something stops every disc, and while "What to keep" is the last thing above it |
+| Other discs go on while this one waits. | below a disc with a question; left out once you have answered it, while something stops every disc, and while "What to keep" is the last thing above it |
+| Answered. It goes on in a moment. | **new**: in place of a disc's question and its button, from your answer until lazymkv goes on with that disc; it can wait for the disc in work |
 | Put the disc in again. lazymkv goes on with it. | the disc was taken out before its copy was done |
 | lazymkv tries this one again when the work before it is done. | after the reason why a copy failed, in place of the button: you chose "Try again", and the work on another disc comes first |
 | Put the disc in again. lazymkv then copies it once more. | you chose "Copy it again" |
@@ -411,9 +412,9 @@ movie or show, or [the name of a disc without a title](#what-it-calls-a-disc-wit
 of this part, without the technical part. A text that is too long ends in "…".
 
 A message comes after five seconds. A second one about the same disc within that time joins it: "The disc is out. You
-can put in the next one. More than one title on the disc could be the movie." For a disc that goes on again Windows
-shows one only when you have to put the disc in: "I can go on. Put the disc in again." A click on a message opens the
-app at that disc.
+can put in the next one. More than one title on the disc could be the movie." A question that you have answered by then
+is left out. For a disc that goes on again Windows shows one only when you have to put the disc in: "I can go on. Put
+the disc in again." A click on a message opens the app at that disc.
 
 ### Only in messages
 

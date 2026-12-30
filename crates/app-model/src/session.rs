@@ -20,7 +20,7 @@ use crate::icon::tray_view;
 use crate::incoming::Incoming;
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
 use crate::messages::{Messages, WAIT_MS};
-use crate::picture::Picture;
+use crate::picture::{asks, Picture};
 use crate::pipe::{Ids, Pipe, PipeEvent};
 use crate::status::{disc_of, key_of, status, NoTime, Press, Status};
 use crate::times::Clock;
@@ -276,6 +276,11 @@ impl Session {
                 let windows_on = self.picture.overview().is_some_and(|overview| overview.settings.messages.windows);
                 let misses_disc = notice.job_id.as_deref().is_some_and(|job| self.picture.misses_disc(job));
                 self.messages.take(notice, windows_on, misses_disc, in_ms(now_unix));
+            }
+            if let Incoming::Job(update) = &incoming {
+                if !asks(&update.summary) {
+                    self.messages.answered(&update.summary.id);
+                }
             }
             self.picture.take(incoming, now_unix);
         }
@@ -826,6 +831,46 @@ mod tests {
             app.now += 5;
             assert_eq!(app.on(Event::MessagesDue), shown, "{what}");
         }
+    }
+
+    /// SP-E85: a message is shown some seconds after the engine asked, and would then call somebody to a question that
+    /// has its answer.
+    #[test]
+    fn a_question_that_was_answered_is_not_shown_any_more() {
+        let in_work = lighthouse(at(18, 50), State::Inspecting);
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let answered = JobSummary { answered: true, ..held.clone() };
+        let goes_on = lighthouse(at(18, 50), State::Remuxing);
+        let (out, both) = ("The disc is out.", "The disc is out. Which movie is it?");
+        for (what, then, shown) in [
+            // The engine tells of the question before it sends the job's new state.
+            ("just asked", vec![], both),
+            ("still asked", vec![held.clone()], both),
+            ("answered", vec![held.clone(), answered.clone()], out),
+            ("it goes on", vec![held.clone(), answered.clone(), goes_on.clone()], out),
+            ("it goes on at once", vec![held.clone(), goes_on], out),
+            // Whoever answered is at the PC, and the page asks again.
+            ("the answer could not be saved", vec![held.clone(), answered.clone(), held.clone()], out),
+        ] {
+            let mut app = App::connected(all_well(), vec![in_work.clone()]);
+            app.came(disc_out());
+            app.came(asked());
+            for job in then {
+                app.job(job);
+            }
+            app.now += 5;
+            assert_eq!(app.on(Event::MessagesDue), [message(shown)], "{what}");
+        }
+        // With nothing else to say there is no message. A later question has one again.
+        let mut app = App::connected(all_well(), vec![in_work]);
+        app.came(asked());
+        app.job(answered);
+        app.now += 5;
+        assert_eq!(app.on(Event::MessagesDue), []);
+        app.came(asked());
+        app.job(held);
+        app.now += 5;
+        assert_eq!(app.on(Event::MessagesDue), [message("Which movie is it?")]);
     }
 
     /// The engine hands over what it kept for the app after the `ok` of its hello, and the snapshot is always before

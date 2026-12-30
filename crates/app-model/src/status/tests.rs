@@ -1569,6 +1569,53 @@ fn a_disc_in_line_asks_for_nothing() {
     assert_eq!(doubtful(None), ["Next: Your disc"]);
 }
 
+/// SP-E85: the engine has the user's answer, and the disc waits for the one in work.
+#[test]
+fn an_answered_disc_says_so_until_it_goes_on() {
+    let ended = failed(FailureClass::Unknown, State::Remuxing);
+    let before = copied_to(0.62, EXPECTED).job(job("harbour", Some(HARBOUR), at(18, 0), ended.clone()));
+    let before = before.job(job("station", Some(STATION), at(19, 50), ended));
+    let asked = JobSummary {
+        plain: Some(parts(KETTLES, "One question.", Some("A detail."))),
+        ..kettles(at(19, 40), State::NeedsReview { held: Held::DispositionGate })
+    };
+    let asks = before.clone().job(asked.clone());
+    let answered = asks.clone().job(JobSummary { answered: true, ..asked.clone() });
+    let shown = |story: &Story| entries(&story.page())[1].clone();
+    let question = shown(&asks);
+    assert_eq!((question.said.as_str(), question.details.as_deref()), ("One question.", Some("A detail.")));
+    assert_eq!(labels(&question), ["Answer"]);
+    let said = "Answered. It goes on in a moment.".to_string();
+    let expected = Entry { said, details: None, buttons: Vec::new(), ..question };
+    assert_eq!(shown(&answered), expected);
+    let press = Press::Answer("kettles".into());
+    assert!(asks.page().offers(&press) && !answered.page().offers(&press));
+
+    // Nothing else changes: not the other entries, the sign or the ticket.
+    let (page, mut other) = (answered.page(), asks.page());
+    let waiting = other.cards.iter_mut().find(|card| card.id == "waiting").expect("the card");
+    let Body::Entries { entries, below } = &mut waiting.body else { panic!("no entries") };
+    entries[1] = expected;
+    assert_eq!(below.take().as_deref(), Some("Other discs go on while this one waits."));
+    assert_eq!(page, other);
+    // Nobody has to hear of it either: the user has just answered.
+    assert_eq!(heard_of(&[&asks, &answered, &asks]), [None, None]);
+
+    // The answer could not be saved, or the disc goes on.
+    assert_eq!(answered.clone().job(asked).page(), asks.page());
+    let goes_on = kettles(at(20, 18), State::Remuxing);
+    assert_eq!(answered.job(goes_on.clone()).page(), before.job(goes_on).page());
+}
+
+/// A new answer to a filed disc waits for its turn like any other. It has a ticket and no entry.
+#[test]
+fn a_filed_disc_that_was_answered_again_stays_as_it_is() {
+    let done = filed("harbour", HARBOUR, None, at(16, 12));
+    let page = |answered: bool| Story::begins(all_well(), vec![JobSummary { answered, ..done.clone() }]).page();
+    assert_eq!(page(true), page(false));
+    assert_eq!((entries(&page(true)), tickets(&page(true)).len()), (&[][..], 1));
+}
+
 /// SP-E80: a job says at once that its disc came, went or has its turn, and the drive says the same up to a second
 /// later. The page is right in between, and it is the same in the end if the drive is heard first.
 #[test]
@@ -1953,6 +2000,11 @@ fn a_question_stops_no_other_disc() {
     };
     let held = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |_| {});
     assert_eq!(below(&held).as_deref(), Some("Other discs go on while this one waits."));
+    // One that was answered is no question (SP-E85).
+    let answered = in_state(State::NeedsReview { held: Held::DispositionGate }, false, |job| job.answered = true);
+    assert_eq!(below(&answered), None);
+    let both = answered.job(kettles(at(19, 40), State::NeedsReview { held: Held::DispositionGate }));
+    assert_eq!(below(&both).as_deref(), Some("Other discs go on while this one waits."));
     let wrong = SettingsProblem { key: "a".into(), problem: "no folder is set".into() };
     // Below "What to keep" it would read as if it were about that (SP-E89).
     let with_news = held.clone().keeps(at(20, 12), answered_before_the_extras());

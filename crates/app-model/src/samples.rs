@@ -553,6 +553,11 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
     ]
 }
 
+/// The question was answered, and lazymkv goes on with that disc when the one in work is done.
+fn answered() -> Story {
+    copied_to(0.62, EXPECTED).job(JobSummary { answered: true, ..question() })
+}
+
 /// The states in which something waits.
 fn waiting() -> Vec<(&'static str, Status)> {
     let waits = State::AwaitingSpace { return_to: Box::new(State::Remuxing) };
@@ -576,6 +581,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
         SelfTestCheck { host: Some("homeserver".into()), ..check("movies_root", CheckCode::NoAnswer, false) };
     vec![
         ("waiting", evening().job(waits).page()),
+        ("answered_and_waits", answered().page()),
         ("waits_for_its_disc", copied_to(0.31, Times::default()).drive(NOW - 60, E, DriveState::Empty, None).page()),
         (
             "waits_for_answers",

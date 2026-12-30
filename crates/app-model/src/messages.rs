@@ -43,8 +43,19 @@ struct Waiting {
 struct Said {
     title: String,
     text: String,
-    /// It says that the job waits for something.
-    of_a_wait: bool,
+    /// What it says of the job, which can be over before the message is shown.
+    of: Of,
+}
+
+/// What a message of the engine says of its job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    /// The job waits for something.
+    Wait,
+    /// The job has a question.
+    Question,
+    /// Something that stays true.
+    Fact,
 }
 
 impl Messages {
@@ -56,8 +67,9 @@ impl Messages {
     /// Takes what the engine told at `now_ms`. `windows_on` is the user's switch for Windows' messages at this moment,
     /// and `misses_disc` is whether the job of `notice` needs its disc, which is in no drive.
     pub fn take(&mut self, notice: &Notification, windows_on: bool, misses_disc: bool, now_ms: u64) {
+        // The job no longer waits for anything.
         if let (NotifyEvent::Resumed, Some(job)) = (&notice.event, &notice.job_id) {
-            self.goes_on(job);
+            self.is_over(job, Of::Wait);
         }
         if !windows_on || !is_shown(&notice.event, misses_disc) {
             return;
@@ -88,10 +100,15 @@ impl Messages {
         self.waiting.iter().map(|waiting| waiting.due).min()
     }
 
-    /// `job` no longer waits for anything, so a message that says so would be wrong by the time it is shown.
-    fn goes_on(&mut self, job: &str) {
+    /// `job` has no open question any more: it was answered, or the job goes on (SP-E85).
+    pub fn answered(&mut self, job: &str) {
+        self.is_over(job, Of::Question);
+    }
+
+    /// What messages say of `job` with `of` is over, and would be wrong by the time they are shown.
+    fn is_over(&mut self, job: &str, of: Of) {
         for waiting in self.waiting.iter_mut().filter(|waiting| waiting.job.as_deref() == Some(job)) {
-            waiting.said.retain(|said| !said.of_a_wait);
+            waiting.said.retain(|said| said.of != of);
         }
         self.waiting.retain(|waiting| !waiting.said.is_empty());
     }
@@ -138,8 +155,12 @@ impl Said {
             Some(plain) => (plain.about.as_str(), &plain.said),
             None => (notice.title.as_deref().unwrap_or(words::NAME), &notice.message),
         };
-        let of_a_wait = matches!(notice.event, NotifyEvent::Waiting { .. });
-        Said { title: title.into(), text: text.clone(), of_a_wait }
+        let of = match notice.event {
+            NotifyEvent::Waiting { .. } => Of::Wait,
+            NotifyEvent::NeedsReview { .. } => Of::Question,
+            _ => Of::Fact,
+        };
+        Said { title: title.into(), text: text.clone(), of }
     }
 }
 
