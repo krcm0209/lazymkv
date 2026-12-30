@@ -1863,7 +1863,7 @@ fn a_season_answer_is_refused_and_titles_answers_are_checked_against_the_sheet()
                "no item \"season\" on this sheet");
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": ignored})),
-               "the answers leave no title to file: at least one title must be the film or a named cut");
+               "the answers leave no title to file: at least one title must be the movie or a named cut");
     // A whole serialised Overrides with nothing in those three keys is not refused for them.
     let whole = json!({"identity": null, "season": null, "titles": [], "audio": [], "collision": [],
                        "subtitles": [{"title": title, "stream": stream, "action": "bogus"}]});
@@ -2125,7 +2125,7 @@ fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
     assert_eq!(c.err("review_action", titles),
-               "the answers leave no title to file: at least one title must be the film or a named cut");
+               "the answers leave no title to file: at least one title must be the movie or a named cut");
     assert_still_filed(&h, &id, &target, &before);
 }
 

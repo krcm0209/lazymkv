@@ -151,3 +151,66 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
   list.
 - A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
   Both are installed together.
+
+## The words of the terminal's sheet
+
+The second half says "movie" where `lazymkvctl review` said "film". No other word changed. `…` stands for a part of a
+sentence that did not change.
+
+| Before | After |
+|---|---|
+| lazymkv could not tell which film this disc holds. Neither the disc's name nor the film databases named it. | lazymkv could not tell which movie this disc holds. Neither the disc's name nor the movie databases named it. |
+| lazymkv is not sure which film this disc holds. More than one film fits what it read, … | lazymkv is not sure which movie this disc holds. More than one movie fits what it read, … |
+| lazymkv cannot tell which title on the disc is the film. … far from the film's length. | lazymkv cannot tell which title on the disc is the movie. … far from the movie's length. |
+| this disc holds far less than the whole film. … | this disc holds far less than the whole movie. … |
+| the disc holds more than one title that looks like the film, … | the disc holds more than one title that looks like the movie, … |
+| one title looks like another cut of the film, … | one title looks like another cut of the movie, … |
+| the film's original language is wanted, … | the movie's original language is wanted, … |
+| the track that sounds most like the film … which one is the film's own soundtrack. | the track that sounds most like the movie … which one is the movie's own soundtrack. |
+| one track sounds like people talking over the film, … | one track sounds like people talking over the movie, … |
+| … which one carries the film's dialogue. | … which one carries the movie's dialogue. |
+| nothing is open here, and the film can still be changed. | nothing is open here, and the movie can still be changed. |
+| The disc was copied whole. Say which title is the film. … | The disc was copied whole. Say which title is the movie. … |
+| Which film (before the identity's question) | Which movie |
+| Titles … would be filed as one file. Say which is the film, … | Titles … would be filed as one file. Say which is the movie, … |
+| dropped: its timing does not follow the film's dialogue, … | dropped: its timing does not follow the movie's dialogue, … |
+| dropped: it covers only part of the film | dropped: it covers only part of the movie |
+| the answers leave no title to file: at least one title must be the film or a named cut | the answers leave no title to file: at least one title must be the movie or a named cut |
+| job … has no title that is the film yet. … | job … has no title that is the movie yet. … |
+| job …: the answers mix film roles and episodes. A disc is filed as a film or as a show. | job …: the answers mix movie roles and episodes. A disc is filed as a movie or as a show. |
+| job …: a show's titles take episode numbers, not film roles. | job …: a show's titles take episode numbers, not movie roles. |
+| job …: a film's titles take film roles, not episode numbers. | job …: a movie's titles take movie roles, not episode numbers. |
+| f the film (a title's question) | f the movie |
+| the film (a title's row, `As it stands:` and the answers) | the movie |
+| the film? (a title's row) | the movie? |
+| film (a row of the identity's list and `As it stands:`) | movie |
+| Which film or show is this? … | Which movie or show is this? … |
+| Found for this film: … | Found for this movie: … |
+| Title … fits it and is suggested as the film; … | Title … fits it and is suggested as the movie; … |
+| TMDb gives this film … min. … | TMDb gives this movie … min. … |
+| If the film is a title that was not ripped, discard the job and remember the film: the disc is then planned as a film when you put it in again. | If the movie is a title that was not ripped, discard the job and remember the movie: the disc is then planned as a movie when you put it in again. |
+| TMDb has … one film / … films called "…" | TMDb has … one movie / … movies called "…" |
+| Which film or show (before the question of a show's sheet) | Which movie or show |
+| The scan lists … not ripped, because the disc was planned as a film. … | The scan lists … not ripped, because the disc was planned as a movie. … |
+| … and files this film there. Type replace to go on, … | … and files this movie there. Type replace to go on, … |
+| … r discard it and remember the film (the last question) | … r discard it and remember the movie |
+| If this disc holds another film, press Ctrl+C and run: … | If this disc holds another movie, press Ctrl+C and run: … |
+| … planned as a film. (after a discard) | … planned as a movie. |
+| … can mean another film. It is now: … | … can mean another movie. It is now: … |
+|   the film: … (in `Your answers:`) |   the movie: … |
+| Not answered: which title is the film. Nothing is extracted until it is answered. | Not answered: which title is the movie. Nothing is extracted until it is answered. |
+| which title is the film (named as not answered) | which title is the movie |
+| which film this is (named as not answered) | which movie this is |
+| "identity" for the film (in the help for `--answer`) | "identity" for the movie |
+
+The two lines on how little of the movie a disc holds still say "film". They change with the status page's work.
+
+### New in the terminal
+
+| Sentence | When |
+|---|---|
+| This job changed while you were answering, so nothing was sent. Here are its questions as they are now. | The job was decided again after its sheet was made |
+| This job changed while you were answering, so nothing was sent. | The same, when the new sheet can't be fetched |
+| Run the same command again to answer the sheet as it is now. | The same, for answers given in one line |
+| job … was answered already | New with the first half: somebody else answered the disc |
+| job … changed since this sheet was made; ask for it again | New with the first half: the engine's refusal of an old sheet |

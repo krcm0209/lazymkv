@@ -525,8 +525,8 @@ fn review_over_the_test_pipe_takes_the_proposed_film_and_cut() {
     let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\nExtended Cut\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(out.contains("One point needs your answer."), "{out}");
-    assert!(out.contains("title t00-00800 is:  f the film   c a named cut   n not wanted     [Enter = f]"), "{out}");
-    assert!(out.contains("title t01-00801 is:  f the film   c a named cut   n not wanted     [Enter = c]"), "{out}");
+    assert!(out.contains("title t00-00800 is:  f the movie   c a named cut   n not wanted     [Enter = f]"), "{out}");
+    assert!(out.contains("title t01-00801 is:  f the movie   c a named cut   n not wanted     [Enter = c]"), "{out}");
     let asked = out.split("[Enter = c]").nth(1).unwrap_or("");
     assert!(asked.trim_start().starts_with("Name of this cut, 1 to 32 characters"), "the name is asked at once: {out}");
     assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
@@ -602,7 +602,7 @@ fn review_over_the_test_pipe_gives_a_job_its_identity() {
     let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], stdin.as_bytes(), true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(out.contains("1. TV show   Made Up Film: The Show (2007)   TMDb 900013\n"), "{out}");
-    assert!(out.contains("2. film   Made Up Film (2001)   TMDb 900011\n"), "{out}");
+    assert!(out.contains("2. movie   Made Up Film (2001)   TMDb 900011\n"), "{out}");
     let one_line = format!("lazymkvctl review {id} --answer \"identity=movie 900011\" --yes");
     assert!(out.contains(&format!("{one_line}\n")), "{out}");
     assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
@@ -633,7 +633,7 @@ fn review_over_the_test_pipe_says_a_picked_film_is_too_long_for_the_disc() {
     let line = "This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs.\n";
     let after_the_question = out.split("[Enter = leave it as it is]\n").nth(1).unwrap_or("");
     let said = after_the_question.lines().next().unwrap_or("");
-    assert!(said.starts_with("Which film: ") && format!("{said}\n").ends_with(line), "{out}");
+    assert!(said.starts_with("Which movie: ") && format!("{said}\n").ends_with(line), "{out}");
     assert!(after_the_question.contains("File it now?"), "{out}");
     assert_eq!((out.matches(line).count(), out.matches("Held since").count()), (1, 1), "{out}");
     assert!(out.ends_with("Nothing was changed.\n"), "{out}");
@@ -698,7 +698,7 @@ fn review_over_the_test_pipe_gives_a_filed_job_another_film_and_its_folder() {
     let (code, out, err) = ctl_as(&harness, &argv, b"movie 900002\n\n\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert_eq!(out.matches("Filed on").count(), 2, "the sheet is printed again: {out}");
-    let answers = format!("Your answers:\n  the film: TMDb 900002\n  the folder: {ANOTHERS}\nFile it again");
+    let answers = format!("Your answers:\n  the movie: TMDb 900002\n  the folder: {ANOTHERS}\nFile it again");
     assert!(out.contains(&answers), "{out}");
     assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
     assert_eq!(library_folder(&harness, ANOTHERS), [format!("{ANOTHERS} - 1080p.mkv")]);

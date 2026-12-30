@@ -103,7 +103,7 @@ pub(crate) fn propose<'a>(
     }
     let why = match (chosen, no_length, fitting.len()) {
         (Some(chosen), _, _) => format!(
-            "Title {} fits it and is suggested as the film; each other title is suggested as a named cut, and you \
+            "Title {} fits it and is suggested as the movie; each other title is suggested as a named cut, and you \
              type its name.",
             open[chosen].0
         ),
@@ -114,7 +114,7 @@ pub(crate) fn propose<'a>(
         }
         (None, false, n) => format!("{n} titles fit it, so nothing is suggested."),
     };
-    Some(format!("TMDb gives this film {runtime_min} min. {why}"))
+    Some(format!("TMDb gives this movie {runtime_min} min. {why}"))
 }
 
 /// The sentence that names the settled extras `fitting` the running time; None for none. One that the user called an
@@ -155,7 +155,7 @@ pub fn diff_words(diff: &TmdbDiff) -> String {
 /// A proposal as the title's row says it: `the film?` or `a named cut?`; None for an item with no proposal.
 pub(crate) fn proposal_words(item: &Item) -> Option<&'static str> {
     match item.proposed.as_deref()? {
-        PROPOSED_FILM => Some("the film?"),
+        PROPOSED_FILM => Some("the movie?"),
         PROPOSED_CUT => Some("a named cut?"),
         _ => None,
     }
@@ -316,7 +316,7 @@ mod tests {
         Some(TmdbDiff { minutes, tmdb_minutes })
     }
 
-    const ONE_FITS: &str = "TMDb gives this film 119 min. Title t00-00801 fits it and is suggested as the film; each \
+    const ONE_FITS: &str = "TMDb gives this movie 119 min. Title t00-00801 fits it and is suggested as the movie; each \
                             other title is suggested as a named cut, and you type its name.";
 
     #[test]
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn no_title_that_fits_proposes_nothing_and_keeps_the_differences() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature")];
-        let said = "TMDb gives this film 109 min. No title fits it, so nothing is suggested.";
+        let said = "TMDb gives this movie 109 min. No title fits it, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 109, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(10, 109)), (None, diff(-9, 109))]);
     }
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn two_titles_that_fit_propose_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(7170), "feature")];
-        let said = "TMDb gives this film 119 min. 2 titles fit it, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. 2 titles fit it, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, diff(1, 119))]);
     }
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn a_title_with_no_length_proposes_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", None, "feature")];
-        let said = "TMDb gives this film 119 min. A title has no length, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. A title has no length, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, None)]);
     }

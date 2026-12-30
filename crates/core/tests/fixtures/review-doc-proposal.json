@@ -28,7 +28,7 @@
         "path_collision"
       ],
       "title_key": null,
-      "sentence": "Titles: lazymkv cannot tell which title on the disc is the film. Several titles look alike, or the likeliest one runs far from the film's length. Titles t00-00801 and t01-00805 would be filed as one file. Say which is the film, name the other as a cut, or mark it not wanted. TMDb gives this film 119 min. Title t00-00801 fits it and is suggested as the film; each other title is suggested as a named cut, and you type its name.",
+      "sentence": "Titles: lazymkv cannot tell which title on the disc is the movie. Several titles look alike, or the likeliest one runs far from the movie's length. Titles t00-00801 and t01-00805 would be filed as one file. Say which is the movie, name the other as a cut, or mark it not wanted. TMDb gives this movie 119 min. Title t00-00801 fits it and is suggested as the movie; each other title is suggested as a named cut, and you type its name.",
       "answerable": true,
       "items": [
         "t00-00801 title",

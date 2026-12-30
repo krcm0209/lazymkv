@@ -297,7 +297,7 @@ impl Session<'_> {
         let _ = writeln!(
             self.out,
             "Replace moves the file now at {path} into this job's replaced folder (kept until its retention ends) \
-             and files this film there. Type replace to go on, or anything else to choose again:"
+             and files this movie there. Type replace to go on, or anything else to choose again:"
         );
         let _ = self.out.flush();
         let typed = self.read_line()?;
@@ -351,6 +351,6 @@ impl Session<'_> {
 
 /// Sentence 17: the last question with `r`, which names the show or the film as `kind` says.
 fn file_it_or_remember(kind: TmdbKind) -> String {
-    let what = if kind == TmdbKind::Tv { "the show" } else { "the film" };
+    let what = if kind == TmdbKind::Tv { "the show" } else { "the movie" };
     format!("File it now?  y yes   n not yet   x discard the job   r discard it and remember {what}     [Enter = n]")
 }

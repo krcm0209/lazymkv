@@ -428,7 +428,7 @@ fn a_change_that_names_one_of_two_filed_films_titles_is_refused_and_nothing_chan
 fn answers_that_leave_nothing_to_file_are_refused_and_nothing_is_saved() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     let both = json!({"titles": [{"title": 0, "role": "ignored"}, {"title": 1, "role": "ignored"}]});
-    assert_refused(&h, both, "the answers leave no title to file: at least one title must be the film or a named cut");
+    assert_refused(&h, both, "the answers leave no title to file: at least one title must be the movie or a named cut");
 }
 
 #[test]

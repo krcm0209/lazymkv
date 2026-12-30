@@ -785,9 +785,9 @@ const LEFT_OUT_ANSWERS: [&str; 2] = [review_tv::EXTRA, "not_wanted"];
 // One sentence per review reason: what is open, then why lazymkv cannot settle it. `point_sentence` puts the point's
 // label before them.
 const IDENTITY_UNKNOWN: &str =
-    "lazymkv could not tell which film this disc holds. Neither the disc's name nor the film databases named it.";
-const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which film this disc holds. More than one film fits what it read, \
-     or the one it found was matched by its name alone.";
+    "lazymkv could not tell which movie this disc holds. Neither the disc's name nor the movie databases named it.";
+const IDENTITY_AMBIGUOUS: &str = "lazymkv is not sure which movie this disc holds. More than one movie fits what it \
+     read, or the one it found was matched by its name alone.";
 const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
 /// After "The folder <name>", of a folder that was picked and is no longer there; `FOLDER_BACK` follows, then
 /// `FOLDER_FOUND` when there is a list.
@@ -797,18 +797,19 @@ const FOLDER_BACK: &str =
 /// For a folder point of a document without `ReviewDoc.folder`, which has no list and takes no answer.
 const FOLDER_NOT_LISTED: &str = "lazymkv asked which folder of your library to use, but the list cannot be shown. \
      Approve the job, and it looks again.";
-const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the film. Several titles look alike, or \
-     the likeliest one runs far from the film's length.";
+const TITLE_AMBIGUOUS: &str = "lazymkv cannot tell which title on the disc is the movie. Several titles look alike, or \
+     the likeliest one runs far from the movie's length.";
 /// For a decision without the lengths; with them the titles point says `short_film_line` or `longer_title_line`.
-const FILM_TOO_SHORT: &str = "this disc holds far less than the whole film. It may be one of two discs.";
+const FILM_TOO_SHORT: &str = "this disc holds far less than the whole movie. It may be one of two discs.";
 /// After a held film's `short_film_line` or `longer_title_line` on its titles point, but not when the job holds
 /// path_collision, a decision of it has no final path or its folder question is open (LF-R6): approving such a job as
 /// it stands holds it again (`job::blocks_filing`). Nor when a wanted title would have no sound of its own, since that
 /// approval is refused (`check_sound`, KP3-E36).
 const FILES_AS_IT_STANDS: &str = "Approving files it as it stands.";
 const MULTIPLE_FEATURES: &str =
-    "the disc holds more than one title that looks like the film, and their contents differ. They may be different cuts.";
-const UNNAMED_CUT: &str = "one title looks like another cut of the film, but nothing on the disc names that cut.";
+    "the disc holds more than one title that looks like the movie, and their contents differ. They may be different \
+     cuts.";
+const UNNAMED_CUT: &str = "one title looks like another cut of the movie, but nothing on the disc names that cut.";
 const TV_UNMAPPED: &str = "this looks like a TV disc, and no database says which episodes its titles are.";
 /// Sentence 1 (T42-R2), its third sentence changed by phase 4 pull request 3 (Task 5), since the sheet now takes an
 /// episode answer. It starts with a name, so `point_sentence` keeps its first letter.
@@ -825,7 +826,7 @@ const EPISODE_MISNUMBERED: &str = "TheDiscDB's number for an episode does not fi
 const EPISODE_LENGTH_OFF: &str = "An episode's running time is far from what TMDb gives for its number. The title may \
      be an extra, or hold more than one episode.";
 const ORIGINAL_LANGUAGE_MISSING: &str =
-    "the film's original language is wanted, but no audio track on the disc is in that language.";
+    "the movie's original language is wanted, but no audio track on the disc is in that language.";
 const NO_WANTED_AUDIO: &str = "no audio track is in a language you want, and none is without a language.";
 /// no_wanted_audio where a special sound track is kept (the what-to-keep design, plan 3, Task 7).
 const ONLY_SPECIAL_AUDIO: &str = "the only sound in your languages is a commentary or another special track, not the \
@@ -844,8 +845,8 @@ const MENU_SAYS_COMMENTARY: &str = "the disc's menu calls the only sound in your
      be the movie's own sound.";
 const MENU_SAYS_FOR_BLIND: &str = "the disc's menu calls the only sound in your languages a track for blind viewers, \
      so it may not be the movie's own sound.";
-const AUDIO_REFERENCE_UNCLEAR: &str = "the track that sounds most like the film is not the first track of its language. \
-     lazymkv cannot be sure which one is the film's own soundtrack.";
+const AUDIO_REFERENCE_UNCLEAR: &str = "the track that sounds most like the movie is not the first track of its \
+     language. lazymkv cannot be sure which one is the movie's own soundtrack.";
 /// The same where the disc's menu alone raised the reason: what it says of the main track (`menu_on_the_main_track`;
 /// KP4-E20, KP4-E22).
 const MENU_SAYS_MAIN_COMMENTARY: &str = "the disc's menu calls the main sound track a commentary, so it may not be \
@@ -854,10 +855,10 @@ const MENU_SAYS_MAIN_FOR_BLIND: &str = "the disc's menu calls the main sound tra
      may not be the movie's own sound.";
 const MENU_LEAVES_ANOTHER_MAIN: &str = "without the tracks that the disc's menu calls a commentary or a track for \
      blind viewers, another track would be the main one.";
-const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the film, as a commentary does. lazymkv \
+const COMMENTARY_DETECTED: &str = "one track sounds like people talking over the movie, as a commentary does. lazymkv \
      does not drop a track on that alone.";
 const SUBTITLE_AMBIGUOUS: &str =
-    "two full English tracks that do not match each other. lazymkv cannot tell which one carries the film's dialogue.";
+    "two full English tracks that do not match each other. lazymkv cannot tell which one carries the movie's dialogue.";
 const REMEMBERED_STREAMS_DIFFER: &str = "this rip lists different tracks than your earlier answers for this disc were \
      given for, so those answers were not used. The choices below were made without them.";
 const PATH_COLLISION: &str = "a file this job did not make is already where this title would be filed. lazymkv never \
@@ -882,14 +883,14 @@ const FOLDER_CLEARS: &str = "A folder the share could not open clears by itself 
 /// A point that no reason raised (`all`, or a filed job).
 const NOTHING_OPEN: &str = "nothing is open here, and each track can still be changed.";
 /// An identity point that no reason raised.
-const IDENTITY_NOT_OPEN: &str = "nothing is open here, and the film can still be changed.";
+const IDENTITY_NOT_OPEN: &str = "nothing is open here, and the movie can still be changed.";
 /// A folder point that no reason raised.
 const FOLDER_NOT_OPEN: &str = "nothing is open here, and the folder can still be changed.";
 /// A titles point that no reason raised.
 const TITLES_NOT_OPEN: &str = "nothing is open here, and each title can still be changed.";
 /// The titles point of a hold after the copy (sentence 16), after the point's reasons.
-const COPIED_WHOLE: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
-     Each title names a file of the copy to play.";
+const COPIED_WHOLE: &str = "The disc was copied whole. Say which title is the movie. Nothing is extracted until you \
+     do. Each title names a file of the copy to play.";
 /// After `COPIED_WHOLE` while extras are kept: the plan made again settles each title that is not answered (KP6-E21).
 const LEFT_OPEN_IS_AN_EXTRA: &str =
     "A title you leave open is kept as an extra, unless it only repeats another title.";
@@ -1122,7 +1123,7 @@ fn point_sentence_with(
     mut say: impl FnMut(ReviewReason) -> String,
 ) -> String {
     let label = match kind {
-        PointKind::Identity => "Which film",
+        PointKind::Identity => "Which movie",
         PointKind::Folder => "Folder",
         PointKind::Titles => "Titles",
         PointKind::Audio => "Audio",
@@ -1164,7 +1165,7 @@ fn one_file(keys: &[String]) -> String {
         _ => keys.join(""),
     };
     format!(
-        "Titles {named} would be filed as one file. Say which is the film, name the other as a cut, or mark it not \
+        "Titles {named} would be filed as one file. Say which is the movie, name the other as a cut, or mark it not \
          wanted."
     )
 }
@@ -1337,9 +1338,9 @@ fn subtitle_drop(why: &SubtitleDrop, by_rules: bool) -> Option<&'static str> {
         | SubtitleDrop::NoEvents => return None,
         SubtitleDrop::DirectorsComments => "dropped: the disc marks it as a director's commentary",
         SubtitleDrop::OutsideDialogueGroup => {
-            "dropped: its timing does not follow the film's dialogue, so it is likely a commentary or trivia track"
+            "dropped: its timing does not follow the movie's dialogue, so it is likely a commentary or trivia track"
         }
-        SubtitleDrop::Partial => "dropped: it covers only part of the film",
+        SubtitleDrop::Partial => "dropped: it covers only part of the movie",
         SubtitleDrop::ExtraDialogueTrack => "dropped: another kept track carries the same dialogue",
         SubtitleDrop::ExtraForced => "dropped: another forced track is kept",
         SubtitleDrop::ClosedCaptionsUnused => "dropped: these are the disc's closed captions, and an SDH track is kept",
@@ -3409,7 +3410,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), R
         return Err(unsaid(*number, key));
     }
     if entries.iter().all(is_left) {
-        let message = "the answers leave no title to file: at least one title must be the film or a named cut";
+        let message = "the answers leave no title to file: at least one title must be the movie or a named cut";
         return Err(Refusal::new(RefusalCode::NothingKept, message));
     }
     let mut roles: Vec<(u32, Filed)> = Vec::new();
@@ -3645,7 +3646,7 @@ fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> 
 /// The refusal of a film's sheet answered with no title while a title still stands as an episode (T43-E61).
 fn no_film_yet(job: &str) -> Refusal {
     let message =
-        format!("job {job} has no title that is the film yet. Answer the titles with: lazymkvctl review {job}");
+        format!("job {job} has no title that is the movie yet. Answer the titles with: lazymkvctl review {job}");
     Refusal::new(RefusalCode::NoMovieYet, message)
 }
 
@@ -3744,7 +3745,7 @@ const COLLISION_CHOICES: [Choice; 2] = [("k", "keep_both", "keep both"), ("r", "
 /// A title's choices (sentence 5). `c` has no word of its own: the name of the cut follows it, and the answer is `cut
 /// <name>`.
 const TITLE_CHOICES: [Choice; 4] = [
-    ("f", "feature", "the film"),
+    ("f", "feature", "the movie"),
     ("c", "cut", "a named cut"),
     ("x", review_tv::EXTRA, "an extra"),
     ("n", "not_wanted", "not wanted"),
@@ -3862,7 +3863,7 @@ fn asked(item: &Item, more: Option<&str>) -> String {
 pub fn identity_question(default: Option<usize>) -> String {
     let enter = default.map_or("leave it as it is".to_string(), |at| (at + 1).to_string());
     format!(
-        "Which film or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" or \"tv\" \
+        "Which movie or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" or \"tv\" \
          and a TMDb ID.     [Enter = {enter}]"
     )
 }
@@ -3924,7 +3925,7 @@ fn title_key_of(item: &Item) -> &str {
 /// A title's role as its row and `As it stands:` say it (sentence 1).
 fn role_words(role: &str) -> String {
     match role {
-        "feature" => "the film".to_string(),
+        "feature" => "the movie".to_string(),
         "not_wanted" => "not wanted".to_string(),
         "episode" => "an episode".to_string(),
         review_tv::EXTRA => "an extra".to_string(),
@@ -3938,7 +3939,7 @@ fn role_words(role: &str) -> String {
 /// `film` or `TV show` (sentence 3).
 fn kind_words(kind: TmdbKind) -> &'static str {
     match kind {
-        TmdbKind::Movie => "film",
+        TmdbKind::Movie => "movie",
         TmdbKind::Tv => "TV show",
     }
 }
@@ -4214,7 +4215,7 @@ fn folder_rows(out: &mut String, indent: &str, doc: &ReviewDoc) {
         _ if folder_is_open(doc) => ("As it stands", "not answered".to_string()),
         Some(name) if files_as_another(doc) => match doc.show {
             Some(_) => ("Found for this show", named(name)),
-            None => ("Found for this film", named(name)),
+            None => ("Found for this movie", named(name)),
         },
         Some(name) => ("As it stands", named(name)),
         None if doc.held == HeldAs::Filed && !folder.another => ("As it stands", named(&folder.new)),
@@ -4876,7 +4877,7 @@ pub(crate) mod tests {
             ),
             (
                 titles(&two, &[(SCAN_TITLE, ignored.clone()), (SECOND, ignored.clone())]),
-                "the answers leave no title to file: at least one title must be the film or a named cut",
+                "the answers leave no title to file: at least one title must be the movie or a named cut",
                 RefusalCode::NothingKept,
                 None,
             ),
@@ -4947,7 +4948,7 @@ pub(crate) mod tests {
             ),
             (
                 given(&standing_as_episode(&one, 0), Overrides::default()),
-                "job job-1 has no title that is the film yet. Answer the titles with: lazymkvctl review job-1",
+                "job job-1 has no title that is the movie yet. Answer the titles with: lazymkvctl review job-1",
                 RefusalCode::NoMovieYet,
                 None,
             ),
@@ -4956,25 +4957,25 @@ pub(crate) mod tests {
             (given(&copy, at_path(1)), copy_tracks, RefusalCode::TracksLater, None),
             (
                 titles(&two, &[(SCAN_TITLE, film.clone()), (SECOND, episode.clone())]),
-                "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.",
+                "job job-1: the answers mix movie roles and episodes. A disc is filed as a movie or as a show.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
             (
                 titles(&two, &[(SCAN_TITLE, ignored), (SECOND, episode)]),
-                "job job-1: a film's titles take film roles, not episode numbers.",
+                "job job-1: a movie's titles take movie roles, not episode numbers.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
             (
                 given(&two, named(TmdbKind::Tv)),
-                "job job-1: a show's titles take episode numbers, not film roles.",
+                "job job-1: a show's titles take episode numbers, not movie roles.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
             (
                 given(&tv_sheet(&disc), named(TmdbKind::Movie)),
-                "job job-1: a film's titles take film roles, not episode numbers.",
+                "job job-1: a movie's titles take movie roles, not episode numbers.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
@@ -5067,7 +5068,7 @@ pub(crate) mod tests {
         assert_eq!(
             point.sentence,
             "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one carries the \
-             film's dialogue."
+             movie's dialogue."
         );
         let title = &doc.titles[0];
         assert_eq!((title.key.as_str(), title.scan_title), (KEY, SCAN_TITLE));
@@ -5199,7 +5200,7 @@ pub(crate) mod tests {
         decided(&mut filed).reviews = vec![ReviewReason::IdentityUnknown];
         let doc = sheet(&filed, &disc, false);
         let identity = doc.points.iter().find(|point| point.kind == PointKind::Identity).unwrap();
-        assert_eq!(identity.sentence, format!("Which film: {IDENTITY_NOT_OPEN}"));
+        assert_eq!(identity.sentence, format!("Which movie: {IDENTITY_NOT_OPEN}"));
         assert!(doc.points.iter().all(|point| point.reasons.is_empty()), "{:?}", doc.points);
         assert_eq!(doc.reasons, vec![ReviewReason::IdentityUnknown]);
         assert!(render(&doc).contains(" Nothing is open.\n"));
@@ -5887,7 +5888,7 @@ pub(crate) mod tests {
         assert_eq!(audio.kind, PointKind::Audio);
         assert_eq!(audio.reasons, vec![ReviewReason::OriginalLanguageMissing, ReviewReason::CommentaryDetected]);
         assert_eq!(audio.items, vec!["t00-00801 audio 1", "t00-00801 audio 8"]);
-        assert!(audio.sentence.starts_with("Audio: the film's original language"), "{}", audio.sentence);
+        assert!(audio.sentence.starts_with("Audio: the movie's original language"), "{}", audio.sentence);
         assert_eq!(audio.sentence.matches("Audio:").count(), 1, "{}", audio.sentence);
     }
 
@@ -6475,8 +6476,8 @@ pub(crate) mod tests {
         assert_eq!(
             doc.points[1].sentence,
             "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one carries the \
-             film's dialogue. This rip lists different tracks than your earlier answers for this disc were given for, so \
-             those answers were not used. The choices below were made without them."
+             movie's dialogue. This rip lists different tracks than your earlier answers for this disc were given \
+             for, so those answers were not used. The choices below were made without them."
         );
     }
 
@@ -6605,7 +6606,7 @@ pub(crate) mod tests {
 Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
 
 1. Subtitles: two full English tracks that do not match each other.
-   lazymkv cannot tell which one carries the film's dialogue.
+   lazymkv cannot tell which one carries the movie's dialogue.
 
    track 9   English  1,224 lines   \"Where are you going?\" / \"[door slams]\"
    track 33  English  1,410 lines   \"Hi, I'm the director.\" / \"We shot this scene in March.\"
@@ -6926,17 +6927,17 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
         let expected = "\
 Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
 
-1. Titles: lazymkv cannot tell which title on the disc is the film.
-   Several titles look alike, or the likeliest one runs far from the film's length.
+1. Titles: lazymkv cannot tell which title on the disc is the movie.
+   Several titles look alike, or the likeliest one runs far from the movie's length.
    Titles t00-00801 and t01-00805 would be filed as one file.
-   Say which is the film, name the other as a cut, or mark it not wanted.
+   Say which is the movie, name the other as a cut, or mark it not wanted.
 
-   title t00-00801   1:58:42   24 chapters   40.0 GB   the film
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the movie
    To watch: S:/staging/job-1/rip/t00-00801/title.mkv
-   title t01-00805   1:40:00   20 chapters   30.0 GB   the film
+   title t01-00805   1:40:00   20 chapters   30.0 GB   the movie
    To watch: S:/staging/job-1/rip/t01-00805/title.mkv
 
-   As it stands: title t00-00801 the film, title t01-00805 the film.
+   As it stands: title t00-00801 the movie, title t01-00805 the movie.
 
 Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
@@ -6957,8 +6958,8 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!((point.kind, point.title_key.as_deref(), point.answerable), (PointKind::Titles, None, true));
         assert_eq!(point.reasons, vec![ReviewReason::TitleAmbiguous, ReviewReason::PathCollision]);
         assert_eq!(point.items, vec!["t00-00801 title", "t01-00805 title"]);
-        let shared = "Titles t00-00801 and t01-00805 would be filed as one file. Say which is the film, name the other \
-                      as a cut, or mark it not wanted.";
+        let shared = "Titles t00-00801 and t01-00805 would be filed as one file. Say which is the movie, name the \
+                      other as a cut, or mark it not wanted.";
         assert!(point.sentence.ends_with(shared), "{}", point.sentence);
         // Each title's item is the first of its items, standing as the film, with its path to play.
         for (title, key, scan) in [(&doc.titles[0], KEY, SCAN_TITLE), (&doc.titles[1], RIVAL, 5)] {
@@ -7038,7 +7039,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(added, [(900013, true), (900011, true), (900014, true), (900015, true), (900016, true)]);
         assert!(before.iter().all(|each| !each.by_label));
         let text = render(&doc);
-        assert!(text.contains("   5. film   Made Up Five (2005)   TMDb 900005\n"), "{text}");
+        assert!(text.contains("   5. movie   Made Up Five (2005)   TMDb 900005\n"), "{text}");
         assert!(
             text.contains("   6. TV show   Made Up Café (2013)   TMDb 900013   <- found by the disc's label\n"),
             "{text}"
@@ -7081,14 +7082,14 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let expected = "\
 Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
 
-1. Which film: lazymkv could not tell which film this disc holds.
-   Neither the disc's name nor the film databases named it.
+1. Which movie: lazymkv could not tell which movie this disc holds.
+   Neither the disc's name nor the movie databases named it.
 
-   1. film   Made Up One (2001)   TMDb 900001
+   1. movie   Made Up One (2001)   TMDb 900001
    2. TV show   Made Up Two (2002)   TMDb 900002
-   3. film   Made Up Three (2003)   TMDb 900003
-   4. film   Made Up Four (2004)   TMDb 900004
-   5. film   Made Up Five (2005)   TMDb 900005
+   3. movie   Made Up Three (2003)   TMDb 900003
+   4. movie   Made Up Four (2004)   TMDb 900004
+   5. movie   Made Up Five (2005)   TMDb 900005
 
    As it stands: not known.
 ";
@@ -7099,8 +7100,8 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let expected = "\
 Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
 
-1. Which film: lazymkv could not tell which film this disc holds.
-   Neither the disc's name nor the film databases named it.
+1. Which movie: lazymkv could not tell which movie this disc holds.
+   Neither the disc's name nor the movie databases named it.
 
    TMDb gave no result for the disc's own name.
 
@@ -7112,8 +7113,8 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let expected = "\
 Held since 15 Jan. Identified by no database (0.00). One point needs your answer.
 
-1. Which film: lazymkv could not tell which film this disc holds.
-   Neither the disc's name nor the film databases named it.
+1. Which movie: lazymkv could not tell which movie this disc holds.
+   Neither the disc's name nor the movie databases named it.
 
    As it stands: not known.
 ";
@@ -7228,18 +7229,18 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let text = render(&doc);
         assert!(text.starts_with("Filed on 15 Jan. Identified by TMDb (0.90). Nothing is open.\n"), "{text}");
         let identity = "\
-1. Which film: nothing is open here, and the film can still be changed.
+1. Which movie: nothing is open here, and the movie can still be changed.
 
-   1. film   F (2000)   TMDb 1
+   1. movie   F (2000)   TMDb 1
 
-   As it stands: film F (2000), TMDb 1.
+   As it stands: movie F (2000), TMDb 1.
 
 2. Titles: nothing is open here, and each title can still be changed.
 
-   title t00-00801   1:58:42   24 chapters   40.0 GB   the film
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the movie
    To watch: S:/staging/job-1/rip/t00-00801/title.mkv
 
-   As it stands: title t00-00801 the film.
+   As it stands: title t00-00801 the movie.
 
 3. Audio: ";
         assert!(text.contains(identity), "{text}");
@@ -7302,7 +7303,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(check(&doc, &answers), Ok(()));
         // An extra alone is nothing to file.
         let alone = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, TitleRole::Extra)]);
-        let refused = "the answers leave no title to file: at least one title must be the film or a named cut";
+        let refused = "the answers leave no title to file: at least one title must be the movie or a named cut";
         assert_eq!(check(&doc, &alone), Err(refused.to_string()));
     }
 
@@ -7484,10 +7485,10 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let doc = rival_sheet(&disc);
         let episodes = TitleRole::Episodes { season: 1, episodes: vec![2] };
         let given = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(SECOND, episodes.clone())]);
-        let mixed = "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.";
+        let mixed = "job job-1: the answers mix movie roles and episodes. A disc is filed as a movie or as a show.";
         assert_eq!(check(&doc, &given), Err(mixed.to_string()));
         let alone = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, episodes)]);
-        let films = "job job-1: a film's titles take film roles, not episode numbers.";
+        let films = "job job-1: a movie's titles take movie roles, not episode numbers.";
         assert_eq!(check(&doc, &alone), Err(films.to_string()));
     }
 
@@ -7531,7 +7532,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let disc = rival_disc();
         let doc = rival_sheet(&disc);
         let nothing = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, TitleRole::Ignored)]);
-        let refused = "the answers leave no title to file: at least one title must be the film or a named cut";
+        let refused = "the answers leave no title to file: at least one title must be the movie or a named cut";
         assert_eq!(check(&doc, &nothing), Err(refused.to_string()));
         for wanted in [TitleRole::Feature, cut("Extended Cut")] {
             let one = roles(vec![entry(SCAN_TITLE, TitleRole::Ignored), entry(SECOND, wanted)]);
@@ -7609,7 +7610,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let doc = rival_sheet(&disc);
         let identity = |kind| Overrides { identity: Some(TmdbIdentity { kind, id: 900002 }), ..Overrides::default() };
         let show = identity(TmdbKind::Tv);
-        let refused = Err("job job-1: a show's titles take episode numbers, not film roles.".to_string());
+        let refused = Err("job job-1: a show's titles take episode numbers, not movie roles.".to_string());
         assert_eq!(check(&doc, &show), refused);
         assert_eq!(check(&doc, &identity(TmdbKind::Movie)), Ok(()));
         // It is refused before any title answer is read.
@@ -7636,7 +7637,8 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(check(&doc, &Overrides::default()), no_number);
         assert_eq!(check(&doc, &tracks), no_number);
         let given = Overrides { identity: Some(film), ..Overrides::default() };
-        assert_eq!(check(&doc, &given), Err("job job-1: a film's titles take film roles, not episode numbers.".into()));
+        let refused = "job job-1: a movie's titles take movie roles, not episode numbers.";
+        assert_eq!(check(&doc, &given), Err(refused.into()));
         let given = Overrides { identity: Some(show), ..Overrides::default() };
         assert_eq!(check(&doc, &given), no_number);
         let episodes = roles(vec![entry(SCAN_TITLE, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
@@ -7646,7 +7648,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         // The sheet offers no title item for a film's role: sentence 23.
         assert_eq!(
             check(&doc, &roles(vec![entry(SCAN_TITLE, TitleRole::Feature)])),
-            Err("job job-1: a show's titles take episode numbers, not film roles.".to_string())
+            Err("job job-1: a show's titles take episode numbers, not movie roles.".to_string())
         );
         // A film's job takes the same answers.
         let held = built(&record(&disc), &disc, false, &BTreeMap::new(), None);
@@ -7661,15 +7663,15 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         let film = item(&doc, FIRST_ID);
         assert_eq!(
             question(film),
-            "title t00-00801 is:  f the film   c a named cut   n not wanted     [Enter = f]"
+            "title t00-00801 is:  f the movie   c a named cut   n not wanted     [Enter = f]"
         );
         let doc = cut_and_not_wanted(&disc);
         let (cut_item, not_wanted) = (item(&doc, FIRST_ID), item(&doc, SECOND_ID));
-        assert!(question(cut_item).starts_with("title t00-00801 is:  f the film   c a named cut   n not wanted"));
+        assert!(question(cut_item).starts_with("title t00-00801 is:  f the movie   c a named cut   n not wanted"));
         assert!(question(cut_item).ends_with("     [Enter = c]"), "{}", question(cut_item));
         assert_eq!(
             question(not_wanted),
-            "title t01-00805 is:  f the film   c a named cut   n not wanted     [Enter = n]"
+            "title t01-00805 is:  f the movie   c a named cut   n not wanted     [Enter = n]"
         );
         // f and n are words; c is not, since the name follows.
         assert_eq!(letter_word(film, "f"), Some("feature"));
@@ -7683,14 +7685,14 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         assert_eq!(letter_word(&narrowed, "n"), None);
         assert_eq!(letter_word(&narrowed, "f"), Some("feature"));
         // The answer as the list before "File it now?" shows it.
-        assert_eq!(answer_line(film, "feature"), "title t00-00801: the film");
+        assert_eq!(answer_line(film, "feature"), "title t00-00801: the movie");
         assert_eq!(answer_line(film, "not_wanted"), "title t00-00801: not wanted");
     }
 
     /// Phase 4's sentence 4: the question names a film or a show, and Enter takes the list's default when it has one.
     #[test]
     fn the_identity_question_is_sentence_4() {
-        let asked = "Which film or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" \
+        let asked = "Which movie or show is this? Type a number from the list, a name to search TMDb for, or \"movie\" \
                      or \"tv\" and a TMDb ID.";
         assert_eq!(identity_question(None), format!("{asked}     [Enter = leave it as it is]"));
         assert_eq!(identity_question(Some(0)), format!("{asked}     [Enter = 1]"));
@@ -7927,7 +7929,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     #[test]
     fn an_identity_answer_on_a_tv_plan_is_checked_against_the_sheets_kind() {
         let disc = film_disc();
-        let films = Err("job job-1: a film's titles take film roles, not episode numbers.".to_string());
+        let films = Err("job job-1: a movie's titles take movie roles, not episode numbers.".to_string());
         let no_number = "job job-1 has titles with no episode number yet. Answer them with: lazymkvctl review job-1";
         let no_number = Err(no_number.to_string());
         for all in [false, true] {
@@ -7974,14 +7976,14 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let found = search_of(&[(TmdbKind::Movie, 900001, "Made\u{1b}]0;x\u{7} Up\u{2066} One", "2001-01-01")]);
         let doc = built(&held, &disc, false, &BTreeMap::new(), Some(&found));
         assert_eq!(doc.identity.candidates[0].title, "Made]0;x Up One");
-        assert!(render(&doc).contains("   1. film   Made]0;x Up One (2001)   TMDb 900001\n"), "{}", render(&doc));
+        assert!(render(&doc).contains("   1. movie   Made]0;x Up One (2001)   TMDb 900001\n"), "{}", render(&doc));
         // The identity as it stands is filtered the same way.
         let plan = held.plan.as_mut().unwrap();
         plan.identity.tmdb = Some(TmdbIdentity { kind: TmdbKind::Movie, id: 900001 });
         plan.identity.title = Some("Made\u{1b}[31m Up\u{200b} One".to_string());
         plan.identity.year = Some(2001);
         let text = render(&built(&held, &disc, false, &BTreeMap::new(), None));
-        assert!(text.contains("   As it stands: film Made[31m Up One (2001), TMDb 900001.\n"), "{text}");
+        assert!(text.contains("   As it stands: movie Made[31m Up One (2001), TMDb 900001.\n"), "{text}");
     }
 
     #[test]
@@ -7991,7 +7993,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
             IdentityCandidate { kind, id, title: made_up(), year, last_filed: false, by_label: false }
         };
         let film = candidate(TmdbKind::Movie, 900001, Some(2001));
-        assert_eq!(identity_row(1, &film), "1. film   Made Up (2001)   TMDb 900001");
+        assert_eq!(identity_row(1, &film), "1. movie   Made Up (2001)   TMDb 900001");
         let show = candidate(TmdbKind::Tv, 900002, None);
         assert_eq!(identity_row(10, &show), "10. TV show   Made Up   TMDb 900002");
     }
@@ -8022,7 +8024,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let keys = ["t00-00801", "t01-00805", "t02-00806"].map(str::to_string);
         assert_eq!(
             one_file(&keys),
-            "Titles t00-00801, t01-00805 and t02-00806 would be filed as one file. Say which is the film, name the \
+            "Titles t00-00801, t01-00805 and t02-00806 would be filed as one file. Say which is the movie, name the \
              other as a cut, or mark it not wanted."
         );
     }
@@ -8118,7 +8120,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         held
     }
 
-    const ONE_FITS: &str = "TMDb gives this film 119 min. Title t00-00801 fits it and is suggested as the film; each \
+    const ONE_FITS: &str = "TMDb gives this movie 119 min. Title t00-00801 fits it and is suggested as the movie; each \
                             other title is suggested as a named cut, and you type its name.";
 
     #[test]
@@ -8138,11 +8140,11 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     fn no_rival_that_fits_tmdb_proposes_nothing_but_shows_the_differences() {
         let doc = rivals_with(109);
         assert_eq!(proposals(&doc), vec![(None, tmdb_diff(10, 109)), (None, tmdb_diff(-9, 109))]);
-        let said = "TMDb gives this film 109 min. No title fits it, so nothing is suggested.";
+        let said = "TMDb gives this movie 109 min. No title fits it, so nothing is suggested.";
         assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
         let text = render(&doc);
-        assert!(text.contains("40.0 GB   the film    10 min longer than TMDb's 109 min\n"), "{text}");
-        assert!(text.contains("30.0 GB   the film    9 min shorter than TMDb's 109 min\n"), "{text}");
+        assert!(text.contains("40.0 GB   the movie    10 min longer than TMDb's 109 min\n"), "{text}");
+        assert!(text.contains("30.0 GB   the movie    9 min shorter than TMDb's 109 min\n"), "{text}");
     }
 
     /// `rival_disc` with scan title 5 of `length`, or of no length.
@@ -8170,7 +8172,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let disc = rival_disc_of(Some("1:59:30"));
         let doc = built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
         assert_eq!(proposals(&doc), vec![(None, tmdb_diff(0, 119)), (None, tmdb_diff(1, 119))]);
-        let said = "TMDb gives this film 119 min. 2 titles fit it, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. 2 titles fit it, so nothing is suggested.";
         assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
     }
 
@@ -8180,11 +8182,11 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let disc = rival_disc_of(None);
         let doc = built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
         assert_eq!(proposals(&doc), vec![(None, tmdb_diff(0, 119)), (None, None)]);
-        let said = "TMDb gives this film 119 min. A title has no length, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. A title has no length, so nothing is suggested.";
         assert!(titles_point(&doc).sentence.ends_with(said), "{}", titles_point(&doc).sentence);
         let text = render(&doc);
-        assert!(text.contains("40.0 GB   the film    the length TMDb gives\n"), "{text}");
-        assert!(text.contains("20 chapters   30.0 GB   the film\n"), "{text}");
+        assert!(text.contains("40.0 GB   the movie    the length TMDb gives\n"), "{text}");
+        assert!(text.contains("20 chapters   30.0 GB   the movie\n"), "{text}");
     }
 
     /// Review Focus 1: a record that is not the sheet's film, or has no running time, changes nothing.
@@ -8274,11 +8276,11 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let doc = rivals_with(119);
         assert_eq!(
             question(item(&doc, "t01-00805 title")),
-            "title t01-00805 is:  f the film   c a named cut   n not wanted     [Enter = c]"
+            "title t01-00805 is:  f the movie   c a named cut   n not wanted     [Enter = c]"
         );
         assert_eq!(
             question(item(&doc, "t00-00801 title")),
-            "title t00-00801 is:  f the film   c a named cut   n not wanted     [Enter = f]"
+            "title t00-00801 is:  f the movie   c a named cut   n not wanted     [Enter = f]"
         );
         // With no proposal, Enter stays what stands.
         let doc = rivals_with(109);
@@ -8291,20 +8293,20 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         let expected = "\
 Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
 
-1. Titles: lazymkv cannot tell which title on the disc is the film.
-   Several titles look alike, or the likeliest one runs far from the film's length.
+1. Titles: lazymkv cannot tell which title on the disc is the movie.
+   Several titles look alike, or the likeliest one runs far from the movie's length.
    Titles t00-00801 and t01-00805 would be filed as one file.
-   Say which is the film, name the other as a cut, or mark it not wanted.
-   TMDb gives this film 119 min.
-   Title t00-00801 fits it and is suggested as the film; each other title is suggested as a named \
+   Say which is the movie, name the other as a cut, or mark it not wanted.
+   TMDb gives this movie 119 min.
+   Title t00-00801 fits it and is suggested as the movie; each other title is suggested as a named \
 cut, and you type its name.
 
-   title t00-00801   1:58:42   24 chapters   40.0 GB   the film?       the length TMDb gives
+   title t00-00801   1:58:42   24 chapters   40.0 GB   the movie?      the length TMDb gives
    To watch: S:/staging/job-1/rip/t00-00801/title.mkv
    title t01-00805   1:40:00   20 chapters   30.0 GB   a named cut?    19 min shorter than TMDb's 119 min
    To watch: S:/staging/job-1/rip/t01-00805/title.mkv
 
-   As it stands: title t00-00801 the film, title t01-00805 the film.
+   As it stands: title t00-00801 the movie, title t01-00805 the movie.
 
 Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
@@ -8512,7 +8514,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         // Without the numbers, the reason's own sentence stands.
         let mut held = only_short(&disc);
         decided(&mut held).short = None;
-        let said = "Titles: this disc holds far less than the whole film. It may be one of two discs.";
+        let said = "Titles: this disc holds far less than the whole movie. It may be one of two discs.";
         assert_eq!(titles_point(&sheet(&held, &disc, false)).sentence, said);
     }
 
@@ -8520,8 +8522,8 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     const OTHER_LINE: &str = "The title filed as the film runs 1 h 46 min, and the film runs 2 h 59 min. Another title \
                               on this disc is long enough to be the film.";
     /// Sentence 16 (Z4-35).
-    const REMEMBER: &str = "If the film is a title that was not ripped, discard the job and remember the film: the \
-                            disc is then planned as a film when you put it in again.";
+    const REMEMBER: &str = "If the movie is a title that was not ripped, discard the job and remember the movie: the \
+                            disc is then planned as a movie when you put it in again.";
 
     /// `rivals` of `disc` held only as too short: the owner made the first title the film and marked the second one
     /// not wanted.
@@ -8594,10 +8596,11 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let doc = built_for(&held_as_short(rivals(&disc)), &disc, ReviewWith::default(), None);
         let sentence = &titles_point(&doc).sentence;
         assert_eq!(sentence.matches(HALF_LINE).count(), 1, "{sentence}");
-        assert!(sentence.starts_with("Titles: lazymkv cannot tell which title on the disc is the film."), "{sentence}");
+        let starts = "Titles: lazymkv cannot tell which title on the disc is the movie.";
+        assert!(sentence.starts_with(starts), "{sentence}");
         // The two titles share one path, so approving them as they stand holds the job again (`job::blocks_filing`).
         assert!(sentence.contains(&format!(" {HALF_LINE} Titles t00-")), "{sentence}");
-        assert!(!sentence.contains("far less than the whole film"), "{sentence}");
+        assert!(!sentence.contains("far less than the whole movie"), "{sentence}");
     }
 
     /// The second disc of a split film finds the first one's file in the library: approving it as it stands holds the
@@ -8642,7 +8645,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let long = tmdb_of(TmdbKind::Movie, 2, Some(179));
         let doc = built_for(&unknown(&disc), &disc, named(2), Some(&long));
         let point = identity_point(&doc);
-        assert!(point.sentence.starts_with("Which film: "), "{}", point.sentence);
+        assert!(point.sentence.starts_with("Which movie: "), "{}", point.sentence);
         assert!(point.sentence.ends_with(&format!(". {DISC_LINE}")), "{}", point.sentence);
         assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 7122, runtime_min: 179 }));
         assert!(doc.points.iter().all(|point| point.kind != PointKind::Titles), "{:?}", doc.points);
@@ -8693,7 +8696,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         // Too short for the named film too: the identity point says it, also when no reason raised that point.
         let doc = built_for(&held, &disc, named(2), Some(&tmdb_of(TmdbKind::Movie, 2, Some(179))));
         assert_eq!(doc.points.len(), 1, "{:?}", doc.points);
-        assert_eq!(identity_point(&doc).sentence, format!("Which film: {}", lower_first(DISC_LINE)));
+        assert_eq!(identity_point(&doc).sentence, format!("Which movie: {}", lower_first(DISC_LINE)));
         // The head line counts that point as open, though it has no reason.
         assert!(identity_point(&doc).reasons.is_empty());
         let text = render(&doc);
@@ -8740,7 +8743,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     /// Sentence 16, exact.
-    const SENTENCE_16: &str = "The disc was copied whole. Say which title is the film. Nothing is extracted until you \
+    const SENTENCE_16: &str = "The disc was copied whole. Say which title is the movie. Nothing is extracted until you \
          do. Each title names a file of the copy to play.";
     /// The keys of a copy hold's three titles, scan titles 2, 5 and 7.
     const COPY_KEYS: [&str; 3] = ["t00-00801", "t01-00805", "t02-00807"];
@@ -9021,9 +9024,9 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         }
         assert_eq!(
             question(item(&doc, FIRST_ID)),
-            "title t00-00801 is:  f the film   c a named cut   n not wanted     [Enter = leave unanswered]"
+            "title t00-00801 is:  f the movie   c a named cut   n not wanted     [Enter = leave unanswered]"
         );
-        assert_eq!(answer_line(item(&doc, FIRST_ID), "feature"), "title t00-00801: the film");
+        assert_eq!(answer_line(item(&doc, FIRST_ID), "feature"), "title t00-00801: the movie");
         let text = serde_json::to_string(&doc).unwrap();
         assert!(text.contains(r#""held":"after_copy""#) && text.contains(r#""segments":"1,2,3""#), "{text}");
         assert!(!text.contains("missing_from_copy"), "{text}");
@@ -9139,7 +9142,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let nameless = roles(vec![entry(SECOND, cut("///"))]);
         assert_eq!(check(&doc, &nameless), Err("title 5's cut needs a name of 1 to 32 characters".to_string()));
         let episodes = roles(vec![entry(SECOND, TitleRole::Episodes { season: 1, episodes: vec![1] })]);
-        let given = "job job-1: a film's titles take film roles, not episode numbers.";
+        let given = "job job-1: a movie's titles take movie roles, not episode numbers.";
         assert_eq!(check(&doc, &episodes), Err(given.to_string()));
         // A title the copy hold does not offer.
         let elsewhere = roles(vec![entry(4, TitleRole::Feature)]);
@@ -9213,10 +9216,10 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         let expected = "\
 Held since 15 Jan. Identified by TMDb (0.90). One point needs your answer.
 
-1. Titles: lazymkv cannot tell which title on the disc is the film.
-   Several titles look alike, or the likeliest one runs far from the film's length.
+1. Titles: lazymkv cannot tell which title on the disc is the movie.
+   Several titles look alike, or the likeliest one runs far from the movie's length.
    The disc was copied whole.
-   Say which title is the film.
+   Say which title is the movie.
    Nothing is extracted until you do.
    Each title names a file of the copy to play.
 

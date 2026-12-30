@@ -123,7 +123,7 @@ impl Session<'_> {
         let row = self.flow.doc().identity.candidates.get(number.checked_sub(1)?).filter(|row| row.by_label)?;
         Some(format!(
             "{number} is a row found by the disc's label, and that search is made again for each sheet, so its number \
-             can mean another film. It is now: {}. To take that one, give --answer \"identity={} {}\"",
+             can mean another movie. It is now: {}. To take that one, give --answer \"identity={} {}\"",
             identity_row(number, row),
             kind_word(row.kind),
             row.id
@@ -186,8 +186,8 @@ impl Session<'_> {
             return;
         }
         let _ = writeln!(self.out, "Your answers:");
-        if let Some(film) = identity {
-            let _ = writeln!(self.out, "  the film: {film}");
+        if let Some(movie) = identity {
+            let _ = writeln!(self.out, "  the movie: {movie}");
         }
         if let Some(folder) = folder {
             let _ = writeln!(self.out, "{folder}");

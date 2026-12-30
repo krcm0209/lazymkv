@@ -34,8 +34,8 @@ use crate::settings::{configured_root, Settings};
 /// Sentence 16 (Z4-35, T43-R23): on a film's sheet of a TV plan whose scan lists a title of film length that was
 /// not ripped, and on that of a film held for its length where it gets at such a title
 /// (`review_cuts::remembering_helps`).
-pub(crate) const REMEMBER_THE_FILM: &str = "If the film is a title that was not ripped, discard the job and remember \
-     the film: the disc is then planned as a film when you put it in again.";
+pub(crate) const REMEMBER_THE_FILM: &str = "If the movie is a title that was not ripped, discard the job and remember \
+     the movie: the disc is then planned as a movie when you put it in again.";
 
 /// Sentence 28's first form: a held show's sheet with no Shows folder set. An approval takes the folder that is set by
 /// then (design 4.5), so this review is where the job is filed.
@@ -822,7 +822,7 @@ fn capital(text: &str) -> String {
 fn counted(identity: &DocIdentity) -> String {
     let of = |kind: TmdbKind| identity.candidates.iter().filter(|each| each.kind == kind).count();
     let mut parts = Vec::new();
-    for (count, one, more) in [(of(TmdbKind::Tv), "show", "shows"), (of(TmdbKind::Movie), "film", "films")] {
+    for (count, one, more) in [(of(TmdbKind::Tv), "show", "shows"), (of(TmdbKind::Movie), "movie", "movies")] {
         match count {
             0 => {}
             1 => parts.push(format!("one {one}")),
@@ -840,7 +840,7 @@ pub(crate) fn identity_sentence(
     standing: Option<TmdbIdentity>,
     raised: &[ReviewReason],
 ) -> String {
-    let label = if standing.is_some() { "Which show" } else { "Which film or show" };
+    let label = if standing.is_some() { "Which show" } else { "Which movie or show" };
     let name = identity.title.clone().or_else(|| identity.candidates.first().map(|first| first.title.clone()));
     match (identity.candidates.is_empty(), name) {
         (false, Some(name)) => format!("{label}: TMDb has {} called \"{}\".", counted(identity), shown_text(&name)),
@@ -874,7 +874,7 @@ pub(crate) fn episodes_not_ripped(plan: &Plan, not_ripped: u32) -> Option<(Strin
         n => format!("{n} more titles long enough to be episodes. They were"),
     };
     let sentence = format!(
-        "The scan lists {titles} not ripped, because the disc was planned as a film. You can file what was ripped, \
+        "The scan lists {titles} not ripped, because the disc was planned as a movie. You can file what was ripped, \
          or discard the job and remember the show: the disc is then planned as TV when you put it in again."
     );
     Some((sentence, Fact::NotCopied { count: not_ripped, kind: Kind::Movie }))
@@ -1418,17 +1418,17 @@ fn other_kind(message: String) -> Refusal {
 
 /// Sentence 22.
 pub(crate) fn mixed(job: &str) -> Refusal {
-    other_kind(format!("job {job}: the answers mix film roles and episodes. A disc is filed as a film or as a show."))
+    other_kind(format!("job {job}: the answers mix movie roles and episodes. A disc is filed as a movie or as a show."))
 }
 
 /// Sentence 23's first form: film roles on a show's sheet, or a show given on a film's.
 pub(crate) fn shows_take_episodes(job: &str) -> Refusal {
-    other_kind(format!("job {job}: a show's titles take episode numbers, not film roles."))
+    other_kind(format!("job {job}: a show's titles take episode numbers, not movie roles."))
 }
 
 /// Sentence 23's other form: episodes on a film's sheet, or a film given on a show's.
 pub(crate) fn films_take_roles(job: &str) -> Refusal {
-    other_kind(format!("job {job}: a film's titles take film roles, not episode numbers."))
+    other_kind(format!("job {job}: a movie's titles take movie roles, not episode numbers."))
 }
 
 /// Sentence 24, about the first title that waits for its number, whose key is `key`.
@@ -2078,10 +2078,10 @@ pub(crate) mod tests {
         let text = render(&doc);
         let expected = r#"Held since 14 Dec. A TV disc that TheDiscDB does not know. Two points need your answer.
 
-1. Which show: TMDb has two shows and one film called "Made Up".
+1. Which show: TMDb has two shows and one movie called "Made Up".
    1. TV show   Made Up (2005)   TMDb 900401   <- the show of the last disc you filed with this name
    2. TV show   Made Up (2001)   TMDb 900402
-   3. film   Made Up (1999)   TMDb 900403
+   3. movie   Made Up (1999)   TMDb 900403
 
 2. Episodes: 7 titles are long enough to be episodes.
    The disc's name says season 3.
@@ -2799,8 +2799,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(items, vec![(ItemKind::Title, film_words.clone()); 3]);
         assert_eq!(doc.not_ripped, 1);
         let text = render(&doc);
-        let remember = "If the film is a title that was not ripped, discard the job and remember the film: the disc is \
-                        then planned as a film when you put it in again.";
+        let remember = "If the movie is a title that was not ripped, discard the job and remember the movie: the disc \
+                        is then planned as a movie when you put it in again.";
         assert!(text.contains(&format!("\n   {remember}\n")), "{text}");
         let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
         assert!(titles.sentence.ends_with(remember), "{}", titles.sentence);
@@ -2821,7 +2821,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(doc.not_ripped, 3);
         let text = render(&doc);
         assert!(text.contains("\n   The scan lists 3 more titles long enough to be episodes.\n"), "{text}");
-        assert!(text.contains("\n   They were not ripped, because the disc was planned as a film.\n"), "{text}");
+        assert!(text.contains("\n   They were not ripped, because the disc was planned as a movie.\n"), "{text}");
         assert!(
             text.contains(
                 "\n   You can file what was ripped, or discard the job and remember the show: the disc is then planned \
@@ -4274,19 +4274,19 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let (disc, mut record) = three_and_two_extras();
         record.titles[4].left_out = Some("it could not be read".to_string());
         let left_out = sheet(&record, &disc, &keeping_extras(Given::default()));
-        let films = "job job-1: a film's titles take film roles, not episode numbers.";
+        let films = "job job-1: a movie's titles take movie roles, not episode numbers.";
 
         assert_refusals(vec![
             (refused(&show, &named(film)), films, RefusalCode::OtherKind, Some("identity")),
             (
                 refused(&show, &given(&[(0, feature.clone()), (1, episodes(3, &[2]))])),
-                "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.",
+                "job job-1: the answers mix movie roles and episodes. A disc is filed as a movie or as a show.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
             (
                 refused(&show, &given(&[(0, feature)])),
-                "job job-1: a show's titles take episode numbers, not film roles.",
+                "job job-1: a show's titles take episode numbers, not movie roles.",
                 RefusalCode::OtherKind,
                 Some("identity"),
             ),
@@ -4675,7 +4675,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
         let given_film = Given { with, ..Given::default() };
         let film_sheet = sheet(&record, &disc, &given_film);
-        let refused = "job job-1 has no title that is the film yet. Answer the titles with: lazymkvctl review job-1";
+        let refused = "job job-1 has no title that is the movie yet. Answer the titles with: lazymkvctl review job-1";
         let alone = Overrides { identity: Some(film), ..Overrides::default() };
         assert_eq!(check(&film_sheet, &alone), Err(refused.to_string()));
         assert_eq!(check(&film_sheet, &Overrides::default()), Err(refused.to_string()));
@@ -4786,8 +4786,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     fn film_roles_on_a_shows_sheet_and_episodes_on_a_films_are_refused() {
         let (disc, record) = three();
         let show = sheet(&record, &disc, &Given::default());
-        let shows = "job job-1: a show's titles take episode numbers, not film roles.";
-        let films = "job job-1: a film's titles take film roles, not episode numbers.";
+        let shows = "job job-1: a show's titles take episode numbers, not movie roles.";
+        let films = "job job-1: a movie's titles take movie roles, not episode numbers.";
         let film_roles = given(&[(0, TitleRole::Feature), (1, TitleRole::Ignored), (2, TitleRole::Ignored)]);
         assert_eq!(check(&show, &film_roles), Err(shows.to_string()));
         let cut = given(&[(0, TitleRole::Cut { edition: "Made Up Cut".to_string() })]);
@@ -4815,7 +4815,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     fn a_mix_of_film_roles_and_episodes_is_refused() {
         let (disc, record) = three();
         let mix = given(&[(0, TitleRole::Feature), (1, episodes(3, &[2])), (2, TitleRole::Ignored)]);
-        let refused = "job job-1: the answers mix film roles and episodes. A disc is filed as a film or as a show.";
+        let refused = "job job-1: the answers mix movie roles and episodes. A disc is filed as a movie or as a show.";
         assert_eq!(check(&sheet(&record, &disc, &Given::default()), &mix), Err(refused.to_string()));
         let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
         let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
@@ -5130,7 +5130,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let proposed: Vec<Option<&str>> = doc.titles.iter().map(|title| title.items[0].proposed.as_deref()).collect();
         assert_eq!(proposed, [Some("cut"), Some("cut"), None, Some("feature")]);
         let text = render(&doc);
-        assert!(text.contains("Title t03-00004 fits it and is suggested as the film;"), "{text}");
+        assert!(text.contains("Title t03-00004 fits it and is suggested as the movie;"), "{text}");
         assert_eq!((doc.not_ripped, doc.identity.short), (0, None));
     }
 
@@ -5562,7 +5562,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
     }
 
     const SUBTITLES_SAID: &str = "two full English tracks that do not match each other. lazymkv cannot tell which one \
-         carries the film's dialogue.";
+         carries the movie's dialogue.";
 
     /// T43-R19, sentence 19: three episode titles with the same two English subtitle tracks, each held for
     /// subtitle_ambiguous, are one point that covers the three, with the first title's items and its three lines.
@@ -5590,7 +5590,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let text = render(&doc);
         let expected = r#"
 2. Subtitles, episodes 1 to 3 (3 titles with the same tracks): two full English tracks that do not match each other.
-   lazymkv cannot tell which one carries the film's dialogue.
+   lazymkv cannot tell which one carries the movie's dialogue.
 
    track 2  English  900 lines   "Where is it one" / "Where is it two" / "Where is it three"
    track 3  English  900 lines   "He went home one" / "He went home two" / "He went home three"
@@ -6184,7 +6184,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         assert_eq!(check(&doc, &season_only), Err(no_title));
         // A film role beside an episode role (sentence 22).
         let mixed = given(&[(1, episodes(1, &[1])), (2, TitleRole::Feature)]);
-        let said = format!("job {job}: the answers mix film roles and episodes. A disc is filed as a film or as a \
+        let said = format!("job {job}: the answers mix movie roles and episodes. A disc is filed as a movie or as a \
              show.");
         assert_eq!(check(&doc, &mixed), Err(said));
         // A title the sheet does not offer (sentence 21).

@@ -646,7 +646,7 @@ fn the_settled_folder_of_another_film_asks_nothing() {
         assert!(point.answerable && point.reasons.is_empty(), "{point:?}");
         let text = render(&filed);
         assert!(text.contains(" Nothing is open.\n"), "{text}");
-        assert!(text.contains("\n   Found for this film: the folder F (2000).\n"), "{text}");
+        assert!(text.contains("\n   Found for this movie: the folder F (2000).\n"), "{text}");
         assert!(!text.contains("As it stands: the folder"), "{text}");
         assert_eq!(enter(&filed), "[Enter = take it]");
         assert_eq!(answer(&filed, "1"), using(named));

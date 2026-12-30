@@ -88,7 +88,7 @@ impl Session<'_> {
         }
         let _ = writeln!(
             self.out,
-            "If this disc holds another film, press Ctrl+C and run: lazymkvctl review {} --all",
+            "If this disc holds another movie, press Ctrl+C and run: lazymkvctl review {} --all",
             self.job
         );
     }

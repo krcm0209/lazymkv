@@ -1284,8 +1284,8 @@ fn only_the_user_s_word_reads_as_the_user_s() {
     let commentary = sub_id(4);
     for (movie, mark) in [
         (&by_flag, "dropped: the disc marks it as a director's commentary"),
-        (&by_description, "dropped: its timing does not follow the film's dialogue"),
-        (&by_text, "dropped: its timing does not follow the film's dialogue"),
+        (&by_description, "dropped: its timing does not follow the movie's dialogue"),
+        (&by_text, "dropped: its timing does not follow the movie's dialogue"),
     ] {
         let held = movie.first(&kept);
         let doc = movie.sheet(&held, &kept);

@@ -158,7 +158,7 @@ fn a_film_s_sheet_counts_its_extras_and_asks_nothing_about_them() {
     assert_eq!(film.answers, ["feature", "cut", "extra", "not_wanted"]);
     assert_eq!(
         question(film),
-        "title t00-00801 is:  f the film   c a named cut   x an extra   n not wanted     [Enter = f]"
+        "title t00-00801 is:  f the movie   c a named cut   x an extra   n not wanted     [Enter = f]"
     );
     assert_eq!(letter_word(film, "x"), Some("extra"));
 
@@ -175,7 +175,7 @@ fn a_film_s_sheet_counts_its_extras_and_asks_nothing_about_them() {
     // An extra is no film, so the film as an extra leaves nothing to file.
     let alone = answers_of(&doc, &words(&[("t00-00801 title", "extra")])).unwrap().overrides;
     assert_eq!(alone.titles, [entry(SCAN_TITLE, TitleRole::Extra)]);
-    let refused = "the answers leave no title to file: at least one title must be the film or a named cut";
+    let refused = "the answers leave no title to file: at least one title must be the movie or a named cut";
     assert_eq!(check(&doc, &alone), Err(refused.to_string()));
 
     // One extra is counted in the singular, and a filed job's sheet counts them too.
@@ -250,9 +250,9 @@ fn a_film_that_is_too_short_lists_an_extra_that_is_long_enough_to_be_it() {
     let rows: Vec<&str> = text.lines().filter(|line| line.starts_with("   title t0")).collect();
     let of_the_film = "   title t00-00801   1:58:42   24 chapters   40.0 GB   a named cut?    61 min shorter than \
                        TMDb's 180 min";
-    let of_the_extra = "   title t01-00803   3:00:00   4 chapters   1.0 GB   the film?       the length TMDb gives";
+    let of_the_extra = "   title t01-00803   3:00:00   4 chapters   1.0 GB   the movie?      the length TMDb gives";
     assert_eq!(rows, [of_the_film, of_the_extra], "{text}");
-    let fits = "Title t01-00803 fits it and is suggested as the film; each other title is suggested as a named cut, \
+    let fits = "Title t01-00803 fits it and is suggested as the movie; each other title is suggested as a named cut, \
                 and you type its name.";
     assert!(text.replace("\n   ", " ").contains(fits), "{text}");
     let given = words(&[("t00-00801 title", "cut Part One"), ("t01-00803 title", "feature")]);
@@ -397,7 +397,7 @@ fn a_copy_s_sheet_says_what_becomes_of_a_title_left_open() {
         assert_eq!(doc.titles.len(), 2);
         doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap().sentence.clone()
     };
-    let today = "Titles: the disc was copied whole. Say which title is the film. Nothing is extracted until you do. \
+    let today = "Titles: the disc was copied whole. Say which title is the movie. Nothing is extracted until you do. \
                  Each title names a file of the copy to play.";
     let more = "A title you leave open is kept as an extra, unless it only repeats another title.";
     assert_eq!(sentence_of(&keeping()), format!("{today} {more}"));
@@ -476,7 +476,7 @@ fn an_extra_that_fits_the_running_time_is_named_when_no_other_title_does() {
         let doc = sheet_beside(held, &disc, &keeping(), Some(&film_of(130)));
         assert_eq!(doc.titles[2].items[0].proposed, None);
         let point = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
-        point.sentence.split_once("TMDb gives this film 130 min. ").unwrap().1.to_string()
+        point.sentence.split_once("TMDb gives this movie 130 min. ").unwrap().1.to_string()
     };
     assert_eq!(said(&held), "Title t02-00804 fits it, but you called it an extra.");
     // After a copy lazymkv made it one.

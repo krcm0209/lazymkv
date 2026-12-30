@@ -131,7 +131,7 @@ fn discard_job(
 
 /// Sentence 29's first half: the disc is remembered as `identity`, and is planned as its kind when put in again.
 fn remembered(identity: TmdbIdentity) -> String {
-    let planned = if identity.kind == TmdbKind::Tv { "a show" } else { "a film" };
+    let planned = if identity.kind == TmdbKind::Tv { "a show" } else { "a movie" };
     format!(
         "Discarded. The disc is remembered as {} {}: put it in again and it is planned as {planned}.",
         kind_word(identity.kind),

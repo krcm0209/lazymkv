@@ -55,7 +55,7 @@ fn discarded(job: &str) -> String {
 /// Sentence 19: the line after the engine's `ok` to the answers of a job held after its copy (T36-R10).
 const EXTRACTED: &str = "Accepted. The titles are extracted from the copy now.";
 /// Sentence 20: said at a job held after its copy when no title is given a role; nothing is sent (T36-R10).
-const NO_TITLE_ANSWERED: &str = "Not answered: which title is the film. Nothing is extracted until it is answered.";
+const NO_TITLE_ANSWERED: &str = "Not answered: which title is the movie. Nothing is extracted until it is answered.";
 /// Sentence 20's show form: said at a show held after its copy when every line is answered not wanted; nothing is
 /// sent (T44-R21).
 const NO_EPISODE_ANSWERED: &str =
@@ -97,10 +97,10 @@ const NO_LINE_AGAIN: &str = "These answers cannot be given again in one line: it
      left as they were.";
 /// What is left unanswered when the titles stand as they are and two wanted titles share a final path (ruling
 /// T34-E30).
-const TITLES_UNANSWERED: &str = "which title is the film";
+const TITLES_UNANSWERED: &str = "which title is the movie";
 /// What is left unanswered when the open identity is left as it is and a wanted title has no final path (ruling
 /// T34-E30).
-const IDENTITY_UNANSWERED: &str = "which film this is";
+const IDENTITY_UNANSWERED: &str = "which movie this is";
 /// What is left unanswered when the folder question is open and no folder is given.
 const FOLDER_UNANSWERED: &str = "which folder it goes in";
 /// Sentence 6: asked after `c` at a title's question, until the typed name is one a cut can have (T34-R8).
@@ -258,8 +258,8 @@ impl Session<'_> {
             // A sheet that ends with why the job cannot be filed again says nothing more.
             if self.flow.doc().cannot_refile.is_none() {
                 let ids = match folder {
-                    true => "\"identity\" for the film, and \"folder\" for the folder in your library.",
-                    false => "and \"identity\" for the film.",
+                    true => "\"identity\" for the movie, and \"folder\" for the folder in your library.",
+                    false => "and \"identity\" for the movie.",
                 };
                 let _ = writeln!(
                     self.out,
@@ -279,7 +279,7 @@ impl Session<'_> {
         let _ = writeln!(
             self.out,
             "To answer it, run lazymkvctl review {} at a terminal, or give --answer ID=WORD and --yes. \
-             An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, {ids}",
+             An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the movie, {ids}",
             self.job_again()
         );
         0
