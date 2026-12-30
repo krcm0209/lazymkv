@@ -202,11 +202,12 @@ impl Session<'_> {
     /// line asked has an answer (T44-R19), but for one that lazymkv decides on while extras are kept (`ask_episode`),
     /// which the plan made again then settles (KP6-E3). With no line an episode, sentence 20's show form is said and
     /// nothing is sent (`NO_EPISODE_ANSWERED`); otherwise the answers are sent once, as `approve`, and sentence 19 is
-    /// the last line (`Session::send`). The show goes with them also when its sheet did not ask for it
-    /// (`keep_identity`).
+    /// the last line (`Session::send`). The show goes with them also when its sheet did not ask for it: it is
+    /// the job's own then (`Flow::accept`).
     fn guided_copied_show(&mut self) -> Result<i32, Stop> {
-        if self.flow.given(IDENTITY_ID).is_none() {
-            self.keep_identity();
+        if !self.asks_identity() {
+            // Refused is only a job that has no show. None is sent for it, and the engine asks for it.
+            let _ = self.flow.accept(IDENTITY_ID);
         }
         let said = self.said();
         let is_episode = |(id, given): &(String, Given)| {

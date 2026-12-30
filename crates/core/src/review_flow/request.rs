@@ -138,7 +138,7 @@ impl Flow {
     /// It is made for the sheet in hand and is not refused while another one is wanted, so the program gets that one
     /// first (`wants`, `renew`). After a copy of the whole disc it names the movie or show only once that is answered
     /// or accepted (RF-R16). `missing` asks for it only where the sheet does, so where the sheet does not, the program
-    /// calls `accept("identity")` before this.
+    /// calls `accept("identity")` before this, which takes the job's own there.
     pub fn approval(&self) -> Result<Value, Refusal> {
         if self.doc.held == HeldAs::Filed {
             if let Some(why) = &self.doc.cannot_refile {

@@ -1922,7 +1922,7 @@ pub(crate) mod tests {
         held
     }
 
-    fn result(kind: TmdbKind, id: i64, title: &str, day: &str) -> TmdbSearchResult {
+    pub(crate) fn result(kind: TmdbKind, id: i64, title: &str, day: &str) -> TmdbSearchResult {
         let (name, date) = (Some(title.to_string()), Some(day.to_string()));
         let movie = kind == TmdbKind::Movie;
         TmdbSearchResult {

@@ -72,8 +72,8 @@ impl Session<'_> {
     /// Enter that leaves the job's own film or show. At a hold after the copy it is an answer all the same: the plan's
     /// identity there is usually unsettled and an approval after the copy approves no reason, so without it the job
     /// would be held again for it once its titles are extracted (T43-E47, RF-R16). The user named nothing by it
-    /// (KP3-E1).
-    pub(super) fn keep_identity(&mut self) {
+    /// (KP3-E1). It is not `Flow::accept`, since the list that a search took the place of can propose another one.
+    fn keep_identity(&mut self) {
         if let Some(own) = self.flow.doc().identity.tmdb.filter(|_| self.after_copy()) {
             let _ = self.flow.answer(IDENTITY_ID, &identity_word(own), By::Proposal);
         }

@@ -5324,10 +5324,52 @@ fn a_job_that_changed_meanwhile_starts_again_with_its_new_sheet() {
     let (code, out, err, requests) = review(&["review", JOB], &first, then, "s\n\ny\n", true);
     assert_eq!((code, err.as_str(), kinds(&requests).len()), (0, "", 3), "{out}");
     assert!(out.ends_with("\nNothing was changed.\n"), "{out}");
-    // A new sheet that is refused is said as the first one would be.
-    let then = vec![old(), Say::Error("job made-up-1 is not held")];
-    let (code, _, err, _) = review(&["review", JOB], &first, then, "s\n\ny\n", true);
-    assert_eq!((code, err.as_str()), (1, "lazymkvctl: job made-up-1 is not held\n"));
+}
+
+/// The new sheet cannot be had: the user typed the last word, so that nothing was sent is said before the reason.
+#[test]
+fn a_new_sheet_that_cannot_be_had_ends_the_review_after_saying_that_nothing_was_sent() {
+    let doc = stamped(subtitles_doc(), "0a-0b");
+    let mut of_a_newer_engine = value_of(&doc);
+    of_a_newer_engine["format"] = json!("made-up-format");
+    let preview = || Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let discarded = vec!["review", "discard_preview", "discard", "review"];
+    let failures = || {
+        [
+            (Say::Error("job made-up-1 is not held"), 1, "lazymkvctl: job made-up-1 is not held\n".to_string()),
+            (Say::Hangup, 4, "lazymkvctl: the engine closed the connection before replying\n".to_string()),
+            (Say::Ok(of_a_newer_engine.clone()), 4, format!("{}\n", super::UNREADABLE_DOCUMENT)),
+        ]
+    };
+    for (stdin, before, asked) in [
+        ("s\n\ny\n", vec![], vec!["review", "review_action", "review"]),
+        ("s\n\nx\ndiscard\n", vec![preview], discarded),
+    ] {
+        for (failure, code, error) in failures() {
+            let mut then: Vec<Say> = before.iter().map(|say| say()).collect();
+            then.extend([Say::Refused(RefusalCode::OutOfDate, OLD_SHEET), failure]);
+            let (exit, out, err, requests) = review(&["review", JOB], &doc, then, stdin, true);
+            assert_eq!((exit, err, kinds(&requests)), (code, error, asked.clone()), "{out}");
+            let said = "\nThis job changed while you were answering, so nothing was sent.\n";
+            assert!(out.ends_with(said), "{out}");
+        }
+    }
+}
+
+/// A proposal that the sheet shows and the answers do not allow is refused, and the title is asked again: Enter is not
+/// taken as no answer without a word.
+#[test]
+fn a_proposed_film_that_is_refused_is_asked_again() {
+    let mut doc = proposed_doc(["feature", "feature"]);
+    doc.titles[0].missing_from_copy = true;
+    let question = format!("{}\n", review_doc::question(&doc.titles[0].items[0]));
+    let refusal = "title 2 is not in the copy's scan, so it cannot be extracted\n";
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\nn\nf\ny\n", true);
+    assert!(out.contains(&format!("{question}{refusal}{question}")), "{out}");
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    use lazymkv_core::remembered::TitleRole;
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Ignored), (3, TitleRole::Feature)]);
 }
 
 /// The same for a discard: the user sees the new sheet before the copy is deleted.
@@ -5414,6 +5456,15 @@ fn after_a_whole_copy_a_search_and_enter_send_the_jobs_own_show() {
     doc.identity.tmdb = Some(OTHER_SHOW);
     let then = vec![found(&[("tv", 900499, "Made Up Else", None)]), Say::Ok(Value::Null)];
     let (code, out, err, requests) = review(&["review", JOB], &doc, then, "made up\n\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let sent = requests.last().unwrap();
+    assert_eq!(identity_in(sent), Some(OTHER_SHOW));
+    assert!(!named_in(sent).iter().any(|(id, _)| id == "identity"), "{sent}");
+    // So it is where the sheet does not ask which show it is, though its list starts with another one.
+    doc.points.retain(|point| point.kind != PointKind::Identity);
+    let first = &doc.identity.candidates[doc.identity.default.unwrap()];
+    assert_ne!((first.kind, first.id), (OTHER_SHOW.kind, OTHER_SHOW.id));
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     let sent = requests.last().unwrap();
     assert_eq!(identity_in(sent), Some(OTHER_SHOW));

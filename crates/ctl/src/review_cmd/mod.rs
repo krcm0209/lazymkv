@@ -83,10 +83,11 @@ const NUMBER_NAME: &str =
 /// Said in place of the line that gives the answers again when an answer holds a character a shell may change (ruling
 /// T34-E28).
 const NO_PLAIN_LINE: &str = "These answers hold characters a shell may change, so no line to repeat them is printed.";
-/// Said when the engine refused the answers, or a discard, since the job was decided again after its sheet was made.
-/// Its new sheet and its questions follow (the review page's answers, task 8).
-const CHANGED_MEANWHILE: &str =
-    "This job changed while you were answering, so nothing was sent. Here are its questions as they are now.";
+/// Said when the engine refused the answers, or a discard, since the job was decided again after its sheet was made
+/// (the review page's answers, task 8). `ITS_NEW_SHEET` follows in the same line, or why there is none in the next.
+const CHANGED_MEANWHILE: &str = "This job changed while you were answering, so nothing was sent.";
+/// Said after `CHANGED_MEANWHILE`, before the job's new sheet and its questions.
+const ITS_NEW_SHEET: &str = "Here are its questions as they are now.";
 /// Said after that refusal of answers given in one line, which are not sent again: the numbers of the new sheet may
 /// mean something else.
 const RUN_IT_AGAIN: &str = "Run the same command again to answer the sheet as it is now.";
@@ -460,10 +461,15 @@ impl Session<'_> {
         (!repeated).then(|| kept.into_iter().map(|(id, given)| (id, given.word)).collect())
     }
 
-    /// Asks `review` for the sheet that `with` names, each part of it only when given, and with `--all` as given; for
-    /// the job's own sheet with nothing (design part 8.2; PU-15). Err is the exit code: 1 for the engine's refusal, 4
-    /// for a document this lazymkvctl does not read or a closed connection, each printed.
+    /// The sheet of `fetch_sheet`. Err is the exit code, after the failure was printed.
     fn ask_for_sheet(&mut self, with: &ReviewWith) -> Result<ReviewDoc, i32> {
+        self.fetch_sheet(with).map_err(|failure| failure.report(self.err))
+    }
+
+    /// Asks `review` for the sheet that `with` names, each part of it only when given, and with `--all` as given; for
+    /// the job's own sheet with nothing (design part 8.2; PU-15). Err, which is not printed yet, is the engine's
+    /// refusal (exit 1), or a closed connection or a document this lazymkvctl does not read (exit 4).
+    fn fetch_sheet(&self, with: &ReviewWith) -> Result<ReviewDoc, Failure> {
         let mut payload = json!({"job": self.job, "all": self.all});
         if let Some(identity) = with.identity {
             payload["identity"] = json!(identity);
@@ -474,11 +480,8 @@ impl Session<'_> {
         if let Some(first) = with.first {
             payload["first"] = json!(first);
         }
-        let document = ask(self.connector, "review", payload).map_err(|failure| failure.report(self.err))?;
-        readable(document).ok_or_else(|| {
-            let _ = writeln!(self.err, "{UNREADABLE_DOCUMENT}");
-            4
-        })
+        let document = ask(self.connector, "review", payload)?;
+        readable(document).ok_or_else(|| Failure::Gone(UNREADABLE_DOCUMENT.to_string()))
     }
 
     /// Why a guided step ends whose request got `failure`: the new sheet is asked when the job changed; anything else

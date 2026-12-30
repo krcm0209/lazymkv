@@ -141,15 +141,17 @@ impl Flow {
         Ok(())
     }
 
-    /// Keeps `word`, which the user typed for `field`, without a refusal: `answers` refuses it, or the engine. Unlike
-    /// `answer` it takes no other answer back, so of two sound tracks that are both to play first neither gives way,
-    /// and the engine refuses them (RF-E26). Use: `lazymkvctl review`, which asks one question after the other and has
-    /// its answers read together.
+    /// Keeps `word`, which the user typed for `field`, as `answer` does, but for two things. It is not refused here:
+    /// `answers` refuses it, or the engine. And of two sound tracks that are both to play first neither gives way, so
+    /// that the engine refuses them (RF-E26).
+    ///
+    /// Only for a program that asks one question after the other, does not show an answer again once it is given, and
+    /// has them all read at the end: `lazymkvctl review`. One that shows the questions with their answers, as the
+    /// desktop app does, calls `answer`: it says at once what is wrong, and shows which track plays first.
     pub fn keep_typed(&mut self, field: &str, word: &str) {
         let word = word.trim();
         let word = self.read(field, word).unwrap_or_else(|_| word.to_string());
-        self.given.insert(field.to_string(), Given { word, by: By::User });
-        self.settle();
+        self.keep(field, Given { word, by: By::User });
     }
 
     /// Next or Enter on `field`: its proposal becomes the answer. An answer that is there already stays. Refused where
@@ -159,7 +161,8 @@ impl Flow {
     ///
     /// The movie or show can be accepted without its question too, since the answers after a copy of the whole disc
     /// carry it (RF-R16). Where the sheet of such a disc does not ask for it, neither does `missing`, so the program
-    /// calls `accept("identity")` by itself before the approval; else a show would not be named in it.
+    /// calls `accept("identity")` by itself before the approval; else a show would not be named in it. The job's own is
+    /// taken there, whatever the list starts with.
     pub fn accept(&mut self, field: &str) -> Result<(), Refusal> {
         if self.given.contains_key(field) {
             return Ok(());
@@ -453,10 +456,16 @@ impl Flow {
     }
 
     fn put(&mut self, field: &str, given: Given) {
-        let before = (self.identity(), self.season());
         if given.word == DEFAULT {
             self.take_the_first_place(field, &given);
         }
+        self.keep(field, given);
+    }
+
+    /// Keeps the answer `given` of `field`, and forgets what was said of something else than it now is. Each word that
+    /// a program gives comes through here, by `answer`, `accept` or `keep_typed`.
+    fn keep(&mut self, field: &str, given: Given) {
+        let before = (self.identity(), self.season());
         if field == DAMAGE_ID {
             self.damage_given_for = self.damaged().into_iter().map(|point| point.title_key.clone()).collect();
         }

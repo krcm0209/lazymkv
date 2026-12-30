@@ -9,7 +9,7 @@ use super::*;
 use crate::disc::Disc;
 use crate::folders::{FolderAnswer, WorkFolder};
 use crate::keep::Key;
-use crate::lookup::tmdb::TmdbRecord;
+use crate::lookup::tmdb::{TmdbRecord, TmdbSearch};
 use crate::lookup::Kind;
 use crate::naming::NamedPath;
 use crate::plan::tv::Episode;
@@ -238,13 +238,20 @@ fn whole_movie_of(titles: &[u32], minutes: Option<u32>) -> ReviewDoc {
 
 /// A disc of a show that was copied whole; `known`: the job has the show already, and is not sure of it.
 fn whole_show(known: bool, given: show::Given) -> ReviewDoc {
+    if known {
+        return whole_show_of(&[ReviewReason::IdentityAmbiguous, ReviewReason::TvUnmapped], given);
+    }
+    let disc = show::copied_disc(&show::COPIED);
+    show::copy_sheet(&show::copy_hold(&disc, &[show::LACKING]), &given, &disc)
+}
+
+/// The same disc of a job that has the show, which `reasons` hold.
+fn whole_show_of(reasons: &[ReviewReason], given: show::Given) -> ReviewDoc {
     let disc = show::copied_disc(&show::COPIED);
     let mut held = show::copy_hold(&disc, &[show::LACKING]);
-    if known {
-        let plan = held.plan.as_mut().unwrap();
-        plan.identity.tmdb = Some(show::show_identity());
-        plan.reviews = vec![ReviewReason::IdentityAmbiguous, ReviewReason::TvUnmapped];
-    }
+    let plan = held.plan.as_mut().unwrap();
+    plan.identity.tmdb = Some(show::show_identity());
+    plan.reviews = reasons.to_vec();
     show::copy_sheet(&held, &given, &disc)
 }
 
@@ -821,6 +828,42 @@ fn the_jobs_own_show_can_be_passed_where_the_list_proposes_another() {
     click(&mut flow, WHOLE_ID, ANOTHER_MOVIE);
     let own = identity_word(flow.doc.identity.tmdb.unwrap());
     assert_eq!(refused(flow.answer(IDENTITY_ID, &own, By::Proposal)).0, RefusalCode::NotAChoice);
+}
+
+/// What a program keeps as typed forgets the same as what is answered on the page: what was said of the other show,
+/// and the numbers that were only proposed for it.
+#[test]
+fn typed_words_forget_what_was_said_of_another_show() {
+    let another = ("tv 7", vec![(IDENTITY_ID.to_string(), "tv 7".to_string())]);
+    let ways: [&dyn Fn(&mut Flow); 3] = [
+        &|flow| click(flow, IDENTITY_ID, another.0),
+        &|flow| flow.keep_typed(IDENTITY_ID, another.0),
+        &|flow| flow.answer_typed(&another.1).unwrap(),
+    ];
+    let (disc, record) = show::three();
+    for (at, say) in ways.iter().enumerate() {
+        // The copy is not deleted for a show that nobody confirmed.
+        let mut flow = Flow::new(copied_as_a_movie());
+        click(&mut flow, IDENTITY_ID, &format!("tv {}", show::SHOW));
+        click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+        say(&mut flow);
+        assert_eq!((flow.given(COPIED_ID), flow.remembers(), flow.deletes()), (None, None, false), "way {at}");
+        let mut flow = Flow::new(show::sheet(&record, &disc, &show::Given::default()));
+        flow.accept(SEASON_ID).unwrap();
+        flow.accept(FIRST_ID).unwrap();
+        assert!(flow.given(SEASON_ID).is_some() && flow.given(FIRST_ID).is_some());
+        say(&mut flow);
+        assert_eq!((flow.given(SEASON_ID), flow.given(FIRST_ID)), (None, None), "way {at}");
+    }
+    // Another season takes back the first episode that was proposed in the old one.
+    let mut flow = Flow::new(show::sheet(&record, &disc, &show::Given::default()));
+    flow.accept(FIRST_ID).unwrap();
+    flow.keep_typed(SEASON_ID, "4");
+    assert_eq!(flow.given(FIRST_ID), None);
+    // The answer about damage is kept with the video that it is about.
+    let mut flow = Flow::new(damaged());
+    flow.keep_typed(DAMAGE_ID, USE);
+    assert_eq!(flow.given(DAMAGE_ID), Some(&Given { word: USE.to_string(), by: By::User }));
 }
 
 /// What the request says, each with who gave it: a group's answer for each title that is kept, and what stands beside
@@ -1642,6 +1685,42 @@ fn after_a_whole_copy_the_movie_goes_with_the_answer() {
     let mut flow = Flow::new(subtitles_asked(true));
     flow.accept(IDENTITY_ID).unwrap();
     assert_eq!(overrides(&flow).identity, None);
+}
+
+/// The list starts with the show of the last disc filed, also on a sheet that does not ask which show this is. There
+/// the job's own goes with the approval, and nobody is asked about another one.
+#[test]
+fn after_a_whole_copy_the_jobs_own_show_goes_along_where_none_is_asked_for() {
+    const LAST_FILED: i64 = 900402;
+    let sheet = |reasons: &[ReviewReason]| {
+        let search = TmdbSearch { results: vec![show::result(TmdbKind::Tv, LAST_FILED, "Made Up", "2001-01-01")] };
+        let given = show::Given { search: Some(search), session_order: vec![LAST_FILED], ..show::Given::default() };
+        let doc = whole_show_of(reasons, given);
+        assert_eq!((doc.identity.default, doc.identity.candidates[0].id), (Some(0), LAST_FILED));
+        doc
+    };
+    let own = identity_word(show::show_identity());
+    let doc = sheet(&[ReviewReason::TvUnmapped]);
+    let row = show::episode_id(&doc, 0);
+    let mut flow = Flow::new(doc);
+    assert!(!asked(&flow).contains(&QuestionId::Identity));
+    assert!(!flow.missing().contains(&Missing::Identity));
+    flow.accept(IDENTITY_ID).unwrap();
+    assert_eq!(flow.given(IDENTITY_ID), Some(&Given { word: own, by: By::Proposal }));
+    assert_eq!(flow.wants(), None);
+    click(&mut flow, &row, "s3e1");
+    assert_eq!(overrides(&flow).identity, Some(show::show_identity()));
+    assert!(!named(&flow).contains_key(IDENTITY_ID));
+    // Where it is asked, Next takes what the list proposes.
+    let mut flow = Flow::new(sheet(&[ReviewReason::IdentityAmbiguous, ReviewReason::TvUnmapped]));
+    flow.accept(IDENTITY_ID).unwrap();
+    assert_eq!(flow.identity().map(|identity| identity.id), Some(LAST_FILED));
+
+    // The same before a copy is made again: it is asked what becomes of this one, and not which movie it is.
+    let mut doc = too_short_and_left_behind();
+    let listed = IdentityCandidate::of(&show::result(TmdbKind::Tv, LAST_FILED, "Made Up", "2001-01-01")).unwrap();
+    (doc.identity.candidates, doc.identity.default) = (vec![listed], Some(0));
+    assert_eq!(proposed(&Flow::new(doc), IDENTITY_ID).as_deref(), Some("movie 1"));
 }
 
 #[test]

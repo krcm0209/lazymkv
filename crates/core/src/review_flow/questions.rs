@@ -215,8 +215,10 @@ impl Flow {
         self.doc.identity.tmdb.filter(|_| !self.says(WHOLE_ID, ANOTHER_MOVIE))
     }
 
-    /// The show of the last disc filed, which the list proposes.
+    /// The show of the last disc filed, which the list proposes. None where the sheet does not ask which movie or show
+    /// this is: it has the list there too, but the job's own is settled, and another one is not taken unasked.
     pub(super) fn listed_identity(&self) -> Option<TmdbIdentity> {
+        self.point(PointKind::Identity).filter(|point| point.answerable)?;
         let listed = self.doc.identity.default.and_then(|at| self.doc.identity.candidates.get(at));
         listed.map(|each| TmdbIdentity { kind: each.kind, id: each.id })
     }

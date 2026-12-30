@@ -1,5 +1,6 @@
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::naming::cut_name;
+use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{self, Item, ItemKind, ReviewWith};
 use lazymkv_core::review_flow::{By, Flow, Given};
 use lazymkv_core::review_tv;
@@ -10,8 +11,8 @@ use super::folder::file_name;
 use super::identity::kind_word;
 use super::one_line::one_line;
 use super::{
-    is_proposal, Session, Stop, CHANGED_MEANWHILE, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, NOT_A_CHOICE,
-    NO_CHANGE_FILED, NO_LINE_AGAIN, NO_PLAIN_LINE, NO_TITLE_ANSWERED,
+    is_proposal, Session, Stop, CHANGED_MEANWHILE, CUT_NAME, FILE_IT_AGAIN, FILE_IT_NOW, ITS_NEW_SHEET,
+    NOT_A_CHOICE, NO_CHANGE_FILED, NO_LINE_AGAIN, NO_PLAIN_LINE, NO_TITLE_ANSWERED,
 };
 
 /// What the owner typed at an item's question.
@@ -37,7 +38,8 @@ impl Session<'_> {
     /// The sheet and its questions (`ask_the_sheet`). When the engine refuses the answers, or a discard, since the job
     /// was decided again meanwhile, that is said, and the new sheet is printed and asked from its beginning on the same
     /// input, as often as it is needed (the review page's answers, task 8): the answers were given to other questions,
-    /// so none is carried over. A new sheet that the engine refuses ends the review.
+    /// so none is carried over. Without a new sheet the review ends; that nothing was sent is said before the reason,
+    /// since the user has just typed the last word.
     pub(super) fn guided(mut self) -> i32 {
         self.print_sheet();
         loop {
@@ -46,11 +48,15 @@ impl Session<'_> {
                 Err(Stop::Ended) => return self.nothing_changed(),
                 Err(Stop::JobChanged) => {}
             }
-            match self.ask_for_sheet(&ReviewWith::default()) {
+            match self.fetch_sheet(&ReviewWith::default()) {
                 Ok(doc) => self.flow = Flow::new(doc),
-                Err(code) => return code,
+                Err(failure) => {
+                    let _ = writeln!(self.out, "{CHANGED_MEANWHILE}");
+                    let _ = self.out.flush();
+                    return failure.report(self.err);
+                }
             }
-            let _ = writeln!(self.out, "{CHANGED_MEANWHILE}\n");
+            let _ = writeln!(self.out, "{CHANGED_MEANWHILE} {ITS_NEW_SHEET}\n");
             self.print_sheet();
         }
     }
@@ -132,7 +138,8 @@ impl Session<'_> {
         unanswered
     }
 
-    /// Asks each item of a film's sheet that the conversation still asks when its turn comes (`is_asked`).
+    /// Asks each item of a film's sheet that the conversation still asks when its turn comes (`is_asked`). One whose
+    /// proposal is refused is asked again, after the refusal.
     fn ask_items(&mut self) -> Result<(), Stop> {
         let mut named: Option<String> = None;
         for (key, item) in self.sheet_items() {
@@ -144,20 +151,32 @@ impl Session<'_> {
             if item.kind != ItemKind::Title {
                 self.name_title(&key, &mut named);
             }
-            match self.ask_item(&item)? {
-                Asked::Word(word) => self.flow.keep_typed(&item.id, &word),
-                Asked::Enter | Asked::Each => self.pass_title(&item),
+            loop {
+                let passed = match self.ask_item(&item)? {
+                    Asked::Word(word) => {
+                        self.flow.keep_typed(&item.id, &word);
+                        Ok(())
+                    }
+                    Asked::Enter | Asked::Each => self.pass_title(&item),
+                };
+                match passed {
+                    Ok(()) => break,
+                    Err(refusal) => {
+                        let _ = writeln!(self.out, "{refusal}");
+                    }
+                }
             }
         }
         Ok(())
     }
 
     /// Enter at a title that is proposed as the film takes the proposal, also when it stands so already (T44-R7).
-    /// Enter at anything else answers nothing: it keeps what it stands as.
-    fn pass_title(&mut self, item: &Item) {
-        if is_proposal(item) {
-            // Refused is a title whose proposal is not what the conversation starts it as. Then it is not answered.
-            let _ = self.flow.answer(&item.id, item.proposed.as_deref().unwrap_or_default(), By::Proposal);
+    /// Enter at anything else answers nothing: it keeps what it stands as. Err is the refusal of a proposal that the
+    /// sheet shows and the conversation does not take, as of a title that the copy lacks.
+    fn pass_title(&mut self, item: &Item) -> Result<(), Refusal> {
+        match item.proposed.as_deref().filter(|_| is_proposal(item)) {
+            Some(proposed) => self.flow.answer(&item.id, proposed, By::Proposal),
+            None => Ok(()),
         }
     }
 
