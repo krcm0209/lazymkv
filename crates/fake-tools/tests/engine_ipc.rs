@@ -4377,6 +4377,8 @@ fn session_action_forget_deletes_the_file_and_touches_no_job() {
 #[test]
 fn session_action_refuses_an_id_that_is_not_stored() {
     let h = scripted(vec![]);
+    h.puts("900201-s01.json");
+    h.puts("x");
     let stored = store_made_up(&h, &made_up_session(900201, &[1]));
     let outside = h.data().join("900201-s01.json");
     fs::write(&outside, "outside").unwrap();

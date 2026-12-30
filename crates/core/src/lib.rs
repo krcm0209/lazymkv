@@ -5,6 +5,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod audio;
 pub mod check_text;
 pub mod codec;
+pub mod data_folder;
 pub mod decision;
 pub mod disc;
 pub mod fingerprint;
