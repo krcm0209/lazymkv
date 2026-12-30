@@ -37,8 +37,9 @@ use crate::steps::{disc_bytes, exit_file, gets_decided, staged_titles, step10_du
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// How long a piece has to count without a fall before its fraction says anything. MakeMKV counts to the end while it
-/// opens the disc, and then again from nothing.
+/// How long a piece has to count without a fall before its fraction says anything. The driver does not pass on how far
+/// the opening of the disc is, which it knows by MakeMKV's numbers for it. With other numbers MakeMKV still counts to
+/// the end here while it opens the disc, and then again from nothing.
 const SETTLE_MS: u64 = 120_000;
 
 /// What the listing says of the titles of one plan, by title key: the tables that stand in for a passes.json.
@@ -249,6 +250,11 @@ fn which(work: &Work) -> Which {
     (work.kind.of_movie(), work.title.clone())
 }
 
+/// Whether MakeMKV does the work of `kind`. It opens the disc or its copy first, of which no fraction tells.
+fn opens_first(kind: PaceKind) -> bool {
+    matches!(kind.of_movie(), PaceKind::Rip | PaceKind::Copy | PaceKind::Extract)
+}
+
 /// A piece that runs.
 struct Piece {
     work: Work,
@@ -418,12 +424,13 @@ impl Watched {
 }
 
 impl Piece {
-    /// Takes the time, and the fraction when there is a new one. A fraction that falls, and a clock that was set back,
-    /// begin the count anew: now, at the newest fraction.
+    /// Takes the time, and the fraction when there is a new one. A fraction that falls, a clock that was set back, and
+    /// the first fraction of a piece that `opens_first` begin the count anew: now, at the newest fraction.
     fn count(&mut self, fraction: Option<f64>, now_ms: u64) {
         let last = self.fraction.unwrap_or(0.0);
         let newest = fraction.unwrap_or(last);
-        if newest < last || now_ms < self.seen_ms {
+        let is_open = self.fraction.is_none() && fraction.is_some() && opens_first(self.work.kind);
+        if is_open || newest < last || now_ms < self.seen_ms {
             (self.start_ms, self.from) = (now_ms, newest);
         }
         if now_ms < self.seen_ms {

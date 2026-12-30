@@ -956,16 +956,23 @@ fn the_selftest_asks_no_channel_that_is_switched_off() {
 
 // ---- The progress of the whole disc ----
 
-/// Makes the stand-in sleep before the first line of its response for `needle`, longer than the second between two
-/// progress pushes of a job, so that the progress which follows is pushed.
-fn pause_before(h: &Harness, scenario: &str, needle: &str) {
+/// Makes the stand-in sleep after each of `lines` of its response for `needle`, 0 being before the first one, longer
+/// than the second between two progress pushes of a job, so that the progress which follows is pushed. Returns the path
+/// of what the response prints.
+fn pause_after(h: &Harness, scenario: &str, needle: &str, lines: &[usize]) -> PathBuf {
     let path = h.tools().join(scenario);
     let mut read: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let responses = read["responses"].as_array_mut().unwrap();
     let named = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
     let response = responses.iter_mut().find(named).unwrap_or_else(|| panic!("no response for {needle}"));
-    response["pauses"] = json!([{"after_line": 0, "ms": 1500}]);
+    response["pauses"] = lines.iter().map(|line| json!({"after_line": line, "ms": 1500})).collect();
+    let printed = h.tools().join(response["stdout"].as_str().unwrap());
     fs::write(&path, read.to_string()).unwrap();
+    printed
+}
+
+fn pause_before(h: &Harness, scenario: &str, needle: &str) {
+    pause_after(h, scenario, needle, &[0]);
 }
 
 /// The progress payloads until the job's state is `state`.
@@ -1023,6 +1030,31 @@ fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
     for payload in remuxes {
         assert!(!payload.as_object().unwrap().contains_key("overall"), "{payload}");
     }
+}
+
+/// MakeMKV counts to the end while it looks for the drives, and again from nothing while it opens the disc and while it
+/// copies. A client hears of the copy alone, so the share of the disc never falls.
+#[test]
+fn the_share_of_the_disc_does_not_fall_while_makemkv_opens_it_for_the_next_title() {
+    let h = stand_in(&[DISC_A, "movie-direct-rivals"]);
+    let opening = concat!(
+        "PRGT:5018,0,\"Scanning CD-ROM devices\"\nPRGV:65536,65536,65536\n",
+        "PRGT:3404,0,\"Opening Blu-ray disc\"\nPRGV:0,13107,65536\n",
+        "PRGT:5024,0,\"Saving all titles to MKV files\"\n"
+    );
+    // Before each of the opening's two shares, and before the first one of the copy, which comes after three messages.
+    let rip = pause_after(&h, "makemkvcon64.json", "t01-00801", &[1, 3, 8]);
+    let copy = fs::read_to_string(&rip).unwrap();
+    assert!(copy.lines().nth(3).unwrap().starts_with("PRGV:"), "{copy}");
+    fs::write(&rip, format!("{opening}{copy}")).unwrap();
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let progress = progress_until(&mut c, "NeedsReview");
+    let of_the_second = of_step(&progress, "RipTitle", "t01-00801");
+    assert_eq!(of_the_second.first().map(|payload| &payload["fraction"]), Some(&json!(0.5)), "{progress:?}");
+    let shares: Vec<f64> = progress.iter().filter_map(|payload| payload["overall"].as_f64()).collect();
+    assert!(shares.is_sorted(), "{shares:?}");
 }
 
 // ---- The drives ----

@@ -70,6 +70,15 @@ fn began(h: &Harness, id: &str, recording: &str, count: usize) -> Value {
     seen(h, id)
 }
 
+/// Waits until the recording of the rip of `movie-direct-rip-half` has its half. The count of a rip's time begins with
+/// its first share. The engine is told of that one before the half is written, and has taken it when it answers a
+/// client that comes later, so the test may move the clock.
+fn half_ripped(h: &Harness, id: &str) {
+    let path = h.job_dir(id).join(KEY).join(RIP);
+    h.wait("half a rip", |_| fs::read_to_string(&path).is_ok_and(|said| said.contains("PRGV:0,32768,65536\n")));
+    seen(h, id);
+}
+
 /// Waits until a client sees a time for the disc of `id`: the job as it sees it then.
 fn with_a_disc_time(h: &Harness, id: &str) -> Value {
     h.wait("a disc time", |h| times(&seen(h, id)).0.is_some());
@@ -93,6 +102,7 @@ fn the_first_film_shows_the_rip_s_own_time() {
     let h = harness(&["movie-direct-rip-half"], evidence_on());
     let id = insert_until(&h, DISC, "Ripping");
     assert_eq!(times(&began(&h, &id, RIP, 1)), (None, None, NONE_YET));
+    half_ripped(&h, &id);
     clock_at(&h, 600);
     let job = with_a_disc_time(&h, &id);
     let words = "Disc out at about 00:20. No estimate yet for the library.";
@@ -188,11 +198,13 @@ fn a_restart_leaves_no_sample_and_begins_the_piece_again() {
     let h = harness(&["movie-direct-rip-half"], evidence_on());
     let id = insert_until(&h, DISC, "Ripping");
     began(&h, &id, RIP, 1);
+    half_ripped(&h, &id);
     clock_at(&h, 600);
     h.restart();
     // An engine that stops writes nothing more. `a_job_whose_disc_was_taken_out_waits_for_it` has the cancelled rip.
     assert!(!h.data().join("pace.json").exists());
     assert_eq!(times(&began(&h, &id, RIP, 2)), (None, None, NONE_YET));
+    half_ripped(&h, &id);
     clock_at(&h, 720);
     let words = "Disc out at about 00:15. No estimate yet for the library.";
     assert_eq!(times(&with_a_disc_time(&h, &id)), (Some(840), None, words));

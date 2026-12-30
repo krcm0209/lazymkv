@@ -579,7 +579,7 @@ Pull request 6's plan recorded the planner's rulings T6-R1 to T6-R18, and its ex
 
 **Line reducer and tool runs**
 - S5. A saved title is `MSG:5036` or `MSG:5005` with first param `"1"`. Only `5036` has a public line to pin.
-- S6. The `PRGV` fraction is total over max, which is the whole run's progress.
+- S6. The `PRGV` fraction is total over max, which is the progress of the operation that the newest `PRGT` line names. Only the rip or the copy itself is told on, not how far the opening of the disc is (since 2026-12-30).
 - S16. `tools` records no stderr timing, matching capture and design part 7.2.
 - S17. `tools` takes over `tee_lines`, `with_suffix` and `Clock`, so there is one recorder.
 - S18. PR 2's tool lookup runs settings, resources, the install folder (a `Host` fake) and `PATH`. The writable-folder skip is PR 3.
