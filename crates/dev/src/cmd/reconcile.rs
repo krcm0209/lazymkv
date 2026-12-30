@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use lazymkv_core::recording::files::{MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{FileHeader, Selection};
 use lazymkv_core::recording::header::file_header;
 use lazymkv_core::recording::{
     pathlib_str, pathlib_str_beside, py_int, py_repr_str, text_mode, Encoding, Errors,
@@ -150,7 +150,7 @@ fn compare(
 
 /// `ffprobe`'s answer, which has a `streams` key, or else the header as `mkvmerge -J` writes it. Def: FM-9.
 /// Use: FM-9.
-fn read_ident(text: &str) -> Result<MkvmergeIdent, String> {
+fn read_ident(text: &str) -> Result<FileHeader, String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if value.get("streams").is_some() {
         return file_header(text.as_bytes());

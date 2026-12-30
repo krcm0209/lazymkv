@@ -15,11 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::codec::{mkvmerge_names, Family};
+use crate::codec::{file_codec_names, Family};
 use crate::disc::{Flags, Stream, StreamKind, Title, DURATION_MATCH_S};
 use crate::lang::norm_lang;
 use crate::reconcile::{expected_rows, removed_streams};
-use crate::recording::files::{MkvTrack, MkvmergeIdent, Packet, Selection, SubsIndexEntry};
+use crate::recording::files::{FileHeader, MkvTrack, Packet, Selection, SubsIndexEntry};
 use crate::recording::{read_text, Encoding, Errors, PathKey, Tree};
 use crate::review::{sorted_unique, ReviewReason};
 use crate::robot::{parse, Scan};
@@ -97,7 +97,7 @@ pub fn expected_tracks(title: &Title, selection: &[u32], removed: &BTreeSet<i64>
     caption_first(tracks)
 }
 
-/// The names `mkvmerge -J` may give the file's track of `stream`: `codec::mkvmerge_names` of `Stream.file_codec`
+/// The names `mkvmerge -J` may give the file's track of `stream`: `codec::file_codec_names` of `Stream.file_codec`
 /// (attribute 41 through `codec::output_codec` when present, else attributes 5 to 7). A file codec the table does not
 /// know expects attribute 41's own text when the stream has one, and nothing otherwise (the codec is then not
 /// compared). Spec 6.2 step 7 "Output codec", 6.4 step 14.
@@ -105,7 +105,7 @@ pub fn expected_codecs(stream: &Stream) -> Vec<String> {
     if stream.file_codec.family == Family::Unknown {
         return stream.output_codec.iter().cloned().collect();
     }
-    mkvmerge_names(&stream.file_codec).iter().map(|name| name.to_string()).collect()
+    file_codec_names(&stream.file_codec).iter().map(|name| name.to_string()).collect()
 }
 
 /// One stream as the file should hold it. Spec 6.2 step 7 "Output codec".
@@ -365,12 +365,12 @@ pub fn file_language(track: &MkvTrack) -> String {
 }
 
 /// `ident.container.properties.duration` (nanoseconds) in seconds.
-pub fn file_duration(ident: &MkvmergeIdent) -> f64 {
+pub fn file_duration(ident: &FileHeader) -> f64 {
     ident.container.properties.duration as f64 / 1e9
 }
 
 /// The file's chapter count: the first edition's `num_entries`, 0 without an edition.
-fn chapter_entries(ident: &MkvmergeIdent) -> i64 {
+fn chapter_entries(ident: &FileHeader) -> i64 {
     ident.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
@@ -408,7 +408,7 @@ fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
 /// property `language` on both sides; not on video) and channels (property `audio_channels`); read_errors of `rip_log`.
 /// `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
 /// `Disc::is_dvd`. Without a rip log nothing is removed and no read error is known.
-pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
+pub fn verify_rip(title: &Title, ident: &FileHeader, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
     let removed = rip_log.map(removed_streams).unwrap_or_default();
     let selected = i64::try_from(selection.len()).unwrap_or(i64::MAX);
     let unknown_removed: Vec<i64> = removed.iter().copied().filter(|&index| index >= selected).collect();
@@ -546,7 +546,7 @@ fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Com
 /// when not; each difference is a `mismatches` sentence and each comparison not made an `unchecked` one. The video
 /// track's language is not compared; `unknown_removed` and `read_errors` are empty. An empty layout never verifies
 /// ("tracks: the layout keeps no track").
-pub fn verify_final(layout: &Layout, title: &Title, staged: &VerifyReport, ident: &MkvmergeIdent) -> VerifyReport {
+pub fn verify_final(layout: &Layout, title: &Title, staged: &VerifyReport, ident: &FileHeader) -> VerifyReport {
     let matched = match_tracks(
         &layout.tracks,
         &ident.tracks,
@@ -720,7 +720,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::disc::{disc, Flags, StreamKind, Title};
-    use crate::recording::files::{MkvmergeIdent, Selection, SubsIndexEntry};
+    use crate::recording::files::{FileHeader, Selection, SubsIndexEntry};
     use crate::recording::header::file_header;
     use crate::recording::{MemTree, PathKey};
     use crate::review::ReviewReason;
@@ -1210,7 +1210,7 @@ mod tests {
     }
 
     /// `mkvmerge -J`'s answer: the tracks, one chapter edition per entry of `chapters`, the duration in nanoseconds.
-    fn file(tracks: Vec<Value>, chapters: &[i64], duration_ns: i64) -> MkvmergeIdent {
+    fn file(tracks: Vec<Value>, chapters: &[i64], duration_ns: i64) -> FileHeader {
         let editions: Vec<Value> = chapters.iter().map(|entries| json!({"num_entries": entries})).collect();
         serde_json::from_value(json!({
             "tracks": tracks,
@@ -1668,7 +1668,7 @@ mod tests {
     }
 
     /// The file of audio_scan: AVC video, then an audio track named `codec` with this language and channel count.
-    fn audio_file(codec: &str, language: &str, channels: i64) -> MkvmergeIdent {
+    fn audio_file(codec: &str, language: &str, channels: i64) -> FileHeader {
         let tracks = vec![
             track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng"})),
             track(1, "audio", codec, json!({"language": language, "audio_channels": channels})),

@@ -6,7 +6,7 @@
 
 use crate::evidence::{read_file_text, read_scan_file, Ctx};
 use crate::{usage_error, Args};
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent, Selection, Summary};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack, Selection, Summary};
 use lazymkv_core::recording::header::{file_header, HEADER, OLD_HEADER};
 use lazymkv_core::recording::{pathlib_str, pathlib_under, py_int, py_repr, py_repr_str, py_str, Encoding, Errors};
 use lazymkv_core::reconcile::{expected_rows, file_rows, same_track, ExpectedRow, FileRow};
@@ -144,7 +144,7 @@ pub fn coverage(scan: &Scan, title: u32) -> Result<Vec<(&'static str, i64)>, Str
 /// Every file track, in order, takes the next scan stream it can be (type, language, audio channels, as
 /// reconcile's same_track); the predicted streams it skips are MISSING, and so are those after the last match.
 /// Py: exp11_tracks.match.
-pub fn match_tracks(scan: &Scan, title: u32, ident: &MkvmergeIdent) -> Result<Vec<Row>, String> {
+pub fn match_tracks(scan: &Scan, title: u32, ident: &FileHeader) -> Result<Vec<Row>, String> {
     let every = expected_rows(scan, title, Selection::All)?;
     let predicted: BTreeSet<u32> = expected_rows(scan, title, Selection::Eng)?.iter().map(|row| row.stream).collect();
     let mut rows: Vec<Row> = Vec::new();
@@ -231,7 +231,7 @@ fn load_scan(path: &Path) -> Result<Scan, String> {
 
 /// The header of a title's folder and the name of its file: header.json when it is there, else mkvmerge.json. Neither
 /// is the error of a missing file, with both names. Def: FM-9. Use: FM-9.
-fn load_header(folder: &Path, folder_shown: &str) -> Result<(&'static str, MkvmergeIdent), String> {
+fn load_header(folder: &Path, folder_shown: &str) -> Result<(&'static str, FileHeader), String> {
     let shown = |name: &str| pathlib_under(folder_shown, name);
     if folder.join(HEADER).exists() {
         let text = read_file_text(&folder.join(HEADER), &shown(HEADER), Encoding::Utf8Sig, Errors::Strict)?;
@@ -247,7 +247,7 @@ fn load_header(folder: &Path, folder_shown: &str) -> Result<(&'static str, Mkvme
 
 /// mkvmerge -J output, read as json.loads and then ["tracks"]: Err where the Python crashed (unreadable, not JSON,
 /// no "tracks").
-fn load_ident(path: &Path, shown: &str) -> Result<MkvmergeIdent, String> {
+fn load_ident(path: &Path, shown: &str) -> Result<FileHeader, String> {
     let value: serde_json::Value = serde_json::from_str(&read_file_text(path, shown, Encoding::Utf8Sig, Errors::Strict)?)
         .map_err(|error| format!("{shown}: {error}"))?;
     if value.get("tracks").is_none() {
@@ -458,7 +458,7 @@ mod tests {
     use super::{coverage, load_scan, match_tracks, run, Row};
     use crate::evidence::Ctx;
     use crate::testutil::{printed, Scratch as TempDir, ScratchExt};
-    use lazymkv_core::recording::files::MkvmergeIdent;
+    use lazymkv_core::recording::files::FileHeader;
     use lazymkv_core::testsupport::header_json;
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -483,7 +483,7 @@ mod tests {
     }
 
     /// A stand-in for `mkvmerge -J`: tracks are (type, language, audio channels or None). Py: ident.
-    fn ident(tracks: &[(&str, &str, Option<i64>)]) -> MkvmergeIdent {
+    fn ident(tracks: &[(&str, &str, Option<i64>)]) -> FileHeader {
         let tracks: Vec<serde_json::Value> = tracks
             .iter()
             .enumerate()

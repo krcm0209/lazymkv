@@ -2,7 +2,7 @@
 //! a header read either. The answer is that of `ffprobe -v error -show_entries
 //! stream:stream_tags:stream_disposition:format:chapter -of json <file>`.
 
-use super::files::{MkvChapters, MkvContainer, MkvContainerProperties, MkvTrack, MkvmergeIdent};
+use super::files::{FileHeader, MkvChapters, MkvContainer, MkvContainerProperties, MkvTrack};
 use super::{decode_text, py_repr_str, Encoding, Errors, Ordered, PathKey, Tree};
 use crate::lang::bibliographic;
 use serde::de::IgnoredAny;
@@ -55,14 +55,14 @@ struct Format {
 /// number of chapters, or none for a file without them, and the length in nanoseconds, 0 when the answer gives none.
 /// Err when the answer is not JSON of this form, when its length is no number, and for an answer without `chapters`
 /// ("the header holds no chapter list"). Def: FM-2. Use: FM-2, FM-3, FM-9, FM-10.
-pub fn file_header(header: &[u8]) -> Result<MkvmergeIdent, String> {
+pub fn file_header(header: &[u8]) -> Result<FileHeader, String> {
     let answer: Answer = serde_json::from_slice(header).map_err(|error| error.to_string())?;
     let num_entries = answer.chapters.ok_or("the header holds no chapter list")?.len() as i64;
     let duration = match answer.format.duration {
         Some(seconds) => nanoseconds(&seconds)?,
         None => 0,
     };
-    Ok(MkvmergeIdent {
+    Ok(FileHeader {
         tracks: answer.streams.iter().filter_map(track).collect(),
         chapters: if num_entries > 0 { vec![MkvChapters { num_entries }] } else { Vec::new() },
         container: MkvContainer { properties: MkvContainerProperties { duration } },
@@ -77,7 +77,7 @@ pub fn file_header(header: &[u8]) -> Result<MkvmergeIdent, String> {
 pub fn header_in(
     read: &dyn Fn(&str) -> Option<Result<Vec<u8>, String>>,
     shown: &dyn Fn(&str) -> String,
-) -> Option<(&'static str, Result<MkvmergeIdent, String>)> {
+) -> Option<(&'static str, Result<FileHeader, String>)> {
     let (name, bytes) = match read(HEADER) {
         Some(bytes) => (HEADER, bytes),
         None => (OLD_HEADER, read(OLD_HEADER)?),
@@ -99,7 +99,7 @@ pub fn holds_header(tree: &dyn Tree, dir: &PathKey) -> bool {
 
 /// `header_in` over the title's folder `dir` of a recording, its files shown as the tree shows them. Def: FM-9.
 /// Use: FM-9.
-pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<(&'static str, Result<MkvmergeIdent, String>)> {
+pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<(&'static str, Result<FileHeader, String>)> {
     header_in(
         &|name| {
             let path = dir.join(name);
@@ -113,7 +113,7 @@ pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<(&'static str, Result
 
 /// `header_of` where a folder without a header is an error: the one of a missing file, with both names. Def: FM-9.
 /// Use: FM-9.
-pub fn read_header(tree: &dyn Tree, dir: &PathKey) -> Result<MkvmergeIdent, String> {
+pub fn read_header(tree: &dyn Tree, dir: &PathKey) -> Result<FileHeader, String> {
     header_of(tree, dir).map(|(_, header)| header).unwrap_or_else(|| {
         let [new, old] = [HEADER, OLD_HEADER].map(|name| py_repr_str(&tree.display(&dir.join(name))));
         Err(format!("[Errno 2] No such file or directory: {new} or {old}"))
@@ -170,9 +170,9 @@ fn track(stream: &Stream) -> Option<MkvTrack> {
     })
 }
 
-/// `mkvmerge`'s name of a codec from `ffprobe`'s `codec_name` and `profile`: the names of `codec::mkvmerge_names`, and
-/// those of the other text subtitles, by which `align::is_text` tells text from pictures. A codec that is not in this
-/// table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is "AC-3" here, and a "DTS-ES"
+/// `mkvmerge`'s name of a codec from `ffprobe`'s `codec_name` and `profile`: the names of `codec::file_codec_names`,
+/// and those of the other text subtitles, by which `align::is_text` tells text from pictures. A codec that is not in
+/// this table keeps `ffprobe`'s name. Two names are not told apart: "AC-3 Dolby Surround EX" is "AC-3" here, and a "DTS-ES"
 /// may be "DTS" (FM-R3).
 fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
     match name {
@@ -208,7 +208,7 @@ fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{mkvmerge_names, Codec, Family};
+    use crate::codec::{file_codec_names, Codec, Family};
     use crate::recording::MemTree;
     use crate::subtitle::align::is_text;
     use serde_json::{json, Value};
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_header_reads_as_mkvmerge_wrote_it() {
-        let mkvmerge: MkvmergeIdent = serde_json::from_value(json!({
+        let mkvmerge: FileHeader = serde_json::from_value(json!({
             "tracks": [
                 {
                     "id": 0, "type": "video", "codec": "HEVC/H.265/MPEG-H",
@@ -339,7 +339,7 @@ mod tests {
             assert_eq!(converted(codec_name, profile), name, "{codec_name} {profile:?}");
             // The checks of a rip and of a finished file accept the name for its codec.
             let codec = Codec { family, display: String::new(), object: None, lossless: false };
-            assert!(mkvmerge_names(&codec).contains(&name), "{codec_name} {profile:?}");
+            assert!(file_codec_names(&codec).contains(&name), "{codec_name} {profile:?}");
         }
         // The codec table has no family for these, so the checks do not compare them; `is_text` knows their names.
         for (codec_name, name) in [

@@ -81,7 +81,7 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbRecord};
 use lazymkv_core::menu::{self, AudioRole, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{Plan, PlannedTitle};
-use lazymkv_core::recording::files::{rip_label, FfprobeStreams, MkvmergeIdent, OcrSummary, Selection, SubsIndexEntry};
+use lazymkv_core::recording::files::{rip_label, FfprobeStreams, FileHeader, OcrSummary, Selection, SubsIndexEntry};
 use lazymkv_core::recording::header::read_header;
 use lazymkv_core::recording::{py_repr_str, read_json, read_text, text_mode, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::reconcile::{reconcile, Report, RipLog, RIP_LOG_NAMES};
@@ -401,7 +401,7 @@ pub struct DecideInputs {
     /// <slug>/scan.txt, read as UTF-8 with invalid bytes replaced.
     pub scan: Scan,
     /// <label>/header.json, else <label>/mkvmerge.json.
-    pub ident: MkvmergeIdent,
+    pub ident: FileHeader,
     pub rip_log: Option<RipLogText>,
     pub reconcile: Report,
     pub audio: Vec<AudioEntry>,
@@ -1308,7 +1308,7 @@ pub(crate) fn gathered<'a>(
 /// What the file's own statistics say of its tracks, by scan stream: the format and the counts of the sound tracks, and
 /// how many events each subtitle track has (the what-to-keep design, part 10.2).
 fn counts_by_stream(
-    ident: &MkvmergeIdent,
+    ident: &FileHeader,
     title: &Title,
     report: &VerifyReport,
 ) -> (FileTracks, BTreeMap<u32, Option<usize>>) {
@@ -1774,7 +1774,7 @@ SINFO:0,4,6,0,"PGS"
 
     /// The reconcile report decide must give for the recording: reconcile() itself over the same inputs.
     fn expected_reconcile(rip_shown: &str, selection: Selection) -> Report {
-        let ident: MkvmergeIdent = serde_json::from_value(ident_json()).unwrap();
+        let ident: FileHeader = serde_json::from_value(ident_json()).unwrap();
         let rip = RipLog { shown: rip_shown.to_string(), text: RIP };
         reconcile(&parse(SCAN), 0, &ident, selection, Some(rip)).unwrap()
     }

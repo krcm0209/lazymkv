@@ -558,7 +558,7 @@ pub(super) mod tests {
     use crate::plan::Plan;
     use crate::reconcile;
     use crate::record::{JobRecord, Transition};
-    use crate::recording::files::{FfprobeStreams, Meta, MkvmergeIdent, OcrSummary, SubsIndexEntry, Summary};
+    use crate::recording::files::{FfprobeStreams, FileHeader, Meta, OcrSummary, SubsIndexEntry, Summary};
     use crate::recording::header::file_header;
     use crate::remembered::{Overrides, Remembered, TitleRole};
     use crate::settings::is_absolute_root;
@@ -1723,7 +1723,7 @@ pub(super) mod tests {
         assert_eq!(cleaned("passes.json", &passes_file()), (passes_file(), Cuts::default()));
         assert_eq!(cleaned("copy-check.json", &copy_check()), (copy_check(), Cuts::default()));
         let _: Vec<SubsIndexEntry> = serde_json::from_value(cleaned("subs/index.json", &subs_index()).0).unwrap();
-        let ident: MkvmergeIdent = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
+        let ident: FileHeader = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
         assert_eq!((ident.tracks.len(), ident.chapters[0].num_entries), (2, 20));
         // A replay reads the same header from the report as the engine read: the tags' values that go hold nothing it
         // decides by.

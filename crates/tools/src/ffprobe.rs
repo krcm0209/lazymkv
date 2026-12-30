@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent};
+use lazymkv_core::recording::files::{FfprobeStreams, FileHeader};
 use lazymkv_core::recording::header::file_header;
 
 use crate::ffmpeg::ceiling_passed;
@@ -80,7 +80,7 @@ pub fn header(
     program: &Path,
     file: &Path,
     out: &Path,
-) -> io::Result<Result<MkvmergeIdent, HeaderError>> {
+) -> io::Result<Result<FileHeader, HeaderError>> {
     let label = "ffprobe";
     let run = match run_header(ctx, program, &header_args(file), out, label)? {
         Ok(run) => run,

@@ -22,7 +22,7 @@ use lazymkv_core::audio::pass::{
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::job::Tool;
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent, PacketsFile};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack, PacketsFile};
 use lazymkv_core::subtitle::bitmap::mkv::read_stream;
 use lazymkv_core::subtitle::bitmap::CODEC_PGS;
 use lazymkv_core::testsupport::mks::{mks, pgs_display_set, MksBlock, MksEncoding, MksShape, MksTrack};
@@ -505,7 +505,7 @@ impl Copying {
         packets.iter().filter(|p| p.track == 0).map(|p| p.time.unwrap()).collect()
     }
 
-    fn header(&self, file: &Path) -> MkvmergeIdent {
+    fn header(&self, file: &Path) -> FileHeader {
         self.env.run(|ctx| header(ctx, &self.ffprobe, file, &self.path("header.json"))).unwrap().unwrap()
     }
 
@@ -622,7 +622,7 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
     ];
     let raw = copying.film(3, 25, &own.map(String::from));
     // The number, the codec, the language, the name, the marks and the channels of each track.
-    let facts = |header: &MkvmergeIdent| -> Vec<serde_json::Value> {
+    let facts = |header: &FileHeader| -> Vec<serde_json::Value> {
         let fact = |track: &MkvTrack| {
             let marks: Vec<&str> = ["default_track", "forced_track", "flag_hearing_impaired", "flag_original",
                 "flag_commentary", "flag_visual_impaired"]

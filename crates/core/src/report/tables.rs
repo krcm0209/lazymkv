@@ -775,7 +775,7 @@ const DECIDE: &[Row] = &[
     ("/passes/subtitles", Rule),
 ];
 
-/// `recording::files::MkvmergeIdent`: only what lazymkv reads. Of MakeMKV's statistics tags it reads two values, how
+/// `recording::files::FileHeader`: only what lazymkv reads. Of MakeMKV's statistics tags it reads two values, how
 /// many bytes and frames a track has (`MkvTrack::counts`). The others keep their names alone: one of them is the date
 /// of the rip.
 const MKVMERGE: &[Row] = &[

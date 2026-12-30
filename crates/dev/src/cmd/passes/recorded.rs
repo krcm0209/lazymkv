@@ -21,7 +21,7 @@ use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::menu::FILE_NAME as MENU_MAP;
 use lazymkv_core::plan::{Plan, PlannedRole, PlannedTitle};
-use lazymkv_core::recording::files::{rip_label, MkvTrack, MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{rip_label, FileHeader, MkvTrack, Selection};
 use lazymkv_core::recording::header::{HEADER, OLD_HEADER};
 use lazymkv_core::remembered::AudioOverride;
 use lazymkv_core::review::ReviewReason;
@@ -524,7 +524,7 @@ fn listed(texts: Vec<String>) -> String {
 }
 
 /// What tells the file of a title from others: the kind, the language and the size of each track.
-fn file_of(ident: &MkvmergeIdent) -> String {
+fn file_of(ident: &FileHeader) -> String {
     let track = |track: &MkvTrack| {
         format!("{} {:?} {:?}\n", track.r#type, track.properties.get("language"), track.counts())
     };

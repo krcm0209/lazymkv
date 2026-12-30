@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use lazymkv_core::disc::{StreamKind, DURATION_MATCH_S};
 use lazymkv_core::ipc::{OutputStream, CANCELLED};
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
@@ -253,7 +253,7 @@ impl Proof<'_> {
     }
 
     /// The header of a file, and the answer of `ffprobe` that it was read from, which stands in the record `out`.
-    fn header(&self, file: &Path, out: &Path) -> Result<(MkvmergeIdent, Value), String> {
+    fn header(&self, file: &Path, out: &Path) -> Result<(FileHeader, Value), String> {
         const ODD: &str = "the header of a file does not read";
         let read = header(self.tools, &self.asked.ffprobe, file, out).map(|read| read.map_err(String::from));
         // The sentence about an answer that does not read begins with its record, and may repeat a title from it.
@@ -285,7 +285,7 @@ impl Proof<'_> {
 
     /// The copy, and all that is compared: with `--reads` its numbers alone, since it leaves no file. `answer` is what
     /// `ffprobe` said of the rip.
-    fn copy(&mut self, rip: &MkvmergeIdent, answer: &Value, bytes: u64, seconds: u64) -> Result<(), String> {
+    fn copy(&mut self, rip: &FileHeader, answer: &Value, bytes: u64, seconds: u64) -> Result<(), String> {
         let (asked, layout) = (self.asked, layout(rip)?);
         let (copy, out) = (asked.copy(), asked.records().join("copy.txt"));
         let (to, name) = if asked.reads { (Path::new(NULL_DEVICE), "read") } else { (copy.as_path(), "copy") };
@@ -363,7 +363,7 @@ impl Proof<'_> {
 
     /// Prints MakeMKV's numbers of every track against FFmpeg's. A missing one is no failure for the engine (FM-R16),
     /// but it is one here, since these numbers are what is to be proved. The bytes of text prove nothing.
-    fn numbers(&mut self, rip: &MkvmergeIdent, counts: &CopyCounts) {
+    fn numbers(&mut self, rip: &FileHeader, counts: &CopyCounts) {
         for track in &rip.tracks {
             let read = u32::try_from(track.id).ok().and_then(|id| counts.read.get(&id));
             self.say(&numbers_line(track, read));
@@ -399,7 +399,7 @@ fn place(piece: Piece) -> &'static str {
 /// The layout that is tried: every track of the rip, the sound tracks in reversed order and the subtitle tracks too,
 /// with names of their own. The first sound track is the default one, the last of two or more a commentary, and the
 /// first subtitle track is forced and for the hard of hearing.
-fn layout(rip: &MkvmergeIdent) -> Result<Layout, String> {
+fn layout(rip: &FileHeader) -> Result<Layout, String> {
     let of = |kind: StreamKind| {
         rip.tracks.iter().filter(move |track| track.r#type == kind.as_str()).map(move |track| (kind, track))
     };
@@ -446,7 +446,7 @@ fn staged(layout: &Layout) -> VerifyReport {
 
 /// The streams in the answer of `ffprobe` that are no tracks of the header made from it: how many attachments, and how
 /// many others, such as data or an attached picture.
-fn no_tracks(answer: &Value, header: &MkvmergeIdent) -> (usize, usize) {
+fn no_tracks(answer: &Value, header: &FileHeader) -> (usize, usize) {
     let is_track = |stream: &Value| header.tracks.iter().any(|track| stream["index"].as_i64() == Some(track.id));
     let streams = answer["streams"].as_array().into_iter().flatten().filter(|stream| !is_track(stream));
     let (attachments, others): (Vec<&Value>, Vec<&Value>) =
@@ -454,7 +454,7 @@ fn no_tracks(answer: &Value, header: &MkvmergeIdent) -> (usize, usize) {
     (attachments.len(), others.len())
 }
 
-fn chapters(header: &MkvmergeIdent) -> i64 {
+fn chapters(header: &FileHeader) -> i64 {
     header.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
@@ -469,7 +469,7 @@ fn code(language: &str) -> &str {
 }
 
 /// What the copy's header says otherwise than the layout and the rip's header. A name is not repeated.
-fn header_differences(layout: &Layout, rip: &MkvmergeIdent, finished: &MkvmergeIdent) -> Vec<String> {
+fn header_differences(layout: &Layout, rip: &FileHeader, finished: &FileHeader) -> Vec<String> {
     let mut said = Vec::new();
     if finished.tracks.len() != layout.tracks.len() {
         said.push(format!("tracks {} in the layout, {} in the copy", layout.tracks.len(), finished.tracks.len()));
@@ -684,13 +684,13 @@ mod tests {
     use std::sync::Mutex;
 
     /// A rip's header with these tracks, in their order: kind, codec and language.
-    fn header_of(tracks: &[(&str, &str, &str)], chapters: i64) -> MkvmergeIdent {
+    fn header_of(tracks: &[(&str, &str, &str)], chapters: i64) -> FileHeader {
         let track = |(id, (kind, codec, language)): (i64, &(&str, &str, &str))| {
             let Value::Object(properties) = json!({"language": language}) else { unreachable!() };
             MkvTrack { id, r#type: kind.to_string(), codec: codec.to_string(), properties }
         };
         let chapters = if chapters > 0 { vec![MkvChapters { num_entries: chapters }] } else { Vec::new() };
-        MkvmergeIdent { tracks: (0..).zip(tracks).map(track).collect(), chapters, ..MkvmergeIdent::default() }
+        FileHeader { tracks: (0..).zip(tracks).map(track).collect(), chapters, ..FileHeader::default() }
     }
 
     /// Each track of a layout: the rip's track, the kind, the language, the name and the marks.

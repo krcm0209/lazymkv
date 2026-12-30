@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use lazymkv_core::disc::StreamKind;
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack};
 use lazymkv_core::subtitle::align::is_text;
 
 use super::TrackPair;
@@ -99,27 +99,27 @@ pub fn makemkv_count(track: &MkvTrack) -> MakeMkvCount {
 /// `header` is the rip's. What FFmpeg wrote must equal what it read, and both must equal MakeMKV's numbers in the
 /// track's tags. A number that is missing there or does not read is no failure: then FFmpeg's two are compared alone.
 /// MakeMKV's bytes are not compared for text subtitles, for which they are too high. Def: FM-5. Use: FM-5, FM-6, FM-13.
-pub fn count_differences(pairs: &[TrackPair], header: &MkvmergeIdent, counts: &CopyCounts) -> Vec<String> {
+pub fn count_differences(pairs: &[TrackPair], header: &FileHeader, counts: &CopyCounts) -> Vec<String> {
     pairs.iter().filter_map(|pair| count_difference(pair, header, counts)).collect()
 }
 
 /// Whether the rip's header has any of MakeMKV's numbers that `count_differences` compares for the track of `pair`.
 /// Without one FFmpeg's two are compared alone, which agree also when it passed over a hole in the rip. Def: FM-13.
 /// Use: FM-13.
-pub fn has_makemkv_numbers(pair: &TrackPair, header: &MkvmergeIdent) -> bool {
+pub fn has_makemkv_numbers(pair: &TrackPair, header: &FileHeader) -> bool {
     makemkv_numbers(pair, header) != (None, None)
 }
 
 /// MakeMKV's packets and bytes of the pair's track in the rip, as far as they are there and count: its bytes do not for
 /// text subtitles.
-fn makemkv_numbers(pair: &TrackPair, header: &MkvmergeIdent) -> (Option<u64>, Option<u64>) {
+fn makemkv_numbers(pair: &TrackPair, header: &FileHeader) -> (Option<u64>, Option<u64>) {
     let track = header.tracks.iter().find(|track| track.id == i64::from(pair.rip));
     let count = track.map(makemkv_count).unwrap_or_default();
     let text = pair.kind == StreamKind::Subtitles && count.text;
     (count.packets, count.bytes.filter(|_| !text))
 }
 
-fn count_difference(pair: &TrackPair, header: &MkvmergeIdent, counts: &CopyCounts) -> Option<String> {
+fn count_difference(pair: &TrackPair, header: &FileHeader, counts: &CopyCounts) -> Option<String> {
     let name = pair.name();
     let (Some(read), Some(written)) = (counts.read.get(&pair.rip), counts.written.get(&pair.finished)) else {
         return Some(format!("ffmpeg's report does not name {name}"));
@@ -208,21 +208,21 @@ mod tests {
     }
 
     /// The rip's header: each track's number, codec and MakeMKV's two numbers as they stand in its tags.
-    fn header(tracks: &[(i64, &str, &str, &str)]) -> MkvmergeIdent {
+    fn header(tracks: &[(i64, &str, &str, &str)]) -> FileHeader {
         let track = |(id, codec, packets, bytes): &(i64, &str, &str, &str)| {
             let numbers = json!({"tag_number_of_frames": packets, "tag_number_of_bytes": bytes});
             let serde_json::Value::Object(properties) = numbers else { unreachable!() };
             MkvTrack { id: *id, r#type: String::new(), codec: codec.to_string(), properties }
         };
-        MkvmergeIdent { tracks: tracks.iter().map(track).collect(), ..MkvmergeIdent::default() }
+        FileHeader { tracks: tracks.iter().map(track).collect(), ..FileHeader::default() }
     }
 
-    fn rip() -> MkvmergeIdent {
+    fn rip() -> FileHeader {
         header(&[(0, "MPEG-1/2", "5000", "900000"), (2, "AC-3", "1200", "98000"), (4, "VobSub", "60", "7000")])
     }
 
     /// `rip()` with other numbers for the sound track.
-    fn rip_with_sound(packets: &str, bytes: &str) -> MkvmergeIdent {
+    fn rip_with_sound(packets: &str, bytes: &str) -> FileHeader {
         header(&[(0, "MPEG-1/2", "5000", "900000"), (2, "AC-3", packets, bytes), (4, "VobSub", "60", "7000")])
     }
 

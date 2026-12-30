@@ -50,7 +50,7 @@ use lazymkv_core::profile::{
 };
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORMAT};
-use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{FfprobeStreams, FileHeader, Selection};
 use lazymkv_core::recording::header::{file_header, header_in, HEADER, OLD_HEADER};
 use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
@@ -692,7 +692,7 @@ fn title_log(job_dir: &Path, key: &str) -> Option<String> {
 /// The staged file's header, `<key>/header.json` of the job folder `job_dir`, else `<key>/mkvmerge.json`, as VerifyFile
 /// in Ripping (design part 5.6 step 7) or `read_header` recorded it, which `staged_report`, step 10, the remux and the
 /// extras read. Err names the file and the read or parse error. Def: FM-9. Use: FM-9, FM-12.
-fn staged_header(job_dir: &Path, key: &str) -> Result<MkvmergeIdent, String> {
+fn staged_header(job_dir: &Path, key: &str) -> Result<FileHeader, String> {
     let folder = job_dir.join(key);
     let shown = |name: &str| folder.join(name).display().to_string();
     let read = |name: &str| match fs::read(folder.join(name)) {
@@ -1733,7 +1733,7 @@ struct NewExtra {
     layout: Layout,
     /// The report and the header of the rip.
     staged: VerifyReport,
-    header: MkvmergeIdent,
+    header: FileHeader,
     /// How the library's file of this extra may look: first as the new one does, then, when that one leaves out copies,
     /// with every track.
     looks: Vec<FileLook>,
@@ -3618,7 +3618,7 @@ impl Step<'_> {
     /// the finished file (FM-R4), and `found-header.json` for a file of the library. The caller reads the cancel token
     /// after it. Def: FM-12. Use: `verify_staged`, `read_header`, `verify_partial`, `remux_extra`, `found_at`,
     /// `has_copies`. Changed: FM-13.
-    fn run_header(&self, key: &str, name: &str, ffprobe: &Path, file: &Path) -> Result<MkvmergeIdent, HeaderError> {
+    fn run_header(&self, key: &str, name: &str, ffprobe: &Path, file: &Path) -> Result<FileHeader, HeaderError> {
         let out = self.job.job_dir.join(key).join(name);
         let name = format!("{key}/{name}");
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
@@ -3655,7 +3655,7 @@ impl Step<'_> {
     }
 
     /// `staged_header` of this job.
-    fn staged_header(&self, key: &str) -> Result<MkvmergeIdent, String> {
+    fn staged_header(&self, key: &str) -> Result<FileHeader, String> {
         staged_header(&self.job.job_dir, key)
     }
 
@@ -4793,7 +4793,7 @@ impl Step<'_> {
         key: &str,
         layout: &Layout,
         staged: &VerifyReport,
-        header: &MkvmergeIdent,
+        header: &FileHeader,
         ffprobe: &Path,
         partial: &Path,
     ) -> Result<(), CopyFault> {

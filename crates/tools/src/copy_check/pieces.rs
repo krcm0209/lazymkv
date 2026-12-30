@@ -10,7 +10,7 @@ use std::path::Path;
 
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::files::FileHeader;
 use lazymkv_core::robot::duration_seconds;
 
 use super::{CopyCounts, Side, TrackPair};
@@ -41,7 +41,7 @@ pub enum Piece {
 /// The length of the rip's pictures in whole seconds, by its header: MakeMKV's own number for the video track, and the
 /// length of the file only where that is missing, since sound or subtitles may make the file longer. Def: FM-7. Use:
 /// FM-7, FM-13.
-pub fn picture_seconds(rip: &MkvmergeIdent) -> u64 {
+pub fn picture_seconds(rip: &FileHeader) -> u64 {
     let pictures = rip.tracks.iter().find(|track| track.r#type == "video");
     let length = pictures.and_then(|track| track.properties.get("tag_duration")?.as_str()?.split('.').next());
     match length.and_then(duration_seconds) {
@@ -598,7 +598,7 @@ mod tests {
     /// where MakeMKV's is missing or does not read.
     #[test]
     fn the_length_is_that_of_the_pictures() {
-        let rip = |pictures: serde_json::Value| -> MkvmergeIdent {
+        let rip = |pictures: serde_json::Value| -> FileHeader {
             let sound = json!({"tag_duration": "09:00:00.000000000"});
             serde_json::from_value(json!({
                 "tracks": [
@@ -613,7 +613,7 @@ mod tests {
         for (length, seconds) in [("01:30:00.250000000", 5400), ("0:01:40", 100), ("odd", 7201)] {
             assert_eq!(picture_seconds(&rip(json!({"tag_duration": length}))), seconds, "{length}");
         }
-        assert_eq!(picture_seconds(&MkvmergeIdent::default()), 0);
+        assert_eq!(picture_seconds(&FileHeader::default()), 0);
     }
 
     #[test]

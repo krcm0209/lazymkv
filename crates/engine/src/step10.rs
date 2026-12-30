@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::recording::files::{MkvmergeIdent, Packet, PacketsFile, SubsIndexEntry};
+use lazymkv_core::recording::files::{FileHeader, Packet, PacketsFile, SubsIndexEntry};
 use lazymkv_core::subtitle::bitmap::cap::{cap_reason, time_cap_s};
 use lazymkv_core::subtitle::bitmap::evidence::{
     check_events, frames_json, read_run_json, summary_json, text_counts, whole_records, Markers, RunTotals,
@@ -89,7 +89,7 @@ pub(crate) fn extract(
     ffmpeg: &Path,
     ffprobe: &Path,
     raw: &Path,
-    ident: &MkvmergeIdent,
+    ident: &FileHeader,
     evidence: &Path,
     label_dir: &Path,
     ceiling: Duration,
@@ -144,7 +144,7 @@ fn extract_into(
     ffmpeg: &Path,
     ffprobe: &Path,
     raw: &Path,
-    ident: &MkvmergeIdent,
+    ident: &FileHeader,
     evidence: &Path,
     label_dir: &Path,
     ceiling: Duration,

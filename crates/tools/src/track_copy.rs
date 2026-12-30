@@ -9,7 +9,7 @@ use std::time::Duration;
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::lang::bibliographic;
-use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::files::FileHeader;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 
@@ -86,7 +86,7 @@ pub fn final_args(
     partial: &Path,
     layout: &Layout,
     staged: &VerifyReport,
-    header: &MkvmergeIdent,
+    header: &FileHeader,
     raw: &Path,
 ) -> Result<Vec<String>, String> {
     if !staged.tracks_ok {
@@ -112,7 +112,7 @@ pub fn final_args(
 /// write wrong ones and end as if all were well; without it they come out as they are, or the copy fails. The number
 /// behind `-bsf:v:` counts the video tracks of the new file: an extra is kept whole, so it can hold several, or none.
 /// `Err` when the header does not name a video track of the layout: the answer is not guessed.
-fn order_filters(layout: &Layout, ids: &[i64], header: &MkvmergeIdent) -> Result<Vec<String>, String> {
+fn order_filters(layout: &Layout, ids: &[i64], header: &FileHeader) -> Result<Vec<String>, String> {
     let videos = layout.tracks.iter().zip(ids).filter(|(track, _)| track.kind == StreamKind::Video);
     let mut options = Vec::new();
     for (place, (_, id)) in videos.enumerate() {
@@ -276,14 +276,14 @@ mod tests {
     }
 
     /// The rip's header with these tracks: number, kind, codec.
-    fn header(tracks: &[(i64, &str, &str)]) -> MkvmergeIdent {
+    fn header(tracks: &[(i64, &str, &str)]) -> FileHeader {
         let track = |(id, kind, codec): &(i64, &str, &str)| MkvTrack {
             id: *id, r#type: kind.to_string(), codec: codec.to_string(), properties: Default::default(),
         };
-        MkvmergeIdent { tracks: tracks.iter().map(track).collect(), chapters: vec![], container: Default::default() }
+        FileHeader { tracks: tracks.iter().map(track).collect(), chapters: vec![], container: Default::default() }
     }
 
-    fn args_of(layout: &Layout, staged: &VerifyReport, header: &MkvmergeIdent) -> Result<Vec<String>, String> {
+    fn args_of(layout: &Layout, staged: &VerifyReport, header: &FileHeader) -> Result<Vec<String>, String> {
         final_args(Path::new("film.mkv.partial"), layout, staged, header, Path::new("raw.mkv"))
     }
 
@@ -425,7 +425,7 @@ mod tests {
     fn a_stream_without_a_track_is_refused() {
         let layout = |kind: StreamKind| Layout { tracks: vec![track(2, kind, None, None)], chapters_kept: true };
         let film = header(&[(0, "video", "MPEG-1/2"), (2, "audio", "VC-1")]);
-        let refused = |kind: StreamKind, id: Option<i64>, tracks_ok: bool, header: &MkvmergeIdent| {
+        let refused = |kind: StreamKind, id: Option<i64>, tracks_ok: bool, header: &FileHeader| {
             args_of(&layout(kind), &staged(&[(2, id)], tracks_ok), header).unwrap_err()
         };
         assert_eq!(refused(StreamKind::Audio, None, true, &film), "stream 2 has no track in the staged file");

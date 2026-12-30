@@ -81,7 +81,7 @@ pub struct ProbeSummary {
 /// mkvmerge -J output, the parts read. `recording::header` builds this type and its parts too, from `ffprobe`'s answer
 /// and with only the properties that lazymkv reads. Py: compare_tracks.file_rows/checks, exp11, levels_args.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-pub struct MkvmergeIdent {
+pub struct FileHeader {
     #[serde(default)]
     pub tracks: Vec<MkvTrack>,
     #[serde(default)]
@@ -538,7 +538,7 @@ mod tests {
             serde_json::to_string(stream).unwrap(),
             r#"{"index":1,"codec_type":"audio","codec_name":"ac3","channels":6,"tags":{"title":"Main","language":"eng"}}"#
         );
-        let ident: MkvmergeIdent =
+        let ident: FileHeader =
             serde_json::from_str(r#"{"tracks": [{"id": 0, "type": "video", "properties": {"language": "und"}}]}"#).unwrap();
         assert_eq!((ident.tracks[0].id, ident.tracks[0].r#type.as_str(), ident.tracks[0].codec.as_str()), (0, "video", ""));
         assert_eq!(ident.tracks[0].properties.get("language"), Some(&json!("und")));
