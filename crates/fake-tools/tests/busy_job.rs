@@ -28,6 +28,9 @@ const ID: &str = "0000000000000000000000000000c1c1-1";
 /// The fingerprint in the ID.
 const FINGERPRINT: &str = "0000000000000000000000000000C1C1";
 
+/// The folder of the job's own `ffprobe`, below the harness's stand-ins.
+const FFPROBE_FOLDER: &str = "busy-job";
+
 const RENEW: &str = "the record of a job has changed, so packaging/installer/busy-job/state.json is an old one: run \
                      `LAZYMKV_RENEW_BUSY_JOB=1 cargo test -p fake-tools --test busy_job this_version_writes`, look at \
                      the difference and commit it";
@@ -127,21 +130,34 @@ fn slow_ffprobe(folder: &Path) -> PathBuf {
     copy
 }
 
-/// The job's `ffprobe` in `folder`: where no .cmd runs, a stand-in that never answers.
+/// The job's `ffprobe` in `folder`: where no .cmd runs, a stand-in that tells no version, as the .cmd, and then never
+/// answers for a title.
 #[cfg(not(windows))]
 fn slow_ffprobe(folder: &Path) -> PathBuf {
     let copy = folder.join("ffprobe");
     common::copy_settled(env!("CARGO_BIN_EXE_fake-tool"), &copy);
-    fs::write(folder.join("ffprobe.json"), r#"{"responses":[{"args_contain":[],"hang_after_line":0}]}"#).unwrap();
+    let answers = json!({"responses": [
+        {"args_contain": ["-show_streams"], "hang_after_line": 0},
+        {"args_contain": ["-version"]},
+    ]});
+    // Only after `copy_settled`, which starts the copy once and waits for its end: no answer may hang that start.
+    fs::write(folder.join("ffprobe.json"), answers.to_string()).unwrap();
     copy
+}
+
+/// The arguments of each run of the job's own `ffprobe` so far.
+fn ffprobe_runs(h: &Harness) -> Vec<Vec<String>> {
+    let folder = h.tools().join(FFPROBE_FOLDER);
+    h.spawns().into_iter().filter(|spawn| spawn.program.starts_with(&folder)).map(|spawn| spawn.args).collect()
 }
 
 /// An engine that is at work on the busy job, and the job's ID. The files are laid down as the install test does it,
 /// with folders of the harness in place of those in `C:\lazymkv-ci`. A tool may run for 120 s, as in a real engine.
+/// On Windows the engine is then in the version run, which takes the .cmd a minute, elsewhere at the first title.
 fn laid_down() -> (Rc<Harness>, String) {
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], json!({}));
     h.set_limits(limits(|limits| limits.header = Duration::from_secs(120)));
-    let folder = h.tools().join("busy-job");
+    let folder = h.tools().join(FFPROBE_FOLDER);
     fs::create_dir(&folder).unwrap();
     let ffprobe = slow_ffprobe(&folder);
     let mut settings = on_disk("settings.json");
@@ -158,7 +174,9 @@ fn laid_down() -> (Rc<Harness>, String) {
         fs::write(title.join("title.mkv"), "").unwrap();
     }
     h.restart();
-    h.wait("the job's ffprobe runs", |h| h.spawns().iter().any(|spawn| spawn.program == ffprobe));
+    let first = h.staging().join(ID).join("rip").join("t01").join("title.mkv").display().to_string();
+    let at_first = |args: &Vec<String>| args.contains(&"-show_streams".to_string()) && args.contains(&first);
+    h.wait("the job's ffprobe runs", |h| ffprobe_runs(h).iter().any(|args| cfg!(windows) || at_first(args)));
     (Rc::new(h), ID.to_string())
 }
 
@@ -182,7 +200,8 @@ fn the_busy_jobs_settings_are_read_without_a_problem() {
     assert_eq!(settings.tool_paths.ffprobe.as_deref(), Some(r"C:\lazymkv-ci\ffprobe.cmd"));
 }
 
-/// On Windows with the real ffprobe.cmd, elsewhere with fake-tool, which hangs in its place.
+/// On Windows with the real ffprobe.cmd, elsewhere with fake-tool, which hangs in its place. Ten seconds later the
+/// engine is still at the version run or the first title, so the job of 20 titles lasts for minutes.
 #[test]
 fn the_busy_job_keeps_an_engine_at_work() {
     let (h, id) = laid_down();
@@ -191,7 +210,11 @@ fn the_busy_job_keeps_an_engine_at_work() {
         assert_eq!(h.state_of(&id), "Inspecting");
         thread::sleep(Duration::from_secs(5));
     }
-    assert_eq!(ctl_as(&h, &["cancel", &id], b"", false).0, 0);
+    let runs = ffprobe_runs(&h);
+    assert!(runs.len() <= 2, "ffprobe does not wait: {runs:?}\n{}", job_log(&h, &id));
+    let (code, _, err) = ctl_as(&h, &["cancel", &id], b"", false);
+    assert_eq!(code, 0, "{err}\n{}", job_log(&h, &id));
     h.wait("the step ended", |h| h.state_of(&id) == "Failed");
-    assert_eq!(setup_stop(&h, &[]).0, 0, "nothing holds it any more");
+    let (code, out, err) = setup_stop(&h, &[]);
+    assert_eq!(code, 0, "nothing holds it any more: {out}{err}\n{}", job_log(&h, &id));
 }
