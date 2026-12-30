@@ -773,10 +773,10 @@ question on which of two sound tracks plays first.
   movie still needs there. As in every check, the kept rip of a filed job can be deleted to make it.
 - **What leaves one out**: the disc taken out, a read error, a second failed check, no room, MakeMKV's licence or
   version, the network, a file that cannot be written, `cancel` once the movie is filed, and while filing also a missing
-  `ffmpeg` or `ffprobe`, a missing movie folder and a name that is not free. The user hears of it from the note `extra_left_out`
-  (`t05-00012: left out: there was no room for it`): it stands on the review sheet, in `job.log` and in the job's notes
-  that the engine sends. No message is sent for it, `lazymkvctl status` does not print it, and the message `filed`
-  counts only the extras that are there ("with 3 extras").
+  `ffmpeg` or `ffprobe`, a missing movie folder and a name that is not free. The user hears of it from the note
+  `extra_left_out` (`t05-00012: left out: there was no room for it`): it stands on the review sheet, in `job.log` and in
+  the job's notes that the engine sends. No message is sent for it, `lazymkvctl status` does not print it, and the
+  message `filed` counts only the extras that are there ("with 3 extras").
 - **A second disc** with an extra that is there already files it once: the same name and the same length to 2 seconds,
   and without a name the same length to 0.1 seconds with the same tracks. The second one is left out, with the note
   (`... is already there and is the same`). Ripping the same disc again finds the extras by the rule again.

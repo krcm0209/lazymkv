@@ -41,10 +41,12 @@ below go in. When a stand-in job writes a new file or a new field, a test fails 
 Since FFmpeg makes the finished files (2026-12-30), an old job is one that `mkvmerge` worked on, and the rows are these:
 
 - **A copy that failed** has the part `<t>/remux-ffmpeg.txt.stderr`, when the exit code of the copy is not 0. Of what
-  FFmpeg wrote it holds the last 20 errors, fatal errors and warnings, each without its paths and names, and then the
-  counts of packets and bytes that FFmpeg read and wrote, which are numbers only. Its other info and verbose lines stay
-  out without being counted, and a line of any other form stays out and counts as unknown. `remux-ffmpeg.txt`, how far
-  the copy got, stays out. A copy that FFmpeg ended with 0 and that lazymkv still refused has no such part.
+  FFmpeg wrote it holds the last 20 errors (marked `[error]`, `[fatal]` or `[panic]`) and warnings, each without its
+  paths and names, and then the counts of packets and bytes that FFmpeg read and wrote, which are numbers only. Its
+  other info and verbose lines stay out without being counted. A line of any other form, or with a byte that is not
+  UTF-8, stays out and counts as unknown. `remux-ffmpeg.txt`, how far the copy got, stays out. A copy that FFmpeg ended
+  with 0 and that lazymkv still refused has no such part: the report says that it ended with code 0, and the job's
+  message or the extra's note says why it was refused.
 - **An old job** has `remux-mkvmerge.txt` instead, of which `mkvmerge`'s errors, warnings and progress go in, when the
   exit code is neither 0 nor 1.
 - The headers `header.json` and `partial-header.json` and the result of the check, `copy-check.json`, go in. The
@@ -67,9 +69,9 @@ not ruled on them yet.
 | PR-E3 | Of a failed remux's last 20 lines only mkvmerge's own errors, warnings and progress go in: PR-R8 comes before PR-R6. Since 2026-12-30 this is for old jobs; of FFmpeg's the last 20 errors and warnings of the whole record go in, since its own report can fill the end. | A maintainer misses the other lines. |
 | PR-E4 | The disc's own name excuses a hit only where it is a whole value (this narrows PR-R4). | A user called Dan can lose a part in which a sentence names the language `dan`. |
 | PR-E5 | A title of TMDb with fewer than 8 characters, or made only of lazymkv's own words, is cut by the first net and not searched by the second. | Such a title rests on one net. |
-| PR-E6 | MakeMKV's output that is not UTF-8 goes in with replaced letters, as the engine reads it. Any other such file stays out. | A name with replaced letters is searched in that form too. |
+| PR-E6 | MakeMKV's output that is not UTF-8 goes in with replaced letters, as the engine reads it. Any other such file stays out. Since 2026-12-30 only the lines that are not UTF-8 stay out of what FFmpeg wrote of a failed copy. | A name with replaced letters is searched in that form too. |
 | PR-E7 | A cut's name that stands in TheDiscDB's answer passes as it is, since nobody typed it. | None seen. |
-| PR-E8 | Fields of mkvmerge and ffprobe that no rule reads stay out without being counted as unknown. A test lists them. Since 2026-12-30 `mkvmerge`'s stand in old jobs only; `header.json` has the same shape and the same rows. | A field that a rule reads later is missing until it gets a row. |
+| PR-E8 | Fields of mkvmerge and ffprobe that no rule reads stay out without being counted as unknown. A test lists them. Since 2026-12-30 `mkvmerge`'s stand in old jobs only; `header.json` has a table of its own, and the same test lists its unread fields. | A field that a rule reads later is missing until it gets a row. |
 | PR-E9 | A state, an event and an action have a row for each field, and no row for "all below". | A row more for each new field. |
 | PR-E10 | In the small form "sure" speaks of the plan, also after a review, and a failed call stands there once. | A maintainer sees no count. |
 | PR-E11 | Without a token, `replay` takes out only the lookups that TMDb had answered. A pending one was pending for the engine too. | None seen. |
