@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-30 against main `deb4cfe0` and krcm0209/lazymkv#157 at `5e3e98c8`; checked twice by a fresh reviewer; waits for the owner's approval.
+**Status:** written on 2026-12-30 against main `deb4cfe0` and krcm0209/lazymkv#157 at `5e3e98c8`; checked twice by a fresh reviewer; approved by the owner on 2026-12-30 (all seven points as recommended, built by subagents).
 
 **Goal:** Somebody who has never seen lazymkv opens the window after the installation, goes through six steps, and lazymkv is ready for the first disc.
 
