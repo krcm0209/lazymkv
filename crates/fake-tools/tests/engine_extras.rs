@@ -1616,7 +1616,8 @@ fn a_share_lost_at_the_rename_files_the_extra_once() {
 }
 
 /// A program that is gone once the film is filed holds the job for no extra, and nothing is copied that could not be
-/// checked then. `ffprobe` is asked for only when an older engine has ripped the extras.
+/// checked then. `ffprobe` is asked for only when an older engine has ripped the extras, and a half header that such an
+/// engine left goes before it is looked for.
 #[test]
 fn without_a_tool_the_extras_are_left_out() {
     for tool in ["mkvmerge", "ffmpeg", "ffprobe"] {
@@ -1627,6 +1628,7 @@ fn without_a_tool_the_extras_are_left_out() {
             fs::rename(&program, program.with_extension("gone")).unwrap();
             if tool == "ffprobe" {
                 EXTRAS.iter().for_each(|key| swap_header_in(&job.join(key)));
+                fs::write(job.join(EXTRAS[1]).join("header.json"), "{ \"streams\": [").unwrap();
             }
             None
         });
@@ -1635,6 +1637,8 @@ fn without_a_tool_the_extras_are_left_out() {
         assert_eq!(in_library(&h), beside(FOLDER, &[]), "{tool}");
         assert_eq!(notes(&h, &id), EXTRAS.map(|key| format!("{key}: left out: {tool} was not found")));
         assert_eq!(remuxes(&h), [1, 0, 0, 0], "{tool}");
+        let header = h.job_dir(&id).join(EXTRAS[1]).join("header.json");
+        assert_eq!(header.exists(), tool != "ffprobe", "{tool}");
     }
 }
 

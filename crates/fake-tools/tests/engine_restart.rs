@@ -9,7 +9,8 @@ use std::time::Duration;
 use common::Client;
 
 use lazymkv_core::job::{
-    job_lookup, Action, Event, Failure, FailureClass, Held, JobLookup, NotifyEvent, OutputCause, State, WaitReason,
+    job_lookup, Action, Event, Failure, FailureClass, Held, JobLookup, NotifyEvent, OutputCause, State, Tool,
+    WaitReason,
 };
 use lazymkv_core::record::{JobRecord, Transition};
 use lazymkv_core::review::ReviewReason;
@@ -21,7 +22,7 @@ use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness};
 use lazymkv_platform::{Reach, Spawn};
-use lazymkv_tools::Limits;
+use lazymkv_tools::{exe_name, Limits};
 use serde_json::json;
 
 /// The disc of the base scenario, as Task 22's Harness::insert names it.
@@ -781,8 +782,40 @@ fn an_old_rip_that_cannot_be_read_stops_the_remux() {
     }
 }
 
-/// FM-R31: a cancel while an old job's rip is read, or while the copy runs, ends the job as cancelled, not with what
-/// the killed run says. A half header that an engine left when it was killed is read again.
+/// A half header that an engine left when it was killed goes before the remux looks for what it needs to read the rip
+/// again. While the job waits for `ffprobe`, or has failed for want of the rip, `mkvmerge.json` is what speaks for the
+/// rip then, and not a file that does not read.
+#[test]
+fn a_half_header_goes_before_the_remux_looks_for_ffprobe_and_the_rip() {
+    for (gone, end) in [("ffprobe", "AwaitingTool"), ("the rip", "Failed")] {
+        let h = harness(&["movie-direct"], settings());
+        let id = old_job_before_its_remux(&h);
+        let folder = h.job_dir(&id).join(KEY);
+        fs::write(folder.join("header.json"), "{ \"streams\": [").unwrap();
+        let file = match gone {
+            "ffprobe" => h.tools().join(exe_name(Tool::Ffprobe)),
+            _ => h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv"),
+        };
+        fs::rename(&file, file.with_extension("aside")).unwrap();
+        h.restart();
+        h.wait(end, |h| h.state_of(&id) == end);
+        h.settle();
+        assert!(!folder.join("header.json").exists() && folder.join("mkvmerge.json").is_file(), "{gone}");
+        assert!(common::remuxes_run(&h).is_empty(), "{gone}");
+        fs::rename(file.with_extension("aside"), &file).unwrap();
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("retry", json!({"job": id}));
+        h.wait("Filed", |h| h.state_of(&id) == "Filed");
+        assert_read_again_before_the_remux(&h, &id);
+    }
+}
+
+/// A cancel while an old job's rip is read, or while the copy runs, ends the job as cancelled, not with what the killed
+/// run says, and it goes on after a retry. The owner of the job says so whatever the step answers, so this does not
+/// show that the step looks for the cancel before it judges the error (FM-R31); what it shows of the step is that the
+/// header whose read was stopped goes again, and that one which was read stays. A half header that an engine left when
+/// it was killed is read again.
 #[test]
 fn a_cancel_before_or_in_the_remux_ends_as_cancelled() {
     for (file, needles) in [("ffprobe-files.json", ["stream_disposition", "title_t00.mkv"]),

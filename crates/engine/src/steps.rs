@@ -3489,9 +3489,16 @@ impl Step<'_> {
     }
 
     /// Whether the title `key` has a `header.json` that reads. A job that an older engine ripped has `mkvmerge.json` in
-    /// its place, and one that a crash cut short does not read. Def: FM-12. Use: `remux`, `file_extra`.
+    /// its place. One that does not read, as a crash leaves it, is removed here, before the caller looks for `ffprobe`
+    /// and the rip: when one of the two is missing, every other reader would take the broken file for the rip's header
+    /// (`staged_header`). Def: FM-12. Use: `remux`, `file_extra`.
     fn has_header(&self, key: &str) -> bool {
-        fs::read(self.job.job_dir.join(key).join(HEADER)).is_ok_and(|bytes| file_header(&bytes).is_ok())
+        let header = self.job.job_dir.join(key).join(HEADER);
+        let reads = fs::read(&header).is_ok_and(|bytes| file_header(&bytes).is_ok());
+        if !reads {
+            let _ = fs::remove_file(&header);
+        }
+        reads
     }
 
     /// The rip's header read into `<key>/header.json`, for a title without one (`has_header`). `mkvmerge.json` does not

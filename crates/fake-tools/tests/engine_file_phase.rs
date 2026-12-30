@@ -4602,16 +4602,24 @@ mod due_passes {
         assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ToolMissing { .. })));
     }
 
-    /// The job is decided without `ffmpeg` and asks for it at the remux, before anything is copied.
+    /// The job is decided without `ffmpeg` and asks for it at the remux, before anything is copied. Once it is there a
+    /// retry files the film.
     #[test]
     fn a_job_with_nothing_to_measure_asks_for_ffmpeg_at_the_remux_alone() {
-        let h = harness(&[], json!({"tool_paths": {"ffmpeg": null}}));
+        let h = harness(&[], json!({}));
+        let ffmpeg = h.tools().join(exe_name(Tool::Ffmpeg));
+        fs::rename(&ffmpeg, ffmpeg.with_extension("aside")).unwrap();
         let id = run_to(&h, "AwaitingTool");
         h.settle();
         assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
         let missing = events(&h, &id).into_iter().filter(|event| matches!(event, Event::ToolMissing { .. }));
         assert_eq!(missing.collect::<Vec<_>>(), [Event::ToolMissing { tool: Tool::Ffmpeg }]);
         assert!(!h.library().join(".lazymkv-partial").exists());
+        fs::rename(ffmpeg.with_extension("aside"), &ffmpeg).unwrap();
+        Client::open(&h).ok("retry", json!({"job": id}));
+        h.wait("Filed", |h| h.state_of(&id) == "Filed");
+        assert!(final_path(&h).is_file());
+        assert_eq!(common::remuxes_run(&h).len(), 1);
     }
 
     /// `movie-direct-three-audio` with only the movie's own language chosen, measured while nobody knows that one and
