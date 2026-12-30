@@ -457,15 +457,15 @@ fn write_header_in(tools: &Path, [old, new]: [&str; 2], ident: &Value) {
     fs::write(tools.join(old), ident).unwrap();
 }
 
-/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and the second kept
-/// subtitle track of the held job's decision, as the file is once the first is dropped (the scenario's own lists none).
+/// The stand-ins' headers of the finished file, made to hold the video, the audio and the second kept subtitle track of
+/// the held job's decision, as the file is once the first is dropped (the scenario's own list none).
 pub fn file_with_one_subtitle(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
     let other = &decision.subtitles.kept[1..2];
     write_header(h, PARTIAL_HEADERS, &ident_with(other));
 }
 
-/// The stand-in mkvmerge's identification of a remuxed file holding the video and the audio of `movie-direct` and the
+/// A header, in `mkvmerge`'s form, of a finished file holding the video and the audio of `movie-direct` and the
 /// subtitle tracks `kept`, in that order (the scenario's own lists none).
 fn ident_with(kept: &[SubtitleTrack]) -> Value {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/partial-ident.json");
@@ -479,14 +479,14 @@ fn ident_with(kept: &[SubtitleTrack]) -> Value {
     ident
 }
 
-/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and both kept subtitle
-/// tracks of the held job's decision, as the file is when it is filed with no answer (the scenario's own lists none).
+/// The stand-ins' headers of the finished file, made to hold the video, the audio and both kept subtitle tracks of the
+/// held job's decision, as the file is when it is filed with no answer (the scenario's own list none).
 pub fn file_with_both_subtitles(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
     write_header(h, PARTIAL_HEADERS, &ident_with(&decision.subtitles.kept));
 }
 
-/// Makes the stand-in mkvmerge's identification of the next remux's file from the job's decision as it is persisted
+/// Makes the stand-ins' headers of the next remux's file from the job's decision as it is persisted
 /// when that remux starts (`Harness::on_spawn`, once): the video, the audio and every kept subtitle track. A test whose
 /// answer changes a track's role or name uses it, since the new decision is made only after the answer is sent.
 pub fn ident_follows_the_next_remux(h: &Harness, id: &str) {
@@ -681,14 +681,24 @@ pub fn rivals(h: &Harness, hang: Option<&str>) {
         {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
         {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
     fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
-    // The same headers from `ffprobe`; the other answers of its file stay.
+    // The same headers from `ffprobe`. Each answer stays in its place, since the stand-in counts runs by the place of
+    // an answer in the file.
     let path = h.tools().join("ffprobe-files.json");
     let mut files: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let answers = files["responses"].as_array_mut().unwrap();
-    answers.retain(|answer| answer["args_contain"][0] != "stream_disposition");
     let [raw, partial] = [RAW_HEADERS[1], PARTIAL_HEADERS[1]];
-    for (file, header) in [("title_t00.mkv", raw), ("title_t01.mkv", raw), (".partial", partial)] {
-        answers.push(json!({"args_contain": ["stream_disposition", file], "stdout": header}));
+    let headers = [("title_t00.mkv", raw), ("title_t01.mkv", raw), (".partial", partial)];
+    answers.retain(|answer| {
+        answer["args_contain"][0] != "stream_disposition"
+            || headers.iter().any(|(file, _)| answer["args_contain"][1] == *file)
+    });
+    for (file, header) in headers {
+        let needles = json!(["stream_disposition", file]);
+        let answer = json!({"args_contain": needles, "stdout": header});
+        match answers.iter_mut().find(|answer| answer["args_contain"] == needles) {
+            Some(old) => *old = answer,
+            None => answers.push(answer),
+        }
     }
     fs::write(&path, files.to_string()).unwrap();
 }

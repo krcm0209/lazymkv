@@ -189,6 +189,27 @@ const IDENTIFY: &str = r#"{"responses":[{"args_contain":["-J"]}]}"#;
 
 /// A stand-in killed after it made the counter file and before it wrote it has counted no run, so the next run must
 /// count from there. It ended with exit code 2 and no output, which a job reports as a failed run of the tool.
+/// FM-R29: a stand-in with both answer files. `<tool>-files.json` is asked first and counts its own runs.
+#[test]
+fn a_stand_in_reads_both_of_its_answer_files() {
+    let dir = Scratch::new("fake-two-files");
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe-files.json", r#"{"responses":[
+        {"args_contain":["header"],"stdout":"first.txt"},{"args_contain":["header"],"stdout":"second.txt"}]}"#);
+    dir.write("ffprobe.json", r#"{"responses":[
+        {"args_contain":["header"],"stdout":"never.txt"},{"args_contain":["probe"],"stdout":"probe.txt"}]}"#);
+    for name in ["first", "second", "probe", "never"] {
+        dir.write(&format!("{name}.txt"), name);
+    }
+    let said = |arg: &str| {
+        let run = run_in(&tool, None, &[arg]);
+        assert_eq!(run.status.code(), Some(0), "{arg}: {}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let answers = ["header", "probe", "header", "header"].map(said);
+    assert_eq!(answers, ["first", "probe", "second", "second"]);
+}
+
 #[test]
 fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
     let dir = Scratch::new("fake-count-empty");
