@@ -296,6 +296,7 @@ pub(crate) mod testparts {
     /// A seam without a program, a place or a Java, with `access` as its entry.
     pub fn bare_seam(access: &Arc<Access>) -> AgentSeam {
         AgentSeam {
+            refused: None,
             starter: Arc::new(NoStart),
             home: None,
             runner: None,

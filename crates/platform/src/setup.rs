@@ -96,8 +96,9 @@ pub trait SetupPc {
     fn data_folder(&self) -> Option<PathBuf>;
     /// The desktop app's folder, beside the engine's. None when Windows does not name the place.
     fn app_folder(&self) -> Option<PathBuf>;
-    /// lazymkv's folder in the user's own local application data, `%LOCALAPPDATA%\lazymkv`. This program's own
-    /// environment names it, so it is only looked at and named, and nothing is deleted there. None when it does not.
+    /// lazymkv's folder in the user's own local application data, `%LOCALAPPDATA%\lazymkv`. A variable of this program,
+    /// or of the user under Administrator protection, names it, so it is only looked at and named, and nothing is
+    /// deleted there. None when it does not.
     fn user_folder(&self) -> Option<PathBuf>;
     /// The program that runs.
     fn own_program(&self) -> Result<PathBuf, String>;

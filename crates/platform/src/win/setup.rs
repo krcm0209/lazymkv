@@ -3,7 +3,7 @@
 //! tells the app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits
 //! for the end of a program. What decides something is read from Windows or the machine's part of the registry, never
 //! from the environment, which a program without raised rights can set for a raised one. The user's own folder alone
-//! comes from there, and nothing is done in it.
+//! comes from there, or under Administrator protection from the user's variables, and nothing is done in it.
 
 use std::fs;
 use std::io;
@@ -32,6 +32,7 @@ use super::host::{WinHost, CURRENT_VERSION_KEY};
 use super::mutex::look_up_account;
 use super::task_service::Service;
 use super::tasks::{schtasks, system_folder};
+use super::user_start::user_variables;
 use super::{
     close_app, last_error, machine_registry_text, own_session, own_token, real_user_sid, sid_string, until_nul, wide,
     LocalMemory,
@@ -125,9 +126,15 @@ impl SetupPc for ThisPc {
         program_data().map(|data| data.with_file_name("lazymkv-app"))
     }
 
-    /// `menu-remove` finds the folder by the same variable, which it gets from this program.
+    /// `menu-remove` finds the folder by the same variable: it gets this program's own, or under Administrator
+    /// protection the user's (`user_start::start_lowered`).
     fn user_folder(&self) -> Option<PathBuf> {
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        const LOCAL: &str = "LOCALAPPDATA";
+        let local = if real_user_sid().ok()? == own_token().ok()?.user_sid {
+            PathBuf::from(std::env::var_os(LOCAL)?)
+        } else {
+            user_variables()?.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(LOCAL))?.1.into()
+        };
         local.is_absolute().then(|| local.join("lazymkv"))
     }
 
@@ -353,6 +360,13 @@ mod tests {
         let (data, app) = (pc.data_folder().unwrap(), pc.app_folder().unwrap());
         assert_eq!((data.parent(), app.file_name()), (app.parent(), Some("lazymkv-app".as_ref())));
         assert_ne!(data, app);
+    }
+
+    /// With Administrator protection off, as in CI, this process's own variable names the folder.
+    #[test]
+    fn the_users_folder_is_in_their_local_application_data() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows sets it"));
+        assert!(ThisPc::new().user_folder() == Some(local.join("lazymkv")), "the folder is another one");
     }
 
     /// CI's runner has no desktop of a user, so it sees a reason; a PC with one runs the program.

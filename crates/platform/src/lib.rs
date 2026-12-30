@@ -258,7 +258,7 @@ impl KillHandle {
 }
 
 /// One start with the logged-on user's own rights (SC-2): the program, its arguments, the variables added to what the
-/// start keeps of the engine's own (`security::child_environment`), and the folder it starts in. No stream of the new
+/// start keeps of the user's (`security::child_environment`), and the folder it starts in. No stream of the new
 /// process is given back. Def: the engine step's task 3. Use: the engine's menu map step.
 #[derive(Clone, Debug)]
 pub struct UserSpawn {

@@ -374,6 +374,7 @@ impl Agent {
     /// the access entry.
     fn seam(&self) -> AgentSeam {
         let seam = AgentSeam {
+            refused: None,
             starter: plain_user_starter(native_guard()),
             home: Some(self.home.clone()),
             runner: Some(PathBuf::from(env!("CARGO_BIN_EXE_fake-menu-run"))),

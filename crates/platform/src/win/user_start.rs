@@ -1,12 +1,16 @@
 //! The start of a program with the logged-on user's own rights (SC-2): the desktop shell's process becomes the new
 //! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not this process's
-//! raised one. The shell's token and then the new process's own are checked to be this process's user, in its session,
-//! not raised, before the new process runs. `start_lowered` does that for the engine's `DesktopStarter` and for the
-//! desktop app's `open_link`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
-//! ends, before its own token is checked; `open_link` puts it in none. A process that was created and then fails a
-//! step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object through the
-//! Job's end too.
+//! raised one. The shell's token and then the new process's own are checked to be of the user behind this process
+//! (`real_user_sid`), in its session, not raised, before the new process runs. `start_lowered` does that for the
+//! engine's `DesktopStarter` and for the desktop app's `open_link`. `DesktopStarter` puts the new process in a Job
+//! Object, which ends it when the engine ends, before its own token is checked; `open_link` puts it in none. A process
+//! that was created and then fails a step is ended before the error is returned: through `TerminateProcess`, and once
+//! it is in a Job Object through the Job's end too.
+//!
+//! Under Windows' Administrator protection this process runs as a hidden account, whose variables name folders of its
+//! own. The new process then gets the variables that Windows makes for the shell's token instead (AP-R6).
 
+use std::ffi::{c_void, OsString};
 use std::io::{self, Read};
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -14,6 +18,8 @@ use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
@@ -24,9 +30,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
 use super::job::Job;
-use super::token::facts_and_session;
-use super::wide;
-use crate::cmdline::{windows_command_line, windows_env_block};
+use super::token::{facts_and_session, open_token};
+use super::{real_user_sid, wide};
+use crate::cmdline::{read_env_block, windows_command_line, windows_env_block};
 use crate::security::{child_environment, lowered_verdict};
 use crate::{GuardedChild, KillHandle, UserSpawn, UserStartError, UserStarter};
 
@@ -34,10 +40,11 @@ use crate::{GuardedChild, KillHandle, UserSpawn, UserStartError, UserStarter};
 /// process is opened for creating a process (a shell the engine may not open is `NotTheUser`) and its token checked
 /// (`security::lowered_verdict`); the program is created suspended with the shell's process as its parent, no handle
 /// inherited, a console of its own with no window, the command line of `windows_command_line` and the block of
-/// `windows_env_block` over `child_environment` of the engine's own variables and `UserSpawn::env`, in
-/// `UserSpawn::cwd`; it is put in a Job Object of its own (`job::Job`: ended when its last handle closes, and with no
-/// fault dialog); its own token is checked the same way (a failed verdict is `NotLowered`); and it is resumed.
-/// The child's streams are empty readers, its `killer` ends the Job Object, and its `wait` gives the exit code.
+/// `windows_env_block` over `child_environment` of the user's variables (the engine's own, unless Administrator
+/// protection gives the engine another account) and `UserSpawn::env`, in `UserSpawn::cwd`; it is put in a Job Object
+/// of its own (`job::Job`: ended when its last handle closes, and with no fault dialog); its own token is checked the
+/// same way (a failed verdict is `NotLowered`); and it is resumed. The child's streams are empty readers, its `killer`
+/// ends the Job Object, and its `wait` gives the exit code.
 /// Def: the engine step's task 3. Use: `native_user_starter`.
 pub struct DesktopStarter;
 
@@ -61,15 +68,15 @@ pub(super) fn start_lowered<T>(
     let program = spawn.program.to_str().ok_or_else(|| invalid("the program's path is not Unicode"))?;
     let mut line: Vec<u16> = windows_command_line(program, &spawn.args).map_err(invalid)?.encode_utf16().collect();
     line.push(0);
-    let block = environment_block(&spawn.env).map_err(invalid)?;
-    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
-    let (own, own_session) = facts_and_session(unsafe { GetCurrentProcess() }).map_err(UserStartError::Os)?;
-    let check = |process: HANDLE| -> Result<(), UserStartError> {
-        let (facts, session) = facts_and_session(process).map_err(UserStartError::Os)?;
-        lowered_verdict(&facts, session, &own.user_sid, own_session)
+    let user = User::behind_this_process().map_err(UserStartError::Os)?;
+    let shell = user.shell()?;
+    let base: Vec<(OsString, OsString)> = if user.has_own_account {
+        std::env::vars_os().collect()
+    } else {
+        let variables = variables_of(shell.as_raw_handle()).map_err(UserStartError::Os)?;
+        variables.into_iter().map(|(name, value)| (name.into(), value.into())).collect()
     };
-    let shell = open_shell()?;
-    check(shell.as_raw_handle())?;
+    let block = environment_block(base, &spawn.env).map_err(invalid)?;
     let (process, thread) = create(&shell, &wide(&spawn.program), &mut line, &block, &wide(&spawn.cwd))?;
     drop(shell);
     // From here the process exists, suspended: every failure ends it before the error is returned.
@@ -84,7 +91,7 @@ pub(super) fn start_lowered<T>(
             return Err(UserStartError::Os(error));
         }
     };
-    let started = check(process.as_raw_handle()).map_err(not_lowered).and_then(|()| {
+    let started = user.check(process.as_raw_handle()).map_err(not_lowered).and_then(|()| {
         // SAFETY: the thread handle is open, with every right, for the whole call.
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(UserStartError::Os(io::Error::last_os_error()));
@@ -114,12 +121,15 @@ pub(super) fn invalid(text: &'static str) -> UserStartError {
     UserStartError::Os(io::Error::new(io::ErrorKind::InvalidInput, text))
 }
 
-/// The variables of a new process as the block CreateProcessW takes: `child_environment` of this process's own and
-/// `extra`, with only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept
-/// one. Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
-pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
+/// The variables of a new process as the block CreateProcessW takes: `child_environment` of `base` and `extra`, with
+/// only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept one.
+/// Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
+pub(super) fn environment_block(
+    base: impl IntoIterator<Item = (OsString, OsString)>,
+    extra: &[(String, String)],
+) -> Result<Vec<u16>, &'static str> {
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for (name, value) in child_environment(std::env::vars_os(), extra) {
+    for (name, value) in child_environment(base, extra) {
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
             return Err("a variable that is not Unicode");
         };
@@ -127,6 +137,81 @@ pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, 
         pairs.push((name.to_string(), value.to_string()));
     }
     windows_env_block(&pairs)
+}
+
+/// The user behind this process, as whom a program is started.
+struct User {
+    sid: String,
+    session: u32,
+    /// Whether this process has the user's own account, as always but for a raised program under Administrator
+    /// protection.
+    has_own_account: bool,
+}
+
+impl User {
+    fn behind_this_process() -> io::Result<User> {
+        // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+        let (own, session) = facts_and_session(unsafe { GetCurrentProcess() })?;
+        let sid = real_user_sid()?;
+        Ok(User { has_own_account: sid == own.user_sid, sid, session })
+    }
+
+    /// `lowered_verdict` on `process`: it is this user's, in this process's session, and not raised.
+    fn check(&self, process: HANDLE) -> Result<(), UserStartError> {
+        let (facts, session) = facts_and_session(process).map_err(UserStartError::Os)?;
+        lowered_verdict(&facts, session, &self.sid, self.session)
+    }
+
+    /// The desktop shell's process, by `open_shell`, once it has passed the check.
+    fn shell(&self) -> Result<OwnedHandle, UserStartError> {
+        let shell = open_shell()?;
+        self.check(shell.as_raw_handle())?;
+        Ok(shell)
+    }
+}
+
+/// The variables that Windows gives a new program of the user at the desktop. None without a desktop of the user behind
+/// this process, and when Windows does not give them. They name the user's own folders also where this process's own
+/// name those of the hidden account. Def: Administrator protection, task 3. Use: `ThisPc::user_folder`.
+pub(super) fn user_variables() -> Option<Vec<(String, String)>> {
+    let shell = User::behind_this_process().ok()?.shell().ok()?;
+    variables_of(shell.as_raw_handle()).ok()
+}
+
+/// The variables that Windows makes for the token of `process`, a handle open with at least
+/// `PROCESS_QUERY_LIMITED_INFORMATION`. None of this process's own is among them.
+fn variables_of(process: HANDLE) -> io::Result<Vec<(String, String)>> {
+    let token = open_token(process, TOKEN_QUERY | TOKEN_DUPLICATE)?;
+    let mut block: *mut c_void = null_mut();
+    // SAFETY: the token is open with the two rights the call needs, for the whole call, which writes the address of the
+    // block it allocates to `block`.
+    if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The block in a binding whose address is never taken, checked before it is owned.
+    let block = block;
+    if block.is_null() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no variables"));
+    }
+    let block = EnvironmentBlock(block);
+    let start = block.0.cast::<u16>().cast_const();
+    // SAFETY: the block is UTF-16 text that ends with an empty entry: a NUL at its start or right after another NUL.
+    // Nothing after that one is read, and the block lives until `block` drops at the end of this function.
+    let units = unsafe {
+        let goes_on = |&at: &usize| *start.add(at) != 0 || (at > 0 && *start.add(at - 1) != 0);
+        std::slice::from_raw_parts(start, (0..).take_while(goes_on).count())
+    };
+    Ok(read_env_block(units))
+}
+
+/// A block that `CreateEnvironmentBlock` allocated, freed with `DestroyEnvironmentBlock` on drop.
+struct EnvironmentBlock(*mut c_void);
+
+impl Drop for EnvironmentBlock {
+    fn drop(&mut self) {
+        // SAFETY: the value holds the non-null pointer that the call allocated; it is freed once, here.
+        unsafe { DestroyEnvironmentBlock(self.0) };
+    }
 }
 
 /// The desktop shell's process, opened for creating a process and reading its token; `NoDesktop` when no shell window
@@ -277,5 +362,28 @@ impl GuardedChild for LoweredChild {
             return Err(io::Error::last_os_error());
         }
         Ok(Some(code as i32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CI has no desktop, so this process stands in for the shell. No message shows a value, since it may hold the
+    /// account's name.
+    #[test]
+    fn the_variables_of_a_process_are_made_by_windows() {
+        // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+        let variables = variables_of(unsafe { GetCurrentProcess() }).unwrap();
+        let value = |name: &str| {
+            let found = variables.iter().find(|(there, _)| there.eq_ignore_ascii_case(name));
+            found.map(|(_, value)| value.clone()).unwrap_or_else(|| panic!("{name} is missing"))
+        };
+        for name in ["USERPROFILE", "LOCALAPPDATA"] {
+            assert!(std::path::Path::new(&value(name)).is_absolute(), "{name} is no full path");
+        }
+        assert!(value("SystemRoot").eq_ignore_ascii_case(&std::env::var("SystemRoot").unwrap()));
+        // cargo gives these to the tests it runs.
+        assert!(!variables.iter().any(|(name, _)| name.starts_with("CARGO_PKG_")), "a variable was inherited");
     }
 }

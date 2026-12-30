@@ -87,6 +87,19 @@ pub fn windows_env_block(pairs: &[(String, String)]) -> Result<Vec<u16>, &'stati
     Ok(block)
 }
 
+/// The variables of an environment block, as (name, value) in its order: what `windows_env_block` writes, and what
+/// Windows itself makes. The block ends at its first empty entry, or where `block` does. A name may begin with `=`, as
+/// Windows' own entries such as `=C:` do. An entry that is not Unicode or has no `=` after its name is left out.
+/// Def: Administrator protection, task 3. Use: `win::user_start`.
+pub fn read_env_block(block: &[u16]) -> Vec<(String, String)> {
+    let entries = block.split(|&unit| unit == 0).take_while(|entry| !entry.is_empty());
+    let read = |entry: &[u16]| {
+        let equals = 1 + entry.iter().skip(1).position(|&unit| unit == u16::from(b'='))?;
+        Some((String::from_utf16(&entry[..equals]).ok()?, String::from_utf16(&entry[equals + 1..]).ok()?))
+    };
+    entries.filter_map(read).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +136,23 @@ mod tests {
         assert_eq!(windows_command_line(r"C:\bin\a.exe", &[]).unwrap(), r#""C:\bin\a.exe""#);
         let tab = windows_command_line(r"C:\bin\a.exe", &["tab\there".into()]).unwrap();
         assert_eq!(tab, "\"C:\\bin\\a.exe\" \"tab\there\"");
+    }
+
+    #[test]
+    fn an_environment_block_is_read_back_as_it_was_written() {
+        let pairs = [("Path", r"C:\a;C:\b"), ("USERPROFILE", r"C:\Users\Jürgen"), ("X", "a=b"), ("Z", "")]
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(read_env_block(&windows_env_block(&pairs).unwrap()), pairs);
+        assert_eq!(read_env_block(&windows_env_block(&[]).unwrap()), []);
+    }
+
+    /// Windows' own entries begin with `=`. What comes after the end is not read, and what is not Unicode is left out.
+    #[test]
+    fn an_environment_block_from_windows_is_read_to_its_end() {
+        let mut block: Vec<u16> = "=C:=C:\\x\0A=1\0".encode_utf16().collect();
+        block.extend([u16::from(b'B'), u16::from(b'='), 0xD800, 0, 0]);
+        block.extend("C=2\0\0".encode_utf16());
+        let expected = [("=C:", r"C:\x"), ("A", "1")].map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(read_env_block(&block), expected);
     }
 }

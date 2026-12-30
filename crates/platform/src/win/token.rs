@@ -22,8 +22,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenElevation, TokenElevationType,
     TokenIntegrityLevel, TokenLinkedToken, TokenSessionId, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 #[cfg(test)]
 use windows_sys::Win32::Security::{
@@ -50,7 +50,7 @@ pub fn own_token() -> io::Result<TokenFacts> {
 /// Def: Administrator protection, task 1. Use: `SchTasks`, `AppInstance`, the engine's start and the app's.
 pub fn real_user_sid() -> io::Result<String> {
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
-    let token = open_token(unsafe { GetCurrentProcess() })?;
+    let token = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
     let own = token_facts(token.as_raw_handle())?;
     let linked = if own.elevated && own.elevation_type == ElevationType::Full {
         let linked = linked_token(token.as_raw_handle())?;
@@ -65,7 +65,7 @@ pub fn real_user_sid() -> io::Result<String> {
 /// Def: the engine step's task 6. Use: `process_session`.
 pub(crate) fn own_session() -> io::Result<u32> {
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
-    let token = open_token(unsafe { GetCurrentProcess() })?;
+    let token = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
     fixed(token.as_raw_handle(), TokenSessionId)
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn token_of_process(pid: u32) -> io::Result<TokenFacts> {
 /// The facts of the token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`; the token is
 /// opened with `TOKEN_QUERY` and closed on every path.
 fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
-    let token = open_token(process)?;
+    let token = open_token(process, TOKEN_QUERY)?;
     token_facts(token.as_raw_handle())
 }
 
@@ -140,18 +140,18 @@ fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
 /// token's session (`TokenSessionId`), from one open of the token, closed on every path (SC-2). Def: the engine step's
 /// task 3. Use: `win::user_start`.
 pub(crate) fn facts_and_session(process: HANDLE) -> io::Result<(TokenFacts, u32)> {
-    let token = open_token(process)?;
+    let token = open_token(process, TOKEN_QUERY)?;
     let facts = token_facts(token.as_raw_handle())?;
     let session: u32 = fixed(token.as_raw_handle(), TokenSessionId)?;
     Ok((facts, session))
 }
 
-/// The token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, opened with `TOKEN_QUERY`
-/// and owned, so that it closes on drop.
-fn open_token(process: HANDLE) -> io::Result<OwnedHandle> {
+/// The token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, opened with `rights` and
+/// owned, so that it closes on drop.
+pub(super) fn open_token(process: HANDLE, rights: TOKEN_ACCESS_MASK) -> io::Result<OwnedHandle> {
     let mut token: HANDLE = null_mut();
     // SAFETY: `process` is an open process handle, and the call writes the token's handle to `token`.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, rights, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // The handle in a binding whose address is never taken, checked before it is owned.
