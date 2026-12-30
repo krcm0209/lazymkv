@@ -1825,7 +1825,7 @@ impl Step<'_> {
 
     /// `tool`'s path when it is found and not below its minimum (T35-R20): ToolMissing { tool } when it is not found,
     /// and ToolMissing { tool } with sentence 16 when its version is below the minimum, so the job waits in
-    /// AwaitingTool in both cases. mkvmerge, ffprobe and ffmpeg are judged: a file the engine's memory holds with its
+    /// AwaitingTool in both cases. ffprobe and ffmpeg are judged: a file the engine's memory holds with its
     /// stamp unchanged is not run again; otherwise its version runs on this step's thread, recorded at
     /// `<job folder>/<tool>-version.txt` with its job.log lines, and is judged into the memory. No version, one that
     /// cannot be read and a run that did not complete hold nothing; a cancelled run ends the step as cancelled.
@@ -1842,7 +1842,7 @@ impl Step<'_> {
                 let name = format!("{}-version.txt", tool.as_str());
                 let out = self.job.job_dir.join(&name);
                 let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-                self.started(&name, &path, &version_args(tool));
+                self.started(&name, &path, &version_args());
                 let run = judged.judge(tool, &path, || {
                     self.ctx(&no_progress, |ctx| tool_version(ctx, tool, &path, &out))
                 });
@@ -7040,9 +7040,9 @@ mod tests {
         assert_eq!(staged.event, Some(Event::DecisionFailed { failure: output(OutputCause::OutOfSpace) }));
         assert_eq!(staged.message.as_deref(), Some("S/abc-1/evidence/t00.mks: no space"));
         let unread = || -> StagingHealth { panic!("a failed unit reads no health") };
-        let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unread, || None);
+        let failed = unit_result(UnitError::Failed("ffmpeg exited with code 2".to_string()), unread, || None);
         assert_eq!(failed.event, Some(Event::DecisionFailed { failure: UNKNOWN }));
-        assert_eq!(failed.message.as_deref(), Some("mkvmerge exited with code 2"));
+        assert_eq!(failed.message.as_deref(), Some("ffmpeg exited with code 2"));
     }
 
     /// T35-R14: a failed unit while the staging root does not answer waits for the share, its message followed by `; `
@@ -7051,9 +7051,9 @@ mod tests {
     fn a_failed_unit_on_a_lost_staging_share_waits_for_it_and_a_cancel_is_not_classed() {
         let unread = || -> StagingHealth { panic!("a failed unit reads no health") };
         let lost = || Some(root_unanswered("S", "gone"));
-        let failed = unit_result(UnitError::Failed("mkvmerge exited with code 2".to_string()), unread, lost);
+        let failed = unit_result(UnitError::Failed("ffmpeg exited with code 2".to_string()), unread, lost);
         assert_eq!(failed.event, Some(Event::DecisionFailed { failure: SHARE_LOST }));
-        assert_eq!(failed.message.as_deref(), Some("mkvmerge exited with code 2; S does not answer (gone)"));
+        assert_eq!(failed.message.as_deref(), Some("ffmpeg exited with code 2; S does not answer (gone)"));
         let unasked = || -> Option<String> { panic!("a cancel asks no root") };
         let cancelled = unit_result(UnitError::Failed(CANCELLED.to_string()), unread, unasked);
         assert_eq!(cancelled.event, Some(Event::DecisionFailed { failure: UNKNOWN }));

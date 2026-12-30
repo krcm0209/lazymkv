@@ -159,7 +159,7 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     let result = json_of(&out);
     let checks = result["checks"].as_array().unwrap();
     let names: Vec<&str> = checks.iter().map(|check| check["name"].as_str().unwrap()).collect();
-    for tool in ["makemkvcon", "mkvmerge", "ffprobe"] {
+    for tool in ["makemkvcon", "ffprobe", "ffmpeg"] {
         assert!(names.contains(&tool), "{names:?}");
     }
     let makemkvcon = checks.iter().find(|check| check["name"] == "makemkvcon").unwrap();

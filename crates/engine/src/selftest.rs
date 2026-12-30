@@ -1,7 +1,7 @@
 //! The self-test (design parts 3.7, 9.4; Rulings S53, S79 to S81, RP-9): the MakeMKV check with the (version, licence
-//! code) it records across restarts, each tool's path, version and where it was found, with mkvmerge, ffprobe and
-//! ffmpeg judged against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1,
-//! Rulings T6-R4, T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
+//! code) it records across restarts, each tool's path, version and where it was found, with ffprobe and ffmpeg judged
+//! against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1, Rulings T6-R4,
+//! T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
 //! #21 (X3)), the optical drives (EP-R18), the write, rename and delete probe of the three roots and of `tv_root` when
 //! it is set (T42-R16), the TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), what a `retry`
 //! re-checks for a waiting job, the four rows about agent mode's menu runtime (`selftest_menu`), and, last, whether
@@ -446,8 +446,8 @@ pub(crate) fn judged(name: &str, version: Option<&str>, minimum: Option<&str>) -
     }
 }
 
-/// The version a tool prints (design part 9.2): the word after "mkvmerge v", "ffprobe version " or "ffmpeg version "
-/// on stdout's first line, or for java the text between the first two `"` of stderr's first line; None otherwise.
+/// The version a tool prints (design part 9.2): the word after "ffprobe version " or "ffmpeg version " on stdout's
+/// first line, or for java the text between the first two `"` of stderr's first line; None otherwise.
 /// Def: T26. Use: T26.
 pub(crate) fn version_in(tool: Tool, stdout: &str, stderr: &str) -> Option<String> {
     let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
@@ -457,7 +457,6 @@ pub(crate) fn version_in(tool: Tool, stdout: &str, stderr: &str) -> Option<Strin
         Some(word.to_string())
     };
     match tool {
-        Tool::Mkvmerge => after(first(stdout), "mkvmerge v"),
         Tool::Ffprobe => after(first(stdout), "ffprobe version "),
         Tool::Ffmpeg => after(first(stdout), "ffmpeg version "),
         Tool::Java => {
@@ -484,20 +483,18 @@ pub(crate) enum VersionRun {
     Cancelled,
 }
 
-/// The arguments of `tool`'s version run: `--version` for mkvmerge, `-version` for the others. Def: T35-12.
-/// Use: T35-12.
-pub(crate) fn version_args(tool: Tool) -> Vec<String> {
-    let flag = if tool == Tool::Mkvmerge { "--version" } else { "-version" };
-    vec![flag.to_string()]
+/// The arguments of the version run of ffprobe, ffmpeg and java. Def: T35-12. Use: T35-12.
+pub(crate) fn version_args() -> Vec<String> {
+    vec!["-version".to_string()]
 }
 
-/// Runs `<program> --version` (mkvmerge) or `-version` (ffprobe, ffmpeg, java) under `limits.header`, recorded at
+/// Runs `<program> -version` (ffprobe, ffmpeg, java) under `limits.header`, recorded at
 /// `out` (`<data>/selftest/<tool>-version.txt`, design part 7.2): a run that completed, whatever its exit code, is
 /// read with `version_in`; a run that could not be recorded or started, one the header limit killed and one the
 /// cancel token ended are each told apart, with no version (the review of pull request #21 (X3)). Def: T26.
 /// Use: T26.
 pub(crate) fn tool_version(ctx: &ToolCtx, tool: Tool, program: &Path, out: &Path) -> VersionRun {
-    let ran = run_recorded(ctx, program, &version_args(tool), out, Some(ctx.limits.header), false, &mut |_| {
+    let ran = run_recorded(ctx, program, &version_args(), out, Some(ctx.limits.header), false, &mut |_| {
         LineAction::Continue
     });
     let run = match ran {
@@ -561,11 +558,11 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-/// The engine's memory of judged tool files (T35-R20, ruling T35-E11): for each file of mkvmerge, ffprobe or ffmpeg
-/// whose version ran in this engine run, its stamp then and sentence 16 when the version was below the minimum. One
-/// value is made where the engine starts and shared by the steps (`RealSteps`) and the checks (`CheckEnv`), so a file
-/// is judged once per engine run, and again when its size or time changes. A check of a waiting job runs the version
-/// again and replaces the entry. Def: T35-12. Use: T35-12.
+/// The engine's memory of judged tool files (T35-R20, ruling T35-E11): for each file of ffprobe or ffmpeg whose version
+/// ran in this engine run, its stamp then and sentence 16 when the version was below the minimum. One value is made
+/// where the engine starts and shared by the steps (`RealSteps`) and the checks (`CheckEnv`), so a file is judged once
+/// per engine run, and again when its size or time changes. A check of a waiting job runs the version again and
+/// replaces the entry. Def: T35-12. Use: T35-12.
 #[derive(Default)]
 pub(crate) struct JudgedTools {
     files: Mutex<BTreeMap<PathBuf, (Stamp, Option<String>)>>,
@@ -1306,7 +1303,7 @@ impl CheckEnv {
     }
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
-    /// `makemkvcon` runs), the drives (`drive_check`, EP-R18), mkvmerge, ffprobe, ffmpeg, java, the three roots
+    /// `makemkvcon` runs), the drives (`drive_check`, EP-R18), ffprobe, ffmpeg, java, the three roots
     /// (`tuning_root` by `tuning_root_check`, KP3-E10), `tv_root` (`tv_root_check`, T42-R16), the TMDb token and the
     /// two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), a webhook that is switched off passing
     /// unasked (the desktop app's engine part, task 3), then the four of agent mode's menu runtime (`menu_checks`,
@@ -1341,7 +1338,7 @@ impl CheckEnv {
                 made.push(drive_check(&self.host.optical_drives(), letters.as_deref()));
             }
         }
-        let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
+        let tools = [Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
         made.extend(tools.into_iter().filter(|tool| wants(tool.as_str())).map(|tool| self.tool_check(settings, tool)));
         made.extend(self.folder_rows(settings, names));
         // Each of these three can wait for the network, and the engine's stop waits for this thread.
@@ -1472,7 +1469,7 @@ impl CheckEnv {
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `ffprobe`
     /// found and `makemkv`'s check showing a usable `makemkvcon` (found, and a version of at least
     /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, the tools
-    /// its steps use (`needed_tools`) found give ToolFound { Mkvmerge }. A needed tool below its minimum gives None too
+    /// its steps use (`needed_tools`) found give ToolFound { Ffprobe }. A needed tool below its minimum gives None too
     /// (T35-R20): with `job_dir`, a re-check on its own thread, its version runs again, recorded at
     /// `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the check's cancel token ended gives
     /// None; without, on the owner thread after a self-test, the memory alone is read, so no tool runs there and a file
@@ -1498,7 +1495,7 @@ impl CheckEnv {
             }
         }
         if !disc {
-            return Some(Event::ToolFound { tool: Tool::Mkvmerge });
+            return Some(Event::ToolFound { tool: Tool::Ffprobe });
         }
         let check = makemkv();
         let minimum = &settings.makemkv_min_version;
@@ -1548,7 +1545,6 @@ impl CheckEnv {
 fn names_its_own(settings: &Settings, tool: Tool) -> bool {
     let paths = &settings.tool_paths;
     match tool {
-        Tool::Mkvmerge => paths.mkvmerge.is_some(),
         Tool::Ffprobe => paths.ffprobe.is_some(),
         Tool::Ffmpeg => paths.ffmpeg.is_some(),
         Tool::Makemkvcon | Tool::Java => false,
@@ -2535,9 +2531,9 @@ pub(crate) mod tests {
                    text(CheckCode::Ok, "java printed no version", None));
         assert_eq!(version_check("ffmpeg", VersionRun::NotRun("access is denied".to_string()), minimum),
                    text(CheckCode::NotRun, "ffmpeg could not run: access is denied", None));
-        assert_eq!(version_check("mkvmerge", VersionRun::PastLimit, Some("65.0")),
+        assert_eq!(version_check("ffprobe", VersionRun::PastLimit, minimum),
                    text(CheckCode::NotRun,
-                        "mkvmerge did not finish its version run within the header limit and was killed", None));
+                        "ffprobe did not finish its version run within the header limit and was killed", None));
         assert_eq!(version_check("java", VersionRun::Cancelled, None),
                    text(CheckCode::Cancelled, "the version run was cancelled", None));
     }
@@ -2571,11 +2567,10 @@ pub(crate) mod tests {
     #[test]
     fn version_lines_are_read_per_tool() {
         use lazymkv_core::job::Tool;
-        assert_eq!(version_in(Tool::Mkvmerge, "mkvmerge v88.0 ('Synthetic') 64-bit\n", "").as_deref(), Some("88.0"));
         assert_eq!(version_in(Tool::Ffprobe, "ffprobe version 7.1 Copyright\n", "").as_deref(), Some("7.1"));
         assert_eq!(version_in(Tool::Ffmpeg, "ffmpeg version 7.1 Copyright\n", "").as_deref(), Some("7.1"));
         assert_eq!(version_in(Tool::Java, "", "openjdk version \"21.0.2\" 2024-01-16\n").as_deref(), Some("21.0.2"));
-        assert_eq!(version_in(Tool::Mkvmerge, "something else\n", ""), None);
+        assert_eq!(version_in(Tool::Ffprobe, "something else\n", ""), None);
     }
 
     #[test]
@@ -2832,10 +2827,9 @@ pub(crate) mod tests {
         let s = Scratch::new("tool-named");
         let env = CheckEnv { resources: Some(s.0.join("resources")), ..fake_env(&s.0) };
         fs::create_dir(s.0.join("resources")).unwrap();
-        let tools = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        let tools = [Tool::Ffprobe, Tool::Ffmpeg];
         let nowhere = s.0.join("nowhere").display().to_string();
         let mut named = Settings::default();
-        named.tool_paths.mkvmerge = Some(nowhere.clone());
         named.tool_paths.ffprobe = Some(nowhere.clone());
         named.tool_paths.ffmpeg = Some(nowhere);
         let word = |settings: &Settings, tool: Tool| {
@@ -2856,7 +2850,6 @@ pub(crate) mod tests {
             fs::write(&file, "no program\n").unwrap();
             let mut own = Settings::default();
             let path = match tool {
-                Tool::Mkvmerge => &mut own.tool_paths.mkvmerge,
                 Tool::Ffprobe => &mut own.tool_paths.ffprobe,
                 _ => &mut own.tool_paths.ffmpeg,
             };
@@ -3287,7 +3280,6 @@ pub(crate) mod tests {
             movies_root: movies.to_str().map(str::to_string), tv_root: s.0.join("absent").to_str().map(str::to_string),
             ..Settings::default() };
         whole.tool_paths.makemkvcon = tool.clone();
-        whole.tool_paths.mkvmerge = tool.clone();
         whole.tool_paths.java = tool;
         whole.messages.webhook = false;
         let host = Arc::new(FakeHost::new("2026-10-23", 1_792_800_000));
@@ -3316,7 +3308,7 @@ pub(crate) mod tests {
             }
             let stopped = rows.iter().filter(|row| row.code == CheckCode::Cancelled).map(|row| row.name.as_str());
             // `webhook_url` is switched off, so its row asks nobody anyway.
-            let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root",
+            let unrun = ["ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root",
                 "tv_root", "tmdb_token", "ha_webhook_url", "menu_runtime", "menu_launcher", "menu_access", "menu_java",
                 "start_at_sign_in"];
             let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
@@ -3394,8 +3386,7 @@ pub(crate) mod tests {
             ..Settings::default() };
         fs::write(s.0.join("tool"), "a made-up tool\n").unwrap();
         let (paths, tool) = (&mut settings.tool_paths, Some(s.0.join("tool").display().to_string()));
-        for path in [&mut paths.makemkvcon, &mut paths.mkvmerge, &mut paths.ffprobe, &mut paths.ffmpeg, &mut paths.java]
-        {
+        for path in [&mut paths.makemkvcon, &mut paths.ffprobe, &mut paths.ffmpeg, &mut paths.java] {
             path.clone_from(&tool);
         }
         let limits = Limits { after_kill: Duration::ZERO, ..Limits::from_settings(&settings) };
@@ -3423,7 +3414,7 @@ pub(crate) mod tests {
             ];
             let expected = match name {
                 "makemkvcon" | "drive" => [1, 1, 0, 0, 0],
-                "mkvmerge" | "ffprobe" | "ffmpeg" | "java" => [0, 1, 0, 0, 0],
+                "ffprobe" | "ffmpeg" | "java" => [0, 1, 0, 0, 0],
                 "staging_root" | "tuning_root" | "movies_root" | "tv_root" => [0, 0, 1, 0, 0],
                 "tmdb_token" | "ha_webhook_url" | "webhook_url" => [0, 0, 0, 1, 0],
                 "start_at_sign_in" => [0, 0, 0, 0, 1],
@@ -3444,16 +3435,15 @@ pub(crate) mod tests {
     #[test]
     fn tool_found_is_none_while_a_needed_tool_is_below_its_minimum() {
         let s = Scratch::new("tool-found-below");
-        let (mkvmerge, ffprobe, ffmpeg) = (s.0.join("mkvmerge"), s.0.join("ffprobe"), s.0.join("ffmpeg"));
-        for tool in [&mkvmerge, &ffprobe, &ffmpeg] {
+        let (ffprobe, ffmpeg) = (s.0.join("ffprobe"), s.0.join("ffmpeg"));
+        for tool in [&ffprobe, &ffmpeg] {
             fs::write(tool, "a made-up tool\n").unwrap();
         }
         let mut settings = Settings::default();
-        settings.tool_paths.mkvmerge = Some(mkvmerge.display().to_string());
         settings.tool_paths.ffprobe = Some(ffprobe.display().to_string());
         settings.tool_paths.ffmpeg = Some(ffmpeg.display().to_string());
         let env = fake_env(&s.0);
-        let found = Some(Event::ToolFound { tool: Tool::Mkvmerge });
+        let found = Some(Event::ToolFound { tool: Tool::Ffprobe });
         let tool_found = || env.tool_found(&settings, &State::Inspecting, None, || not_checked("makemkvcon"));
         assert_eq!(tool_found(), found, "a tool never judged");
         let completed = |version: &str| VersionRun::Completed(Some(version.to_string()));
@@ -3477,9 +3467,7 @@ pub(crate) mod tests {
         assert_eq!(tool_found(), None);
         let returning_to = |state: State| env.tool_found(&settings, &state, None, || not_checked("makemkvcon"));
         assert_eq!(returning_to(State::Remuxing), None);
-        // FM-13: no step of a film runs mkvmerge, so it holds no return.
         env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("7.1"));
-        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("64.0"));
         assert_eq!((tool_found(), returning_to(State::Remuxing)), (found.clone(), found));
     }
 
@@ -3515,7 +3503,7 @@ pub(crate) mod tests {
         settings.tool_paths.ffprobe = Some(ffprobe.display().to_string());
         settings.tool_paths.ffmpeg = Some(ffmpeg.display().to_string());
         let env = fake_env(&s.0);
-        let found = Some(Event::ToolFound { tool: Tool::Mkvmerge });
+        let found = Some(Event::ToolFound { tool: Tool::Ffprobe });
         let remuxing = |job_dir: Option<&Path>| {
             env.tool_found(&settings, &State::Remuxing, job_dir, || not_checked("makemkvcon"))
         };

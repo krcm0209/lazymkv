@@ -56,12 +56,10 @@ impl std::str::FromStr for EditionStyle {
 /// (6.4 step 10a); None means auto. A settings file may name only the programs it overrides; an unknown program is
 /// refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "WrittenToolPaths")]
 pub struct ToolPaths {
     /// MakeMKV's `makemkvcon` (4.4).
     pub makemkvcon: Option<String>,
-    /// MKVToolNix's `mkvmerge` (4.4).
-    pub mkvmerge: Option<String>,
     /// FFmpeg's `ffprobe` (4.4).
     pub ffprobe: Option<String>,
     /// `ffmpeg`, which 6.4 step 10a runs.
@@ -70,6 +68,27 @@ pub struct ToolPaths {
     pub java: Option<String>,
     /// The runtime file agent mode plays menus with; without it no map is made (design AD-4).
     pub menu_runtime: Option<String>,
+}
+
+/// `tool_paths` as it is read: a key that no version of lazymkv has written is refused, and `mkvmerge`, which older
+/// versions wrote and lazymkv no longer runs, is read and dropped.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WrittenToolPaths {
+    makemkvcon: Option<String>,
+    #[serde(rename = "mkvmerge")]
+    _mkvmerge: Option<String>,
+    ffprobe: Option<String>,
+    ffmpeg: Option<String>,
+    java: Option<String>,
+    menu_runtime: Option<String>,
+}
+
+impl From<WrittenToolPaths> for ToolPaths {
+    fn from(written: WrittenToolPaths) -> ToolPaths {
+        let WrittenToolPaths { makemkvcon, _mkvmerge, ffprobe, ffmpeg, java, menu_runtime } = written;
+        ToolPaths { makemkvcon, ffprobe, ffmpeg, java, menu_runtime }
+    }
 }
 
 /// `menu_agent_command`: one command for every role, or one for each (AD-4). Serialises as it was read. It is read by
@@ -1003,7 +1022,7 @@ mod tests {
         assert!(settings.tool_paths.menu_runtime.is_none());
         assert_eq!(
             settings.tool_paths,
-            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
+            ToolPaths { makemkvcon: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
         );
     }
 
@@ -1022,7 +1041,7 @@ mod tests {
                 r#""stall_timeout_s":300,"read_error_rate":20,"exit_wait_min":30,"read_error_limit_min":15,"#,
                 r#""makemkv_min_version":"2.0.0","#,
                 r#""menu_agent_command":[],"menu_agent_env":[],"#,
-                r#""tool_paths":{"makemkvcon":null,"mkvmerge":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
+                r#""tool_paths":{"makemkvcon":null,"ffprobe":null,"ffmpeg":null,"java":null,"#,
                 r#""menu_runtime":null},"#,
                 r#""messages":{"windows":true,"home_assistant":true,"webhook":true},"version_check":true}"#,
             )
@@ -1177,11 +1196,30 @@ mod tests {
         assert!(serde_json::from_str::<EditionStyle>(r#""versions""#).is_err());
     }
 
+    /// An older version wrote `tool_paths.mkvmerge`, null or a path. The file still loads, what a client of that
+    /// version sends still changes the settings, the key is written nowhere, and a misspelt key is still refused.
+    #[test]
+    fn an_old_settings_file_with_mkvmerge_loads_and_is_written_without_it() {
+        for old in ["null", r#""C:\\Tools\\mkvmerge.exe""#] {
+            let text = format!(r#"{{"tool_paths": {{"mkvmerge": {old}, "ffprobe": "C:\\Tools\\ffprobe.exe"}}}}"#);
+            let (settings, problems) = Settings::from_json(&text).unwrap();
+            assert_eq!(problems, vec![]);
+            assert_eq!(settings.tool_paths.ffprobe.as_deref(), Some(r"C:\Tools\ffprobe.exe"));
+            let written = serde_json::to_string(&settings).unwrap();
+            assert!(!written.contains("mkvmerge"), "{written}");
+            let Value::Object(changes) = serde_json::from_str(&text).unwrap() else { panic!("an object") };
+            let changed = Settings::default().changed(changes).unwrap();
+            assert!(!serde_json::to_string(&changed).unwrap().contains("mkvmerge"));
+        }
+        let refusal = Settings::from_json(r#"{"tool_paths": {"mkvmerg": null}}"#).unwrap_err();
+        assert!(refusal.starts_with("tool_paths: unknown field `mkvmerg`"), "{refusal}");
+    }
+
     #[test]
     fn tool_paths_default_to_auto_and_name_each_program() {
         assert_eq!(
             ToolPaths::default(),
-            ToolPaths { makemkvcon: None, mkvmerge: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
+            ToolPaths { makemkvcon: None, ffprobe: None, ffmpeg: None, java: None, menu_runtime: None }
         );
         let paths: ToolPaths = serde_json::from_str(
             r#"{"makemkvcon": "C:\\Program Files (x86)\\MakeMKV\\makemkvcon64.exe", "java": "C:\\Java\\bin\\java.exe"}"#,
@@ -1191,7 +1229,6 @@ mod tests {
             paths,
             ToolPaths {
                 makemkvcon: Some(r"C:\Program Files (x86)\MakeMKV\makemkvcon64.exe".to_string()),
-                mkvmerge: None,
                 ffprobe: None,
                 ffmpeg: None,
                 java: Some(r"C:\Java\bin\java.exe".to_string()),
@@ -1691,7 +1728,7 @@ mod tests {
             "auto_threshold": 0.9,
             "edition_style": "plex",
             "jellyfin10_compat": true,
-            "tool_paths": {"mkvmerge": "C:\\Tools\\mkvmerge.exe"}
+            "tool_paths": {"ffprobe": "C:\\Tools\\ffprobe.exe"}
         }"#;
         assert_eq!(
             Settings::from_json(text),
@@ -1704,7 +1741,7 @@ mod tests {
                     auto_threshold: 0.9,
                     edition_style: EditionStyle::Plex,
                     jellyfin10_compat: true,
-                    tool_paths: ToolPaths { mkvmerge: Some(r"C:\Tools\mkvmerge.exe".to_string()), ..ToolPaths::default() },
+                    tool_paths: ToolPaths { ffprobe: Some(r"C:\Tools\ffprobe.exe".to_string()), ..ToolPaths::default() },
                     ..Settings::default()
                 },
                 vec![]

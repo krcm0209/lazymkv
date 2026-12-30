@@ -4584,10 +4584,10 @@ mod due_passes {
     }
 
     /// With one sound track no pass over the sound is due. `ffmpeg` is found for the subtitles all the same, which are
-    /// its only run, and `mkvmerge`, which copied them out before, is not asked for.
+    /// its only run.
     #[test]
     fn only_the_subtitle_pass_finds_ffmpeg() {
-        let h = harness(&[TWO_SUBS], json!({"tool_paths": {"mkvmerge": null}}));
+        let h = harness(&[TWO_SUBS], json!({}));
         let id = until_decided(&h);
         let doc = json_of(&label(&h, &id).join("decide.json"));
         assert_eq!(words(&doc), [NOT_DUE, NOT_DUE, RAN]);

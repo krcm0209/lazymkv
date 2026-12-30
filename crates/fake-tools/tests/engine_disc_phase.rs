@@ -1376,16 +1376,6 @@ fn no_ffprobe_starts_no_disc() {
     assert!(!h.staging().join(&id).join("rip").exists());
 }
 
-/// FM-11, FM-13: a film needs no mkvmerge, from the disc to the library. Without it the job never waits.
-#[test]
-fn a_film_is_filed_without_mkvmerge() {
-    let h = harness(&[], json!({"tool_paths": {"mkvmerge": null}}));
-    let id = run_to(&h, "Filed");
-    h.settle();
-    assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"));
-    assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ToolMissing { .. })), "{:?}", events(&h, &id));
-}
-
 /// Review round 1, V8, and FM-11: ffprobe lost after the scan stops the job before RipTitle runs makemkvcon, so no rip
 /// is made that VerifyFile could not check and a return would delete.
 #[test]

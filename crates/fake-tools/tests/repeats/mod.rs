@@ -366,10 +366,10 @@ fn an_extra_filed_with_every_track_is_made_again() {
     assert!(note.starts_with("t02-00902: left out: ") && note.ends_with(THERE), "{note}");
 }
 
-/// FM-13: from the disc to the last filed extra no `mkvmerge` runs, not even for its version. The job reads what it has
-/// ripped and made, its own file that is made again, and a file that somebody has put in the place of another one.
+/// FM-13: the job reads what it has ripped and made, its own file that is made again, and a file that somebody has put
+/// in the place of another one.
 #[test]
-fn no_mkvmerge_runs_in_a_job_with_extras() {
+fn a_job_with_extras_reads_a_file_put_in_the_place_of_another() {
     let h = two_names();
     let id = filed_whole(&h);
     fs::write(h.library().join(FOLDER).join(MAKING), THEIRS).unwrap();
@@ -380,9 +380,6 @@ fn no_mkvmerge_runs_in_a_job_with_extras() {
     for key in [EXTRAS[0], EXTRAS[1]] {
         assert!(h.job_dir(&id).join(key).join("found-header.json").is_file(), "{key}");
     }
-    let is_mkvmerge = |spawn: &Spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
-    let runs: Vec<Spawn> = h.spawns().into_iter().filter(is_mkvmerge).collect();
-    assert!(runs.is_empty(), "{runs:?}");
 }
 
 /// FM-R3: the job's own file, without the copies, is one that an older engine made with `mkvmerge`, which calls its

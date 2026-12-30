@@ -9,7 +9,7 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_platform::{Host, SecretStore, Spawn};
+use lazymkv_platform::{Host, SecretStore};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -288,17 +288,6 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
         read_json(&harness.data().join("drives.json")),
         json!({"format": "lazymkv drives v1", "drives": {"tok0": {"fingerprint": null, "handled": false}}, "drive_incapable": []})
     );
-}
-
-/// FM-13: from the disc to the filed film no `mkvmerge` runs, not even for its version. The job has no extras;
-/// one that has some is in engine_extras.rs (`no_mkvmerge_runs_in_a_job_with_extras`).
-#[test]
-fn no_mkvmerge_runs_in_a_whole_job() {
-    let (harness, _) = filed_job();
-    assert!(harness.library().join(FILM).join(format!("{FILM} - 1080p.mkv")).is_file());
-    let is_mkvmerge = |spawn: &Spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
-    let runs: Vec<Spawn> = harness.spawns().into_iter().filter(is_mkvmerge).collect();
-    assert!(runs.is_empty(), "{runs:?}");
 }
 
 #[test]

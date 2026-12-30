@@ -1206,7 +1206,7 @@ fn an_old_ffmpeg_lets_the_disc_phase_finish_and_holds_the_file_phase() {
 #[test]
 fn a_tool_whose_version_cannot_be_read_holds_no_job() {
     let (h, mut c) = watched_over(&[], limits(|_| {}));
-    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+    for tool in ["ffprobe", "ffmpeg"] {
         fs::write(h.tools().join(format!("{tool}-version.txt")), "a made-up build with no version line\n").unwrap();
     }
     insert(&h);
@@ -1214,15 +1214,15 @@ fn a_tool_whose_version_cannot_be_read_holds_no_job() {
     assert_eq!(updates.last().unwrap()["state"]["state"], json!("Filed"), "{updates:?}");
 }
 
-/// The version runs among the harness's spawns, as (tool, count), for the three judged tools.
+/// The version runs among the harness's spawns, as (tool, count), for the two judged tools.
 fn version_runs(h: &Harness) -> Vec<(String, usize)> {
     let spawns = h.spawns();
-    ["mkvmerge", "ffprobe", "ffmpeg"]
+    ["ffprobe", "ffmpeg"]
         .into_iter()
         .map(|tool| {
             let runs = spawns.iter().filter(|spawn| {
                 spawn.program.file_stem().is_some_and(|stem| stem == tool)
-                    && spawn.args.iter().any(|arg| arg == "--version" || arg == "-version")
+                    && spawn.args.iter().any(|arg| arg == "-version")
             });
             (tool.to_string(), runs.count())
         })
@@ -1230,7 +1230,7 @@ fn version_runs(h: &Harness) -> Vec<(String, usize)> {
 }
 
 /// T35-R20: a tool file is judged once per engine run. Two jobs run every step of a film that needs a judged tool, and
-/// the spawns hold one version run of each. No step of a film needs `mkvmerge` (FM-13).
+/// the spawns hold one version run of each.
 #[test]
 fn a_tool_is_judged_once_per_engine_run() {
     let (h, mut c) = watched_over(&["movie-direct-two-audio"], limits(|_| {}));
@@ -1244,7 +1244,7 @@ fn a_tool_is_judged_once_per_engine_run() {
     insert(&h);
     let second = id.replace("-1", "-2");
     c.until_state(Some(&second), "Filed");
-    let judged = [("mkvmerge", 0), ("ffprobe", 1), ("ffmpeg", 1)].map(|(tool, runs)| (tool.to_string(), runs));
+    let judged = [("ffprobe", 1), ("ffmpeg", 1)].map(|(tool, runs)| (tool.to_string(), runs));
     assert_eq!(version_runs(&h), judged);
 }
 
@@ -1263,7 +1263,7 @@ fn the_check_returns_a_held_job_once_the_tool_is_new_enough() {
     h.settle();
     assert_eq!(h.transitions(&id).len(), lines, "a retry returned the job while the tool was still too old");
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct");
-    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+    for tool in ["ffprobe", "ffmpeg"] {
         let name = format!("{tool}-version.txt");
         fs::copy(base.join(&name), h.tools().join(&name)).unwrap();
     }

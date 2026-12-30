@@ -242,7 +242,7 @@ jobs:
           }
           "LAZYMKV_TEST_MKVMERGE=$mkvmerge" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # All 18 layer 2 tests must pass with nothing skipped: a missing component of the minimal build fails here.
+      # All 15 layer 2 tests must pass with nothing skipped: a missing component of the minimal build fails here.
       - name: Layer 2 with the minimal programs
         shell: bash
         env:
@@ -252,8 +252,8 @@ jobs:
           set -euo pipefail
           log="$(cygpath -u "$RUNNER_TEMP")/layer2.txt"
           cargo test -p fake-tools --locked --test layer2 -- --nocapture 2>&1 | tee "$log"
-          if ! grep -q 'test result: ok\. 18 passed; 0 failed' "$log"; then
-            echo "::error::layer 2 did not end with 18 passed and 0 failed"
+          if ! grep -q 'test result: ok\. 15 passed; 0 failed' "$log"; then
+            echo "::error::layer 2 did not end with 15 passed and 0 failed"
             exit 1
           fi
           if grep -n 'skipped:' "$log"; then

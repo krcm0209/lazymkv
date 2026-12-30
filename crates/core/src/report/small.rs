@@ -483,7 +483,7 @@ mod tests {
     use crate::verify::ReadError;
 
     const SETTINGS: &str = r#"{ "staging_root": "D:\\Zqstage", "movies_root": "\\\\zqnas\\zqshare\\films",
-        "minlength_s": 120, "auto_threshold": 0.9, "tool_paths": { "mkvmerge": "C:\\Zqtools\\mkvmerge.exe" },
+        "minlength_s": 120, "auto_threshold": 0.9, "tool_paths": { "ffmpeg": "C:\\Zqtools\\ffmpeg.exe" },
         "menu_agent_command": ["Zqagent", "--zqflag"], "menu_agent_env": [], "zqkey": "Zqvalue" }"#;
 
     /// A scan of an invented UHD disc with one title.
@@ -700,7 +700,7 @@ mod tests {
                     { "tool": "mkvmerge identify", "exit_code": 1 }, { "tool": "mkvmerge remux", "exit_code": 2 }
                 ],
                 "settings_changed": [
-                    "staging_root", "movies_root", "auto_threshold", "menu_agent_command", "tool_paths.mkvmerge"
+                    "staging_root", "movies_root", "auto_threshold", "menu_agent_command", "tool_paths.ffmpeg"
                 ],
                 "agent_mode": "on"
             })

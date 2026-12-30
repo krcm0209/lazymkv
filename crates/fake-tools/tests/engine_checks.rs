@@ -225,7 +225,7 @@ fn a_disc_does_not_wait_for_a_check_that_hangs() {
     c.until_state(None, "Scanned");
     gate.release();
     let Reply::Ok { result, .. } = c.reply_to(check).1 else { panic!("the check was refused") };
-    assert_eq!((word(&result, "movies_root"), word(&result, "mkvmerge")), ("ok", "not_checked"));
+    assert_eq!((word(&result, "movies_root"), word(&result, "ffprobe")), ("ok", "not_checked"));
 }
 
 #[test]

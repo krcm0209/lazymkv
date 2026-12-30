@@ -138,11 +138,12 @@ pub struct Failure {
 pub enum Tool {
     /// MakeMKV's command-line program: scan, rip, whole-disc copy (4.4).
     Makemkvcon,
-    /// MKVToolNix's mkvmerge: the header of an extra's finished file, and of a library file that may be an extra
-    /// already there (4.4).
-    Mkvmerge,
-    /// FFmpeg's ffprobe: the header check of the rip and of a film's finished file, the comparison of the two, audio
+    /// FFmpeg's ffprobe: the header check of the rip and of a finished file, the comparison of the two, audio
     /// profiles and subtitle packet timings (4.4).
+    ///
+    /// Reads `mkvmerge` too: a journal that an older version wrote names that program as a tool a job waited for, or
+    /// found. lazymkv no longer runs it, and what it did, `ffprobe` and `ffmpeg` do.
+    #[serde(alias = "mkvmerge")]
     Ffprobe,
     /// FFmpeg itself: the copy of the subtitles, the decode of 6.4 step 10a, and the finished file.
     Ffmpeg,
@@ -152,13 +153,12 @@ pub enum Tool {
 
 impl Tool {
     /// Every tool, in 4.4's order with ffmpeg after ffprobe.
-    pub const ALL: [Tool; 5] = [Tool::Makemkvcon, Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
+    pub const ALL: [Tool; 4] = [Tool::Makemkvcon, Tool::Ffprobe, Tool::Ffmpeg, Tool::Java];
 
     /// The serde spelling: the program's name.
     pub fn as_str(self) -> &'static str {
         match self {
             Tool::Makemkvcon => "makemkvcon",
-            Tool::Mkvmerge => "mkvmerge",
             Tool::Ffprobe => "ffprobe",
             Tool::Ffmpeg => "ffmpeg",
             Tool::Java => "java",
@@ -1126,13 +1126,13 @@ fn back_to(return_to: &State) -> (State, Vec<Action>) {
 
 /// 10.2's ToolMissing row for every tool but Java (which `any_state` holds): without makemkvcon the disc phase and an
 /// extraction wait; without ffprobe, which checks each rip, every disc- and file-phase state waits ("no disc is
-/// started"); without mkvmerge or ffmpeg the file phase waits and the disc phase runs on, unchanged ("the disc phase
-/// runs and the file phase waits").
+/// started"); without ffmpeg the file phase waits and the disc phase runs on, unchanged ("the disc phase runs and the
+/// file phase waits").
 fn tool_missing(state: &State, tool: Tool) -> Option<(State, Vec<Action>)> {
     let waits = match tool {
         Tool::Makemkvcon => state.is_disc_phase() || matches!(state, State::Extracting),
         Tool::Ffprobe => state.is_disc_phase() || state.is_file_phase(),
-        Tool::Mkvmerge | Tool::Ffmpeg => {
+        Tool::Ffmpeg => {
             if state.is_disc_phase() {
                 return Some((state.clone(), Vec::new()));
             }

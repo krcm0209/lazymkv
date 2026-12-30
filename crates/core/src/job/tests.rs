@@ -4,6 +4,7 @@
 
 use crate::folders::FolderAnswer;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use crate::record::Transition;
 use crate::remembered::{
     AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry,
     TitleRole,
@@ -284,10 +285,32 @@ fn a_failure_is_written_with_its_class_and_its_output_cause_or_null() {
     assert_eq!(back, output(OutputCause::WriteError));
 }
 
+/// A journal of an older version names `mkvmerge` as the tool a job waited for, or found. The line reads as
+/// `ffprobe`, so it is not lost; the old word is written nowhere and is no tool's name.
+#[test]
+fn a_journal_line_that_names_mkvmerge_reads_as_ffprobe() {
+    let tool = Tool::Ffprobe;
+    for (word, event) in [("ToolMissing", Event::ToolMissing { tool }), ("ToolFound", Event::ToolFound { tool })] {
+        let line = format!(
+            concat!(
+                r#"{{"time_unix":1800000000,"event":{{"event":"{}","tool":"mkvmerge"}},"#,
+                r#""old":{{"state":"Inspecting"}},"#,
+                r#""new":{{"state":"AwaitingTool","return_to":{{"state":"Inspecting"}}}},"actions":[]}}"#,
+            ),
+            word
+        );
+        let read: Transition = serde_json::from_str(&line).unwrap();
+        assert_eq!(read.event, Some(event), "{word}");
+        let written = serde_json::to_string(&read).unwrap();
+        assert!(written.contains(r#""tool":"ffprobe""#) && !written.contains("mkvmerge"), "{written}");
+    }
+    assert!("mkvmerge".parse::<Tool>().is_err());
+}
+
 #[test]
 fn the_tools_are_spelt_as_their_program_names() {
     let spelt: Vec<&str> = Tool::ALL.into_iter().map(Tool::as_str).collect();
-    assert_eq!(spelt, ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg", "java"]);
+    assert_eq!(spelt, ["makemkvcon", "ffprobe", "ffmpeg", "java"]);
     for tool in Tool::ALL {
         assert_eq!(json(&tool), format!("\"{}\"", tool.as_str()));
         assert_eq!(tool.as_str().parse::<Tool>(), Ok(tool));
@@ -2075,26 +2098,23 @@ fn a_missing_ffprobe_holds_every_disc_and_file_phase_state() {
 }
 
 #[test]
-fn a_missing_mkvmerge_or_ffmpeg_holds_the_file_phase() {
-    for tool in [Tool::Mkvmerge, Tool::Ffmpeg] {
-        for state in file_phase_states() {
-            assert_eq!(
-                step(&state, &Event::ToolMissing { tool }),
-                (
-                    State::AwaitingTool { return_to: boxed(state.clone()) },
-                    vec![notify(NotifyEvent::Waiting { reason: WaitReason::Tool })]
-                )
-            );
-        }
+fn a_missing_ffmpeg_holds_the_file_phase() {
+    for state in file_phase_states() {
+        assert_eq!(
+            step(&state, &Event::ToolMissing { tool: Tool::Ffmpeg }),
+            (
+                State::AwaitingTool { return_to: boxed(state.clone()) },
+                vec![notify(NotifyEvent::Waiting { reason: WaitReason::Tool })]
+            )
+        );
     }
 }
 
 #[test]
-fn a_missing_mkvmerge_or_ffmpeg_lets_the_disc_phase_run_on() {
-    for tool in [Tool::Mkvmerge, Tool::Ffmpeg] {
-        for state in disc_phase_states() {
-            assert_eq!(step(&state, &Event::ToolMissing { tool }), (state.clone(), Vec::new()), "{tool:?} {state:?}");
-        }
+fn a_missing_ffmpeg_lets_the_disc_phase_run_on() {
+    for state in disc_phase_states() {
+        let missing = Event::ToolMissing { tool: Tool::Ffmpeg };
+        assert_eq!(step(&state, &missing), (state.clone(), Vec::new()), "{state:?}");
     }
 }
 
@@ -2103,7 +2123,7 @@ fn a_tool_missing_is_rejected_for_a_held_filed_failed_discarded_or_waiting_job_e
     let mut states = resting_states();
     states.extend(waiting_states(State::Ripping));
     for state in states {
-        for tool in [Tool::Makemkvcon, Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg] {
+        for tool in [Tool::Makemkvcon, Tool::Ffprobe, Tool::Ffmpeg] {
             assert!(rejects(&state, &Event::ToolMissing { tool }), "{tool:?} {state:?}");
         }
     }
@@ -2127,7 +2147,7 @@ fn a_waiting_state_returns_only_on_its_own_event() {
         Event::MakeMkvChanged,
         Event::NetworkRetry,
         Event::LookupAnswered,
-        Event::ToolFound { tool: Tool::Mkvmerge },
+        Event::ToolFound { tool: Tool::Ffmpeg },
     ];
     for (index, waiting) in waiting_states(State::Ripping).into_iter().enumerate() {
         for (other, release) in releases.iter().enumerate() {
