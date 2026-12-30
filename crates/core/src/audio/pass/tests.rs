@@ -535,3 +535,22 @@ fn the_level_arguments_write_checksums_only_when_asked() {
     want.extend(["-c", "copy", "-f", "streamhash", "-hash", "md5", "streamhash.txt"].map(String::from));
     assert_eq!(level_args("title_t00.mkv", &g, Some(&s)), want);
 }
+
+/// The checksums of an extra's tracks are read by track ID, whatever the kind of the track, in both of FFmpeg's forms;
+/// the audio pass goes on reading sound alone.
+#[test]
+fn every_kind_of_track_has_its_checksum() {
+    let [a, b, c] = ["0", "1", "2"].map(|sign| sign.repeat(32));
+    let old = format!("0,v,MD5={a}\n1,a,MD5={b}\n2,s,MD5={c}\n");
+    let new = format!(
+        "#format: stream checksums\n#version: 2\n#hash: MD5\n#media_type 0: video\n#media_type 1: audio\n\
+         #media_type 2: subtitle\n0, 900, {a}\n1, 80, {b}\n2, 7, {c}\n"
+    );
+    let all = BTreeMap::from([(0, a), (1, b), (4, c)]);
+    for text in [&old, &new] {
+        assert_eq!(track_hashes(text, &[0, 1, 4]), Ok(all.clone()));
+        assert_eq!(parse_streamhash(text, 2).unwrap_err(), "streamhash.txt holds 1 of 2 stream hashes");
+        assert_eq!(track_hashes(text, &[0, 1, 4, 5]), Err("3 of 4 tracks have a checksum".to_string()));
+    }
+    assert_eq!(track_hashes(&new.replace("MD5", "SHA256"), &[0]), Err("0 of 1 tracks have a checksum".to_string()));
+}

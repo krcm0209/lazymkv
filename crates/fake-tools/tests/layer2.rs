@@ -8,7 +8,7 @@
 //! files are made by the FFmpeg LAZYMKV_TEST_FFMPEG_FULL names when it is set, else by the ffmpeg under test (T6-R8).
 //! The tests of FFmpeg's copy and of the quick check (FM-R6 to FM-R20) come last, from `Copying` on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use lazymkv_core::audio::levels::parse_levels;
 use lazymkv_core::audio::pass::{
     centre, ffmpeg_args, graph, last_peak, level_args, level_graph, parse_layouts, parse_streamhash, pass_streams,
-    peak_clipped, proxy_check, series_file, GAIN_FIRST_DB,
+    peak_clipped, proxy_check, series_file, track_hashes, GAIN_FIRST_DB,
 };
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::OutputStream;
@@ -37,8 +37,8 @@ use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
     copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, extract, extract_args,
     final_args, header, ident, layouts_args, packets, packets_args, piece_args, piece_differences, pieces, probe,
-    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, CancelToken, Limits, Piece, ToolCtx,
-    TrackPair,
+    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, with_suffix,
+    CancelToken, Limits, Piece, ToolCtx, TrackPair,
 };
 use serde_json::json;
 
@@ -686,6 +686,16 @@ impl Copying {
         String::from_utf8(output.stdout).unwrap().lines().filter_map(packet).collect()
     }
 
+    /// What there is to say of a piece whose reading into `out` failed. A second read tells whether the file is at
+    /// fault or only that one read: on 2026-12-30 one of 24 runs on Windows found no picture, and nothing said why.
+    fn read_again(&self, file: &Path, piece: Piece, seconds: u64, out: &Path) -> String {
+        let errors = read(&with_suffix(out, ".stderr"));
+        let packets = self.listed(file, piece, seconds.try_into().unwrap());
+        let (bytes, pictures) = (std::fs::metadata(file).unwrap().len(), Copying::picture_times(&packets).len());
+        let all = packets.len();
+        format!("its errors: {errors:?}; read again, the {bytes} bytes give {all} packets, {pictures} of them pictures")
+    }
+
     /// The times of the pictures among `packets`, in the order they are stored in.
     fn picture_times(packets: &[Listed]) -> Vec<i64> {
         packets.iter().filter(|p| p.track == 0).map(|p| p.time.unwrap()).collect()
@@ -733,7 +743,8 @@ impl Copying {
             let list = |file: &Path, tracks: Vec<u32>| {
                 let out = self.path("piece.txt");
                 let run = |ctx: &ToolCtx| read_piece(ctx, &self.ffprobe, file, *piece, seconds, &tracks, &out);
-                self.env.run(run).unwrap().unwrap()
+                let listing = self.env.run(run).unwrap();
+                listing.unwrap_or_else(|why| panic!("{why}; {}", self.read_again(file, *piece, seconds, &out)))
             };
             let rip = list(raw, pairs.iter().map(|pair| pair.rip).collect());
             let finished = list(&self.path("film.mkv.partial"), pairs.iter().map(|pair| pair.finished).collect());
@@ -1069,4 +1080,24 @@ fn the_check_sees_what_changed() {
     blind.drain(filter + 2..filter + 4);
     let (copied, _) = copying.copy(&raw, &blind);
     assert!(copied.as_ref().is_err_and(|why| says_a_time_changed(why)), "{copied:?}");
+}
+
+/// The checksums that tell which extras repeat: the programs that ship give one for every kind of track, VC-1 too, for
+/// which they have no parser.
+#[test]
+fn real_ffmpeg_gives_a_checksum_for_every_track() {
+    let Some(copying) = Copying::new("layer2-track-hashes") else { return };
+    let hashes = |raw: &Path, tracks: &[i64]| {
+        let (args, out) = (track_hash_args(raw, tracks), copying.path("hashes.txt"));
+        let ran = copying.env.run(|ctx| run_ffmpeg(ctx, &copying.ffmpeg, &args, &out, None, CEILING)).unwrap();
+        ran.unwrap_or_else(|why| panic!("{why}: {}", read(&copying.path("hashes.txt.stderr"))));
+        track_hashes(&read(&out), tracks).unwrap()
+    };
+    let raw = copying.rip(&[]);
+    let all: Vec<i64> = (0..=i64::from(TEXT)).collect();
+    let found = hashes(&raw, &all);
+    assert_eq!(found.values().collect::<BTreeSet<_>>().len(), all.len(), "five tracks, five checksums");
+    assert_eq!(hashes(&raw, &[3, 0]), BTreeMap::from([(0, found[&0].clone()), (3, found[&3].clone())]));
+    let vc1 = copying.scratch.write_path("vc1.mkv", vc1_film(&[0, 42, 83]));
+    assert_eq!(hashes(&vc1, &[0]).len(), 1);
 }

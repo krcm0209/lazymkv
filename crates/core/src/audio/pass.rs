@@ -33,9 +33,10 @@ const GUESSED: &[(i64, &str)] =
 /// ffprobe's spelling of an unnamed layout, "<n> channels (FL+FR+...)" (audio-levels.ps1 line 136, `-match`).
 static SPELLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[0-9]+ channels \(([^()]+)\)$").expect("the layout pattern is valid"));
-/// One line of streamhash.txt (audio-levels.ps1 line 345, `-match`).
-static HASH_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^([0-9]+),a,MD5=([0-9a-f]{32})$").expect("the streamhash pattern is valid"));
+/// One line of streamhash.txt (audio-levels.ps1 line 345, `-match`), with the letter of the stream's kind.
+static HASH_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^([0-9]+),([a-z]),MD5=([0-9a-f]{32})$").expect("the streamhash pattern is valid")
+});
 /// One stream's line of streamhash.txt in FFmpeg 9.1's default format_version 2 (libavformat/hashenc.c's
 /// hash_write_trailer): `<k>, <size>, <digest>`, then `, S=<n>` and a size and digest per coded side data element.
 static HASH_LINE_V2: LazyLock<Regex> = LazyLock::new(|| {
@@ -482,30 +483,45 @@ pub fn parse_streamhash(text: &str, audio_streams: usize) -> Result<Vec<(i64, St
     Ok(hashes.into_iter().collect())
 }
 
-/// Every audio stream's MD5 in `streamhash.txt`, by its k. FFmpeg 9.1's format_version 2 is read beside phase 0's form
-/// (the owner's ruling of 2026-11-22): its stream lines count only under a `#hash: MD5` header, and only for a stream
-/// its `#media_type <k>: audio` line names, the header standing where phase 0's `,a,MD5=` stands. Use: T5-17, and the
-/// problem report (PU-11).
+/// The MD5 of each track of a file that `tools::track_hash_args` had read, by track ID: stream k of what FFmpeg wrote is
+/// `tracks[k]`, of whatever kind. An error when a track has none.
+pub fn track_hashes(text: &str, tracks: &[i64]) -> Result<BTreeMap<i64, String>, String> {
+    let mut hashes = hashes_of(text, |_| true);
+    let found: BTreeMap<i64, String> =
+        (0..).zip(tracks).filter_map(|(k, track)| Some((*track, hashes.remove(&k)?))).collect();
+    if found.len() != tracks.len() {
+        return Err(format!("{} of {} tracks have a checksum", found.len(), tracks.len()));
+    }
+    Ok(found)
+}
+
+/// Every audio stream's MD5 in `streamhash.txt`, by its k. Use: T5-17, and the problem report (PU-11).
 pub(crate) fn stream_hashes(text: &str) -> BTreeMap<i64, String> {
+    hashes_of(text, |kind| kind.eq_ignore_ascii_case("a") || kind.eq_ignore_ascii_case("audio"))
+}
+
+/// The MD5 of every stream whose kind `wanted` takes, by its k. FFmpeg 9.1's format_version 2 is read beside phase 0's
+/// form (the owner's ruling of 2026-11-22): its stream lines count only under a `#hash: MD5` header, and only for a
+/// stream that a `#media_type <k>: <kind>` line names, the header standing where phase 0's `,a,MD5=` stands. The kind
+/// is a letter in phase 0's form and a word in the other.
+fn hashes_of(text: &str, wanted: impl Fn(&str) -> bool) -> BTreeMap<i64, String> {
     let lines = universal_lines(text);
     let md5 = lines.iter().any(|line| HASH_HEADER_V2.captures(line).is_some_and(|c| c[1].eq_ignore_ascii_case("md5")));
-    let audio: BTreeSet<&str> = lines
+    let named: BTreeSet<&str> = lines
         .iter()
         .filter_map(|line| MEDIA_HEADER_V2.captures(line))
-        .filter(|c| c[2].eq_ignore_ascii_case("audio"))
+        .filter(|c| wanted(&c[2]))
         .filter_map(|c| c.get(1).map(|k| k.as_str()))
         .collect();
     let mut hashes: BTreeMap<i64, String> = BTreeMap::new();
     for line in lines {
-        let caps = match HASH_LINE.captures(line) {
-            Some(caps) => caps,
-            None => match HASH_LINE_V2.captures(line) {
-                Some(caps) if md5 && audio.contains(&caps[1]) => caps,
-                _ => continue,
-            },
+        let (k, hash) = match (HASH_LINE.captures(line), HASH_LINE_V2.captures(line)) {
+            (Some(old), _) if wanted(&old[2]) => (old[1].parse(), old[3].to_string()),
+            (None, Some(new)) if md5 && named.contains(&new[1]) => (new[1].parse(), new[2].to_string()),
+            _ => continue,
         };
-        if let Ok(k) = caps[1].parse() {
-            hashes.insert(k, caps[2].to_string());
+        if let Ok(k) = k {
+            hashes.insert(k, hash);
         }
     }
     hashes

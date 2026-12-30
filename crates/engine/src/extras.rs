@@ -13,6 +13,7 @@ use std::path::Path;
 use lazymkv_core::decision::COPY_LABEL_MAX;
 use lazymkv_core::disc::DURATION_MATCH_S;
 use lazymkv_core::job::{Event, Failure, FailureClass, OutputCause};
+use lazymkv_core::keep::repeats::SAME_LENGTH_S;
 use lazymkv_core::lang::norm_lang;
 use lazymkv_core::naming::{NamedPath, ShowDisc};
 use lazymkv_core::plan::{Plan, PlannedRole};
@@ -188,21 +189,18 @@ pub(crate) enum Place {
     NoneFree,
 }
 
-/// How far the lengths of two files without a name may differ when they are the same extra, in seconds. The name of
-/// such a file says no more than a number, so its tracks must be the same too.
-const SAME_LENGTH_S: f64 = 0.1;
-
 /// The first of `path(None)`, `path(Some(2))` up to `COPY_LABEL_MAX` that holds nothing or this extra. A foreign file
 /// that is the same extra ends the search: for one with a name (`named`) the length to 2 seconds, for one without the
-/// length to 0.1 second and the same tracks (the plan's question 1). `path` is `extra_path`'s; `mine` is the staged
-/// file's.
+/// length to 0.1 second and the same tracks, since such a name says no more than a number (the plan's question 1).
+/// `path` is `extra_path`'s. `mine`: the looks this extra may have, of which a file needs only one: that of its new
+/// file, and that with every track, from before copies were left out.
 pub(crate) fn place_of(
     path: &dyn Fn(Option<u32>) -> NamedPath,
     named: bool,
-    mine: &Look,
+    mine: &[Look],
     look: &dyn Fn(&NamedPath) -> Found,
 ) -> Place {
-    let is_mine = |theirs: &Look| {
+    let is_like = |mine: &Look, theirs: &Look| {
         let apart = (theirs.seconds - mine.seconds).abs();
         if named {
             apart <= f64::from(DURATION_MATCH_S)
@@ -214,7 +212,9 @@ pub(crate) fn place_of(
         let place = path(copy);
         match look(&place) {
             Found::Nothing | Found::ThisExtra => return Place::Free(place),
-            Found::Foreign(Some(theirs)) if is_mine(&theirs) => return Place::SameExtra(place),
+            Found::Foreign(Some(theirs)) if mine.iter().any(|mine| is_like(mine, &theirs)) => {
+                return Place::SameExtra(place);
+            }
             Found::OtherOfThisJob | Found::Foreign(_) => {}
         }
     }
@@ -337,7 +337,7 @@ mod tests {
             NamedPath { root: "/library".to_string(), components: vec![name.clone()], path: format!("/library/{name}") }
         };
         let look_at = |_: &NamedPath| found.borrow_mut().next().unwrap_or(Found::Nothing);
-        match place_of(&path, named, &look(300.0, 1), &look_at) {
+        match place_of(&path, named, &[look(300.0, 1)], &look_at) {
             Place::Free(named) => Some((named.components.concat(), true)),
             Place::SameExtra(named) => Some((named.components.concat(), false)),
             Place::NoneFree => None,
