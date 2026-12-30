@@ -25,13 +25,18 @@ pub(crate) enum Started {
     Failed(String),
 }
 
-/// Starts the engine's task and looks every half second whether the engine answers with the version `this`.
+/// Starts the engine's task and looks every half second whether the engine answers with the version `this`. Windows
+/// takes the start of a task whose program still runs and does nothing. So an engine that ran before the start may be
+/// one that was still ending, and when it is gone the task is started once more.
 pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Started {
+    // The loop reports an error of this look.
+    let mut old = pc.running().is_ok_and(|running| running.engine);
     let from = pc.unix();
-    if let Err(detail) = pc.start_engine() {
-        return Started::Failed(format!("Windows did not start its task: {detail}"));
+    let start_task = || pc.start_engine().map_err(|detail| format!("Windows did not start its task: {detail}"));
+    if let Err(reason) = start_task() {
+        return Started::Failed(reason);
     }
-    let began = pc.now();
+    let mut began = pc.now();
     let mut seen = false;
     loop {
         let running = match pc.running() {
@@ -49,6 +54,11 @@ pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Starte
             }
         } else if let Some(reason) = refusal(pc, from) {
             return Started::Failed(reason);
+        } else if old {
+            if let Err(reason) = start_task() {
+                return Started::Failed(reason);
+            }
+            (old, seen, began) = (false, false, pc.now());
         } else if seen || waited >= APPEAR {
             return Started::Failed(no_reason(pc));
         }
@@ -216,6 +226,34 @@ mod tests {
         let pc = FakePc { no_list: Some("no list".into()), ..idle().starts(ENGINE) };
         let said = Started::Failed("Windows did not say which programs run: no list".into());
         assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+    }
+
+    /// An engine that runs before the start, answers nobody and is gone after 1.5 seconds: one that is ending.
+    fn ending() -> FakePc {
+        idle().until(Duration::ZERO, ENGINE).until(Duration::from_millis(1500), Running::default())
+    }
+
+    /// Windows takes the start of a task whose program still runs and does nothing.
+    #[test]
+    fn an_engine_that_was_still_ending_is_followed_by_a_new_one() {
+        let pc = FakePc { ignored_starts: 1, ..ending().starts(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(3, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.engine_starts.get(), 2);
+    }
+
+    #[test]
+    fn a_new_engine_that_ends_is_not_started_again() {
+        let pc = idle().starts_and_ends_after(secs(2));
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
+        assert_eq!(pc.engine_starts.get(), 1);
+    }
+
+    #[test]
+    fn an_ending_engine_is_followed_by_one_try_only() {
+        let pc = FakePc { ignored_starts: 1, ..ending().starts(Running::default()) };
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
+        assert!(pc.now() >= secs(31) && pc.now() < secs(33), "{:?}", pc.now());
+        assert_eq!(pc.engine_starts.get(), 2);
     }
 
     /// The app that waits for its engine is no engine.
