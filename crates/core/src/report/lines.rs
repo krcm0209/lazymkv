@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::Cuts;
 use crate::audio::pass::stream_hashes;
 use crate::disc::bdmt_name;
+use crate::ffmpeg_log::mark_and_text;
 use crate::naming::is_hiding_mark;
 use crate::recording::files::PacketsFile;
 use crate::recording::universal_lines;
@@ -168,6 +169,18 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 /// A line of mkvmerge's that says how a run went, in both of the ways it writes one (`--gui-mode` or not).
 static MKVMERGE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"(?x)^(?: (?:\#GUI\#(?:error|warning)|Error:|Warning:)\ .* | (?:\#GUI\#progress|Progress:)\ [0-9]+% )$")
+});
+
+/// The parts of FFmpeg that wrote a line, each with its address, such as `[in#0/matroska,webm @ 0x77] `. Windows
+/// writes an address without `0x`.
+static PARTS: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:\[[A-Za-z0-9_#:,./+-]+ @ (?:0x)?[0-9A-Fa-f]+\] )*$"));
+/// What FFmpeg says at the end of a copy of a track that it read or wrote (FM-R16): numbers, and the kind of the track.
+static COUNT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?x)^\ *(?:Input|Output)\ stream\ \#0:[0-9]+\ \((?:video|audio|subtitle|data|attachment)\):
+        \ [0-9]+\ packets\ (?:read|muxed)\ \([0-9]+\ bytes\);\ *$",
+    )
 });
 
 /// A number of a packet, as ffprobe writes it.
@@ -845,6 +858,32 @@ pub fn last_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
     let (known, other): (Vec<&str>, Vec<&str>) = last.iter().partition(|line| MKVMERGE.is_match(line));
     other.iter().filter(|line| !line.is_empty()).for_each(|line| count_cut(line, cuts));
     sentence(&known.into_iter().flat_map(|line| [line, "\n"]).collect::<String>(), private, cuts)
+}
+
+/// What FFmpeg wrote of a copy to standard error, by the form of each line (PR-R6): the last 20 errors and warnings,
+/// each with its text through `sentence`, and behind them the counts of FM-R16, which hold numbers only. The last 20
+/// lines of the whole record can be FFmpeg's report alone. Its info and verbose lines name the files and the tracks, so
+/// they stay out without being counted; a line of any other form counts as unknown. Def: FM-15. Use: FM-15.
+pub fn copy_lines(text: &str, private: &[String], cuts: &mut Cuts) -> String {
+    let (mut wrong, mut counts) = (Vec::new(), String::new());
+    for line in universal_lines(text).into_iter().filter(|line| !line.is_empty()) {
+        let (mark, said) = mark_and_text(line);
+        // The parts that wrote the line and its mark. They are taken apart from the text, since `sentence` would read
+        // the slash of a part such as `in#0/matroska` as the start of a path.
+        let head = &line[..line.len() - said.len()];
+        let parts = mark.map(|mark| &head[..head.len() - mark.len() - "[] ".len()]);
+        match mark.filter(|_| parts.is_some_and(|parts| PARTS.is_match(parts))) {
+            Some("error" | "warning" | "fatal") => wrong.push((head, said)),
+            Some("verbose") if COUNT.is_match(said) => counts.extend([line, "\n"]),
+            Some("info" | "verbose") => {}
+            _ => count_cut(line, cuts),
+        }
+    }
+    let mut out = String::new();
+    for (head, said) in &wrong[wrong.len().saturating_sub(LAST_LINES)..] {
+        out.extend([head, sentence(said, private, cuts).as_str(), "\n"]);
+    }
+    out + &counts
 }
 
 /// The packets of `sub-<n>.packets.json` as numbers, one packet a line: its time, its length and its size, with one
@@ -1867,6 +1906,59 @@ mod tests {
         let kept = "#GUI#progress 45%\n#GUI#error It failed.\n#GUI#warning One track is empty.\nError: It failed.\n\
                     Warning: Late.\nProgress: 7%\n";
         assert_eq!((clean.as_str(), cuts.unknown), (kept, 3));
+    }
+
+    /// `copy_lines` of one text with these private names, and what it counted.
+    fn copied(text: &str, private: &[&str]) -> (String, Cuts) {
+        let private: Vec<String> = private.iter().map(|name| name.to_string()).collect();
+        let mut cuts = Cuts::default();
+        (copy_lines(text, &private, &mut cuts), cuts)
+    }
+
+    /// FM-15: a line of FFmpeg's that says what went wrong goes in, behind the parts that wrote it, and loses what is
+    /// private. A part's name holds slashes, which are no path.
+    #[test]
+    fn what_ffmpeg_says_went_wrong_goes_in_without_what_is_private() {
+        let text = "[in#0/matroska,webm @ 0x55d1] [warning] odd packet in D:\\Zqstage\\Zq Film\\title_t00.mkv\r\n\
+                    [out#0/matroska @ 000001f5a3b0] [error] Error writing trailer: Input/output error\n\
+                    [vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] [error] no frame\n\
+                    [error] Could not open \\\\zqnas\\Zqshare\\x.partial\n\
+                    [fatal] Conversion failed for Zqpers\n";
+        let kept = "[in#0/matroska,webm @ 0x55d1] [warning] odd packet in [cut]\n\
+                    [out#0/matroska @ 000001f5a3b0] [error] Error writing trailer: Input/output error\n\
+                    [vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] [error] no frame\n\
+                    [error] Could not open [cut]\n\
+                    [fatal] Conversion failed for [cut]\n";
+        assert_eq!(copied(text, &["Zqpers"]), (kept.to_string(), Cuts { paths: 2, names: 1, unknown: 0 }));
+    }
+
+    /// FM-15: info and verbose lines are left out without a count, but for the counts of FM-R16, which hold numbers
+    /// only and stand behind the rest. A line of any other form counts as unknown.
+    #[test]
+    fn of_ffmpegs_other_lines_only_the_counts_go_in() {
+        let read = "[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:1 (audio): 5 packets read (30 bytes); \n";
+        let muxed = "[out#0/matroska @ 0x2] [verbose]   Output stream #0:0 (video): 7 packets muxed (40 bytes); \n";
+        let left_out = "[info]   Stream #0:1(eng): Audio: ac3\n\
+            [info]       title           : Input stream #0:1 (audio): 5 packets read (3 bytes); \n\
+            [verbose]   Output stream #0:0 (video): 7 packets muxed (40 bytes); Zqline\n\
+            [verbose]   Output stream #0:0 (Zqline): 7 packets muxed (40 bytes); \n\
+            [verbose] \n\
+            \n";
+        let unknown = "Zqline I never said that\n[debug] Zqline\n[panic] Zqline\n[Zq made up @ 0x1] [error] Zqline\n\
+            [Zq @ here] [verbose]   Input stream #0:1 (audio): 5 packets read (30 bytes); \n";
+        let text = format!("{read}{left_out}{unknown}{muxed}[error] it failed\n");
+        let cuts = Cuts { unknown: 5, ..Cuts::default() };
+        assert_eq!(copied(&text, &[]), (format!("[error] it failed\n{read}{muxed}"), cuts));
+    }
+
+    /// FM-15: FFmpeg's report of a copy can fill the end of its record, so the last 20 are of the lines that say what
+    /// went wrong, and every count stays.
+    #[test]
+    fn the_last_twenty_of_what_ffmpeg_says_went_wrong_go_in() {
+        let wrong: String = (1..=30).map(|n| format!("[error] line {n}\n[info] noise\n")).collect();
+        let counts = "[verbose]   Input stream #0:0 (video): 1 packets read (2 bytes); \n".repeat(25);
+        let kept: String = (11..=30).map(|n| format!("[error] line {n}\n")).collect();
+        assert_eq!(copied(&format!("{wrong}{counts}"), &[]).0, format!("{kept}{counts}"));
     }
 
     /// MakeMKV ends each message with a quote. What stands after it is none of its text.

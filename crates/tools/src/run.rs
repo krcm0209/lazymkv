@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+pub use lazymkv_core::ffmpeg_log::mark_and_text;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_platform::{seconds_text, Spawn};
 
@@ -128,28 +129,6 @@ const CUT_SHORT: [&str; 3] = ["Read error", "Error during demuxing", "File ended
 /// What `cut_short` gives when the errors of the run are not there to be read.
 const NO_RECORD: &str = "the record of its errors cannot be read";
 
-/// The level marks of FFmpeg's programs, all that `-loglevel` knows.
-const LEVELS: [&str; 9] = ["quiet", "panic", "fatal", "error", "warning", "info", "verbose", "debug", "trace"];
-
-/// A line that a program of FFmpeg's wrote to standard error, as its level mark and the text behind it:
-/// `[in#0/matroska,webm @ 0x77] [error] Read error` is `error` and `Read error`. The parts that wrote the line come
-/// first, each with its address, which has no `0x` on Windows. Only a mark right behind them is one, so a mark within
-/// a track's name is text. A program run without `level+` marks no line: None, and the text behind the parts.
-/// Def: FM-3. Use: FM-3, FM-4, FM-5, FM-7.
-pub fn mark_and_text(line: &str) -> (Option<&str>, &str) {
-    let mut text = line;
-    while let Some((bracket, rest)) = text.strip_prefix('[').and_then(|text| text.split_once("] ")) {
-        if LEVELS.contains(&bracket) {
-            return (Some(bracket), rest);
-        }
-        if !bracket.contains(" @ ") {
-            break;
-        }
-        text = rest;
-    }
-    (None, text)
-}
-
 /// What `<out>.stderr` says of a read that stopped early, the first of `CUT_SHORT` in it; None when it holds none of
 /// them (FM-R9). `ffprobe` and `ffmpeg` end with exit code 0 after such a read. `ffmpeg` writes one of the texts for
 /// every read error; `ffprobe` writes `Read error` for one kind only, EIO, and stops without a word for every other. So
@@ -228,28 +207,6 @@ pub(crate) fn not_read_to_its_end(program: &str, file: &Path, out: &Path) -> Opt
 mod tests {
     use super::*;
     use crate::testutil::temp_dir;
-
-    #[test]
-    fn a_line_is_split_into_its_mark_and_its_text() {
-        for (line, mark, text) in [
-            ("[info]   Metadata:", Some("info"), "  Metadata:"),
-            ("[in#0/matroska,webm @ 0x7715014000] [error] Read error", Some("error"), "Read error"),
-            ("[in#0/matroska,webm @ 0000020c3f0a5b40] [warning] odd", Some("warning"), "odd"),
-            ("[vist#0:0/h264 @ 0x7715014000] [dec:h264 @ 0x7715014a00] [fatal] odd", Some("fatal"), "odd"),
-            ("[info]     title           : [error] odd", Some("info"), "    title           : [error] odd"),
-            ("[verbose] [error] odd", Some("verbose"), "[error] odd"),
-            // Without `level+` no line has a mark; what stands in the text is not one.
-            ("[matroska,webm @ 0x77c3038000] Read error", None, "Read error"),
-            ("Read error", None, "Read error"),
-            ("odd [error] odd", None, "odd [error] odd"),
-            ("[made up] [error] odd", None, "[made up] [error] odd"),
-            ("[verbose] ", Some("verbose"), ""),
-            ("[", None, "["),
-            ("", None, ""),
-        ] {
-            assert_eq!(mark_and_text(line), (mark, text), "{line}");
-        }
-    }
 
     /// A missing record is told apart from one in which no line says anything.
     #[test]

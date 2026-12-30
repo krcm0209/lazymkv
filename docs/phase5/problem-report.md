@@ -30,14 +30,25 @@ Since pull request 6 (extras, 2026-12-29) a job's folder holds more:
 | the `name` of an extra's role in the plan | taken out; TheDiscDB's answer, which the form holds, can still say it | stays out |
 | the note `extra_left_out` | the word and its sentence go in | the word alone, among the notes |
 | `filing.json` | stays out: it holds names of folders in the library | stays out |
-| `<t>/found-mkvmerge.json` | stays out: the header of a file that was in the library; its `.exit.json` goes in | only a failed call, as "mkvmerge identify" with its exit code |
+| `<t>/found-header.json` (`found-mkvmerge.json` in an old job) | stays out: the header of a file that was in the library; its `.exit.json` goes in | only a failed call, as "ffprobe header" ("mkvmerge identify" in an old job) with its exit code |
 | `<t>/extra-streamhash.txt` (since 2026-12-30) | stays out, as other measurements of the sound do; its `.exit.json` goes in | only a failed call, as "ffmpeg" with its exit code |
 | `told_questions` | not in a report: it is in `drives.json`, which is not in a job's folder | the same |
 
 The table of files in the plan is the table as built, with these differences: `<t>/rip-stopped-<n>.txt` and
-`<t>/extract-stopped-<n>.txt` (a run that the engine stopped) go in like `rip.txt`, and of a failed remux only
-mkvmerge's errors, warnings and progress go in. When a stand-in job writes a new file or a new field, a test fails until
-somebody gives it a row.
+`<t>/extract-stopped-<n>.txt` (a run that the engine stopped) go in like `rip.txt`, and of a failed remux only the lines
+below go in. When a stand-in job writes a new file or a new field, a test fails until somebody gives it a row.
+
+Since FFmpeg makes the finished files (2026-12-30), an old job is one that `mkvmerge` worked on, and the rows are these:
+
+- **A copy that failed** has the part `<t>/remux-ffmpeg.txt.stderr`, when the exit code of the copy is not 0. Of what
+  FFmpeg wrote it holds the last 20 errors, fatal errors and warnings, each without its paths and names, and then the
+  counts of packets and bytes that FFmpeg read and wrote, which are numbers only. Its other info and verbose lines stay
+  out without being counted, and a line of any other form stays out and counts as unknown. `remux-ffmpeg.txt`, how far
+  the copy got, stays out. A copy that FFmpeg ended with 0 and that lazymkv still refused has no such part.
+- **An old job** has `remux-mkvmerge.txt` instead, of which `mkvmerge`'s errors, warnings and progress go in, when the
+  exit code is neither 0 nor 1.
+- The headers `header.json` and `partial-header.json` and the result of the check, `copy-check.json`, go in. The
+  pieces' listings are never kept, and only their `.exit.json` goes in.
 
 `replay` ends with 0 when all that it could compare is the same, and with 1 when something differs or when a title that
 has a recorded decision could not be decided again; 2 is an error. Its last line says what was compared and what was
@@ -53,12 +64,12 @@ not ruled on them yet.
 |---|---|---|
 | PR-E1 | The kept sound tracks keep their language, their group and the mark "original", and a season says whether it is closed. Without them a replay cannot check the choice of sound. The owner, 2026-12-28: "Keep the marks". | TMDb's original language can be worked out. TMDb's number is in the report anyway. |
 | PR-E2 | MakeMKV's attributes pass by a list of their codes, not as they are (this replaces the plan's line in Task 2). Code 23, a title's date and time, never passes. | A code that a new MakeMKV adds shows as `[cut]`. |
-| PR-E3 | Of a failed remux's last 20 lines only mkvmerge's own errors, warnings and progress go in: PR-R8 comes before PR-R6. | A maintainer misses the other lines. |
+| PR-E3 | Of a failed remux's last 20 lines only mkvmerge's own errors, warnings and progress go in: PR-R8 comes before PR-R6. Since 2026-12-30 this is for old jobs; of FFmpeg's the last 20 errors and warnings of the whole record go in, since its own report can fill the end. | A maintainer misses the other lines. |
 | PR-E4 | The disc's own name excuses a hit only where it is a whole value (this narrows PR-R4). | A user called Dan can lose a part in which a sentence names the language `dan`. |
 | PR-E5 | A title of TMDb with fewer than 8 characters, or made only of lazymkv's own words, is cut by the first net and not searched by the second. | Such a title rests on one net. |
 | PR-E6 | MakeMKV's output that is not UTF-8 goes in with replaced letters, as the engine reads it. Any other such file stays out. | A name with replaced letters is searched in that form too. |
 | PR-E7 | A cut's name that stands in TheDiscDB's answer passes as it is, since nobody typed it. | None seen. |
-| PR-E8 | Fields of mkvmerge and ffprobe that no rule reads stay out without being counted as unknown. A test lists them. | A field that a rule reads later is missing until it gets a row. |
+| PR-E8 | Fields of mkvmerge and ffprobe that no rule reads stay out without being counted as unknown. A test lists them. Since 2026-12-30 `mkvmerge`'s stand in old jobs only; `header.json` has the same shape and the same rows. | A field that a rule reads later is missing until it gets a row. |
 | PR-E9 | A state, an event and an action have a row for each field, and no row for "all below". | A row more for each new field. |
 | PR-E10 | In the small form "sure" speaks of the plan, also after a review, and a failed call stands there once. | A maintainer sees no count. |
 | PR-E11 | Without a token, `replay` takes out only the lookups that TMDb had answered. A pending one was pending for the engine too. | None seen. |
@@ -96,17 +107,19 @@ not ruled on them yet.
   text.
 - When `settings.json` or `tmdb.json` is missing, half written or cannot be read, neither net knows the values in it.
   Paths and keys are still found by their shape.
-- mkvmerge's errors and warnings are its own sentences. If one ever quoted a subtitle, that line would pass.
+- FFmpeg's errors and warnings are its own sentences, and so are `mkvmerge`'s in an old job. If one ever quoted a
+  subtitle, that line would pass.
 
 **What a maintainer does not get**
 
-- The reason why a tool failed, when it stands only in the tool's own error output. The exit code is there. On a PC in
-  another language mkvmerge's errors are not known as such and stay out.
+- The reason why a tool failed, when it stands only in the tool's own error output, but for a copy that FFmpeg ended
+  with another exit code than 0. The exit code is there. In an old job from a PC in another language `mkvmerge`'s errors
+  are not known as such and stay out.
 - What a sentence says after a path, but for its error number. A rename that failed gives only `[cut]`.
 - A disc that never got a fingerprint has no job, so it has no report.
-- Mostly, the versions of mkvmerge, ffprobe and ffmpeg. The engine checks each program once while it runs, and writes
-  the version into a job only when that check falls in the job. None of the 22 jobs on the mini PC had one. The small
-  form then says `null`.
+- Mostly, the versions of ffprobe and ffmpeg (and of `mkvmerge`, in an old job). The engine checks each program once
+  while it runs, and writes the version into a job only when that check falls in the job. None of the 22 jobs on the
+  mini PC had one. The small form then says `null`.
 
 **What a replay cannot show**
 

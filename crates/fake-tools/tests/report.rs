@@ -534,6 +534,19 @@ fn no_tools() -> Vec<Job> {
     vec![folders.read(&h, "no-tools", &id)]
 }
 
+/// FM-15: a copy that failed gives what FFmpeg said went wrong.
+#[test]
+fn a_failed_copy_gives_ffmpegs_own_lines() {
+    let job = job("no-remux");
+    let made = full_report(&job.files, &job.pc, VERSION).unwrap();
+    assert_eq!(made.left_out, Vec::<String>::new());
+    let said = made.report.sections.iter().find(|part| part.name.ends_with("/remux-ffmpeg.txt.stderr"));
+    let said = &said.expect("the failed copy's part").text;
+    let wrong = "[out#0/matroska @ 0x1] [error] Error writing trailer: Input/output error\n\
+                 [fatal] Conversion failed!\n";
+    assert_eq!(said, wrong);
+}
+
 // ---------------------------------------------------------------------- the rulings
 
 /// The table of a file and its JSON values, one for each line of a file of lines; None when no table reads it.
@@ -794,6 +807,22 @@ fn planted_text(text: &str, plant: Plant, place: Place) -> String {
     }
 }
 
+/// What FFmpeg wrote of a copy, with the plant in FFmpeg's own forms: in errors and warnings, which go in, and in the
+/// lines that stay out. A line without a shape stands in the second only, since FFmpeg's errors and warnings are its
+/// own sentences, which lazymkv lets pass (PR-R8).
+fn planted_copy_lines(text: &str, plant: Plant) -> String {
+    let value = plant.text();
+    let mut out = text.to_string();
+    if !matches!(plant, Plant::Line(_)) {
+        out += &format!(
+            "[in#0/matroska,webm @ 0x1] [warning] could not read {value}\n[error] {value}: Input/output error\n\
+             [fatal] stream \"{value}\" failed\n"
+        );
+    }
+    out += &format!("{value}\n[info]     title           : {value}\n");
+    out + &format!("[verbose]   Input stream #0:1 (audio): {value} packets read (1 bytes); \n")
+}
+
 /// A JSON value with the plant in it; `table` is None for a file that stays out, or that is no record.
 fn planted_value(value: &Value, table: Option<&Table>, plant: Plant, place: Place) -> Value {
     let mut out = value.clone();
@@ -850,6 +879,9 @@ fn planted(name: &str, bytes: &[u8], plant: Plant, place: Place) -> Vec<u8> {
         return bytes.to_vec();
     }
     let text = String::from_utf8_lossy(bytes);
+    if name.ends_with("/remux-ffmpeg.txt.stderr") {
+        return planted_copy_lines(&text, plant).into_bytes();
+    }
     if !name.ends_with(".json") && name != "transitions.jsonl" {
         return planted_text(&text, plant, place).into_bytes();
     }
