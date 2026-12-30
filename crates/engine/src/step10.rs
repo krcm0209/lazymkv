@@ -16,8 +16,8 @@ use lazymkv_core::subtitle::bitmap::evidence::{
 use lazymkv_core::subtitle::text::{is_text_codec, packet_events, READING};
 use lazymkv_platform::write_atomic;
 use lazymkv_tools::{
-    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, ocr_args, run_worker_limited, with_suffix, Side,
-    ToolCtx, WorkerEnd, WORKER_MEMORY_LIMIT,
+    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, met_a_hole, ocr_args, run_worker_limited,
+    with_suffix, Side, ToolCtx, TrackCount, WorkerEnd, WORKER_MEMORY_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -82,6 +82,7 @@ struct Summary {
 /// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). The subtitle copy and
 /// each packet listing run under `ceiling` (`pass_ceiling`, T35-R11, FM-R14). A listing that does not hold as many
 /// packets as the copy wrote fails the title: `ffprobe` can end with 0 after a read error and say nothing (FM-R9).
+/// Where FFmpeg itself says that no track has a packet, each listing is an empty one and `ffprobe` is not run.
 /// Def: T5-14. Use: T5-14, T5-18. Changed: FM-12.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract(
@@ -201,7 +202,13 @@ fn extract_into(
     summary.evidence_bytes = Some(evidence_bytes);
     let report = with_suffix(&out, ".stderr");
     let said = fs::read(&report).map_err(|error| UnitError::Failed(shown(&report, error)))?;
-    let written = copy_counts(&String::from_utf8_lossy(&said)).written;
+    let said = String::from_utf8_lossy(&said);
+    let written = copy_counts(&said).written;
+    let nothing = no_packet_was_there(&said, &ids);
+    if nothing {
+        let tracks = tracks.len();
+        log(&format!("{key}: ffmpeg found no packet in the {tracks} subtitle tracks, so there is nothing to list"));
+    }
 
     for n in 0..tracks.len() {
         let stream = n as i64;
@@ -210,6 +217,13 @@ fn extract_into(
             return Err(UnitError::Failed(unsaid));
         };
         let out = subs.join(format!("sub-{n}.packets.json"));
+        if nothing {
+            // `ffprobe` refuses a file without a block, as FFmpeg then writes one. What an earlier refusal left goes.
+            let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
+            let listing = pretty(&json!({"packets": []}));
+            write_atomic(&out, &listing).map_err(|error| UnitError::Failed(shown(&out, error)))?;
+            continue;
+        }
         let name = format!("{key}/subs/sub-{n}.packets.json");
         let args = ffprobe::packets_args(stream, evidence);
         match recorded(&name, ffprobe, &args, &out, log, || ffprobe::packets(ctx, ffprobe, &args, &out, ceiling)) {
@@ -258,6 +272,18 @@ fn extract_into(
     let path = subs.join("index.json");
     write_atomic(&path, &pretty(&Value::Array(doc))).map_err(|error| UnitError::Failed(shown(&path, error)))?;
     Ok(Extracted { evidence: evidence.to_path_buf(), index })
+}
+
+/// Whether the subtitle copy of the rip's tracks `ids` had nothing to copy, by the text `said` of its report: each
+/// track is named with no packet read and none written, and no error tells of a part that could not be read
+/// (`met_a_hole`). A read that stopped early has failed the copy already (`copy_subtitles`).
+fn no_packet_was_there(said: &str, ids: &[i64]) -> bool {
+    let counts = copy_counts(said);
+    let none = |count: Option<&TrackCount>| count.is_some_and(|count| count.packets == 0);
+    let of_track = |(new, id): (u32, &i64)| {
+        none(u32::try_from(*id).ok().and_then(|id| counts.read.get(&id))) && none(counts.written.get(&new))
+    };
+    !met_a_hole(said) && (0..).zip(ids).all(of_track)
 }
 
 /// The packet listing `path` of the job folder.
@@ -554,6 +580,31 @@ mod tests {
         ];
         let read: Vec<i64> = ocr_streams(&index).iter().map(|entry| entry.n).collect();
         assert_eq!(read, [1, 2, 3, 4, 5, 7]);
+    }
+
+    /// FFmpeg has to say of every track that it read and wrote no packet, and nothing of a part that it could not read.
+    #[test]
+    fn no_packet_was_there_only_when_ffmpeg_says_so_of_every_track() {
+        let line = |head: &str, track: u32, packets: u32, done: &str| {
+            format!("[verbose]   {head} stream #0:{track} (subtitle): {packets} packets {done} (0 bytes); \n")
+        };
+        let report = |read: [u32; 2], written: [u32; 2]| {
+            line("Input", 4, read[0], "read") + &line("Input", 7, read[1], "read")
+                + &line("Output", 0, written[0], "muxed") + &line("Output", 1, written[1], "muxed")
+        };
+        let ids = [4, 7];
+        let nothing = report([0, 0], [0, 0]);
+        assert!(no_packet_was_there(&nothing, &ids));
+        for said in [report([0, 1], [0, 1]), report([1, 0], [0, 0]), report([0, 0], [1, 0]), String::new()] {
+            assert!(!no_packet_was_there(&said, &ids), "{said}");
+        }
+        for left_out in nothing.lines() {
+            assert!(!no_packet_was_there(&nothing.replace(left_out, ""), &ids), "without {left_out}");
+        }
+        let hole = "[matroska,webm @ 0x1] [error] 0x00 at pos 9 (0x9) invalid as first byte of an EBML number\n";
+        assert!(!no_packet_was_there(&format!("{hole}{nothing}"), &ids));
+        assert!(!no_packet_was_there(&nothing, &[4, 7, 8]), "a track that the report does not name");
+        assert!(!no_packet_was_there(&nothing, &[4, 8]), "another track");
     }
 
     /// T5-R10, T5-R58: the cap is spec 14's fixed value; only the harness's override replaces it.

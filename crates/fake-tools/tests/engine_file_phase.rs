@@ -1544,6 +1544,64 @@ fn a_listing_shorter_than_the_copy_decides_nothing() {
     }
 }
 
+/// Makes the subtitle copy's report say that both of its tracks have no packet, in the rip and in the new file, and
+/// `ffprobe` refuse to list a track, as it does with a file in which no track has one ("End of file").
+fn copy_nothing(h: &Harness) {
+    let path = h.tools().join("evidence-report.txt");
+    let report = fs::read_to_string(&path).unwrap();
+    assert_eq!(report.matches("3 packets").count(), 4);
+    fs::write(&path, report.replace("3 packets", "0 packets").replace("(12000 bytes)", "(0 bytes)")).unwrap();
+    for stream in ["s:0", "s:1"] {
+        common::change_answer(h, "ffprobe.json", &["-select_streams", stream], |answer| {
+            answer["exit_code"] = json!(1);
+        });
+    }
+}
+
+/// A title whose subtitle tracks are all empty. FFmpeg says so and writes a file without a block, which `ffprobe` would
+/// refuse. So nothing is listed, and the film goes on as with one empty track beside a full one.
+#[test]
+fn subtitle_tracks_that_are_all_empty_are_not_listed() {
+    let h = harness(&[TWO_SUBS], json!({}));
+    copy_nothing(&h);
+    for n in 0..2 {
+        fs::write(h.tools().join(format!("records-s{n}.txt")), "").unwrap();
+        let path = h.tools().join(format!("run-s{n}.json"));
+        let mut run = json_of(&path);
+        for number in ["events", "distinct", "rows"] {
+            run[number] = json!(0);
+        }
+        fs::write(&path, run.to_string()).unwrap();
+    }
+    let id = until_decided(&h);
+    let decided = |event: &Event| matches!(event, Event::DecisionDone { .. });
+    assert!(events(&h, &id).iter().any(decided), "{:?}", h.record(&id).message);
+    assert!(spawns_with(&h, "-select_streams").is_empty(), "ffprobe was asked for a listing");
+    let dir = h.job_dir(&id).join(KEY);
+    for n in 0..2 {
+        assert_eq!(json_of(&dir.join("subs").join(format!("sub-{n}.packets.json"))), json!({"packets": []}));
+    }
+    assert_eq!(json_of(&dir.join("subs").join("index.json")).as_array().unwrap().len(), 2);
+    assert_eq!(json_of(&dir.join("probe-summary.json"))["ok"], json!(true));
+    let line = format!("{KEY}: ffmpeg found no packet in the 2 subtitle tracks, so there is nothing to list");
+    assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// Only FFmpeg's own word makes a track an empty one. Where it met a place in the rip that it could not read, the
+/// packets may have been there.
+#[test]
+fn empty_subtitle_tracks_of_a_damaged_rip_are_listed() {
+    let h = harness(&[TWO_SUBS], json!({}));
+    copy_nothing(&h);
+    let path = h.tools().join("evidence-report.txt");
+    let hole = "[matroska,webm @ 0x1] [error] 0x00 at pos 9 (0x9) invalid as first byte of an EBML number";
+    fs::write(&path, format!("{hole}\n{}", fs::read_to_string(&path).unwrap())).unwrap();
+    let id = until_decided(&h);
+    let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+    assert_eq!(h.record(&id).state, failed);
+    assert_eq!(h.record(&id).message.as_deref(), Some("subtitle stream s:0: ffprobe exited with code 1"));
+}
+
 /// FM-R31, design part 10.7: a cancel or a forced stop ends the running copy, and the job ends as cancelled by the
 /// owner, not with what a killed copy says.
 #[test]

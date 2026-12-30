@@ -38,7 +38,7 @@ use lazymkv_tools::{
     copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, final_args, header,
     layouts_args, miscounted, packets, packets_args, piece_args, piece_differences, pieces, probe, proxy_check_args,
     read_piece, run_ffmpeg, streamhash_args, track_hash_args, CancelToken, HeaderError, Limits, Piece, Side, ToolCtx,
-    TrackPair,
+    TrackCount, TrackPair,
 };
 use serde_json::json;
 
@@ -766,6 +766,31 @@ fn real_ffmpegs_subtitle_file_reads_as_the_source() {
         let packets = listing(&raw, in_source);
         assert_eq!(packets.len(), count);
         assert_eq!(listing(&evidence, in_evidence), packets, "track {in_source}");
+    }
+}
+
+/// Step 10's file of two empty tracks: FFmpeg says that they hold nothing, and the file still reads as one with these
+/// two tracks. `ffprobe` refuses a file without a block, so the engine goes by FFmpeg's word.
+#[test]
+fn real_ffmpeg_says_that_subtitle_tracks_are_empty() {
+    let Some(copying) = Copying::new("layer2-empty-subtitles") else { return };
+    let track = |number: u64| MksTrack { number, kind: 17, codec_id: CODEC_PGS.to_string(), codec_private: Vec::new(),
+        language: "eng".to_string(), encoding: MksEncoding::Zlib };
+    let picture = pgs_display_set((1920, 1080), &[(0, 10, 10, 600, 80, 1)], &[(1u8, [235u8, 128, 128, 255])]);
+    let blocks = [MksBlock::new(2, 1_000, picture)];
+    let raw = copying.scratch.write_path("raw.mkv", mks(&[1, 2, 3].map(track), &blocks, &MksShape::default()));
+    let evidence = copying.path("t00.mks");
+    let args = evidence_args(&evidence, &[0, 2], &raw);
+    let copied = copying.env.run(|ctx| copy_subtitles(ctx, &copying.ffmpeg, &args, CEILING, &copying.path("copy.txt")));
+    assert_eq!(copied.unwrap(), Ok(()));
+    let counts = copy_counts(&read(&copying.path("copy.txt.stderr")));
+    let nothing = TrackCount { packets: 0, bytes: 0 };
+    assert_eq!((counts.read.get(&0), counts.read.get(&2)), (Some(&nothing), Some(&nothing)));
+    assert_eq!(counts.written, BTreeMap::from([(0, nothing), (1, nothing)]));
+    let written = std::fs::read(&evidence).unwrap();
+    for n in 0..2 {
+        let found = read_stream(&written, n).unwrap();
+        assert_eq!((found.codec_id.as_str(), found.blocks.len()), (CODEC_PGS, 0), "track {n}");
     }
 }
 
