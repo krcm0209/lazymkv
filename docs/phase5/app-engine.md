@@ -79,13 +79,14 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 
 ### The rows and their words
 
-These are the eighteen rows in their order. Each can also have `ok`, `not_checked` (it has not run since the engine
+These are the nineteen rows in their order. Each can also have `ok`, `not_checked` (it has not run since the engine
 started) and, when the engine stops during the check, `cancelled`. Only `drive` is never `cancelled` in a self-test. An
 address that is switched off keeps `switched_off`.
 
 | Row | What it looks at | Its other words |
 |---|---|---|
-| `makemkvcon` | MakeMKV is there, new enough, free, and accepts its key | `not_found`, `not_run`, `below_minimum`, `makemkv_open`, `makemkv_busy`, `licence_refused` |
+| `makemkvcon` | MakeMKV is there, new enough and free, and still works | `not_found`, `not_run`, `below_minimum`, `outdated`, `makemkv_open`, `makemkv_busy` |
+| `makemkv_key` | whether MakeMKV has a key or its free trial runs, and what it says about them when it lists the drives | `no_key`, `trial`, `trial_over`, `licence_refused` |
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
 | `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
@@ -106,10 +107,17 @@ Rows that only an answer has:
 | `share:\\server\share` in `check_value` | `not_set`, `failed` (the value is not two lines, or Windows could not use the login for a reason that only its own text says), `login_refused`, `login_blocked`, `other_login`, `no_answer`, `missing`, `no_access` |
 | `folder` of `make_folder` | `not_set`, `not_a_path`, `inside_lazymkv`, `holds_lazymkv`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `no_access`, `no_write`, `failed` |
 
-**What passes.** `ok`, `session_login`, `little_room`, `switched_off` and `mode_off` pass. `not_set` passes for
-`tv_root`, for the two addresses, and for `tuning_root` while no tuning evidence is kept. Every other word fails its
-row. One case is special: while the engine itself runs MakeMKV for a disc, the row `makemkvcon` keeps its last word and
-verdict, with `busy` true.
+**What passes.** `ok`, `session_login`, `little_room`, `switched_off`, `mode_off`, `no_key` and `trial` pass. `not_set`
+passes for `tv_root`, for the two addresses, and for `tuning_root` while no tuning evidence is kept. Every other word
+fails its row. One case is special: while the engine itself runs MakeMKV for a disc, the rows `makemkvcon` and
+`makemkv_key` keep their last word and verdict, with `busy` true.
+
+**MakeMKV's key** has a row of its own since 2026-12-30. It and `makemkvcon` come from one listing of the drives, so a
+check of one makes both. MakeMKV says whether it accepts a key only when a Blu-ray is opened, or if it complains at the
+listing, so `ok` means that there is a key. Without a key a DVD still works, and the free trial reads everything, so
+neither fails the row. The row is `not_checked` while MakeMKV is missing, does not run or has passed its time limit
+(`outdated`). While MakeMKV is open or used by another program it repeats its last answer, with `busy` true. The key
+itself is in no row: the engine keeps a hash of it, in memory only, to see that another one was entered.
 
 The list is closed. A word that a program does not know reads as `other`, and so does no word at all, from an older
 engine.
@@ -130,8 +138,14 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `below_minimum` | Version {version} is too old. lazymkv needs {minimum} or newer. Install the new one over it. |
 | | `makemkv_open` | MakeMKV is open. Close its window, then choose Check again. |
 | | `makemkv_busy` | Another program is using MakeMKV. Wait until it is done, then choose Check again. |
-| | `licence_refused` | MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. Then close MakeMKV. |
+| | `outdated` | This version of MakeMKV has stopped working. Install the newest one over it, then choose Check again. |
+| | `licence_refused`, only from an engine that has no row `makemkv_key` | as for `makemkv_key` |
 | | `not_run` | MakeMKV did not answer. Restart the PC, then choose Check again. |
+| `makemkv_key` | `ok` | MakeMKV has a key. |
+| | `trial` | MakeMKV is in its free trial. It needs a key when that ends. |
+| | `no_key` | MakeMKV has no key yet. DVDs work without one. A Blu-ray needs a key or MakeMKV's free trial. The trial lasts 30 days. MakeMKV offers it once, when you open a Blu-ray in its window. |
+| | `trial_over` | MakeMKV's free trial is over. Get a key. Then open MakeMKV, choose Help, then Register, and paste it. Then close MakeMKV. |
+| | `licence_refused` | MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. Then close MakeMKV. |
 | `drive` | `ok`, one drive | One drive found. |
 | | `ok`, more | {n} drives found. |
 | | `no_drive` | No disc drive found. Plug it in, wait a moment, then choose Check again. |
@@ -190,6 +204,9 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 - The row `makemkvcon` fails while MakeMKV's window is open, or while another program uses its command line. Before, it
   kept its last result. A job that waits for MakeMKV goes on as before.
 - A work folder with less than 100 GB (100,000,000,000 bytes) of free room gets a warning. Its row still passes.
+- Since 2026-12-30 MakeMKV's free trial is no problem any more, in no check and for no disc. `retry` sends a disc that
+  waits for MakeMKV back to its scan whenever MakeMKV and its key pass. A new key or a trial that began does so by
+  itself at the engine's next look, within an hour.
 - There are two new rows, `drive` and `start_at_sign_in`. The second fails for everybody who has neither the engine's
   task nor the older `lazymkv-engine`. That stays so until the installer makes the task.
 - After a start the engine can send one message about folders that it cannot use (below).
@@ -419,7 +436,7 @@ From the plan:
 - Drive letters that stand for a network folder, the helper with ordinary rights that stores a secret, and Windows' own
   dialog for a folder.
 - MakeMKV's five messages about its key and the words for them. They share `licence_refused` now. "MakeMKV accepts its
-  key." becomes a line of its own.
+  key." becomes a line of its own. (Done 2026-12-30: the row `makemkv_key`.)
 - Whether the wait for `check_value` is felt (EP-R20): it waits its turn behind the check that runs.
 
 And what the set-up has to know:

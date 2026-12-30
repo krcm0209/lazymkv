@@ -1,17 +1,18 @@
 //! The self-test (design parts 3.7, 9.4; Rulings S53, S79 to S81, RP-9): the MakeMKV check with the (version, licence
-//! code) it records across restarts, each tool's path, version and where it was found, with mkvmerge, ffprobe and
-//! ffmpeg judged against their minimum versions (S80 as amended by call 9 of pull request 6's notes, decision E1,
-//! Rulings T6-R4, T6-R5) and a tool whose version run did not complete failing its check (the review of pull request
-//! #21 (X3)), the optical drives (EP-R18), the write, rename and delete probe of the three roots and of `tv_root` when
-//! it is set (T42-R16), the TMDb token's check, the two webhooks' connection checks (Ruling T4-R14), what a `retry`
-//! re-checks for a waiting job, the four rows about agent mode's menu runtime (`selftest_menu`), and, last, whether
-//! Windows starts the engine at sign-in (EP-R18). Every run is recorded capture-style under `<data>/selftest/` (design
-//! part 7.2). The owner thread runs none of this itself: it hands each self-test and re-check to a thread of its own
-//! (design part 4.4).
+//! code) it records across restarts and what is known of MakeMKV's key (the set-up's plan, SU-R1), each tool's path,
+//! version and where it was found, with mkvmerge, ffprobe and ffmpeg judged against their minimum versions (S80 as
+//! amended by call 9 of pull request 6's notes, decision E1, Rulings T6-R4, T6-R5) and a tool whose version run did not
+//! complete failing its check (the review of pull request #21 (X3)), the optical drives (EP-R18), the write, rename and
+//! delete probe of the three roots and of `tv_root` when it is set (T42-R16), the TMDb token's check, the two webhooks'
+//! connection checks (Ruling T4-R14), what a `retry` re-checks for a waiting job, the four rows about agent mode's menu
+//! runtime (`selftest_menu`), and, last, whether Windows starts the engine at sign-in (EP-R18). Every run is recorded
+//! capture-style under `<data>/selftest/` (design part 7.2). The owner thread runs none of this itself: it hands each
+//! self-test and re-check to a thread of its own (design part 4.4).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,8 @@ const PROBE_RENAMED: &str = "lazymkv-selftest.probe.renamed";
 const WORK_FOLDER: &str = "staging_root";
 /// The rows of the folders, in the order in which they are looked at.
 const FOLDER_ROWS: [&str; 4] = [WORK_FOLDER, "tuning_root", "movies_root", "tv_root"];
+/// The row about MakeMKV's key, made together with MakeMKV's own (the set-up's plan, SU-R1).
+const KEY_ROW: &str = "makemkv_key";
 /// The row about the optical drives.
 const DRIVE_ROW: &str = "drive";
 /// The row that says whether Windows starts the engine at sign-in.
@@ -88,12 +91,40 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// MakeMKV's last check and the (version, licence code) it recorded (design part 3.7), kept in `file` across restarts
 /// (RP-9). Def: T26. Use: T26.
 pub(crate) struct MakeMkvState {
-    /// The last MakeMKV check outside a job, None until one ran.
-    pub last: Option<SelfTestCheck>,
+    /// The rows of the last MakeMKV check outside a job, `makemkvcon` and `makemkv_key`; None until one ran.
+    pub last: Option<[SelfTestCheck; 2]>,
     /// The (version, licence code) the last listing recorded, None before the first.
     pub recorded: Option<(Option<String>, Option<u32>)>,
+    /// The trial and the key at the last listing of this engine run, None before the first. It is in no file.
+    pub seen_key: Option<SeenKey>,
     /// `<data>/selftest/makemkv-check.json`, or None to keep `recorded` in memory only.
     pub file: Option<PathBuf>,
+}
+
+/// How it stood with MakeMKV's key at a listing (the set-up's plan, SU-R4). It has no `Debug`, so that not even the
+/// hash gets into a text.
+pub(crate) struct SeenKey {
+    /// MakeMKV said that its free trial runs.
+    trial: bool,
+    /// A hash of the stored key, to tell another one from it; None without a key. The key itself is not kept.
+    key: Option<u64>,
+}
+
+impl SeenKey {
+    /// An empty `key` is none.
+    fn new(trial: bool, key: Option<&str>) -> SeenKey {
+        let hash = |key: &str| {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
+        SeenKey { trial, key: key.filter(|key| !key.is_empty()).map(hash) }
+    }
+
+    /// Whether a disc that failed at `before` for want of a key may be read now.
+    fn helps_after(&self, before: &SeenKey) -> bool {
+        (self.trial && !before.trial) || (self.key.is_some() && self.key != before.key)
+    }
 }
 
 impl MakeMkvState {
@@ -115,17 +146,29 @@ impl MakeMkvState {
                 Some((version, licence))
             },
         );
-        MakeMkvState { last: None, recorded, file: Some(file) }
+        MakeMkvState { last: None, recorded, seen_key: None, file: Some(file) }
     }
 
     /// True when (version, licence) differs from a recorded one; records it, and rewrites `file` with write_atomic
-    /// whenever `recorded` changes. A file that cannot be written keeps the new state in memory. Def: T26. Use: T26.
-    pub(crate) fn observe(&mut self, version: Option<String>, licence: Option<u32>) -> bool {
+    /// whenever `recorded` changes. A file that cannot be written keeps the new state in memory. True also when the
+    /// trial began, or when a key was entered that was not there at the last listing of this engine run; a trial that
+    /// ended or a key that was taken away helps no disc, and is only remembered (the set-up's plan, SU-R4). Def: T26.
+    /// Use: T26.
+    pub(crate) fn observe(
+        &mut self,
+        version: Option<String>,
+        licence: Option<u32>,
+        trial: bool,
+        key: Option<&str>,
+    ) -> bool {
+        let now = SeenKey::new(trial, key);
+        let helps = self.seen_key.as_ref().is_some_and(|before| now.helps_after(before));
+        self.seen_key = Some(now);
         let seen = (version, licence);
         if self.recorded.as_ref() == Some(&seen) {
-            return false;
+            return helps;
         }
-        let changed = self.recorded.is_some();
+        let changed = self.recorded.is_some() || helps;
         if let Some(file) = &self.file {
             let bytes = serde_json::to_vec(&json!({"version": seen.0, "licence": seen.1}));
             let parent = file.parent().unwrap_or_else(|| Path::new(""));
@@ -140,8 +183,8 @@ impl MakeMkvState {
 }
 
 /// The engine's one `MakeMkvState` (S79), shared by the owner, the checks and every job's drive listing, with the flag
-/// a changed (version, licence code) raises until the owner takes it and delivers MakeMkvChanged (design part 3.7).
-/// Def: T26. Use: T26.
+/// a changed (version, licence code), a new key or a trial that began raises until the owner takes it and delivers
+/// MakeMkvChanged (design part 3.7). Def: T26. Use: T26.
 pub(crate) struct MakeMkv {
     state: Mutex<MakeMkvState>,
     changed: AtomicBool,
@@ -162,8 +205,8 @@ impl MakeMkv {
     /// listing with no version (a `makemkvcon` that started and died) says nothing about MakeMKV and is not observed,
     /// so it raises no change and leaves the recorded check alone (ruling at the final review). Def: T26. Use: T26
     /// (with every job's drive listing in steps.rs).
-    pub(crate) fn observe(&self, version: Option<String>, licence: Option<u32>) {
-        if version.is_some() && lock(&self.state).observe(version, licence) {
+    pub(crate) fn observe(&self, version: Option<String>, licence: Option<u32>, trial: bool, key: Option<&str>) {
+        if version.is_some() && lock(&self.state).observe(version, licence, trial, key) {
             self.changed.store(true, Ordering::SeqCst);
         }
     }
@@ -205,14 +248,16 @@ impl MakeMkv {
         self.named.swap(false, Ordering::SeqCst)
     }
 
-    /// The last check marked busy, for a check that comes while a `makemkvcon` runs (design part 3.7, S80); without
-    /// one, a busy check that is not ok, with `why`. A MakeMKV that is not the engine's own is `foreign`: then the
-    /// check says so and fails, and its version and place stay as last seen (EP-R17).
-    fn busy(&self, why: &str, foreign: Option<BusyWith>) -> SelfTestCheck {
+    /// The two rows of the last check marked busy, for a check that comes while a `makemkvcon` runs (design part 3.7,
+    /// S80); without one, busy rows that are not ok, with `why`. A MakeMKV that is not the engine's own is `foreign`:
+    /// then the row `makemkvcon` says so and fails, and its version and place stay as last seen (EP-R17). The key's row
+    /// repeats its last answer also then.
+    fn busy(&self, why: &str, foreign: Option<BusyWith>) -> [SelfTestCheck; 2] {
+        let unknown = |name: &str| check(name, CheckCode::NotChecked, why.to_string());
         let last = lock(&self.state).last.clone();
-        let mut check =
-            last.unwrap_or_else(|| check(Tool::Makemkvcon.as_str(), CheckCode::NotChecked, why.to_string()));
+        let [mut check, mut key] = last.unwrap_or_else(|| [Tool::Makemkvcon.as_str(), KEY_ROW].map(unknown));
         check.busy = true;
+        key.busy = true;
         if let Some(with) = foreign {
             check.ok = false;
             check.code = match with {
@@ -220,12 +265,12 @@ impl MakeMkv {
                 BusyWith::CommandLine => CheckCode::MakemkvBusy,
             };
         }
-        check
+        [check, key]
     }
 
-    /// Keeps `check` as the last MakeMKV check.
-    fn set_last(&self, check: &SelfTestCheck) {
-        lock(&self.state).last = Some(check.clone());
+    /// Keeps `rows` as the last MakeMKV check.
+    fn set_last(&self, rows: &[SelfTestCheck; 2]) {
+        lock(&self.state).last = Some(rows.clone());
     }
 }
 
@@ -259,6 +304,8 @@ pub(crate) fn check(name: &str, code: CheckCode, detail: String) -> SelfTestChec
             | CheckCode::LittleRoom
             | CheckCode::SwitchedOff
             | CheckCode::ModeOff
+            | CheckCode::NoKey
+            | CheckCode::Trial
     );
     SelfTestCheck {
         name: name.to_string(),
@@ -286,23 +333,55 @@ pub(crate) fn not_checked(name: &str) -> SelfTestCheck {
     check(name, CheckCode::NotChecked, NOT_CHECKED.to_string())
 }
 
-/// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the check at start, then the other
-/// rows of `CHECK_ROWS`, `not_checked`. Def: T26. Use: T26.
-pub(crate) fn first_selftest(makemkv: SelfTestCheck) -> SelfTest {
-    let others = CHECK_ROWS[1..].iter().map(|name| not_checked(name));
-    SelfTest { checks: std::iter::once(makemkv).chain(others).collect(), finished_unix: None }
+/// The row `makemkv_key` when the row `makemkvcon`, `makemkv`, says why nothing is known of the key.
+fn unknown_key(makemkv: &SelfTestCheck) -> SelfTestCheck {
+    check(KEY_ROW, CheckCode::NotChecked, format!("nothing is known of MakeMKV's key: {}", makemkv.detail))
+}
+
+/// The self-test a start shows until the first `run_selftest` (S80): `makemkv`, the two rows of the check at start,
+/// then the other rows of `CHECK_ROWS`, `not_checked`. Def: T26. Use: T26.
+pub(crate) fn first_selftest(makemkv: [SelfTestCheck; 2]) -> SelfTest {
+    let others = CHECK_ROWS[makemkv.len()..].iter().map(|name| not_checked(name));
+    SelfTest { checks: makemkv.into_iter().chain(others).collect(), finished_unix: None }
+}
+
+/// MakeMKV's message that this version has passed its time limit.
+const PAST_ITS_TIME: u32 = 5021;
+
+/// The word of the row `makemkv_key` after a whole drive listing (the set-up's plan, SU-R2): `licence` is the code of
+/// its message about the key, one of `LICENCE_CODES`, `trial` says that the free trial runs, and `stored` that there is
+/// a key. A listing names a key that is missing or refused only if MakeMKV does, so `Ok` means that there is a key, not
+/// that MakeMKV accepts it. A version that has passed its time limit says nothing about the key.
+fn key_code(licence: Option<u32>, trial: bool, stored: bool) -> CheckCode {
+    match licence {
+        Some(PAST_ITS_TIME) => CheckCode::NotChecked,
+        // The trial is over.
+        Some(5052 | 5055) if !stored => CheckCode::TrialOver,
+        // Shareware, and the trial has not begun.
+        Some(5053) if !stored => CheckCode::NoKey,
+        Some(_) => CheckCode::LicenceRefused,
+        None if trial => CheckCode::Trial,
+        None if stored => CheckCode::Ok,
+        None => CheckCode::NoKey,
+    }
+}
+
+/// Whether a self-test of the rows `names` makes the rows `makemkvcon` and `makemkv_key`: they are one look, so who
+/// asks for one gets both. Def and use: the set-up's plan, task 1.
+pub(crate) fn rows_ask_makemkv(names: &[String]) -> bool {
+    [Tool::Makemkvcon.as_str(), KEY_ROW].into_iter().any(|row| has_row(names, row))
 }
 
 /// Whether a self-test of the rows `names` has `row`: without a name it has all. Def: the desktop app's engine part,
 /// task 11. Use: the same.
-pub(crate) fn has_row(names: &[String], row: &str) -> bool {
+fn has_row(names: &[String], row: &str) -> bool {
     names.is_empty() || names.iter().any(|name| name == row)
 }
 
 /// Whether a self-test of the rows `names` runs MakeMKV's drive listing: `drive` is held against it. Def: the desktop
 /// app's engine part, task 11. Use: the same.
 pub(crate) fn rows_list_drives(names: &[String]) -> bool {
-    [Tool::Makemkvcon.as_str(), DRIVE_ROW].into_iter().any(|row| has_row(names, row))
+    rows_ask_makemkv(names) || has_row(names, DRIVE_ROW)
 }
 
 /// The three folders the engine looks at after a start (EP-R24), those that are set, each as its row and the folder, in
@@ -329,6 +408,10 @@ pub(crate) fn folder_closed(row: &SelfTestCheck) -> bool {
         CheckCode::NotFound
         | CheckCode::NotRun
         | CheckCode::BelowMinimum
+        | CheckCode::NoKey
+        | CheckCode::Trial
+        | CheckCode::TrialOver
+        | CheckCode::Outdated
         | CheckCode::MakemkvOpen
         | CheckCode::MakemkvBusy
         | CheckCode::LicenceRefused
@@ -1177,26 +1260,36 @@ impl CheckEnv {
     /// The MakeMKV check (design part 3.7, S79, S80): while a `makemkvcon` runs (`busy`, or another MakeMKV the
     /// listing finds running) the last check marked busy, with no run, failing with `MakemkvOpen` or `MakemkvBusy`
     /// where it is another MakeMKV (EP-R17); otherwise the drive listing recorded at
-    /// `<data>/selftest/drive-list.txt`, its (version, licence code) observed. It is ok when `makemkvcon` is found,
-    /// prints a version of at least `makemkv_min_version` and no licence message. The check becomes the last one. A
-    /// listing the check's cancel token ended is not observed and does not become the last check. The listing runs
-    /// under `limits.header` (Ruling W20): one that limit killed is not ok with `LISTING_PAST_LIMIT`, reports no
-    /// version and is not observed; one that printed no line for `limits.no_line` is the same with `LISTING_SILENT`
-    /// (T35-E8); one the exit wait killed is not ok with `EXIT_WAIT_PASSED` (M2), with its version reported and
-    /// observed (S79). Def: T26. Use: T26.
+    /// `<data>/selftest/drive-list.txt`, its (version, licence code) observed with the trial and the stored key. It is
+    /// ok when `makemkvcon` is found, prints a version of at least `makemkv_min_version` and does not say that it has
+    /// passed its time limit; any other licence message is about the key and is told by the row `makemkv_key`
+    /// (`makemkv_rows`). The check becomes the last one. A listing the check's cancel token ended is not observed and
+    /// does not become the last check. The listing runs under `limits.header` (Ruling W20): one that limit killed is
+    /// not ok with `LISTING_PAST_LIMIT`, reports no version and is not observed; one that printed no line for
+    /// `limits.no_line` is the same with `LISTING_SILENT` (T35-E8); one the exit wait killed is not ok with
+    /// `EXIT_WAIT_PASSED` (M2), with its version reported and observed (S79). Def: T26. Use: T26.
     pub(crate) fn makemkv_check(&self, settings: &Settings, busy: bool) -> SelfTestCheck {
+        let [makemkv, _] = self.makemkv_rows(settings, busy);
+        makemkv
+    }
+
+    /// `makemkv_check`, and the row `makemkv_key` from the same listing (`key_code`). It is `NotChecked` while the row
+    /// `makemkvcon` is `NotFound`, `NotRun` or `Outdated`, and `Cancelled` with it. The key itself is in neither row,
+    /// also when MakeMKV prints it. Def and use: the set-up's plan, task 1.
+    pub(crate) fn makemkv_rows(&self, settings: &Settings, busy: bool) -> [SelfTestCheck; 2] {
         self.makemkv_and_drives(settings, busy).0
     }
 
-    /// `makemkv_check`, and the letters its listing named (`listed_letters`), None also when no listing ran: they are
+    /// `makemkv_rows`, and the letters its listing named (`listed_letters`), None also when no listing ran: they are
     /// from this very run, not from an earlier one. Def: the desktop app's engine part, task 10. Use: the same.
-    fn makemkv_and_drives(&self, settings: &Settings, busy: bool) -> (SelfTestCheck, Option<Vec<String>>) {
+    fn makemkv_and_drives(&self, settings: &Settings, busy: bool) -> ([SelfTestCheck; 2], Option<Vec<String>>) {
         let name = Tool::Makemkvcon.as_str();
         if busy {
             return (self.makemkv.busy("a makemkvcon runs for a job and no check ran before it", None), None);
         }
         let Some(location) = self.locate(Tool::Makemkvcon, settings) else {
             let missing = check(name, CheckCode::NotFound, format!("{name} was not found"));
+            let missing = [missing.clone(), unknown_key(&missing)];
             self.makemkv.set_last(&missing);
             return (missing, None);
         };
@@ -1211,6 +1304,7 @@ impl CheckEnv {
             Ok(listing)
         });
         let mut letters = None;
+        let mut of_the_key = None;
         let (code, detail, version) = match listed {
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
                 return (self.makemkv.busy(&error.to_string(), busy_with(&error)), None);
@@ -1218,7 +1312,8 @@ impl CheckEnv {
             Err(error) => (CheckCode::NotRun, format!("the drive listing could not run: {error}"), None),
             Ok(listing) if listing.run.cancelled => {
                 let cancelled = check(name, CheckCode::Cancelled, "the drive listing was cancelled".to_string());
-                return (SelfTestCheck { path: Some(location.path.display().to_string()), ..cancelled }, None);
+                let makemkv = SelfTestCheck { path: Some(location.path.display().to_string()), ..cancelled };
+                return ([makemkv.clone(), SelfTestCheck { name: KEY_ROW.to_string(), path: None, ..makemkv }], None);
             }
             // A listing the header limit killed is partial and may have stopped before a licence message (Ruling W20).
             Ok(listing) if listing.kill == Kill::Limit => (CheckCode::NotRun, LISTING_PAST_LIMIT.to_string(), None),
@@ -1226,23 +1321,34 @@ impl CheckEnv {
             Ok(listing) => {
                 letters = listed_letters(&listing);
                 let summary = listing.summary;
-                self.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
+                let licence = summary.licence.as_ref().map(|message| message.code);
+                // Read after the listing, so that one entered meanwhile counts.
+                let key = self.host.makemkv_app_key().filter(|key| !key.is_empty());
+                self.makemkv.observe(summary.version.clone(), licence, summary.trial, key.as_deref());
                 self.makemkv.drives_listed(&summary.drives);
+                let said = summary.licence.as_ref().map(|message| {
+                    let text = key.as_ref().map_or(message.text.clone(), |key| message.text.replace(key, "..."));
+                    format!("MakeMKV printed licence message {}: {text}", message.code)
+                });
                 let minimum = &settings.makemkv_min_version;
-                let (code, detail) = match (&summary.version, &summary.licence) {
+                let (code, detail) = match (&summary.version, &said) {
                     // The listing printed its final message, so its summary is whole (M2; as steps.rs reads a job's).
                     _ if listing.kill == Kill::ExitWait => (CheckCode::NotRun, EXIT_WAIT_PASSED.to_string()),
-                    (_, Some(message)) => {
-                        let detail = format!("MakeMKV printed licence message {}: {}", message.code, message.text);
-                        (CheckCode::LicenceRefused, detail)
-                    }
-                    (None, None) => (CheckCode::NotRun, format!("{name} printed no version")),
-                    (Some(version), None) if below_minimum(version, minimum) => {
+                    (_, Some(said)) if licence == Some(PAST_ITS_TIME) => (CheckCode::Outdated, said.clone()),
+                    (None, _) => (CheckCode::NotRun, format!("{name} printed no version")),
+                    (Some(version), _) if below_minimum(version, minimum) => {
                         let detail = format!("{name} is version {version}, below makemkv_min_version {minimum}");
                         (CheckCode::BelowMinimum, detail)
                     }
-                    (Some(version), None) => (CheckCode::Ok, format!("MakeMKV {version}")),
+                    (Some(version), _) => (CheckCode::Ok, format!("MakeMKV {version}")),
                 };
+                if !matches!(code, CheckCode::NotRun | CheckCode::Outdated) {
+                    let detail = said.unwrap_or_else(|| {
+                        let stored = if key.is_some() { "a key is stored for MakeMKV" } else { "MakeMKV has no key" };
+                        if summary.trial { format!("MakeMKV's free trial runs; {stored}") } else { stored.to_string() }
+                    });
+                    of_the_key = Some(check(KEY_ROW, key_code(licence, summary.trial, key.is_some()), detail));
+                }
                 (code, detail, summary.version)
             }
         };
@@ -1253,8 +1359,10 @@ impl CheckEnv {
             minimum: Some(settings.makemkv_min_version.clone()),
             ..check(name, code, detail)
         };
-        self.makemkv.set_last(&found);
-        (found, letters)
+        let key = of_the_key.unwrap_or_else(|| unknown_key(&found));
+        let rows = [found, key];
+        self.makemkv.set_last(&rows);
+        (rows, letters)
     }
 
     /// One of the other four tools' checks (S80 as amended by call 9 of pull request 6's notes): its path, the version
@@ -1306,21 +1414,22 @@ impl CheckEnv {
     }
 
     /// Every check of spec 13's self-test that needs no disc, in S80's order: the MakeMKV check (`busy` while a
-    /// `makemkvcon` runs), the drives (`drive_check`, EP-R18), mkvmerge, ffprobe, ffmpeg, java, the three roots
-    /// (`tuning_root` by `tuning_root_check`, KP3-E10), `tv_root` (`tv_root_check`, T42-R16), the TMDb token and the
-    /// two webhooks (design part 9.4, S53; design part 8.6, Ruling T4-R14), a webhook that is switched off passing
-    /// unasked (the desktop app's engine part, task 3), then the four of agent mode's menu runtime (`menu_checks`,
-    /// MR3-R21) and the engine's start at sign-in (`start_row`, EP-R18): the rows of `CHECK_ROWS`. `listed` runs once
-    /// the MakeMKV check has ended, so the owner can free the disc-phase token the check holds (Ruling R26.c1). The
-    /// root checks share one `down` map, made in `folder_rows`, so a share that did not answer is asked once in this
-    /// self-test; nothing is kept across self-tests or shared with jobs and re-checks (review round 1 of pull
-    /// request 3, R36).
+    /// `makemkvcon` runs) with the row of its key (`makemkv_rows`), the drives (`drive_check`, EP-R18), mkvmerge,
+    /// ffprobe, ffmpeg, java, the three roots (`tuning_root` by `tuning_root_check`, KP3-E10), `tv_root`
+    /// (`tv_root_check`, T42-R16), the TMDb token and the two webhooks (design part 9.4, S53; design part 8.6, Ruling
+    /// T4-R14), a webhook that is switched off passing unasked (the desktop app's engine part, task 3), then the four
+    /// of agent mode's menu runtime (`menu_checks`, MR3-R21) and the engine's start at sign-in (`start_row`, EP-R18):
+    /// the rows of `CHECK_ROWS`. `listed` runs once the MakeMKV check has ended, so the owner can free the disc-phase
+    /// token the check holds (Ruling R26.c1). The root checks share one `down` map, made in `folder_rows`, so a share
+    /// that did not answer is asked once in this self-test; nothing is kept across self-tests or shared with jobs and
+    /// re-checks (review round 1 of pull request 3, R36).
     ///
     /// With `names` only these rows are made, and `listed` runs only when one of them needs the drive listing
-    /// (`rows_list_drives`). The others are taken from `last`, the self-test before, and so is `finished_unix`, unless
+    /// (`rows_list_drives`). `makemkvcon` and `makemkv_key` are made together, whichever of them is named
+    /// (`rows_ask_makemkv`). The others are taken from `last`, the self-test before, and so is `finished_unix`, unless
     /// all rows were asked for and the check was not cancelled (EP-R19; the desktop app's engine part, task 11). The
-    /// four of agent mode are made together by `menu_checks`, which finds the runtime once for all four. Def: T26.
-    /// Use: T26.
+    /// four of agent mode are made together by `menu_checks`, which finds the runtime once for all four. Def: T26. Use:
+    /// T26.
     pub(crate) fn selftest(
         &self,
         settings: &Settings,
@@ -1334,8 +1443,8 @@ impl CheckEnv {
         if rows_list_drives(names) {
             let (makemkv, letters) = self.makemkv_and_drives(settings, busy);
             listed();
-            if wants(Tool::Makemkvcon.as_str()) {
-                made.push(makemkv);
+            if rows_ask_makemkv(names) {
+                made.extend(makemkv);
             }
             if wants(DRIVE_ROW) {
                 made.push(drive_check(&self.host.optical_drives(), letters.as_deref()));
@@ -1522,10 +1631,19 @@ impl CheckEnv {
 
     /// What a `retry` in a waiting state re-checks (Ruling S81), as the event its cleared condition gives, or None:
     /// AwaitingShare reaches the roots the return uses (ShareBack); AwaitingSpace runs the CheckSpace computation
-    /// (SpaceFreed); AwaitingMakeMkv runs a fresh MakeMKV check, whose observed change the owner delivers (None here);
-    /// AwaitingTool runs `tool_found` with a fresh MakeMKV check. `busy` says a `makemkvcon` runs for a job. The shares
-    /// are the environment's own (review round 1 of pull request 3, R53). Def: T26. Use: T26.
-    pub(crate) fn recheck(&self, job: &RecheckJob, busy: bool, promises: &Mutex<Promises>) -> Option<Event> {
+    /// (SpaceFreed); AwaitingMakeMkv runs a fresh MakeMKV check, whose observed change the owner delivers; AwaitingTool
+    /// runs `tool_found` with a fresh MakeMKV check. `busy` says a `makemkvcon` runs for a job. The shares are the
+    /// environment's own (review round 1 of pull request 3, R53). `by_hand` says that a person asked, not a timer
+    /// (T35-R18): then AwaitingMakeMkv gives MakeMkvChanged also without a change, when both rows of the check pass,
+    /// since the person may have put right what no listing shows. A timed check gives None there, or a disc whose key
+    /// MakeMKV refuses at every scan would be read every hour (the set-up's plan, SU-R4). Def: T26. Use: T26.
+    pub(crate) fn recheck(
+        &self,
+        job: &RecheckJob,
+        busy: bool,
+        promises: &Mutex<Promises>,
+        by_hand: bool,
+    ) -> Option<Event> {
         let settings = &job.settings;
         let shares = self.shares.as_ref();
         match &job.record.state {
@@ -1535,8 +1653,8 @@ impl CheckEnv {
                 space_freed(job, return_to, shares, promises, self.room.as_ref(), self.room_log.as_ref(), &cancelled)
             }
             State::AwaitingMakeMkv { .. } => {
-                self.makemkv_check(settings, busy);
-                None
+                let passed = self.makemkv_rows(settings, busy).iter().all(|row| row.ok);
+                (by_hand && passed).then_some(Event::MakeMkvChanged)
             }
             State::AwaitingTool { return_to } => {
                 self.tool_found(settings, return_to, Some(&job.job_dir), || self.makemkv_check(settings, busy))
@@ -1667,6 +1785,7 @@ pub(crate) mod tests {
     use super::*;
     use lazymkv_clients::{RecordedTransport, Response};
     use lazymkv_core::check_text::check_text;
+    use lazymkv_core::robot::lines::{LICENCE_CODES, TRIAL_RUNNING};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_platform::fakes::{kill_handle, AutostartCall, FakeAutostart, FakeHost, FakeShares, MemorySecrets};
     use lazymkv_platform::{Bounded, GuardedChild, KillHandle, RunError, Spawn};
@@ -1768,10 +1887,10 @@ pub(crate) mod tests {
     /// `check_text` knows the rows by the same names. Their order is held by a test of the pipe.
     #[test]
     fn a_start_lists_every_check_as_not_checked() {
-        let first = first_selftest(not_checked("makemkvcon"));
+        let first = first_selftest(["makemkvcon", "makemkv_key"].map(not_checked));
         let names: Vec<&str> = first.checks.iter().map(|check| check.name.as_str()).collect();
         assert_eq!(names, CHECK_ROWS);
-        for check in &first.checks[1..] {
+        for check in &first.checks[2..] {
             assert_eq!((check.ok, check.detail.as_str()), (false, "not checked since the engine started"), "{}", check.name);
             assert_eq!(check.code, CheckCode::NotChecked, "{}", check.name);
         }
@@ -2462,7 +2581,7 @@ pub(crate) mod tests {
     #[test]
     fn whether_a_row_passed_follows_from_its_word() {
         let passing = [CheckCode::Ok, CheckCode::SwitchedOff, CheckCode::ModeOff, CheckCode::SessionLogin,
-            CheckCode::LittleRoom];
+            CheckCode::LittleRoom, CheckCode::NoKey, CheckCode::Trial];
         for code in CheckCode::ALL {
             let row = check("movies_root", code, "said".to_string());
             assert_eq!((row.ok, row.code), (passing.contains(&code), code), "{code:?}");
@@ -2475,7 +2594,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_is_closed_unless_it_opened_or_was_not_looked_at() {
         let not_closed = [CheckCode::Ok, CheckCode::LittleRoom, CheckCode::SessionLogin, CheckCode::Cancelled,
-            CheckCode::NotChecked, CheckCode::SwitchedOff, CheckCode::ModeOff];
+            CheckCode::NotChecked, CheckCode::SwitchedOff, CheckCode::ModeOff, CheckCode::NoKey, CheckCode::Trial];
         for code in CheckCode::ALL {
             let row = check("movies_root", code, "said".to_string());
             assert_eq!(folder_closed(&row), !not_closed.contains(&code), "{code:?}");
@@ -2583,7 +2702,7 @@ pub(crate) mod tests {
     fn the_recorded_check_survives_a_reopen() {
         let s = Scratch::new("makemkv-check");
         let mut state = MakeMkvState::open(&s.0);
-        assert!(!state.observe(Some("2.0.0".to_string()), None));
+        assert!(!state.observe(Some("2.0.0".to_string()), None, false, None));
         let reopened = MakeMkvState::open(&s.0);
         assert_eq!(reopened.recorded, Some((Some("2.0.0".to_string()), None)));
         assert!(s.0.join("selftest/makemkv-check.json").is_file());
@@ -2792,12 +2911,12 @@ pub(crate) mod tests {
     fn a_listing_with_no_version_is_not_observed() {
         let s = Scratch::new("makemkv-no-version");
         let makemkv = MakeMkv::new(MakeMkvState::open(&s.0));
-        makemkv.observe(Some("2.0.0".to_string()), None);
+        makemkv.observe(Some("2.0.0".to_string()), None, false, None);
         assert!(!makemkv.take_changed());
-        makemkv.observe(None, None);
+        makemkv.observe(None, None, true, Some("T-made-up"));
         assert!(!makemkv.take_changed());
         assert_eq!(MakeMkvState::open(&s.0).recorded, Some((Some("2.0.0".to_string()), None)));
-        makemkv.observe(Some("2.0.0".to_string()), None);
+        makemkv.observe(Some("2.0.0".to_string()), None, false, None);
         assert!(!makemkv.take_changed());
     }
 
@@ -2813,7 +2932,7 @@ pub(crate) mod tests {
             http: Arc::new(RecordedTransport::new()),
             secrets: Arc::new(MemorySecrets::new()),
             java_in_use: Arc::new(Mutex::new(None)),
-            makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None })),
+            makemkv: Arc::new(MakeMkv::new(MakeMkvState { last: None, recorded: None, seen_key: None, file: None })),
             cancel: CancelToken::default(),
             shares: Arc::new(FakeShares::new()),
             own: Arc::default(),
@@ -2942,7 +3061,6 @@ pub(crate) mod tests {
     fn every_end_of_the_drive_listing_has_its_word() {
         let version = |number: &str| format!("MSG:1005,0,1,\"MakeMKV v{number} win(x64-release) started\",\"%1 \
             started\",\"MakeMKV v{number} win(x64-release)\"\n");
-        let licence = "MSG:5050,0,0,\"Made-up licence message\",\"Made-up licence message\"\n";
         let last = LAST;
         let (new, old) = (version("2.0.0"), version("1.18.3"));
         let s = Scratch::new("listing-words");
@@ -2966,7 +3084,8 @@ pub(crate) mod tests {
         };
         let rows = [
             row(new.clone() + last, Then::Ends, limits, false),
-            row(new.clone() + licence + last, Then::Ends, limits, false),
+            row(new.clone() + &about_the_key(5052) + last, Then::Ends, limits, false),
+            row(new.clone() + &about_the_key(5021) + last, Then::Ends, limits, false),
             row(old + last, Then::Ends, limits, false),
             row(last.to_string(), Then::Ends, limits, false),
             row(new.clone(), Then::Hangs, past_limit, false),
@@ -2981,8 +3100,8 @@ pub(crate) mod tests {
         };
         assert_eq!(rows, [
             said(CheckCode::Ok, Some("2.0.0"), "MakeMKV 2.0.0"),
-            said(CheckCode::LicenceRefused, Some("2.0.0"),
-                 "MakeMKV printed licence message 5050: Made-up licence message"),
+            said(CheckCode::Ok, Some("2.0.0"), "MakeMKV 2.0.0"),
+            said(CheckCode::Outdated, Some("2.0.0"), "MakeMKV printed licence message 5021: Made-up message"),
             said(CheckCode::BelowMinimum, Some("1.18.3"),
                  "makemkvcon is version 1.18.3, below makemkv_min_version 2.0.0"),
             said(CheckCode::NotRun, None, "makemkvcon printed no version"),
@@ -2992,6 +3111,205 @@ pub(crate) mod tests {
             said(CheckCode::NotRun, None, &format!("the drive listing could not run: {denied}")),
             said(CheckCode::Cancelled, None, "the drive listing was cancelled"),
         ]);
+    }
+
+    /// The first message of a listing by a MakeMKV that is new enough.
+    const STARTED: &str = "MSG:1005,0,1,\"MakeMKV v2.1.0 win(x64-release) started\",\"%1 started\",\"MakeMKV v2.1.0 \
+        win(x64-release)\"\n";
+
+    /// A message of MakeMKV about its key.
+    fn about_the_key(code: u32) -> String {
+        format!("MSG:{code},0,0,\"Made-up message\",\"Made-up message\"\n")
+    }
+
+    /// The settings that name a made-up `makemkvcon` in `s`.
+    fn names_makemkv(s: &Scratch) -> Settings {
+        fs::write(s.0.join("makemkvcon"), "a made-up tool\n").unwrap();
+        let mut settings = Settings { makemkv_min_version: "2.0.0".to_string(), ..Settings::default() };
+        settings.tool_paths.makemkvcon = Some(s.0.join("makemkvcon").display().to_string());
+        settings
+    }
+
+    /// `env` with a `makemkvcon` that prints the messages `codes` after its first line and then ends, on a PC where
+    /// `key` is stored for MakeMKV. The memory of MakeMKV stays `env`'s own.
+    fn lists(env: &CheckEnv, settings: &Settings, codes: &[u32], key: Option<&str>) -> CheckEnv {
+        let messages: String = codes.iter().map(|code| about_the_key(*code)).collect();
+        let processes =
+            Arc::new(MadeUp { prints: format!("{STARTED}{messages}{LAST}"), then: Then::Ends, killed: Arc::default() });
+        let host = FakeHost::new("2026-12-30", 1_798_600_000);
+        if let Some(key) = key {
+            host.set_app_key(key);
+        }
+        let [limits, ..] = listing_limits(settings);
+        CheckEnv { processes, host: Arc::new(host), limits_override: Some(limits), ..env.clone() }
+    }
+
+    /// SU-R2. A message that MakeMKV prints when it lists the drives, and the word with and without a stored key.
+    #[test]
+    fn what_the_keys_row_says() {
+        let table = [
+            (None, CheckCode::Ok, CheckCode::NoKey),
+            (Some(TRIAL_RUNNING), CheckCode::Trial, CheckCode::Trial),
+            (Some(5021), CheckCode::NotChecked, CheckCode::NotChecked),
+            (Some(5052), CheckCode::LicenceRefused, CheckCode::TrialOver),
+            (Some(5053), CheckCode::LicenceRefused, CheckCode::NoKey),
+            (Some(5055), CheckCode::LicenceRefused, CheckCode::TrialOver),
+            (Some(5095), CheckCode::LicenceRefused, CheckCode::LicenceRefused),
+        ];
+        let s = Scratch::new("keys-row");
+        let (env, settings) = (fake_env(&s.0), names_makemkv(&s));
+        for (message, with_key, without) in table {
+            let trial = message == Some(TRIAL_RUNNING);
+            let licence = message.filter(|_| !trial);
+            let words = [true, false].map(|stored| key_code(licence, trial, stored));
+            assert_eq!(words, [with_key, without], "{message:?}");
+            // The row of a listing that prints it. An empty key is none.
+            let codes: Vec<u32> = message.into_iter().collect();
+            for (key, code) in [(Some("T-made-up"), with_key), (None, without), (Some(""), without)] {
+                let [_, row] = lists(&env, &settings, &codes, key).makemkv_rows(&settings, false);
+                assert_eq!((row.name.as_str(), row.code), ("makemkv_key", code), "{message:?} {key:?}");
+                let passes = [CheckCode::Ok, CheckCode::Trial, CheckCode::NoKey].contains(&code);
+                assert_eq!((row.ok, row.busy), (passes, false), "{message:?} {key:?}");
+            }
+        }
+        for code in LICENCE_CODES {
+            assert!(table.iter().any(|(message, ..)| *message == Some(code)), "{code} has no line");
+        }
+        // The trial's days are counted, and then it is over: what is wrong counts.
+        assert_eq!(key_code(Some(5052), true, false), CheckCode::TrialOver);
+    }
+
+    /// SU-R1: what is wrong with the key says nothing against the program. One that has passed its time limit does not
+    /// work at all, and then the key is not what is wrong.
+    #[test]
+    fn the_program_and_its_key_have_a_row_each() {
+        let s = Scratch::new("two-rows");
+        let (env, settings) = (fake_env(&s.0), names_makemkv(&s));
+        let rows = |code: u32| lists(&env, &settings, &[code], Some("T-made-up")).makemkv_rows(&settings, false);
+        let [makemkv, key] = rows(5052);
+        assert_eq!((makemkv.name.as_str(), makemkv.code, makemkv.ok), ("makemkvcon", CheckCode::Ok, true));
+        assert_eq!((key.name.as_str(), key.code, key.ok), ("makemkv_key", CheckCode::LicenceRefused, false));
+        assert_eq!(key.detail, "MakeMKV printed licence message 5052: Made-up message");
+        assert_eq!((key.path, key.version, key.minimum), (None, None, None), "they are the program's");
+        let [makemkv, key] = rows(5021);
+        assert_eq!((makemkv.code, makemkv.ok), (CheckCode::Outdated, false));
+        assert_eq!(makemkv.version.as_deref(), Some("2.1.0"));
+        assert_eq!((key.code, key.ok), (CheckCode::NotChecked, false));
+        // One that is too old for lazymkv still says how it is with its key.
+        let newer = Settings { makemkv_min_version: "2.2.0".to_string(), ..settings.clone() };
+        let rows = lists(&env, &newer, &[], None).makemkv_rows(&newer, false);
+        assert_eq!(rows.map(|row| row.code), [CheckCode::BelowMinimum, CheckCode::NoKey]);
+    }
+
+    #[test]
+    fn without_makemkv_nothing_is_said_of_its_key() {
+        let s = Scratch::new("no-word-of-the-key");
+        let settings = names_makemkv(&s);
+        let env = || lists(&fake_env(&s.0), &settings, &[], Some("T-made-up"));
+        let codes = |env: &CheckEnv, settings: &Settings| env.makemkv_rows(settings, false).map(|row| row.code);
+        assert_eq!(codes(&env(), &Settings::default()), [CheckCode::NotFound, CheckCode::NotChecked]);
+        for (prints, then) in [(String::new(), Then::NeverStarts), (LAST.to_string(), Then::Ends)] {
+            let processes = Arc::new(MadeUp { prints, then, killed: Arc::default() });
+            let env = CheckEnv { processes, ..env() };
+            assert_eq!(codes(&env, &settings), [CheckCode::NotRun, CheckCode::NotChecked], "{then:?}");
+        }
+        let host = FakeHost::new("2026-12-30", 1_798_600_000);
+        host.set_app_key("T-made-up");
+        host.set_running(vec!["makemkv.exe".to_string()]);
+        let open = CheckEnv { host: Arc::new(host), ..env() };
+        assert_eq!(codes(&open, &settings), [CheckCode::MakemkvOpen, CheckCode::NotChecked]);
+        // A check that was stopped says that of both.
+        let stopped = env();
+        stopped.cancel.cancel();
+        assert_eq!(codes(&stopped, &settings), [CheckCode::Cancelled, CheckCode::Cancelled]);
+    }
+
+    /// SU-R4. The first look after a start knows no key before, so it is no change.
+    #[test]
+    fn a_new_key_wakes_waiting_discs() {
+        let s = Scratch::new("new-key");
+        let (env, settings) = (fake_env(&s.0), names_makemkv(&s));
+        let wakes = |codes: &[u32], key: Option<&str>| {
+            lists(&env, &settings, codes, key).makemkv_rows(&settings, false);
+            (env.makemkv.take_changed(), env.makemkv.take_changed())
+        };
+        let (once, never) = ((true, false), (false, false));
+        assert_eq!(wakes(&[], None), never, "the first look after a start");
+        assert_eq!(wakes(&[], Some("T-made-up")), once, "a key was entered");
+        assert_eq!(wakes(&[], Some("T-made-up")), never, "the same key");
+        assert_eq!(wakes(&[], Some("T-made-up-too")), once, "another key");
+        assert_eq!(wakes(&[], Some("")), never, "the key was taken away");
+        assert_eq!(wakes(&[], None), never, "an empty key is none");
+        assert_eq!(wakes(&[TRIAL_RUNNING], None), once, "the trial began");
+        assert_eq!(wakes(&[TRIAL_RUNNING], None), never, "the trial goes on");
+        assert_eq!(wakes(&[], None), never, "the trial ended");
+        // After a start with a key, or in the trial, nothing is new.
+        for (codes, key) in [(&[][..], Some("T-made-up")), (&[TRIAL_RUNNING][..], None)] {
+            let env = fake_env(&s.0);
+            lists(&env, &settings, codes, key).makemkv_rows(&settings, false);
+            assert!(!env.makemkv.take_changed(), "{codes:?}");
+        }
+        // One change of everything at once is one.
+        let env = fake_env(&s.0);
+        env.makemkv.observe(Some("2.0.0".to_string()), Some(5052), false, None);
+        env.makemkv.observe(Some("2.1.0".to_string()), None, true, Some("T-made-up"));
+        assert_eq!((env.makemkv.take_changed(), env.makemkv.take_changed()), once);
+    }
+
+    /// The file of the last check keeps what it kept: nothing of the key, and nothing of the trial.
+    #[test]
+    fn the_recorded_check_holds_nothing_of_the_key() {
+        let s = Scratch::new("recorded-key");
+        let mut state = MakeMkvState::open(&s.0);
+        state.observe(Some("2.1.0".to_string()), None, true, Some("T-made-up"));
+        let kept: Value = serde_json::from_slice(&fs::read(s.0.join("selftest/makemkv-check.json")).unwrap()).unwrap();
+        assert_eq!(kept, json!({"version": "2.1.0", "licence": null}));
+        assert!(!MakeMkvState::open(&s.0).observe(Some("2.1.0".to_string()), None, true, Some("T-made-up-too")));
+    }
+
+    /// EP-R17: somebody else's MakeMKV fails its own row only. The key's row repeats its last answer until the next
+    /// look, since a key may be entered in that very window.
+    #[test]
+    fn the_keys_row_while_makemkv_is_open() {
+        let s = Scratch::new("key-while-open");
+        let settings = names_makemkv(&s);
+        for (codes, code) in [(&[][..], CheckCode::Ok), (&[5052][..], CheckCode::LicenceRefused)] {
+            let env = fake_env(&s.0);
+            let looks = lists(&env, &settings, codes, Some("T-made-up"));
+            let [_, before] = looks.makemkv_rows(&settings, false);
+            assert_eq!((before.code, before.busy), (code, false));
+            let somebodys = [("makemkv.exe", CheckCode::MakemkvOpen), ("makemkvcon64.exe", CheckCode::MakemkvBusy)];
+            for (running, word) in somebodys {
+                let host = FakeHost::new("2026-12-30", 1_798_600_000);
+                host.set_running(vec![running.to_string()]);
+                let open = CheckEnv { host: Arc::new(host), ..looks.clone() };
+                let [makemkv, key] = open.makemkv_rows(&settings, false);
+                assert_eq!((makemkv.code, makemkv.ok), (word, false), "{running}");
+                assert_eq!(key, SelfTestCheck { busy: true, ..before.clone() }, "{running}");
+            }
+            // The engine's own run says nothing against either.
+            let [makemkv, key] = looks.makemkv_rows(&settings, true);
+            assert_eq!((makemkv.code, makemkv.ok, makemkv.busy), (CheckCode::Ok, true, true));
+            assert_eq!(key, SelfTestCheck { busy: true, ..before });
+        }
+    }
+
+    /// Whatever MakeMKV prints, also if that is the key itself.
+    #[test]
+    fn no_key_is_ever_in_a_row() {
+        let s = Scratch::new("no-key-in-a-row");
+        let (env, settings) = (fake_env(&s.0), names_makemkv(&s));
+        for code in [0, TRIAL_RUNNING].into_iter().chain(LICENCE_CODES) {
+            let prints = format!("{STARTED}MSG:{code},0,0,\"The key T-made-up\",\"The key T-made-up\"\n{LAST}");
+            let processes = Arc::new(MadeUp { prints, then: Then::Ends, killed: Arc::default() });
+            let env = CheckEnv { processes, ..lists(&env, &settings, &[], Some("T-made-up")) };
+            for busy in [false, true] {
+                for row in env.makemkv_rows(&settings, busy) {
+                    let shown = format!("{row:?} {}", serde_json::to_string(&row).unwrap());
+                    assert!(!shown.contains("made-up"), "{code}: the key is in the row {}", row.name);
+                }
+            }
+        }
     }
 
     /// A row's word and the drives it names.
@@ -3245,10 +3563,10 @@ pub(crate) mod tests {
         };
         let somebodys = [("makemkv.exe", CheckCode::MakemkvOpen), ("makemkvcon64.exe", CheckCode::MakemkvBusy)];
         let env = new_env();
-        for (code, detail) in [(CheckCode::Ok, "MakeMKV 2.0.0"), (CheckCode::LicenceRefused, "a licence message")] {
+        for (code, detail) in [(CheckCode::Ok, "MakeMKV 2.0.0"), (CheckCode::Outdated, "a licence message")] {
             let last = SelfTestCheck { path: Some("the program".to_string()), version: Some("2.0.0".to_string()),
                 found: Some("settings".to_string()), ..check("makemkvcon", code, detail.to_string()) };
-            env.makemkv.set_last(&last);
+            env.makemkv.set_last(&[last.clone(), not_checked("makemkv_key")]);
             for (running, code) in somebodys {
                 host.set_running(vec![running.to_string()]);
                 let row = env.makemkv_check(&settings, false);
@@ -3320,10 +3638,10 @@ pub(crate) mod tests {
             let unrun = ["mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root", "movies_root",
                 "tv_root", "tmdb_token", "ha_webhook_url", "menu_runtime", "menu_launcher", "menu_access", "menu_java",
                 "start_at_sign_in"];
-            let stopped: Vec<&str> = stopped.filter(|name| *name != "makemkvcon").collect();
+            let stopped: Vec<&str> = stopped.filter(|name| !["makemkvcon", "makemkv_key"].contains(name)).collect();
             assert_eq!(stopped, if cancelled { unrun.to_vec() } else { Vec::new() });
         }
-        let first = first_selftest(fake_env(&s.0).makemkv_check(&Settings::default(), false));
+        let first = first_selftest(fake_env(&s.0).makemkv_rows(&Settings::default(), false));
         let words: Vec<CheckCode> = first.checks.iter().map(|row| row.code).collect();
         assert_eq!(words[0], CheckCode::NotFound);
         assert!(words[1..].iter().all(|code| *code == CheckCode::NotChecked), "{words:?}");
@@ -3371,8 +3689,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// EP-R19: a row that is named alone asks for nothing but itself, and the others stay as they were. Only `drive`
-    /// needs more: MakeMKV's listing.
+    /// EP-R19: a row that is named alone asks for nothing but itself, and the others stay as they were. `drive` needs
+    /// more: MakeMKV's listing. MakeMKV's own row and its key's are made together, from one listing.
     #[test]
     fn a_named_row_asks_for_nothing_else() {
         /// Counts the programs it is asked to start, and starts none.
@@ -3423,7 +3741,7 @@ pub(crate) mod tests {
                 tasks.calls().len(),
             ];
             let expected = match name {
-                "makemkvcon" | "drive" => [1, 1, 0, 0, 0],
+                "makemkvcon" | "makemkv_key" | "drive" => [1, 1, 0, 0, 0],
                 "mkvmerge" | "ffprobe" | "ffmpeg" | "java" => [0, 1, 0, 0, 0],
                 "staging_root" | "tuning_root" | "movies_root" | "tv_root" => [0, 0, 1, 0, 0],
                 "tmdb_token" | "ha_webhook_url" | "webhook_url" => [0, 0, 0, 1, 0],
@@ -3434,7 +3752,9 @@ pub(crate) mod tests {
             assert_eq!(found.finished_unix, Some(7), "{name}");
             assert_eq!(found.checks.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), CHECK_ROWS, "{name}");
             for (row, before) in found.checks.iter().zip(&last.checks) {
-                assert_eq!(row == before, row.name != name, "{name}: {row:?}");
+                let of_makemkv = |name: &str| ["makemkvcon", "makemkv_key"].contains(&name);
+                let made = row.name == name || (of_makemkv(name) && of_makemkv(&row.name));
+                assert_eq!(row != before, made, "{name}: {row:?}");
             }
         }
     }
@@ -3539,12 +3859,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_changed_version_or_licence_state_is_reported_once() {
-        let mut state = MakeMkvState { last: None, recorded: None, file: None };
-        assert!(!state.observe(Some("2.0.0".to_string()), None));
-        assert!(!state.observe(Some("2.0.0".to_string()), None));
-        assert!(state.observe(Some("2.0.1".to_string()), None));
-        assert!(state.observe(Some("2.0.1".to_string()), Some(5050)));
-        assert!(!state.observe(Some("2.0.1".to_string()), Some(5050)));
+        let mut state = MakeMkvState { last: None, recorded: None, seen_key: None, file: None };
+        assert!(!state.observe(Some("2.0.0".to_string()), None, false, None));
+        assert!(!state.observe(Some("2.0.0".to_string()), None, false, None));
+        assert!(state.observe(Some("2.0.1".to_string()), None, false, None));
+        assert!(state.observe(Some("2.0.1".to_string()), Some(5052), false, None));
+        assert!(!state.observe(Some("2.0.1".to_string()), Some(5052), false, None));
     }
 
     #[test]
@@ -3562,7 +3882,7 @@ pub(crate) mod tests {
         let fields = |name: &str, drive: &str| {
             ["0", "2", "999", "12", name, "A DISC", drive].map(str::to_string).to_vec()
         };
-        let makemkv = MakeMkv::new(MakeMkvState { last: None, recorded: None, file: None });
+        let makemkv = MakeMkv::new(MakeMkvState { last: None, recorded: None, seen_key: None, file: None });
         assert_eq!((makemkv.drive_name("D:"), makemkv.take_named()), (None, false));
         makemkv.drives_listed(&[fields("BD-RE EXAMPLE 1.03 K9AB12C3456", "D:"), fields("", "")]);
         assert_eq!(makemkv.drive_name("D:").as_deref(), Some("BD-RE EXAMPLE 1.03"));

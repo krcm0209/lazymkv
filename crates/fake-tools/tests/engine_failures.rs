@@ -890,6 +890,32 @@ fn a_job_waiting_for_makemkv_is_checked_hourly() {
     assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
 }
 
+/// SU-R4: MakeMKV and its key pass at every hourly look, and nothing changed. So the disc is not read again, hour
+/// after hour, and nobody gets a message. A key that is entered wakes it.
+#[test]
+fn the_hourly_look_wakes_nothing_without_a_change() {
+    let (h, mut c) = watched("movie-direct-licence", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingMakeMkv")[0]);
+    h.settle();
+    let (lines, sent) = (h.transitions(&id).len(), h.notifications().len());
+    for _ in 0..3 {
+        h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+        armed_again(&h, &[TOOL_CHECK_MINUTES]);
+        assert_eq!(h.state_of(&id), "AwaitingMakeMkv");
+    }
+    assert_eq!((h.transitions(&id).len(), h.notifications().len()), (lines, sent));
+    h.host().set_app_key("T-made-up");
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    c.until_state(Some(&id), "Fingerprinted");
+    let returns = |h: &Harness| {
+        h.transitions(&id).iter().filter(|line| line.event == Some(Event::MakeMkvChanged)).count()
+    };
+    h.wait("the wait after the scan", |h| h.state_of(&id) == "AwaitingMakeMkv");
+    h.settle();
+    assert_eq!(returns(&h), 1);
+}
+
 /// Review Focus 1, T35-R19: a share that answers `reach` but refuses every write. Each timed check returns the job,
 /// whose rip fails with a write error at once, so it waits again before any step succeeds; each such return doubles
 /// the next check's minutes: 2, then 4.

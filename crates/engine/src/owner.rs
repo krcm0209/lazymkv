@@ -105,8 +105,8 @@ use crate::review_store::{self, label_entries, labelled_item, LabelEntry, Review
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
-    first_selftest, folder_closed, has_row, not_checked, rows_list_drives, set_folders, CheckEnv, JudgedTools, MakeMkv,
-    MakeMkvState, RecheckJob, RoomLog,
+    first_selftest, folder_closed, not_checked, rows_ask_makemkv, rows_list_drives, set_folders, CheckEnv, JudgedTools,
+    MakeMkv, MakeMkvState, RecheckJob, RoomLog,
 };
 use crate::space::{rebuild_promises, released_steps, volume_of, Promises, PromisedStep};
 use crate::staged;
@@ -573,7 +573,7 @@ pub(crate) fn start_until(mut config: EngineConfig, services: Services, hooks: T
         }
     });
     // PF-28: the MakeMKV check at start runs to its end before any step runs or any client is accepted (S79).
-    let selftest = first_selftest(env.makemkv_check(&settings, false));
+    let selftest = first_selftest(env.makemkv_rows(&settings, false));
     let steps = steps.unwrap_or_else(|| {
         let (store, outbox, promises) = (Arc::clone(&store), outbox.clone(), Arc::clone(&promises));
         let (http, java_in_use, makemkv) = (Arc::clone(&http), Arc::clone(&java_in_use), Arc::clone(&makemkv));
@@ -1164,14 +1164,15 @@ fn past_the_gate(state: &State) -> bool {
 }
 
 /// Whether an event whose transition from `state` could not be persisted is kept and fed again at the refeed timer
-/// (Rulings W23, T3-20-b; review round 1 of pull request 3, R27): any event of Planned or RipVerified; a
-/// FilePhaseSlot; an Ejected job's LookupPending; an AwaitingLookup job's LookupPending, LookupAnswered or
-/// EngineRestart, whose loss ends the hourly timer chain; an AwaitingMakeMkv job's MakeMkvChanged, whose change
-/// MakeMKV's state has already recorded, so neither a retry nor a restart sees it again; the HoldForReview of a job
-/// Ejected after its copy, which nothing but a restart feeds again (T36-R24). Not kept: a return a
-/// `retry` re-check gives (ShareBack, SpaceFreed, ToolFound), which the next retry checks afresh; a Retry or
-/// approval delivered with the slot, which `grant_next` (or `deliver`, for one that waited for the token) undoes (V1 of
-/// pull request 2's round); a RipAgain, which would replace a kept LookupPending in `refeed`'s one entry per job.
+/// (Rulings W23, T3-20-b; review round 1 of pull request 3, R27): any event of Planned or RipVerified; a FilePhaseSlot;
+/// an Ejected job's LookupPending; an AwaitingLookup job's LookupPending, LookupAnswered or EngineRestart, whose loss
+/// ends the hourly timer chain; an AwaitingMakeMkv job's MakeMkvChanged, whose change MakeMKV's state has already
+/// recorded, so neither the next timed check nor a restart sees it again (the one that a retry gives for a check that
+/// passed is kept with it); the HoldForReview of a job Ejected after its copy, which nothing but a restart feeds again
+/// (T36-R24). Not kept: another return a `retry` re-check gives (ShareBack, SpaceFreed, ToolFound), which the next
+/// retry checks afresh; a Retry or approval delivered with the slot, which `grant_next` (or `deliver`, for one that
+/// waited for the token) undoes (V1 of pull request 2's round); a RipAgain, which would replace a kept LookupPending in
+/// `refeed`'s one entry per job.
 fn kept_on_refusal(state: &State, event: &Event) -> bool {
     match (state, event) {
         (State::Planned { .. } | State::RipVerified { .. }, _) | (_, Event::FilePhaseSlot) => true,
@@ -7446,11 +7447,12 @@ impl Owner {
                 };
                 let promises = Arc::clone(&self.parts.promises);
                 Box::new(move || {
-                    let event = env.recheck(&input, busy, &promises);
+                    let event = env.recheck(&input, busy, &promises, true);
                     CheckOutcome::Recheck { job, event }
                 })
             }
-            // T35-R18: the same re-check, for a job that still waits in one of the four states; it answers no client.
+            // T35-R18: the re-check for a job that still waits in one of the four states; it answers no client. A job
+            // that waits for MakeMKV goes on only after a change, not as after a `retry` (`CheckEnv::recheck`).
             CheckWork::Timed(job) => {
                 let waits = self.jobs.get(&job).is_some_and(|held| wait_check_minutes(&held.record.state).is_some());
                 let Some(input) = self.recheck_input(&job).filter(|_| waits) else {
@@ -7460,7 +7462,7 @@ impl Owner {
                 let promises = Arc::clone(&self.parts.promises);
                 // A panic is caught here, with the job, so its next timer is still armed (`timed_checked`).
                 Box::new(move || {
-                    let checked = panic::catch_unwind(AssertUnwindSafe(|| env.recheck(&input, busy, &promises)));
+                    let checked = panic::catch_unwind(AssertUnwindSafe(|| env.recheck(&input, busy, &promises, false)));
                     CheckOutcome::Timed { job, event: checked.map_err(|payload| panic_text(&*payload)) }
                 })
             }
@@ -7521,7 +7523,7 @@ impl Owner {
 
     /// A check ended (design part 9.4, S78, S81). The disc-phase token it may still hold is freed first. A self-test
     /// becomes the last one, is pushed to every client as `selftest_result`, then answers its request with itself, and
-    /// after one with the row `makemkvcon` every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
+    /// after one that made MakeMKV's rows every AwaitingTool job whose re-check passes gets ToolFound. A re-check's
     /// event is delivered, then its `retry` gets `ok`. A timed check answers no client (`timed_checked`). A value that
     /// was tried and a folder that was made answer their request with their row, and nobody else hears of them. A look
     /// at the folders after the start becomes the last self-test as one that a client asked for does, and answers no
@@ -7534,7 +7536,7 @@ impl Owner {
             CheckOutcome::Selftest { names, selftest } => {
                 self.keep_selftest(&selftest);
                 self.reply(client, id, Ok(serde_json::to_value(&selftest).unwrap_or(Value::Null)));
-                if has_row(&names, Tool::Makemkvcon.as_str()) {
+                if rows_ask_makemkv(&names) {
                     self.deliver_tool_found(&selftest);
                 }
             }
@@ -7647,7 +7649,7 @@ impl Owner {
         }
     }
 
-    /// After a self-test with the row `makemkvcon`, each AwaitingTool job whose re-check passes gets ToolFound (Ruling
+    /// After a self-test that made MakeMKV's rows, each AwaitingTool job whose re-check passes gets ToolFound (Ruling
     /// S81, design part 9.4): its tools found with its own settings (the tools its return state's steps use, ffmpeg
     /// included for Inspecting), none of them remembered below its minimum (T35-R20; no tool runs on this thread), and
     /// the self-test's MakeMKV check for a disc-phase return.
@@ -7674,8 +7676,10 @@ impl Owner {
         }
     }
 
-    /// When a MakeMKV check or listing found the version or licence state changed, every AwaitingMakeMkv job gets
-    /// MakeMkvChanged, delivered once the token is free (design part 3.7, S79).
+    /// When a MakeMKV check or listing found the version or licence state changed, a new key, or the trial begun
+    /// (`MakeMkvState::observe`), every AwaitingMakeMkv job gets MakeMkvChanged, delivered once the token is free
+    /// (design part 3.7, S79). A job that a `retry` of this moment sent on already waits no longer, or waits in the
+    /// token's queue, where it stands once.
     fn makemkv_changed(&mut self) {
         if self.stopping || self.quiet.is_some() || !self.parts.env.makemkv.take_changed() {
             return;

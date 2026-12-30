@@ -3055,9 +3055,9 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["found"], json!("settings"));
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["makemkvcon", "drive", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
-                       "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
-                       "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
+    assert_eq!(names, ["makemkvcon", "makemkv_key", "drive", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root",
+                       "tuning_root", "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url",
+                       "menu_runtime", "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -3190,8 +3190,10 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
     let words = |selftest: &Value| -> Vec<String> {
         selftest["checks"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(words(&at_start["selftest"])[1..], vec!["not_checked"; 17]);
-    assert_eq!(words(&result)[..6], ["ok"; 6]);
+    // MakeMKV is asked at the start, and the listing says how it is with its key.
+    assert_eq!(words(&at_start["selftest"])[..2], ["ok", "no_key"]);
+    assert_eq!(words(&at_start["selftest"])[2..], vec!["not_checked"; 17]);
+    assert_eq!(words(&result)[..7], ["ok", "no_key", "ok", "ok", "ok", "ok", "ok"]);
     assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
     let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
     assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));

@@ -5,8 +5,9 @@ use crate::ipc::SelfTestCheck;
 
 /// The self-test's rows in its order. Def: the desktop app's engine part, task 8. Use: the desktop app's engine part,
 /// tasks 10 and 11.
-pub const CHECK_ROWS: [&str; 18] = [
+pub const CHECK_ROWS: [&str; 19] = [
     "makemkvcon",
+    "makemkv_key",
     "drive",
     "mkvmerge",
     "ffprobe",
@@ -51,7 +52,7 @@ pub enum CheckCode {
     MakemkvOpen,
     /// Somebody else runs MakeMKV's command line.
     MakemkvBusy,
-    /// MakeMKV printed one of its five messages about its key.
+    /// MakeMKV has a key and does not accept it.
     LicenceRefused,
     /// The setting or the secret has no value.
     NotSet,
@@ -102,6 +103,14 @@ pub enum CheckCode {
     NoTask,
     /// The task that starts lazymkv is switched off.
     TaskOff,
+    /// MakeMKV has no key, and its free trial has not begun as far as it says.
+    NoKey,
+    /// MakeMKV runs in its free trial.
+    Trial,
+    /// MakeMKV's free trial is over, and it has no key.
+    TrialOver,
+    /// This version of MakeMKV has passed its time limit and does nothing any more.
+    Outdated,
     /// Anything else that went wrong; `detail` says what.
     Failed,
     /// No word, from an older engine, or one this program does not know; `detail` says what.
@@ -112,7 +121,7 @@ pub enum CheckCode {
 
 impl CheckCode {
     /// Every word, in the order of the enum.
-    pub const ALL: [CheckCode; 35] = [
+    pub const ALL: [CheckCode; 39] = [
         CheckCode::Ok,
         CheckCode::NotChecked,
         CheckCode::Cancelled,
@@ -146,6 +155,10 @@ impl CheckCode {
         CheckCode::DriveUnseen,
         CheckCode::NoTask,
         CheckCode::TaskOff,
+        CheckCode::NoKey,
+        CheckCode::Trial,
+        CheckCode::TrialOver,
+        CheckCode::Outdated,
         CheckCode::Failed,
         CheckCode::Other,
     ];
@@ -164,6 +177,7 @@ fn sentence(check: &SelfTestCheck) -> Option<String> {
         (_, CheckCode::NotChecked) => said("Not checked yet."),
         (_, CheckCode::Cancelled) => said("The check was stopped. Choose Check again."),
         ("makemkvcon", _) => makemkv_text(check),
+        ("makemkv_key", code) => makemkvs_key_text(code),
         ("drive", _) => drive_text(check),
         ("mkvmerge" | "ffprobe" | "ffmpeg", code) => part_text(code),
         ("java", _) => java_text(check),
@@ -205,11 +219,34 @@ fn makemkv_text(check: &SelfTestCheck) -> Option<String> {
         CheckCode::MakemkvBusy => {
             said("Another program is using MakeMKV. Wait until it is done, then choose Check again.")
         }
+        CheckCode::Outdated => said(
+            "This version of MakeMKV has stopped working. Install the newest one over it, then choose Check again.",
+        ),
+        // From an engine that has no row for the key yet.
+        CheckCode::LicenceRefused => makemkvs_key_text(check.code),
+        CheckCode::NotRun => said("MakeMKV did not answer. Restart the PC, then choose Check again."),
+        _ => None,
+    }
+}
+
+/// MakeMKV's key. Whether MakeMKV accepts it is not known before a Blu-ray is opened, so nothing here says that it
+/// does (the set-up's plan, SU-R2).
+fn makemkvs_key_text(code: CheckCode) -> Option<String> {
+    match code {
+        CheckCode::Ok => said("MakeMKV has a key."),
+        CheckCode::Trial => said("MakeMKV is in its free trial. It needs a key when that ends."),
+        CheckCode::NoKey => said(
+            "MakeMKV has no key yet. DVDs work without one. A Blu-ray needs a key or MakeMKV's free trial. The trial \
+             lasts 30 days. MakeMKV offers it once, when you open a Blu-ray in its window.",
+        ),
+        CheckCode::TrialOver => said(
+            "MakeMKV's free trial is over. Get a key. Then open MakeMKV, choose Help, then Register, and paste it. \
+             Then close MakeMKV.",
+        ),
         CheckCode::LicenceRefused => said(
             "MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. \
              Then close MakeMKV.",
         ),
-        CheckCode::NotRun => said("MakeMKV did not answer. Restart the PC, then choose Check again."),
         _ => None,
     }
 }
@@ -416,6 +453,7 @@ mod tests {
 
     const SHARE: &str = r"share:\\homeserver\media";
     const MAKEMKV: &[&str] = &["makemkvcon"];
+    const MAKEMKVS_KEY: &[&str] = &["makemkv_key"];
     const DRIVE: &[&str] = &["drive"];
     const PARTS: &[&str] = &["mkvmerge", "ffprobe", "ffmpeg"];
     const JAVA: &[&str] = &["java"];
@@ -431,7 +469,7 @@ mod tests {
     const START: &[&str] = &["start_at_sign_in"];
 
     /// Every line of the plan's table (Task 8) but the two that are for any row: the rows, the word, and the sentence
-    /// of a check that `full` makes.
+    /// of a check that `full` makes. With them the lines on MakeMKV's key and `Outdated` (the set-up's plan, task 1).
     const SENTENCES: &[(&[&str], CheckCode, &str)] = &[
         (MAKEMKV, CheckCode::Ok, "Version 1.17 is installed."),
         (MAKEMKV, CheckCode::NotFound,
@@ -444,7 +482,20 @@ mod tests {
         (MAKEMKV, CheckCode::LicenceRefused,
             "MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. \
              Then close MakeMKV."),
+        (MAKEMKV, CheckCode::Outdated,
+            "This version of MakeMKV has stopped working. Install the newest one over it, then choose Check again."),
         (MAKEMKV, CheckCode::NotRun, "MakeMKV did not answer. Restart the PC, then choose Check again."),
+        (MAKEMKVS_KEY, CheckCode::Ok, "MakeMKV has a key."),
+        (MAKEMKVS_KEY, CheckCode::Trial, "MakeMKV is in its free trial. It needs a key when that ends."),
+        (MAKEMKVS_KEY, CheckCode::NoKey,
+            "MakeMKV has no key yet. DVDs work without one. A Blu-ray needs a key or MakeMKV's free trial. The trial \
+             lasts 30 days. MakeMKV offers it once, when you open a Blu-ray in its window."),
+        (MAKEMKVS_KEY, CheckCode::TrialOver,
+            "MakeMKV's free trial is over. Get a key. Then open MakeMKV, choose Help, then Register, and paste it. \
+             Then close MakeMKV."),
+        (MAKEMKVS_KEY, CheckCode::LicenceRefused,
+            "MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. \
+             Then close MakeMKV."),
         (DRIVE, CheckCode::Ok, "One drive found."),
         (DRIVE, CheckCode::NoDrive, "No disc drive found. Plug it in, wait a moment, then choose Check again."),
         (DRIVE, CheckCode::DriveUnseen,
@@ -586,8 +637,12 @@ mod tests {
             CheckCode::DriveUnseen => 30,
             CheckCode::NoTask => 31,
             CheckCode::TaskOff => 32,
-            CheckCode::Failed => 33,
-            CheckCode::Other => 34,
+            CheckCode::NoKey => 33,
+            CheckCode::Trial => 34,
+            CheckCode::TrialOver => 35,
+            CheckCode::Outdated => 36,
+            CheckCode::Failed => 37,
+            CheckCode::Other => 38,
         }
     }
 
@@ -740,7 +795,8 @@ mod tests {
             "no_answer", "asks_login", "login_refused", "login_blocked", "other_login", "session_login", "no_access",
             "no_write", "little_room", "inside_lazymkv", "holds_lazymkv",
             "overlaps", "key_refused", "short_key", "not_an_address",
-            "no_drive", "drive_unseen", "no_task", "task_off", "failed", "other"];
+            "no_drive", "drive_unseen", "no_task", "task_off", "no_key", "trial", "trial_over", "outdated",
+            "failed", "other"];
         assert_eq!(json!(CheckCode::ALL.as_slice()), json!(words.as_slice()));
         assert_eq!(serde_json::from_value::<Vec<CheckCode>>(json!(words.as_slice())).unwrap(), CheckCode::ALL);
         assert_eq!(CheckCode::default(), CheckCode::Other);

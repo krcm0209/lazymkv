@@ -810,7 +810,7 @@ fn a_licence_message_after_an_unreadable_title_waits() {
     spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
     let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
     let recorded = fs::read_to_string(scenarios.join("movie-direct-rip-licence/rip.txt")).unwrap();
-    let licence = recorded.lines().find(|line| line.starts_with("MSG:5050,")).unwrap();
+    let licence = recorded.lines().find(|line| line.starts_with("MSG:5052,")).unwrap();
     let good = fs::read_to_string(h.tools().join("rip-t01.txt")).unwrap();
     let (first, _) = good.split_once('\n').unwrap();
     put(&h.tools().join("rip-licence-t01.txt"), format!("{first}\n{licence}\n").as_bytes());

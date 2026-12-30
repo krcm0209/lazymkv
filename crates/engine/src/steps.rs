@@ -2025,7 +2025,8 @@ impl Step<'_> {
         self.keep_debug_log(&name, listing.run.started_unix, &out);
         self.check_cancel()?;
         let summary = &listing.summary;
-        self.steps.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
+        let (licence, key) = (summary.licence.as_ref().map(|message| message.code), self.steps.host.makemkv_app_key());
+        self.steps.makemkv.observe(summary.version.clone(), licence, summary.trial, key.as_deref());
         // A listing killed at its limit or for silence can hold only some of the drives, so it names none.
         if !matches!(listing.kill, Kill::Limit | Kill::NoLine) {
             self.steps.makemkv.drives_listed(&summary.drives);
