@@ -20,14 +20,15 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, TokenElevation, TokenElevationType, TokenIntegrityLevel,
-    TokenLinkedToken, TokenSessionId, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
-    TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenElevation, TokenElevationType,
+    TokenIntegrityLevel, TokenLinkedToken, TokenSessionId, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 #[cfg(test)]
 use windows_sys::Win32::Security::{
-    GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorOwner, ACCESS_ALLOWED_ACE, ACE_HEADER,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+    GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -245,6 +246,12 @@ impl Descriptor {
     pub(crate) fn dacl(&self) -> *mut ACL {
         dacl_of(self.0)
     }
+
+    /// The SID of the descriptor's owner in its string form, or "" when it has none.
+    /// Def: the installer's tasks, task 1. Use: `win::task_service`.
+    pub(crate) fn owner(&self) -> io::Result<String> {
+        owner_of(self.0)
+    }
 }
 
 impl Drop for Descriptor {
@@ -270,6 +277,22 @@ fn dacl_of(descriptor: PSECURITY_DESCRIPTOR) -> *mut ACL {
         null_mut()
     } else {
         dacl
+    }
+}
+
+/// The SID of the owner of `descriptor` in its string form, or "" when it has none.
+fn owner_of(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<String> {
+    let (mut owner, mut defaulted): (PSID, _) = (null_mut(), 0);
+    // SAFETY: `descriptor` is a valid descriptor, as every caller passes; the call writes the two values.
+    if unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The owner in a binding whose address is never taken, so that the code scanner sees the null check cover its use.
+    let owner = owner;
+    if owner.is_null() {
+        Ok(String::new())
+    } else {
+        sid_string(owner)
     }
 }
 
@@ -308,13 +331,10 @@ pub(crate) fn read_descriptor(descriptor: PSECURITY_DESCRIPTOR) -> ReadBack {
     // ACCESS_ALLOWED_ACE_TYPE and ACCESS_DENIED_ACE_TYPE, whose entries share ACCESS_ALLOWED_ACE's layout.
     const ALLOWED: u8 = 0;
     const DENIED: u8 = 1;
-    let (mut owner_sid, mut defaulted): (PSID, _) = (null_mut(), 0);
-    // SAFETY: `descriptor` is a valid descriptor, as every caller passes; the call writes the two values.
-    let read = unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner_sid, &mut defaulted) };
-    assert_ne!(read, 0, "GetSecurityDescriptorOwner: {}", io::Error::last_os_error());
-    let owner = if owner_sid.is_null() { String::new() } else { sid_string(owner_sid).expect("the owner's SID") };
+    let owner = owner_of(descriptor).expect("the owner's SID");
     let (mut control, mut revision) = (0u16, 0u32);
-    // SAFETY: as above; the call writes the control bits and the revision.
+    // SAFETY: `descriptor` is a valid descriptor, as every caller passes; the call writes the control bits and the
+    // revision.
     let read = unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) };
     assert_ne!(read, 0, "GetSecurityDescriptorControl: {}", io::Error::last_os_error());
     let dacl = dacl_of(descriptor);

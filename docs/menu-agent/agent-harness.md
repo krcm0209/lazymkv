@@ -460,9 +460,25 @@ removed: the container profile, the lock file and C:\Users\...\lazymkv\menu-work
 left: the runs' folders in C:\Users\...\lazymkv\menu-agent, and the access entry on the menu-runtime folder, which goes with that folder
 ```
 
-The runs' folders hold the logs and pictures of your discs; delete them yourself when you no longer want them. Run the
-command before you delete the lazymkv folder, since it needs the launcher that stands beside it. If you turn the mode on
-again later, the next job sets up what it needs.
+Run the command before you delete the lazymkv folder, since it needs the launcher that stands beside it. If you turn
+the mode on again later, the next job sets up what it needs.
+
+The runs' folders hold the logs and pictures of your discs. When you no longer want them:
+
+```text
+lazymkvctl menu-remove --runs
+```
+
+It deletes `%LOCALAPPDATA%\lazymkv\menu-agent` and nothing else, and removes a link in it without following it. It
+deletes nothing when a link stands in its place or in that of the folder `lazymkv`. Run it as the command above, in an
+ordinary prompt and while the engine is not working on a disc. It needs no launcher. When it worked, or when there was
+nothing to delete, it prints one line and ends with 0:
+
+```text
+removed: C:\Users\...\lazymkv\menu-agent
+```
+
+Either command takes the folder `lazymkv` itself away when nothing is left in it.
 
 A refusal is one line on standard error, after `lazymkvctl: `:
 
@@ -470,17 +486,19 @@ A refusal is one line on standard error, after `lazymkvctl: `:
 |---|---|---|
 | `menu-remove works on Windows only` | 4 | Nothing: the other systems have no such set-up |
 | `menu-remove must be run without administrator rights; it works on your own account's folders` | 4 | Use an ordinary prompt |
-| `the user's own folder is not known (LOCALAPPDATA is not set)` | 1 | Run it in your own signed-in session |
-| `lazymkv-menu-launch is not beside lazymkvctl` | 1 | Run the `lazymkvctl` of the installed tree |
-| `lazymkv-menu-launch can be changed without administrator rights` | 1 | The same |
-| `the folder <path> cannot be made`, `the folder <path> cannot be used: its path cannot be read, or it is on the network` | 1 | Look at what stands at that path. The launcher needs the folder for its removal, so it is made when it is gone |
-| `a menu session is running; run this again when it has ended` | 1 | Wait |
-| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 1 | See below the table. The part after the semicolon is there only when the launcher said that its removal failed and the menu work folder was there before the command; else the sentence ends with the launcher's line, or with `no answer` |
-| `the set-up could not be removed: lazymkv-menu-launch could not be started (error <n>)` | 1 | `<n>` is Windows' error number. Check that the program beside `lazymkvctl` is the release's own |
-| `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 1 | See below the table |
-| `the lock file <path> is still there` | 1 | Look at it. lazymkv's own is an empty file and can be deleted; another program's file of that name is not touched |
+| `the user's own folder is not known (LOCALAPPDATA is not set)` | 10 | Run it in your own signed-in session |
+| `lazymkv-menu-launch is not beside lazymkvctl` | 11 | Run the `lazymkvctl` of the installed tree |
+| `lazymkv-menu-launch can be changed without administrator rights` | 12 | The same |
+| `the folder <path> cannot be made`, `the folder <path> cannot be used: its path cannot be read, or it is on the network` | 13 | Look at what stands at that path. The launcher needs the folder for its removal, so it is made when it is gone |
+| `a menu session is running; run this again when it has ended` | 14 | Wait |
+| `the set-up could not be removed: <the launcher's last line>; delete the folder <path> as an administrator, then run this again` | 15 | See below the table. The part after the semicolon is there only when the launcher said that its removal failed and the menu work folder was there before the command; else the sentence ends with the launcher's line, or with `no answer` |
+| `the set-up could not be removed: lazymkv-menu-launch could not be started (error <n>)` | 15 | `<n>` is Windows' error number. Check that the program beside `lazymkvctl` is the release's own |
+| `the container profile is removed, but the folder <path> could not be deleted; delete it as an administrator` | 16 | See below the table |
+| `the lock file <path> is still there` | 17 | Look at it. lazymkv's own is an empty file and can be deleted; another program's file of that name is not touched |
+| `the folder <path> could not be deleted` (`--runs` only) | 18 | Look at what stands there. A link or a file in the place of that folder, or of the folder `lazymkv`, is left as it is |
 
-An argument after `menu-remove` is an error of the command line, exit 2.
+Any other argument after `menu-remove` is an error of the command line, exit 2. Of the sentences above, `--runs` has the
+first three and its own.
 
 **When every job says `(a session's folder could not be removed)`.** A disc's program made something in its session's
 folder that lazymkv cannot delete, or the list `uncleaned.txt` is damaged. lazymkv then plays no session for that user,
