@@ -412,6 +412,20 @@ pub fn approve_titles(c: &mut Client, id: &str, film: u32) {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
 }
 
+/// Puts `ffprobe`'s header.json, saying the same, in place of the mkvmerge.json of the title `key` in the job `id`'s
+/// folder (FM-9).
+pub fn swap_header(h: &Harness, id: &str, key: &str) {
+    swap_header_in(&h.job_dir(id).join(key));
+}
+
+/// `swap_header` over the title's folder itself, for a hook that runs while the harness is busy.
+pub fn swap_header_in(folder: &Path) {
+    let old = fs::read_to_string(folder.join("mkvmerge.json")).expect("the title's mkvmerge.json");
+    let new = lazymkv_core::testsupport::header_json(&old);
+    fs::write(folder.join("header.json"), new).expect("header.json written");
+    fs::remove_file(folder.join("mkvmerge.json")).expect("mkvmerge.json removed");
+}
+
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
 /// path, and waits until the job is held at the disposition gate for that path_collision: the job's ID and the colliding
 /// file's path.

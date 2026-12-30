@@ -153,10 +153,10 @@ fn extract_into(
 
     let tracks: Vec<_> = ident.tracks.iter().filter(|track| track.r#type == "subtitles").collect();
     if let Some(track) = tracks.iter().find(|track| track.id < 0) {
-        return Err(UnitError::Failed(format!("{key}/mkvmerge.json: track id {} is not a track number", track.id)));
+        return Err(UnitError::Failed(format!("the header of {key}: track id {} is not a track number", track.id)));
     }
     if tracks.is_empty() {
-        return Err(UnitError::Failed(format!("{key}/mkvmerge.json lists no subtitle track")));
+        return Err(UnitError::Failed(format!("the header of {key} lists no subtitle track")));
     }
     let ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
     summary.subtitle_tracks = Some(tracks.len());

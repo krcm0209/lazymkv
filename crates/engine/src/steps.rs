@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -46,6 +46,7 @@ use lazymkv_core::profile::{
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORMAT};
 use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
+use lazymkv_core::recording::header::{header_in, HEADER, OLD_HEADER};
 use lazymkv_core::remembered::{Collision, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{not_copied, FOLDER_ID};
@@ -3424,20 +3425,40 @@ impl Step<'_> {
         Ok((decision, path))
     }
 
-    /// The staged file's header, `<key>/mkvmerge.json` of the job folder as VerifyFile in Ripping recorded it (design
-    /// part 5.6 step 7), which `staged_report` and step 10 read. Err names the file and the read or parse error.
-    fn staged_ident(&self, key: &str) -> Result<MkvmergeIdent, String> {
-        let path = self.job.job_dir.join(key).join("mkvmerge.json");
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+    /// The staged file's header, `<key>/header.json` of the job folder, else `<key>/mkvmerge.json`, as VerifyFile in
+    /// Ripping recorded it (design part 5.6 step 7), which `staged_report`, step 10 and the extras read. Err names the
+    /// file and the read or parse error. Def: FM-9. Use: FM-9.
+    fn staged_header(&self, key: &str) -> Result<MkvmergeIdent, String> {
+        let folder = self.job.job_dir.join(key);
+        let unread = RefCell::new(None);
+        let header = header_in(&|name| {
+            let path = folder.join(name);
+            match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    unread.replace(Some(format!("{}: {error}", path.display())));
+                    Some(Vec::new())
+                }
+            }
+        });
+        if let Some(error) = unread.into_inner() {
+            return Err(error);
+        }
+        let Some(header) = header else {
+            let (new, old) = (folder.join(HEADER), folder.join(OLD_HEADER));
+            return Err(format!("neither {} nor {} is there", new.display(), old.display()));
+        };
+        // The error begins with the file's name.
+        header.map_err(|error| format!("{}{MAIN_SEPARATOR}{error}", folder.display()))
     }
 
     /// The staged file's verification report, the call VerifyFile in Ripping made (design part 5.6 step 7):
-    /// `verify_rip` of the scan title against `<key>/mkvmerge.json` with `Selection::All` and the rip log, read from
+    /// `verify_rip` of the scan title against the header of `<key>` with `Selection::All` and the rip log, read from
     /// the job folder so that it survives a restart. Its pairs map each scan stream to the staged file's track ID
     /// (S60). The log is `<key>/rip.txt` or, for a title extracted from the copy, `<key>/extract.txt` (`title_log`).
     fn staged_report(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<VerifyReport, String> {
-        let header = self.staged_ident(&planned.key)?;
+        let header = self.staged_header(&planned.key)?;
         let title = typed.title(planned.title)?;
         let selection = selected_streams(scan, planned.title, Selection::All)?;
         let rip_log = self.title_log(&planned.key);
@@ -3509,7 +3530,7 @@ impl Step<'_> {
     /// that is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
     /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
     /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
-    /// staged file and `<key>/mkvmerge.json`) and `read_streams`. Step 10a is `run_pass`.
+    /// staged file and the header of `<key>`) and `read_streams`. Step 10a is `run_pass`.
     /// On a re-run of the unit (a retry after a Decide whose refetch failed, a restart), a title whose files are all
     /// there (`staged_state`) runs nothing, with a job.log line, `<key>: ` and `Runs::skipped_line`, and Decide reads
     /// what the first run left in the job folder and the staged folder (design part 5.10). Of any other title what is
@@ -3566,7 +3587,7 @@ impl Step<'_> {
                 let Some(worker) = self.steps.ocr.clone().filter(|path| path.is_file()) else {
                     return Err(unknown(failed, OCR_MISSING));
                 };
-                let ident = self.staged_ident(key).map_err(|error| unknown(failed, error))?;
+                let ident = self.staged_header(key).map_err(|error| unknown(failed, error))?;
                 let evidence = evidence_file(staging, self.id, key);
                 let piece = title_piece(PaceKind::Subtitles, Some(plan), key);
                 self.begins(&piece);
@@ -5173,7 +5194,7 @@ impl Step<'_> {
         let (scan, typed) = work.scan.as_ref().map_err(String::clone)?;
         let staged = self.staged_report(scan, typed, extra)?;
         let layout = keep_all(typed.title(extra.title)?, &staged);
-        let mine = FileLook::remuxed(&layout, &staged, &self.staged_ident(&extra.key)?);
+        let mine = FileLook::remuxed(&layout, &staged, &self.staged_header(&extra.key)?);
         Ok((layout, staged, mine))
     }
 

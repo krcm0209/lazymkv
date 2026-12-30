@@ -640,6 +640,41 @@ fn a_decide_after_restart_reads_its_inputs_back_with_devs_readers() {
     assert_eq!(fs::read(key.join("decide.json")).unwrap(), first);
 }
 
+/// FM-9: a title whose header `ffprobe` wrote is read back after a restart as one with `mkvmerge`'s is, and filed.
+/// The engine is stopped when the files are swapped.
+#[test]
+fn a_restart_reads_ffprobes_header_in_place_of_mkvmerges() {
+    let h = harness(&["movie-direct"], settings());
+    h.insert("tok0", DISC);
+    h.run_until("Decided");
+    let id = only_job(&h);
+    let dir = h.job_dir(&id);
+    let first = fs::read(dir.join("t00-00800/decide.json")).unwrap();
+    common::swap_header(&h, &id, "t00-00800");
+    h.restart();
+    h.run_until("Filed");
+    let log = fs::read_to_string(dir.join("job.log")).unwrap();
+    assert!(log.contains("decide inputs read back from the job folder with lazymkv-dev's readers (design part 5.10)"));
+    assert_eq!(fs::read(dir.join("t00-00800/decide.json")).unwrap(), first);
+    assert!(!dir.join("t00-00800/mkvmerge.json").exists(), "nothing wrote the old header again");
+}
+
+/// FM-9: the first Decide, which holds its probes, reads either header too. The files are swapped when `ffprobe` is
+/// started, after the header was recorded.
+#[test]
+fn a_first_decide_reads_ffprobes_header_in_place_of_mkvmerges() {
+    let h = harness(&["movie-direct"], settings());
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let folder = h.job_dir(&id).join("t00-00800");
+    h.on_spawn(&["-show_streams", "t00-00800"], move || common::swap_header_in(&folder));
+    h.run_until("Filed");
+    assert!(h.job_dir(&id).join("t00-00800/header.json").is_file(), "the hook ran");
+    assert!(!h.job_dir(&id).join("t00-00800/mkvmerge.json").exists());
+    let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
+    assert!(!log.contains("decide inputs read back"), "{log}");
+}
+
 /// The PR #6 review's V14 (R-B1, RR1-14): a Decide after a restart reads the job's remembered.json back with dev's
 /// readers and applies the same track overrides, even with the data folder's remembered decision gone: Decide never
 /// reads the data folder's file. The remembered decision keeps movie-direct's one audio stream first and as the

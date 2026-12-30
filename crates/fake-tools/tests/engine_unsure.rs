@@ -1670,3 +1670,32 @@ fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film
     assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
     assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
 }
+
+/// FM-9: the review sheet's subtitle lines are read for a title whose header `ffprobe` wrote. The files are swapped
+/// while the engine is stopped.
+#[test]
+fn the_sheet_has_the_subtitle_lines_of_a_title_with_ffprobes_header() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let scenarios = ["movie-direct", "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    // A file at the final path holds the job once its subtitles are read.
+    let target = h.library().join(common::FINAL);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"owner's").unwrap();
+    h.insert("tok0", "movie-direct");
+    h.run_until("NeedsReview");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    common::swap_header(&h, &id, "t00-00800");
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let items: Vec<_> = doc.titles[0].items.iter().filter(|item| item.kind == ItemKind::Subtitle).collect();
+    assert_eq!(items.len(), 2, "{doc:?}");
+    for item in items {
+        let item = serde_json::to_value(item).unwrap();
+        let kinds: Vec<&str> =
+            item["evidence"].as_array().unwrap().iter().filter_map(|e| e["kind"].as_str()).collect();
+        assert!(kinds.contains(&"lines") && !kinds.contains(&"unread"), "{item}");
+    }
+}

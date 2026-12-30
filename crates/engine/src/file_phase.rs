@@ -27,7 +27,8 @@ use lazymkv_core::pace::Places;
 use lazymkv_core::plan::movie::{LibraryFacts, THEATRICAL_CUT};
 use lazymkv_core::plan::season::plan_seasons;
 use lazymkv_core::plan::{refresh_identity, Plan, PlannedRole};
-use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{FfprobeStreams, Selection};
+use lazymkv_core::recording::header::read_header;
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
 use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::review_doc::REVIEW_FILE;
@@ -369,7 +370,7 @@ pub(crate) fn planned_again(ctx: &Ctx, job_dir: &Path) -> Result<Option<Plan>, S
 /// The engine's DecideInputs for one title (K5, R-B1, design part 5.7 step 11.3), built from what it measured and read
 /// as `read_decide_inputs` reads the same files: the rip label `<job dir>/<key>` through `rec_folder`, the planned scan
 /// title with `Selection::All` (the one value both the inputs and `reconcile` take), scan.txt, the title's
-/// mkvmerge.json and rip log, `reconcile`, the packet MD5 values that `read_level_md5` reads from the label folder step
+/// header and rip log, `reconcile`, the packet MD5 values that `read_level_md5` reads from the label folder step
 /// 10a wrote (design part 5.7 step 11.3), the subtitle index, packet lists and unread streams of the job folder, the
 /// title's passes.json (`read_passes`), the plan section of `plan_doc` over the job folder with its `.plan` replaced
 /// by `plan`, the plan the job decides with (RP-4), the answers of `replay_answers` with the same replay files, the
@@ -395,9 +396,7 @@ pub(crate) fn engine_decide_inputs(
     let tree: &dyn Tree = &rec.tree;
     let label_dir = rec.dir.join(&label);
     let scan = parse(&text_mode(&read_text(tree, &rec.dir.join("scan.txt"), Encoding::Utf8, Errors::Replace)?));
-    let ident_path = label_dir.join("mkvmerge.json");
-    let ident: MkvmergeIdent = serde_json::from_str(&read_text(tree, &ident_path, Encoding::Utf8Sig, Errors::Strict)?)
-        .map_err(|error| format!("{}: {error}", tree.display(&ident_path)))?;
+    let ident = read_header(tree, &label_dir)?;
     let rip_log = match RIP_LOG_NAMES.iter().map(|name| label_dir.join(name)).find(|path| tree.exists(path)) {
         Some(path) => {
             let text = text_mode(&read_text(tree, &path, Encoding::Utf8, Errors::Replace)?);

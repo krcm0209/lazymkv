@@ -228,7 +228,7 @@ mod runs {
     use crate::recording::{MemTree, PathKey, Tree};
     use crate::settings::Settings;
     use crate::subtitle::labels::{load, FORMAT};
-    use crate::testsupport::scan_text;
+    use crate::testsupport::{header_json, scan_text};
 
     use super::super::{harness, Costly, Row14, SubtitleHarness};
 
@@ -669,6 +669,40 @@ mod runs {
         assert_eq!(last(&h), "RESULT ok");
         assert_eq!(h.costly, Vec::<(String, Costly)>::new());
         assert_eq!((h.placed_without_review, h.labelled, h.exit_code), (2, 4, 0));
+    }
+
+    /// `tree` with `header.json`, saying the same, in place of every `mkvmerge.json`.
+    fn with_new_headers(tree: &MemTree) -> MemTree {
+        let mut new = MemTree::new("corpus/owner", "owner");
+        let mut folders = vec![PathKey::root()];
+        while let Some(folder) = folders.pop() {
+            for path in tree.list(&folder) {
+                if tree.is_dir(&path) {
+                    folders.push(path);
+                    continue;
+                }
+                let bytes = tree.read(&path).expect("a file of the tree").to_vec();
+                if path.name() == "mkvmerge.json" {
+                    let old = String::from_utf8(bytes).expect("text");
+                    new.insert_file(&folder.join("header.json").to_string(), header_json(&old));
+                } else {
+                    new.insert_file(&path.to_string(), bytes);
+                }
+            }
+        }
+        new
+    }
+
+    #[test]
+    fn a_rip_with_ffprobes_header_is_judged_as_one_with_mkvmerges() {
+        let (evidence, text) = trees(&[
+            disc_b(vec![("eng-only", 1, "regular", "read", true), ("eng-only", 2, "sdh", "watched", true)], true),
+            disc_d(vec![("all-tracks", 2, "closed-captions", "read", true), ("all-tracks", 3, "regular", "read", true)]),
+        ]);
+        let old = judge(&evidence, Some(&text), &spec_row14(), &Settings::default());
+        let new = judge(&with_new_headers(&evidence), Some(&text), &spec_row14(), &Settings::default());
+        assert_eq!((new.placed_without_review, new.labelled, new.exit_code), (2, 4, 0));
+        assert_eq!(new.lines, old.lines);
     }
 
     #[test]

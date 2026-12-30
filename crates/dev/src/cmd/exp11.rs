@@ -2,11 +2,12 @@
 //! which streams of a title put the eng-only selection to the test, and which of the title's streams a rip made with
 //! that selection kept. Py: exp11_tracks, its lines verbatim. Exit 0; 1 when the scan lists no such title (the
 //! Python's sys.exit message, on stderr); 2 for an argument error (argparse's lines) and where the Python crashed (a
-//! scan, mkvmerge.json or rip-summary.json unreadable, a title word that is not a number, a flag that is not one).
+//! scan, header or rip-summary.json unreadable, a title word that is not a number, a flag that is not one).
 
 use crate::evidence::{read_file_text, read_scan_file, Ctx};
 use crate::{usage_error, Args};
 use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent, Selection, Summary};
+use lazymkv_core::recording::header::{file_header, HEADER, OLD_HEADER};
 use lazymkv_core::recording::{pathlib_str, pathlib_under, py_int, py_repr, py_repr_str, py_str, Encoding, Errors};
 use lazymkv_core::reconcile::{expected_rows, file_rows, same_track, ExpectedRow, FileRow};
 use lazymkv_core::robot::{duration_seconds, int_attr, Attrs, Scan};
@@ -34,10 +35,10 @@ test, and which of the title's streams a rip made with that selection kept.
       compare_tracks' eng prediction keeps it), then its COVERAGE line. Without @<title>: one COVERAGE
       line for each title of 20 minutes or more. A recording dir is read as <dir>/scan.txt.
   lazymkv-dev exp11 match <recording dir> <title> <label>
-      Pairs the tracks of <dir>/<label>/mkvmerge.json, in order, with the scan streams they can be
+      Pairs the tracks of <dir>/<label>'s header, in order, with the scan streams they can be
       (type, language, audio channels, as compare_tracks does), and names each predicted stream that is
       missing and each unpredicted one that is present. Then it lists the file's tracks, and those of
-      <dir>/all-tracks/mkvmerge.json when that rip is of the same title, for checking by eye.
+      the header of <dir>/all-tracks when that rip is of the same title, for checking by eye.
 
 COVERAGE counts the streams that put each part of the selection to the test: audio-lang (audio with a
 language code other than English), nolang (audio with no language code, or und), sub-lang (subtitles
@@ -228,6 +229,22 @@ fn load_scan(path: &Path) -> Result<Scan, String> {
     load_scan_shown(path, &path.to_string_lossy())
 }
 
+/// The header of a title's folder and the name of its file: header.json when it is there, else mkvmerge.json. Neither
+/// is the error of a missing file, with both names. Def: FM-9. Use: FM-9.
+fn load_header(folder: &Path, folder_shown: &str) -> Result<(&'static str, MkvmergeIdent), String> {
+    let shown = |name: &str| pathlib_under(folder_shown, name);
+    if folder.join(HEADER).exists() {
+        let text = read_file_text(&folder.join(HEADER), &shown(HEADER), Encoding::Utf8Sig, Errors::Strict)?;
+        let ident = file_header(text.as_bytes()).map_err(|error| format!("{}: {error}", shown(HEADER)))?;
+        return Ok((HEADER, ident));
+    }
+    if !folder.join(OLD_HEADER).exists() {
+        let [new, old] = [HEADER, OLD_HEADER].map(|name| py_repr_str(&shown(name)));
+        return Err(format!("[Errno 2] No such file or directory: {new} or {old}"));
+    }
+    load_ident(&folder.join(OLD_HEADER), &shown(OLD_HEADER)).map(|ident| (OLD_HEADER, ident))
+}
+
 /// mkvmerge -J output, read as json.loads and then ["tracks"]: Err where the Python crashed (unreadable, not JSON,
 /// no "tracks").
 fn load_ident(path: &Path, shown: &str) -> Result<MkvmergeIdent, String> {
@@ -307,14 +324,13 @@ fn run_match(ctx: &Ctx, folder: &str, title: i64, label: &str, out: &mut dyn Wri
         let _ = writeln!(err, "{} lists no title {title}", pathlib_under(&pathlib_str(folder), "scan.txt"));
         return Ok(1);
     };
-    let ident_shown = pathlib_str(&format!("{folder}/{label}/mkvmerge.json"));
-    let ident = load_ident(&d.join(label).join("mkvmerge.json"), &ident_shown)?;
+    let (name, ident) = load_header(&d.join(label), &pathlib_str(&format!("{folder}/{label}")))?;
     let every = expected_rows(&scan, number, Selection::All)?;
     let rows = match_tracks(&scan, number, &ident)?;
     let predicted = expected_rows(&scan, number, Selection::Eng)?.len();
     let _ = writeln!(
         out,
-        "title {title}: {} streams without 3D video, {predicted} predicted; {} tracks in {label}/mkvmerge.json",
+        "title {title}: {} streams without 3D video, {predicted} predicted; {} tracks in {label}/{name}",
         every.len(),
         ident.tracks.len()
     );
@@ -347,15 +363,16 @@ fn run_match(ctx: &Ctx, folder: &str, title: i64, label: &str, out: &mut dyn Wri
     for track in &ident.tracks {
         let _ = writeln!(out, "  {}", describe(track));
     }
-    let base = d.join("all-tracks").join("mkvmerge.json");
+    let base = d.join("all-tracks");
     let summary = d.join("all-tracks").join("rip-summary.json");
     let all_tracks = pathlib_str(&format!("{folder}/all-tracks"));
     let summary_shown = pathlib_under(&all_tracks, "rip-summary.json");
-    if !(base.is_file() && summary.is_file() && load_summary(&summary, &summary_shown)?.title == Some(title)) {
+    let header = [HEADER, OLD_HEADER].iter().any(|name| base.join(name).is_file());
+    if !(header && summary.is_file() && load_summary(&summary, &summary_shown)?.title == Some(title)) {
         let _ = writeln!(out, "{NO_ALL_TRACKS}");
         return Ok(0);
     }
-    let tracks = load_ident(&base, &pathlib_under(&all_tracks, "mkvmerge.json"))?.tracks;
+    let tracks = load_header(&base, &all_tracks)?.1.tracks;
     for line in ALL_TRACKS_HEAD {
         let _ = writeln!(out, "{line}");
     }
@@ -442,6 +459,7 @@ mod tests {
     use crate::evidence::Ctx;
     use crate::testutil::{printed, Scratch as TempDir, ScratchExt};
     use lazymkv_core::recording::files::MkvmergeIdent;
+    use lazymkv_core::testsupport::header_json;
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -639,6 +657,26 @@ mod tests {
     }
 
     #[test]
+    fn exp11_match_reads_ffprobes_header_in_place_of_mkvmerges() {
+        let tmp = TempDir::new("match-header");
+        write_m(&tmp);
+        let (code, old, _) = run_in(&tmp.0, &["match", "m", "0", "eng-only"]);
+        assert_eq!(code, 0);
+        for label in ["eng-only", "all-tracks"] {
+            let folder = tmp.0.join("m").join(label);
+            let ident = std::fs::read_to_string(folder.join("mkvmerge.json")).unwrap();
+            tmp.write(&format!("m/{label}/header.json"), &header_json(&ident));
+            std::fs::remove_file(folder.join("mkvmerge.json")).unwrap();
+        }
+        let (code, new, err) = run_in(&tmp.0, &["match", "m", "0", "eng-only"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        // ffprobe's header names every mark, so `forced` is a no where mkvmerge's text left it out. A language comes
+        // out as mkvmerge writes it, which the made-up eng-only file did not.
+        let old = old.replace("forced=None", "forced=False").replace("2 subtitles fra  HDMV", "2 subtitles fre  HDMV");
+        assert_eq!(new.replace("header.json", "mkvmerge.json"), old);
+    }
+
+    #[test]
     fn exp11_a_title_the_scan_does_not_list_exits_1() {
         let tmp = TempDir::new("unlisted");
         write_m(&tmp);
@@ -703,6 +741,7 @@ mod tests {
         assert_eq!(err, "lazymkv-dev exp11: error: [Errno 2] No such file or directory: 'nope'\n");
         let (code, out, err) = run_in(&tmp.0, &["match", "./m//", "0", "./no-such-label/"]);
         assert_eq!((code, out.as_str()), (2, ""));
-        assert_eq!(err, "lazymkv-dev exp11: error: [Errno 2] No such file or directory: 'm/no-such-label/mkvmerge.json'\n");
+        assert_eq!(err, "lazymkv-dev exp11: error: [Errno 2] No such file or directory: \
+                         'm/no-such-label/header.json' or 'm/no-such-label/mkvmerge.json'\n");
     }
 }

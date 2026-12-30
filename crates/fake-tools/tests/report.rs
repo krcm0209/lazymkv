@@ -2095,6 +2095,15 @@ fn what_a_replay_gives_for_each_stand_in_job() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The replay's line for a title whose `part` is not in the report.
+fn cannot_be_decided(t: &str, part: &str) -> String {
+    let lacking = match part {
+        "mkvmerge.json" => format!("neither {t}/header.json nor {t}/mkvmerge.json is here"),
+        _ => format!("{t}/{part} is not here"),
+    };
+    format!("{t} cannot be decided again: {lacking}.\n")
+}
+
 /// A title that the engine decided and the replay cannot decide is no success, whatever else is the same: today's code
 /// may be what no longer reads the report.
 #[test]
@@ -2105,7 +2114,7 @@ fn a_title_that_cannot_be_decided_again_is_never_the_same() {
     for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
         let ran = replay(&without_parts(&text, |name| name == format!("{t}/{part}")), &tmdb(film_record()));
         assert_eq!((ran.code, last(&ran).as_str()), (1, film), "{part}: {}{}", ran.out, ran.err);
-        assert!(ran.out.contains(&format!("{t} cannot be decided again: {t}/{part} is not here.\n")), "{}", ran.out);
+        assert!(ran.out.contains(&cannot_be_decided(t, part)), "{}", ran.out);
     }
     // A recorded part that today's code does not read.
     for (part, value) in [("/audio", json!("changed")), ("/subtitles", json!(["changed"]))] {
@@ -2299,7 +2308,7 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.
     for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
-        says(&format!("{t}/{part}"), 1, &format!("{t} cannot be decided again: {t}/{part} is not here."));
+        says(&format!("{t}/{part}"), 1, cannot_be_decided(t, part).trim_end());
     }
     // A list of packets with a line that a hand has changed is no list any more, and the report still opens.
     let mut changed = read(&text).unwrap();

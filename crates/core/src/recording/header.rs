@@ -3,10 +3,11 @@
 //! stream:stream_tags:stream_disposition:format:chapter -of json <file>`.
 
 use super::files::{MkvChapters, MkvContainer, MkvContainerProperties, MkvTrack, MkvmergeIdent};
-use super::{decode_text, Encoding, Errors, Ordered};
+use super::{decode_text, Encoding, Errors, Missing, Ordered, PathKey, ReadError, Tree};
 use crate::lang::bibliographic;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// The name of the file that holds a rip's header in its title's folder, as `ffprobe` wrote it (FM-R4). Def: FM-2.
@@ -81,6 +82,50 @@ pub fn header_in(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Result<Mkvmer
     let header = text(read(OLD_HEADER)?);
     let header = header.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()));
     Some(header.map_err(|error| format!("{OLD_HEADER}: {error}")))
+}
+
+/// Whether the title's folder `dir` holds a header, of either name. Def: FM-9. Use: FM-9.
+pub fn holds_header(tree: &dyn Tree, dir: &PathKey) -> bool {
+    [HEADER, OLD_HEADER].iter().any(|name| tree.is_file(&dir.join(name)))
+}
+
+/// `header_in` over the title's folder `dir` of a recording; None when neither file is there. One that is there and
+/// cannot be read is the error. An error begins with the file's path as the tree shows it. Def: FM-9. Use: FM-9.
+pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<Result<MkvmergeIdent, String>> {
+    let shown = |name: &str| tree.display(&dir.join(name));
+    let unread = RefCell::new(None);
+    let header = header_in(&|name| {
+        let path = dir.join(name);
+        tree.exists(&path).then(|| match tree.read(&path) {
+            Ok(bytes) => bytes.to_vec(),
+            Err(error) => {
+                unread.replace(Some(format!("{}: {error}", shown(name))));
+                Vec::new()
+            }
+        })
+    })?;
+    if let Some(error) = unread.into_inner() {
+        return Some(Err(error));
+    }
+    Some(header.map_err(|error| match error.split_once(": ") {
+        Some((name, cause)) => format!("{}: {cause}", shown(name)),
+        None => error,
+    }))
+}
+
+/// `header_of` where a folder without a header is an error: the one of a missing file, with both names. Def: FM-9.
+/// Use: FM-9.
+pub fn read_header(tree: &dyn Tree, dir: &PathKey) -> Result<MkvmergeIdent, String> {
+    header_of(tree, dir).unwrap_or_else(|| {
+        let missing = |name: &str| {
+            let path = dir.join(name);
+            let shown = tree.display(&path);
+            ReadError::Missing(Missing { path, shown }).to_string()
+        };
+        let old = missing(OLD_HEADER);
+        let old = old.rsplit_once(": ").map_or(old.as_str(), |(_, path)| path);
+        Err(format!("{} or {old}", missing(HEADER)))
+    })
 }
 
 /// A length in seconds as whole nanoseconds.

@@ -4,6 +4,7 @@
 //! point 10: every recorded rip-summary.json has `ok` a bool, `title` and `bytes` ints); the one exception is `Tmdb`'s
 //! record fields (Task 3, spec 8.1), which read a value of another type as None.
 
+use super::header::{holds_header, HEADER, OLD_HEADER};
 use super::{py_split, py_splitlines, py_strip, py_truthy, read_json, Ordered, PathKey, Tree};
 use crate::tracks::Counts;
 use serde_json::Value;
@@ -374,7 +375,7 @@ pub struct RipLabel {
 const SUMMARY_FILES: [&str; 2] = ["rip-summary.json", "extract-summary.json"];
 
 /// Every rip label of the recording at `slug_dir`, in PathKey order: a folder (never `golden`) with an ok-saying
-/// summary and an mkvmerge.json.
+/// summary and a header (header.json or mkvmerge.json).
 pub fn rip_labels(tree: &dyn Tree, slug_dir: &PathKey) -> Vec<RipLabel> {
     tree.list(slug_dir)
         .iter()
@@ -385,8 +386,8 @@ pub fn rip_labels(tree: &dyn Tree, slug_dir: &PathKey) -> Vec<RipLabel> {
 
 /// The rip label `label` of `slug_dir`, or why it is not one: "<label>: no rip-summary.json or extract-summary.json
 /// saying ok" (a summary that cannot be read counts as not saying ok, as same_rip skips it), "<label>: no
-/// mkvmerge.json", "<label>: the summary names no title", or, for a folder named golden, "golden: the folder name
-/// golden is reserved for goldens; it is not a rip label".
+/// header.json or mkvmerge.json", "<label>: the summary names no title", or, for a folder named golden, "golden: the
+/// folder name golden is reserved for goldens; it is not a rip label".
 pub fn rip_label(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<RipLabel, String> {
     if label == "golden" {
         return Err(format!("{}: the folder name golden is reserved for goldens; it is not a rip label", label));
@@ -403,8 +404,8 @@ pub fn rip_label(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<Rip
     }
     let (summary_file, summary) =
         found.ok_or_else(|| format!("{}: no rip-summary.json or extract-summary.json saying ok", label))?;
-    if !tree.is_file(&dir.join("mkvmerge.json")) {
-        return Err(format!("{}: no mkvmerge.json", label));
+    if !holds_header(tree, &dir) {
+        return Err(format!("{label}: no {HEADER} or {OLD_HEADER}"));
     }
     let title = title_of(&summary).ok_or_else(|| format!("{}: the summary names no title", label))?;
     let selection = selection_of(summary.profile.as_deref());
@@ -480,6 +481,15 @@ mod tests {
     }
 
     #[test]
+    fn a_rip_label_may_hold_either_header() {
+        let mut tree = MemTree::new("corpus/owner", "owner");
+        tree.insert_file("disc-a/new/rip-summary.json", r#"{"ok": true, "title": 0}"#);
+        tree.insert_file("disc-a/new/header.json", "{}");
+        let label = rip_label(&tree, &PathKey::new("disc-a"), "new").map(|label| label.title);
+        assert_eq!(label, Ok(0));
+    }
+
+    #[test]
     fn rip_label_says_why_a_folder_is_not_a_rip_label() {
         let tree = recording();
         let slug = PathKey::new("disc-a");
@@ -487,7 +497,7 @@ mod tests {
             rip_label(&tree, &slug, "failed").unwrap_err(),
             "failed: no rip-summary.json or extract-summary.json saying ok"
         );
-        assert_eq!(rip_label(&tree, &slug, "no-file").unwrap_err(), "no-file: no mkvmerge.json");
+        assert_eq!(rip_label(&tree, &slug, "no-file").unwrap_err(), "no-file: no header.json or mkvmerge.json");
         assert_eq!(rip_label(&tree, &slug, "no-title").unwrap_err(), "no-title: the summary names no title");
         assert_eq!(
             rip_label(&tree, &slug, "missing").unwrap_err(),

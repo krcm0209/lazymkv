@@ -29,7 +29,8 @@ use crate::audio::rule::{
     RULE_VERSION,
 };
 use crate::lang::NO_LANGUAGE;
-use crate::recording::files::{FfprobeStream, FfprobeStreams, MkvmergeIdent};
+use crate::recording::files::{FfprobeStream, FfprobeStreams};
+use crate::recording::header::{header_of, HEADER, OLD_HEADER};
 use crate::recording::{
     py_float, py_int, py_int_value, py_repr, py_repr_str, py_str, py_truthy, read_json, read_text, Encoding, Errors,
     Ordered, PathKey, Tree,
@@ -290,8 +291,8 @@ fn same_rip(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Option<SameRip>
 /// The audio-levels.ps1 job lines for a ripped title (EXP-13 addendum 9.1): the programme reference against every
 /// other stream in a wanted language or with none (and the reference's own language), a dataset-only job per
 /// unwanted language with two or more streams, the notes. The streams come from the rip's ffprobe-streams.json,
-/// else from a rip of the same title and size, else from its mkvmerge.json; Err with the Python's message
-/// (three lines when it says how to probe). A label named `golden` is refused. Py: levels_args.
+/// else from a rip of the same title and size, else from its header (header.json or mkvmerge.json); Err with the
+/// Python's message (three lines when it says how to probe). A label named `golden` is refused. Py: levels_args.
 pub fn levels_args(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<Vec<String>, String> {
     let d = slug_dir.join(label);
     let shown = tree.display(&d);
@@ -311,8 +312,9 @@ pub fn levels_args(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<V
             py_str(&sib.bytes)
         );
         (ffprobe_audio(&streams), source)
-    } else if tree.is_file(&d.join("mkvmerge.json")) {
-        let ident: MkvmergeIdent = read_json(tree, &d.join("mkvmerge.json"))?;
+    } else if let Some(header) = header_of(tree, &d) {
+        let ident = header?;
+        let name = if tree.exists(&d.join(HEADER)) { HEADER } else { OLD_HEADER };
         let mut audio = Vec::new();
         for t in &ident.tracks {
             if t.r#type != "audio" {
@@ -341,11 +343,12 @@ pub fn levels_args(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<V
             }
             audio.push(AudioStream { stream: t.id, channels, lossless, language, description: what.join(" ") });
         }
-        let source = "mkvmerge.json (track IDs: check them against ffprobe's stream numbers in the job's stream lines)";
-        (audio, source.to_string())
+        let check = "track IDs: check them against ffprobe's stream numbers in the job's stream lines";
+        let source = format!("{name} ({check})");
+        (audio, source)
     } else {
         return Err(format!(
-            "{shown}: no ffprobe-streams.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\nscripts/phase0/job.sh probe-title.ps1 probe-{label} -Slug {slug} -Label {label} -SkipRemux\nscripts/phase0/wait.sh probe-{label}"
+            "{shown}: no ffprobe-streams.json, header.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\nscripts/phase0/job.sh probe-title.ps1 probe-{label} -Slug {slug} -Label {label} -SkipRemux\nscripts/phase0/wait.sh probe-{label}"
         ));
     };
     if audio.is_empty() {
