@@ -11,19 +11,19 @@ use std::time::Duration;
 
 use super::folder::windows_folder;
 use super::task_service::{reach, Service};
-use super::{own_token, JobProcessGuard};
+use super::{real_user_sid, JobProcessGuard};
 use crate::tasks::{refuse_changeable, run_to_end, Ended};
 use crate::{did_not_answer, within, Autostart, Host, RunError, Spawn, TaskKind, TaskSet, TaskSpec, TaskState};
 
 /// How long one call to Task Scheduler itself may take, and one run of schtasks.exe.
 pub(super) const LIMIT: Duration = Duration::from_secs(30);
 
-/// The tasks of `set` in Windows' Task Scheduler, for the user who runs this. `install` and `remove` need raised
-/// rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the names of the set.
-/// `install` first checks that each program is there and that no ordinary program could change it (Ruling SH-R13), and
-/// changes nothing when one fails. Then it makes the tasks and their folder in Task Scheduler (`TaskSet::install`), so
-/// that content, owner and access list are ours, whoever made something of that name before. `remove` takes away the
-/// tasks, the earlier one too, and the folder (`TaskSet::uninstall`).
+/// The tasks of `set` in Windows' Task Scheduler, for the user behind this process (`real_user_sid`). `install` and
+/// `remove` need raised rights, and so does `run` for the engine's task, but not for the app's; `state` needs only the
+/// names of the set. `install` first checks that each program is there and that no ordinary program could change it
+/// (Ruling SH-R13), and changes nothing when one fails. Then it makes the tasks and their folder in Task Scheduler
+/// (`TaskSet::install`), so that content, owner and access list are ours, whoever made something of that name before.
+/// `remove` takes away the tasks, the earlier one too, and the folder (`TaskSet::uninstall`).
 /// Def: the desktop app's shell, task 5. Use: the same, task 9.
 pub struct SchTasks {
     /// The names.
@@ -38,8 +38,8 @@ pub struct SchTasks {
 
 impl Autostart for SchTasks {
     fn install(&self) -> Result<(), String> {
-        let own = own_token().map_err(|error| format!("this process's token could not be read: {error}"))?;
-        let specs: Vec<TaskSpec> = self.set.kinds.iter().map(|&kind| self.spec(kind, &own.user_sid)).collect();
+        let user = real_user_sid().map_err(|error| format!("this process's token could not be read: {error}"))?;
+        let specs: Vec<TaskSpec> = self.set.kinds.iter().map(|&kind| self.spec(kind, &user)).collect();
         if let Some(spec) = specs.iter().find(|spec| !spec.program.is_file()) {
             return Err(format!("{} is not there", spec.program.display()));
         }
@@ -147,7 +147,7 @@ pub(crate) mod tests {
             };
             let (programs, host) = (outer.join("bin"), Arc::new(WinHost::new()));
             let tasks = SchTasks { set, programs, app_arguments: "--elevated".into(), host };
-            Trial { tasks, outer, user: own_token().unwrap().user_sid }
+            Trial { tasks, outer, user: real_user_sid().unwrap() }
         }
 
         /// A trial in a folder beside the Windows folder that only administrators can change, with a space, a letter

@@ -35,13 +35,30 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{wide, LocalMemory};
-use crate::security::{ElevationType, TokenFacts};
+use crate::security::{user_behind, ElevationType, TokenFacts};
 
 /// The facts of this process's token (design part 3.2): the engine's start check, and the confirmation that the mini
 /// PC's SSH session is elevated. Def: T3-2. Use: T3-3, T3-11, T3-12, T3-23.
 pub fn own_token() -> io::Result<TokenFacts> {
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
     facts_of_process(unsafe { GetCurrentProcess() })
+}
+
+/// The SID of the user behind this process, by `user_behind`: this process's own, unless it is a raised program under
+/// Windows' Administrator protection. Err also when Windows does not give the linked token of a raised half: a task
+/// made for this process's own account could then belong to the wrong one and never start (AP-R2).
+/// Def: Administrator protection, task 1. Use: `SchTasks`, `AppInstance`, the engine's start and the app's.
+pub fn real_user_sid() -> io::Result<String> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let token = open_token(unsafe { GetCurrentProcess() })?;
+    let own = token_facts(token.as_raw_handle())?;
+    let linked = if own.elevated && own.elevation_type == ElevationType::Full {
+        let linked = linked_token(token.as_raw_handle())?;
+        Some(token_facts(linked.as_raw_handle())?)
+    } else {
+        None
+    };
+    Ok(user_behind(&own, linked.as_ref()).to_string())
 }
 
 /// This process's session (`TokenSessionId`), from its token, opened with `TOKEN_QUERY` and closed on every path.
@@ -446,6 +463,12 @@ mod tests {
     #[test]
     fn the_token_of_this_process_read_by_its_id_equals_the_process_token() {
         assert!(token_of_process(std::process::id()).unwrap() == own_token().unwrap());
+    }
+
+    /// AP-R1, where Administrator protection is off, as in CI. A failure does not print the SIDs.
+    #[test]
+    fn the_user_of_a_process_without_the_protection_is_its_own() {
+        assert!(real_user_sid().unwrap() == own_token().unwrap().user_sid, "another account than the process's own");
     }
 
     /// Review round 1 of pull request 3 (R48): `linked_token` opens a token exactly when the token is one half of a

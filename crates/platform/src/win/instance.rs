@@ -26,8 +26,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::mutex::administrators_own;
 use super::{
-    came, fail_critical_errors, last_error, own_token, pass_front_on, set_windows_folder_variables, wide, Descriptor,
-    EngineMutex, Listener, MutexRefusal,
+    came, fail_critical_errors, last_error, pass_front_on, real_user_sid, set_windows_folder_variables, wide,
+    Descriptor, EngineMutex, Listener, MutexRefusal,
 };
 use crate::security::{close_event_sddl, names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
 
@@ -138,12 +138,12 @@ impl AppInstance {
     }
 }
 
-/// The show event `name`, made with `show_event_sddl` of this process's user; one wait takes one signal. An event that
-/// is already there is used only when Administrators own it: an earlier app made it, and a program that had it open
-/// kept it.
+/// The show event `name`, made with `show_event_sddl` of the user behind this process (`real_user_sid`); one wait takes
+/// one signal. An event that is already there is used only when Administrators own it: an earlier app made it, and a
+/// program that had it open kept it.
 fn show_event(name: &str) -> Result<OwnedHandle, InstanceRefusal> {
-    let own = own_token().map_err(InstanceRefusal::Os)?;
-    let descriptor = Descriptor::from_sddl(&show_event_sddl(&own.user_sid)).map_err(InstanceRefusal::Os)?;
+    let user = real_user_sid().map_err(InstanceRefusal::Os)?;
+    let descriptor = Descriptor::from_sddl(&show_event_sddl(&user)).map_err(InstanceRefusal::Os)?;
     let attributes = descriptor.attributes();
     let name = wide(name);
     // SAFETY: the attributes point at `descriptor`, which outlives the call; the name is NUL-terminated and outlives it
@@ -350,8 +350,8 @@ pub(crate) mod tests {
     use crate::security::{test_name, ADMINISTRATORS_SID, SYSTEM_SID};
     use crate::testutil::{ci_factor, within};
     use crate::win::folder::{windows_folder, WINDOWS_FOLDER};
-    use crate::win::read_handle;
     use crate::win::resist::as_ordinary_user;
+    use crate::win::{own_token, read_handle};
 
     /// The longest wait for something that must happen.
     fn limit() -> Duration {
@@ -515,7 +515,7 @@ pub(crate) mod tests {
     fn the_event_lets_an_ordinary_program_of_the_user_only_signal() {
         const GENERIC_ALL: u32 = 0x1000_0000;
         const SET_AND_READ_OWNER: u32 = 0x2_0002;
-        let user = own_token().unwrap().user_sid;
+        let user = real_user_sid().unwrap();
         let names = names();
         let (_app, _shown) = app(&names);
         let read = read_handle(opened(&names.show_event).as_raw_handle(), SE_KERNEL_OBJECT).unwrap();

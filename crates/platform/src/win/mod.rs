@@ -89,7 +89,7 @@ pub use pipe::PipeServer;
 pub use setup::ThisPc;
 pub use shares::share_connector;
 pub use tasks::SchTasks;
-pub use token::own_token;
+pub use token::{own_token, real_user_sid};
 pub use top_bar::complete_top_bar;
 pub use tray::WinTray;
 pub use user_start::DesktopStarter;
