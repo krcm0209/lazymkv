@@ -4436,7 +4436,9 @@ mod due_passes {
                     let doc = json_of(&label(&h, &id).join("decide.json"));
                     let mut c = Client::open(&h);
                     c.snapshot();
-                    let sheet = c.ok("review", json!({"job": id}));
+                    let mut sheet = c.ok("review", json!({"job": id}));
+                    // The stamp covers the record's paths too, and each harness has a folder of its own.
+                    assert!(sheet.as_object_mut().unwrap().remove("stamp").is_some());
                     let text = json!({"decision": doc["decision"]["decision"], "sheet": sheet}).to_string();
                     (common::masked(&h, &text), doc, level_folders(&h, &id))
                 };
