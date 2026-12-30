@@ -43,7 +43,7 @@ pub use copy_check::{
     copy_counts, count_differences, makemkv_count, picture_seconds, piece_args, piece_differences, pieces, read_piece,
     CopyCounts, MakeMkvCount, Piece, PieceListing, TrackCount, TrackPair,
 };
-pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args};
+pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args, track_hash_args};
 pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args};
 pub use lookup::{exe_name, find_tool, Found, ToolLocation};
 pub use makemkv::{

@@ -257,9 +257,11 @@ If the copy fails on a read error, the partial copy is deleted, the disc is ejec
 **Skipped passes (PU-8, 2026-12-28).** Between the rip and the remux, up to four passes only find out what a track is: the levels and the MD5 of the sound (step 10a), the timing and reading of the subtitles (step 10), and agent mode's menu map. Each runs only when what it finds could change what is kept or asked under the user's answers (13.1); in doubt it runs. Before the first one runs, the engine writes to `<title key>/passes.json` in the job folder which are due and why, and a restart follows that file. Decide makes the same table again for the plan it decides with and reads only what was due. A due pass without a result is asked about (`audio_reference_unclear` or `subtitle_ambiguous`, with the note `pass_missing`), so a missing measure is never read as an empty track. A job made before the choices runs its passes as before. The table is in the what-to-keep design, part 10; what was built is in `docs/phase5/what-to-keep.md`, pull request 4.
 
 **Extras (2026-12-29).** Steps 9 to 12 pass over an extra: it is not probed, gets no pass and no decision, and holds no
-job. Steps 13 and 14 file the movie or the episodes first, then each extra by itself: room, a remux with every track, a
-check and a free name (8.9). What fails leaves that extra out of this filing with the note `extra_left_out`; a library
-folder that does not answer makes the job wait, as for any title. `filed` is sent once, after the last one.
+job. Steps 13 and 14 file the movie or the episodes first, then each extra by itself: room, a remux with every track
+that is not a copy of another, a check and a free name (8.9). Before the first extra, FFmpeg reads those in which
+something may repeat, and one with the picture and sound of another is left out (2026-12-30). What fails leaves that
+extra out of this filing with the note `extra_left_out`; a library folder that does not answer makes the job wait, as
+for any title. `filed` is sent once, after the last one.
 
 **Expected times (PU-8, 2026-12-29).** Steps 10 and 10a report their progress: `mkvmerge`'s and `ffmpeg`'s own, and the subtitles read of all. The menu step says that it runs, with its time limit. Each piece of work that ended well leaves its kind, size and time in `pace.json` (section 5), ten of each kind; the rip and the disc copy also their drive and kind of disc. From these, the running piece's own speed, the passes that are due and the jobs ahead in the file phase, status says when the disc is expected out and when the movie is expected in the library, extras counted in both, each with the time in which MakeMKV opens the disc again, to five minutes, and "No estimate yet." where something is not known. The sentences are in `docs/phase5/what-to-keep.md`, pull request 5.
 
@@ -562,8 +564,10 @@ Every path component is sanitised: Unicode-normalised (NFC); `:` replaced by ` -
 in, or in the show's folder. Its name is TheDiscDB's, on a show `Season 01 - <name>`; without one `Extra 01 (12 min)`,
 on a show `Season 01 Disc 2 - Extra 01 (12 min)`, where a disc without a number gets the first eight signs of its
 fingerprint. A name that is taken gets a number, `(2)`. An extra that is there already, by the same name and a length
-within 2 s (without a name: within 0.1 s, with the same tracks), is not filed again. An extra keeps every track, with
-its language tag and no track name. A film filed again under another name takes its extras with it.
+within 2 s (without a name: within 0.1 s, with the same tracks), is not filed again. An extra keeps every track
+that is not a copy of another one in it, with its language tag and no track name. Of two extras with the same picture
+and sound one is filed, unless each has chosen subtitles that the other lacks (2026-12-30). A film filed again under
+another name takes its extras with it.
 
 ### 8.10 Track metadata in the final file
 
