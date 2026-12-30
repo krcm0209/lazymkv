@@ -84,7 +84,7 @@ commands run here (design parts 9.5, 9.6):
   licenses [--models]
   export-models DIR
   share-login SHARE
-  menu-remove      remove agent mode's container profile and its work folder (run without administrator rights)
+  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)
   report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report
 ";
 

@@ -1,6 +1,7 @@
 //! `lazymkvctl menu-remove` (MR3-R22): takes agent mode's set-up away, with no engine and no pipe. The launcher beside
 //! lazymkvctl removes the container's profile and its entries; then the work folder is deleted whole. The folder is one
 //! the user can write, so the command refuses raised rights, and it starts only a launcher the user cannot change.
+//! `--runs` deletes the runs' folders instead, and needs no launcher (TS-R25).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub const USER_DIR: &str = "lazymkv";
 /// The work folder's name, in `USER_DIR`.
 pub const WORK_DIR: &str = "menu-work";
 
-/// The runs' folders' name, beside the work folder; `menu-remove` leaves them.
+/// The runs' folders' name, beside the work folder; `menu-remove` leaves them, `menu-remove --runs` deletes them.
 pub const RUNS_DIR: &str = "menu-agent";
 
 /// The name of the launcher's lock file for one user, in the user's local application data folder.
@@ -39,6 +40,43 @@ pub struct Removal<'a> {
     pub run: &'a dyn Fn(&Path, &[OsString]) -> io::Result<(i32, Vec<u8>)>,
 }
 
+/// The exit code when `LOCALAPPDATA` is not set. These codes are all that `setup undo` gets of a failure (TS-R24);
+/// `why` has its words.
+pub const NO_USER_FOLDER: i32 = 10;
+/// The exit code when the launcher is not beside lazymkvctl.
+pub const NO_LAUNCHER: i32 = 11;
+/// The exit code when the user could change the launcher.
+pub const LAUNCHER_CHANGEABLE: i32 = 12;
+/// The exit code when the work folder cannot be made or has no real path.
+pub const NO_WORK_FOLDER: i32 = 13;
+/// The exit code when the launcher says that a menu session runs.
+pub const SESSION_RUNS: i32 = 14;
+/// The exit code when the launcher did not remove the container's profile.
+pub const NOT_TAKEN_DOWN: i32 = 15;
+/// The exit code when the work folder could not be deleted.
+pub const WORK_FOLDER_LEFT: i32 = 16;
+/// The exit code when the lock file is still there.
+pub const LOCK_LEFT: i32 = 17;
+/// The exit code of `--runs` when the runs' folders could not be deleted.
+pub const RUNS_LEFT: i32 = 18;
+
+/// The words for an exit code of `menu-remove`, to print after the thing that was not removed.
+pub fn why(code: i32) -> String {
+    let words = match code {
+        NO_USER_FOLDER => "the user's own folder is not known",
+        NO_LAUNCHER => "the program that does it is not there",
+        LAUNCHER_CHANGEABLE => "an ordinary program could change the program that does it",
+        NO_WORK_FOLDER => "its work folder cannot be used",
+        SESSION_RUNS => "a menu session is running",
+        NOT_TAKEN_DOWN => "Windows did not remove its container",
+        WORK_FOLDER_LEFT => "its work folder could not be deleted",
+        LOCK_LEFT => "its lock file could not be deleted",
+        RUNS_LEFT => "a folder in it could not be deleted",
+        _ => return format!("it ended with the code {code}"),
+    };
+    words.to_string()
+}
+
 /// The launcher's last line when the removal worked.
 const DONE: &str = "SBRUN teardown ok";
 
@@ -48,16 +86,17 @@ const LAUNCHER_FAILED: i32 = 70;
 /// The most characters of the launcher's last line that a sentence repeats.
 const SAID_MAX: usize = 200;
 
-/// `menu-remove` (`argv[0]`); returns the exit code: 0 removed, 1 a step failed, 2 an argument error, 4 not on Windows
-/// or with raised rights (MR3-R22). `removal` is None off Windows.
+/// `menu-remove` (`argv[0]`); returns the exit code: 0 removed, 2 an argument error, 4 not on Windows or with raised
+/// rights (MR3-R22), and from `NO_USER_FOLDER` on the step that failed (TS-R24). `removal` is None off Windows.
 pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32 {
     let name = argv[0].as_str();
     let outcome = match removal {
         None => Err((4, "menu-remove works on Windows only".to_string())),
-        Some(_) if argv.len() > 1 => {
-            return argument_error(env.err, name, &format!("unrecognized arguments: {}", argv[1..].join(" ")));
-        }
-        Some(removal) => remove(&removal),
+        Some(removal) => match &argv[1..] {
+            [] => remove(&removal),
+            [word] if word == "--runs" => remove_runs(&removal),
+            rest => return argument_error(env.err, name, &format!("unrecognized arguments: {}", rest.join(" "))),
+        },
     };
     match outcome {
         Ok(done) => {
@@ -74,54 +113,81 @@ pub fn run(argv: &[String], env: Env, removal: Option<Removal>) -> i32 {
 /// The removal's steps in their order. Ok holds the lines that say what went and what stays; Err the exit code and the
 /// sentence of the step that failed, with nothing done after it.
 fn remove(removal: &Removal) -> Result<String, (i32, String)> {
-    let failed = |sentence: String| (1, sentence);
-    if removal.raised {
-        let sentence = "menu-remove must be run without administrator rights; it works on your own account's folders";
-        return Err((4, sentence.to_string()));
-    }
-    let local = removal
-        .local
-        .as_deref()
-        .filter(|local| local.is_absolute())
-        .ok_or_else(|| failed("the user's own folder is not known (LOCALAPPDATA is not set)".to_string()))?;
+    let local = users_folder(removal)?;
     let (exe_dir, launcher) = removal
         .exe_dir
         .as_deref()
         .map(|dir| (dir, dir.join(format!("{LAUNCHER}{}", std::env::consts::EXE_SUFFIX))))
         .filter(|(_, launcher)| launcher.is_file())
-        .ok_or_else(|| failed(format!("{LAUNCHER} is not beside lazymkvctl")))?;
+        .ok_or_else(|| (NO_LAUNCHER, format!("{LAUNCHER} is not beside lazymkvctl")))?;
     if (removal.writable)(&launcher) || (removal.writable)(exe_dir) {
-        return Err(failed(format!("{LAUNCHER} can be changed without administrator rights")));
+        return Err((LAUNCHER_CHANGEABLE, format!("{LAUNCHER} can be changed without administrator rights")));
     }
     let spelled = local.join(USER_DIR).join(WORK_DIR);
     // The launcher's removal needs the work folder.
     let made = make_work(&spelled)
-        .ok_or_else(|| failed(format!("the folder {} cannot be made", spelled.display())))?;
-    let work = take_down(removal, &launcher, &spelled, made).map_err(|sentence| {
+        .ok_or_else(|| (NO_WORK_FOLDER, format!("the folder {} cannot be made", spelled.display())))?;
+    let work = take_down(removal, &launcher, &spelled, made).inspect_err(|_| {
         // A folder that this run made does not stay behind a refusal; only an empty one goes.
         if made {
             let _ = fs::remove_dir(&spelled);
         }
-        failed(sentence)
     })?;
 
     // `remove_dir_all` follows no link below the folder; a link in the folder's own place is left as it is.
     if !is_folder(&work) || fs::remove_dir_all(&work).is_err() {
-        return Err(failed(format!(
-            "the container profile is removed, but the folder {} could not be deleted; delete it as an administrator",
-            work.display()
-        )));
+        let work = work.display();
+        let sentence = format!(
+            "the container profile is removed, but the folder {work} could not be deleted; delete it as an administrator"
+        );
+        return Err((WORK_FOLDER_LEFT, sentence));
     }
     let lock = local.join(USER_LOCK);
     if !lock_is_gone(&lock) {
-        return Err(failed(format!("the lock file {} is still there", lock.display())));
+        return Err((LOCK_LEFT, format!("the lock file {} is still there", lock.display())));
     }
+    drop_if_empty(local);
     Ok(format!(
         "removed: the container profile, the lock file and {}\n\
          left: the runs' folders in {}, and the access entry on the menu-runtime folder, which goes with that folder\n",
         work.display(),
         local.join(USER_DIR).join(RUNS_DIR).display()
     ))
+}
+
+/// The user's local application data folder, which both ways of the command work in; refused with raised rights,
+/// before anything is looked at.
+fn users_folder<'a>(removal: &'a Removal) -> Result<&'a Path, (i32, String)> {
+    if removal.raised {
+        let sentence = "menu-remove must be run without administrator rights; it works on your own account's folders";
+        return Err((4, sentence.to_string()));
+    }
+    removal
+        .local
+        .as_deref()
+        .filter(|local| local.is_absolute())
+        .ok_or_else(|| (NO_USER_FOLDER, "the user's own folder is not known (LOCALAPPDATA is not set)".to_string()))
+}
+
+/// `menu-remove --runs`: deletes the runs' folders, and nothing through a link. Nothing there is fine.
+fn remove_runs(removal: &Removal) -> Result<String, (i32, String)> {
+    let local = users_folder(removal)?;
+    let runs = local.join(USER_DIR).join(RUNS_DIR);
+    let gone = fs::symlink_metadata(&runs).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    if !gone && (!is_folder(&runs) || fs::remove_dir_all(&runs).is_err()) {
+        return Err((RUNS_LEFT, format!("the folder {} could not be deleted", runs.display())));
+    }
+    drop_if_empty(local);
+    Ok(format!("removed: {}\n", runs.display()))
+}
+
+/// Takes lazymkv's folder in `local` away when nothing is in it; `menu-remove` itself makes it on a PC that never used
+/// agent mode. A link in its place stays, and a failure is no news.
+fn drop_if_empty(local: &Path) {
+    let folder = local.join(USER_DIR);
+    if is_folder(&folder) {
+        let _ = fs::remove_dir(folder);
+    }
 }
 
 /// Makes the work folder `work` when nothing is there: whether this run made it. None when it cannot be made, or when
@@ -140,16 +206,19 @@ fn is_folder(path: &Path) -> bool {
 }
 
 /// Has the launcher remove the profile and its entries, over the work folder's real path, which the launcher compares
-/// letter for letter (MR3-R8): that path, or the sentence of the refusal. `made` says that this run made the folder.
-fn take_down(removal: &Removal, launcher: &Path, spelled: &Path, made: bool) -> Result<PathBuf, String> {
+/// letter for letter (MR3-R8): that path, or the exit code and the sentence of the refusal. `made` says that this run
+/// made the folder.
+fn take_down(removal: &Removal, launcher: &Path, spelled: &Path, made: bool) -> Result<PathBuf, (i32, String)> {
     let work = real_path(spelled).map_err(|_| {
         let spelled = spelled.display();
-        format!("the folder {spelled} cannot be used: its path cannot be read, or it is on the network")
+        let sentence = format!("the folder {spelled} cannot be used: its path cannot be read, or it is on the network");
+        (NO_WORK_FOLDER, sentence)
     })?;
     let args = ["--teardown".into(), "--work".into(), work.clone().into_os_string()];
     let (code, output) = (removal.run)(launcher, &args).map_err(|error| {
         let number = error.raw_os_error().unwrap_or(0);
-        format!("the set-up could not be removed: {LAUNCHER} could not be started (error {number})")
+        let sentence = format!("the set-up could not be removed: {LAUNCHER} could not be started (error {number})");
+        (NOT_TAKEN_DOWN, sentence)
     })?;
     let output = String::from_utf8_lossy(&output);
     let last = output.lines().rfind(|line| !line.trim().is_empty());
@@ -161,21 +230,22 @@ fn take_down(removal: &Removal, launcher: &Path, spelled: &Path, made: bool) -> 
     Ok(work)
 }
 
-/// The sentence for a removal that the launcher's last line, `None` when it gave none, does not call done. A failure
-/// that the launcher reports can end every removal alike, as a session's folder that it cannot open does, so the
-/// sentence for one names the way out: the work folder `in_the_way` deleted by an administrator. It is `None` where
-/// that would help nobody.
-fn refusal(last: Option<&str>, in_the_way: Option<&Path>) -> String {
+/// The exit code and the sentence for a removal that the launcher's last line, `None` when it gave none, does not call
+/// done. A failure that the
+/// launcher reports can end every removal alike, as a session's folder that it cannot open does, so the sentence for
+/// one names the way out: the work folder `in_the_way` deleted by an administrator. It is `None` where that would help
+/// nobody.
+fn refusal(last: Option<&str>, in_the_way: Option<&Path>) -> (i32, String) {
     let failed = last.filter(|line| line.starts_with("SBRUN teardown failed "));
     if failed.is_some_and(|line| line.split_whitespace().any(|word| word == "call=busy")) {
-        return "a menu session is running; run this again when it has ended".to_string();
+        return (SESSION_RUNS, "a menu session is running; run this again when it has ended".to_string());
     }
     let said: String = last.unwrap_or("no answer").chars().take(SAID_MAX).collect();
     let way_out = match failed.and(in_the_way) {
         Some(work) => format!("; delete the folder {} as an administrator, then run this again", work.display()),
         None => String::new(),
     };
-    format!("the set-up could not be removed: {said}{way_out}")
+    (NOT_TAKEN_DOWN, format!("the set-up could not be removed: {said}{way_out}"))
 }
 
 /// Whether nothing is left of the user's lock file: it was gone, or it was the empty plain file that the launcher
@@ -198,7 +268,9 @@ mod tests {
     use lazymkv_core::testsupport::{Scratch, ScratchExt};
     use lazymkv_dev::evidence::Ctx;
 
-    use super::{take_down, Removal, LAUNCHER, USER_LOCK, WORK_DIR};
+    use super::{take_down, why, Removal, LAUNCHER, USER_LOCK, WORK_DIR};
+    use super::{LAUNCHER_CHANGEABLE, LOCK_LEFT, NOT_TAKEN_DOWN, NO_LAUNCHER, NO_USER_FOLDER, NO_WORK_FOLDER};
+    use super::{RUNS_LEFT, SESSION_RUNS, WORK_FOLDER_LEFT};
     use crate::{run, run_with, Env};
 
     const OK: &str = "SBRUN teardown ok\n";
@@ -274,6 +346,16 @@ mod tests {
             self.top.join("local").join(USER_LOCK)
         }
 
+        fn user_dir(&self) -> PathBuf {
+            self.top.join("local").join("lazymkv")
+        }
+
+        /// Writes the file `file` among the runs' folders: the folder that holds them.
+        fn runs(&self, file: &str) -> PathBuf {
+            self.scratch.write(&format!("local/lazymkv/menu-agent/{file}"), "x");
+            self.user_dir().join("menu-agent")
+        }
+
         fn remove(&self) -> Ran {
             self.ran(&["menu-remove"])
         }
@@ -344,7 +426,7 @@ mod tests {
     fn menu_remove_without_a_machine_to_work_on_exits_4() {
         let scratch = Scratch::new("ctl-menu-remove-none");
         let ctx = Ctx::for_test(&scratch.0);
-        for argv in [&["menu-remove"][..], &["menu-remove", "more"][..]] {
+        for argv in [&["menu-remove"][..], &["menu-remove", "--runs"][..], &["menu-remove", "more"][..]] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let mut input: &[u8] = b"";
             let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
@@ -367,6 +449,119 @@ mod tests {
             (2, "lazymkvctl menu-remove: error: unrecognized arguments: --all now\n", "")
         );
         assert!(machine.calls.borrow().is_empty());
+        let ran = machine.ran(&["menu-remove", "--runs", "now"]);
+        assert_eq!(
+            (ran.code, ran.err.as_str()),
+            (2, "lazymkvctl menu-remove: error: unrecognized arguments: --runs now\n")
+        );
+    }
+
+    #[test]
+    fn runs_deletes_the_runs_and_nothing_else() {
+        let machine = Machine::new("ctl-menu-remove-runs");
+        let runs = machine.runs("20261230-101500/log.txt");
+        machine.scratch.write("local/lazymkv/menu-work/kept", "x");
+        fs::write(machine.lock(), "").unwrap();
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        assert_eq!((ran.code, ran.out, ran.err), (0, format!("removed: {}\n", runs.display()), String::new()));
+        assert!(!runs.exists() && machine.calls.borrow().is_empty());
+        assert!(machine.work().join("kept").is_file() && machine.lock().is_file());
+        // Nothing there is fine too.
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+    }
+
+    /// Needs no launcher, and takes lazymkv's folder away when nothing else is in it.
+    #[test]
+    fn runs_needs_no_launcher_and_leaves_no_empty_folder() {
+        let mut machine = Machine::new("ctl-menu-remove-runs-alone");
+        machine.exe_dir = None;
+        machine.runs("job/log.txt");
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(!machine.user_dir().exists());
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(!machine.user_dir().exists());
+    }
+
+    #[test]
+    fn runs_needs_the_users_folder() {
+        let mut machine = Machine::new("ctl-menu-remove-runs-local");
+        machine.local = None;
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        assert_eq!(
+            (ran.code, ran.err.as_str()),
+            (NO_USER_FOLDER, "lazymkvctl: the user's own folder is not known (LOCALAPPDATA is not set)\n")
+        );
+    }
+
+    #[test]
+    fn runs_follows_no_link() {
+        let machine = Machine::new("ctl-menu-remove-runs-link");
+        machine.scratch.write("outside/kept.txt", "x");
+        let outside = machine.top.join("outside");
+        let runs = machine.runs("run/log.txt");
+        link(&outside, &runs.join("run").join("link"));
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(!runs.exists() && outside.join("kept.txt").is_file());
+
+        // The runs' folder is itself a link: it stays.
+        fs::create_dir_all(machine.user_dir()).unwrap();
+        link(&outside, &runs);
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        let said = format!("lazymkvctl: the folder {} could not be deleted\n", runs.display());
+        assert_eq!((ran.code, ran.err, ran.out), (RUNS_LEFT, said, String::new()));
+        assert!(fs::symlink_metadata(&runs).is_ok() && outside.join("kept.txt").is_file());
+    }
+
+    /// An empty folder behind a link is not ours to take away: Windows' own removal of a folder would take the link.
+    #[test]
+    fn a_link_in_the_place_of_lazymkvs_folder_stays() {
+        let machine = Machine::new("ctl-menu-remove-runs-user-link");
+        fs::create_dir(machine.top.join("elsewhere")).unwrap();
+        link(&machine.top.join("elsewhere"), &machine.user_dir());
+        assert_eq!(machine.ran(&["menu-remove", "--runs"]).code, 0);
+        assert!(fs::symlink_metadata(machine.user_dir()).is_ok());
+    }
+
+    #[test]
+    fn runs_with_raised_rights_is_refused() {
+        let mut machine = Machine::new("ctl-menu-remove-runs-raised");
+        let runs = machine.runs("job/log.txt");
+        machine.raised = true;
+        let ran = machine.ran(&["menu-remove", "--runs"]);
+        let said = "lazymkvctl: menu-remove must be run without administrator rights; it works on your own account's folders\n";
+        assert_eq!((ran.code, ran.err.as_str(), ran.out.as_str()), (4, said, ""));
+        assert!(runs.join("job").join("log.txt").is_file());
+    }
+
+    #[test]
+    fn every_number_has_its_words() {
+        for (code, said) in [
+            (NO_USER_FOLDER, "the user's own folder is not known"),
+            (NO_LAUNCHER, "the program that does it is not there"),
+            (LAUNCHER_CHANGEABLE, "an ordinary program could change the program that does it"),
+            (NO_WORK_FOLDER, "its work folder cannot be used"),
+            (SESSION_RUNS, "a menu session is running"),
+            (NOT_TAKEN_DOWN, "Windows did not remove its container"),
+            (WORK_FOLDER_LEFT, "its work folder could not be deleted"),
+            (LOCK_LEFT, "its lock file could not be deleted"),
+            (RUNS_LEFT, "a folder in it could not be deleted"),
+            (1, "it ended with the code 1"),
+        ] {
+            assert_eq!(why(code), said);
+        }
+        assert_eq!(
+            [NO_USER_FOLDER, NO_LAUNCHER, LAUNCHER_CHANGEABLE, NO_WORK_FOLDER, SESSION_RUNS],
+            [10, 11, 12, 13, 14]
+        );
+        assert_eq!([NOT_TAKEN_DOWN, WORK_FOLDER_LEFT, LOCK_LEFT, RUNS_LEFT], [15, 16, 17, 18]);
+    }
+
+    /// The plain command leaves no empty folder of lazymkv's behind, as on a PC that never used agent mode.
+    #[test]
+    fn menu_remove_takes_the_empty_folder_of_lazymkv() {
+        let machine = Machine::new("ctl-menu-remove-empty");
+        assert_eq!(machine.remove().code, 0);
+        assert!(!machine.user_dir().exists());
     }
 
     /// Review Focus 5: raised rights are refused before anything is looked at, made or started.
@@ -409,7 +604,7 @@ mod tests {
         for local in [None, Some(PathBuf::new()), Some(PathBuf::from("local"))] {
             let mut machine = Machine::new("ctl-menu-remove-local");
             machine.local = local;
-            machine.refuses(1, "the user's own folder is not known (LOCALAPPDATA is not set)");
+            machine.refuses(NO_USER_FOLDER, "the user's own folder is not known (LOCALAPPDATA is not set)");
             assert!(machine.calls.borrow().is_empty());
         }
     }
@@ -418,11 +613,11 @@ mod tests {
     fn menu_remove_needs_the_launcher_beside_it() {
         let mut machine = Machine::new("ctl-menu-remove-no-launcher");
         fs::remove_file(machine.launcher()).unwrap();
-        machine.refuses(1, "lazymkv-menu-launch is not beside lazymkvctl");
+        machine.refuses(NO_LAUNCHER, "lazymkv-menu-launch is not beside lazymkvctl");
         fs::create_dir(machine.launcher()).unwrap();
-        machine.refuses(1, "lazymkv-menu-launch is not beside lazymkvctl");
+        machine.refuses(NO_LAUNCHER, "lazymkv-menu-launch is not beside lazymkvctl");
         machine.exe_dir = None;
-        machine.refuses(1, "lazymkv-menu-launch is not beside lazymkvctl");
+        machine.refuses(NO_LAUNCHER, "lazymkv-menu-launch is not beside lazymkvctl");
         assert!(machine.calls.borrow().is_empty());
         assert!(!machine.work().exists());
     }
@@ -432,7 +627,7 @@ mod tests {
         let mut machine = Machine::new("ctl-menu-remove-writable");
         for writable in [machine.launcher(), machine.top.join("bin")] {
             machine.writable = vec![writable];
-            machine.refuses(1, "lazymkv-menu-launch can be changed without administrator rights");
+            machine.refuses(LAUNCHER_CHANGEABLE, "lazymkv-menu-launch can be changed without administrator rights");
         }
         assert!(machine.calls.borrow().is_empty());
         assert!(!machine.work().exists());
@@ -442,7 +637,7 @@ mod tests {
     fn menu_remove_says_when_the_work_folder_cannot_be_made() {
         let machine = Machine::new("ctl-menu-remove-unmade");
         machine.scratch.write("local/lazymkv", "a file");
-        machine.refuses(1, &format!("the folder {} cannot be made", machine.work().display()));
+        machine.refuses(NO_WORK_FOLDER, &format!("the folder {} cannot be made", machine.work().display()));
         assert!(machine.calls.borrow().is_empty());
     }
 
@@ -451,7 +646,7 @@ mod tests {
         let mut machine = Machine::new("ctl-menu-remove-busy");
         machine.scratch.write("local/lazymkv/menu-work/kept", "x");
         machine.answer = Some((70, "SBRUN teardown failed call=busy error=32\n".to_string()));
-        machine.refuses(1, "a menu session is running; run this again when it has ended");
+        machine.refuses(SESSION_RUNS, "a menu session is running; run this again when it has ended");
         assert!(machine.work().join("kept").is_file());
     }
 
@@ -465,7 +660,7 @@ mod tests {
                 fs::create_dir_all(machine.work()).unwrap();
             }
             machine.answer = Some((64, "SBRUN teardown failed call=ascii error=0\n".to_string()));
-            machine.refuses(1, "the set-up could not be removed: SBRUN teardown failed call=ascii error=0");
+            machine.refuses(NOT_TAKEN_DOWN, "the set-up could not be removed: SBRUN teardown failed call=ascii error=0");
         }
     }
 
@@ -474,7 +669,7 @@ mod tests {
     fn a_failed_teardown_over_a_folder_this_run_made_names_no_way_out() {
         let mut machine = Machine::new("ctl-menu-remove-failed-made");
         machine.answer = Some((70, "SBRUN teardown failed call=walk_depth error=111\n".to_string()));
-        machine.refuses(1, "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111");
+        machine.refuses(NOT_TAKEN_DOWN, "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111");
         assert!(!machine.work().exists());
     }
 
@@ -485,7 +680,7 @@ mod tests {
             machine.scratch.write("local/lazymkv/menu-work/kept", "x");
             (machine.answer, machine.start_error) = (None, number);
             machine.refuses(
-                1,
+                NOT_TAKEN_DOWN,
                 &format!("the set-up could not be removed: lazymkv-menu-launch could not be started (error {said})"),
             );
             assert!(machine.work().join("kept").is_file());
@@ -503,7 +698,7 @@ mod tests {
             "the folder {} cannot be used: its path cannot be read, or it is on the network",
             gone.display()
         );
-        assert_eq!(take_down(&removal, &machine.launcher(), &gone, false), Err(said));
+        assert_eq!(take_down(&removal, &machine.launcher(), &gone, false), Err((NO_WORK_FOLDER, said)));
     }
 
     /// What Windows' own `rmdir /s /q` does with links below the folder it deletes. The documents give that command for
@@ -572,7 +767,7 @@ mod tests {
             } else {
                 String::new()
             };
-            machine.refuses(1, &format!("the set-up could not be removed: {said}{way_out}"));
+            machine.refuses(NOT_TAKEN_DOWN, &format!("the set-up could not be removed: {said}{way_out}"));
             assert!(machine.work().join("kept").is_file() && machine.lock().is_file(), "{answer:?}");
         }
     }
@@ -585,7 +780,7 @@ mod tests {
         machine.scratch.write("local/lazymkv/menu-work/run/job/held", "x");
         machine.answer = Some((70, "SBRUN teardown failed call=walk_depth error=111\n".to_string()));
         machine.refuses(
-            1,
+            NOT_TAKEN_DOWN,
             &format!(
                 "the set-up could not be removed: SBRUN teardown failed call=walk_depth error=111; delete the folder {} as an administrator, then run this again",
                 machine.work().display()
@@ -600,13 +795,14 @@ mod tests {
 
     #[test]
     fn a_refused_removal_takes_away_only_the_empty_folder_it_made() {
-        for (there, answer) in [(false, Some((70, "SBRUN teardown failed call=busy error=32\n"))), (false, None), (true, None)] {
+        let busy = Some((70, "SBRUN teardown failed call=busy error=32\n"));
+        for (there, answer, code) in [(false, busy, SESSION_RUNS), (false, None, NOT_TAKEN_DOWN), (true, None, NOT_TAKEN_DOWN)] {
             let mut machine = Machine::new("ctl-menu-remove-refused-folder");
             if there {
                 fs::create_dir_all(machine.work()).unwrap();
             }
             machine.answer = answer.map(|(code, output)| (code, output.to_string()));
-            assert_eq!(machine.remove().code, 1);
+            assert_eq!(machine.remove().code, code);
             assert_eq!(machine.work().exists(), there, "{answer:?}");
         }
     }
@@ -615,7 +811,7 @@ mod tests {
     fn menu_remove_cuts_a_long_answer() {
         let mut machine = Machine::new("ctl-menu-remove-long");
         machine.answer = Some((70, "é".repeat(201)));
-        machine.refuses(1, &format!("the set-up could not be removed: {}", "é".repeat(200)));
+        machine.refuses(NOT_TAKEN_DOWN, &format!("the set-up could not be removed: {}", "é".repeat(200)));
     }
 
     #[test]
@@ -659,7 +855,7 @@ mod tests {
             } else {
                 fs::write(machine.work(), "a file").unwrap();
             }
-            machine.refuses(1, &format!("the folder {} cannot be made", machine.work().display()));
+            machine.refuses(NO_WORK_FOLDER, &format!("the folder {} cannot be made", machine.work().display()));
             assert!(machine.calls.borrow().is_empty());
             assert!(machine.top.join("outside").join("kept").is_file());
             assert!(fs::symlink_metadata(machine.work()).is_ok(), "what was there stays");
@@ -673,7 +869,7 @@ mod tests {
         machine.scratch.write("outside/kept", "x");
         machine.swapped_for = Some(machine.top.join("outside"));
         machine.refuses(
-            1,
+            WORK_FOLDER_LEFT,
             &format!(
                 "the container profile is removed, but the folder {} could not be deleted; delete it as an administrator",
                 machine.work().display()
@@ -693,7 +889,7 @@ mod tests {
             } else {
                 fs::write(machine.lock(), "not empty").unwrap();
             }
-            machine.refuses(1, &format!("the lock file {} is still there", machine.lock().display()));
+            machine.refuses(LOCK_LEFT, &format!("the lock file {} is still there", machine.lock().display()));
             assert!(machine.lock().exists());
         }
     }
