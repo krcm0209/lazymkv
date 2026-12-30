@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::folders::FoundFolder;
+use crate::lookup::tmdb::TmdbIdentity;
 use crate::review_doc::{Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID, SEASON_ID};
 use crate::review_facts::Fact;
 use crate::review_tv::FIRST_ID;
@@ -21,8 +22,9 @@ pub struct Renewed {
     /// How many answers are still given.
     pub kept: usize,
     /// The questions that are not answered and were not asked like this before, or whose answer is among `dropped`.
-    /// Also, answered or not, the episodes of another show, since the numbers that stay were typed for the first one's
-    /// (RF-E29).
+    /// Also, answered or not, those that say something that the old sheet did not, or that are about a track or title
+    /// that is in doubt only now; and the episodes of another show, since the numbers that stay were typed for the
+    /// first one's (RF-E29).
     pub new: Vec<QuestionId>,
     /// The fields whose answers are gone, since something about their question is different. Not among them is an
     /// answer about a file in the way whose video goes elsewhere now (RF-R17).
@@ -36,7 +38,8 @@ impl Flow {
     /// What the user picked or typed as the movie or show, the season, the first episode and a title's episodes stays,
     /// for another show too (RF-E25, RF-E29); its episodes are then among `Renewed.new`. A folder is found again by its
     /// name, the answer about a file in the way stays while it is the same file, and the one about damage while no
-    /// other damage is asked about.
+    /// other damage is asked about. What was only passed goes once the track or title is in doubt, and the job's own
+    /// movie or show that was passed once the job asks which one it is.
     pub fn renew(&mut self, doc: ReviewDoc) -> Renewed {
         let asked = made_with(&doc, self.wants().unwrap_or_else(|| self.asked.clone()));
         let mut next = Flow { asked, own_season: self.own_season, ..Flow::new(doc) };
@@ -68,7 +71,8 @@ impl Flow {
             let open: Vec<&Field> = question.fields.iter().filter(|field| field.given.is_none()).collect();
             let lost = || open.iter().any(|field| dropped.contains(&field.id));
             let of_another = is_another && question.id == QuestionId::Episodes;
-            of_another || (!open.is_empty() && (lost() || !before.contains(&self.asks(question))))
+            let is_open_again = || !open.is_empty() && (lost() || !before.contains(&self.asks(question)));
+            of_another || self.says_more(question, &old) || is_open_again()
         };
         let questions = self.questions();
         let new = questions.iter().filter(is_new).map(|question| question.id.clone()).collect();
@@ -96,7 +100,8 @@ impl Flow {
         for title in &self.doc.titles {
             for item in title.items.iter().filter(|item| is_track(item)) {
                 let Some(given) = self.track_answer(title, item).0 else { continue };
-                match self.is_the_same_track(item, next) {
+                let stays = given.by == By::User || !self.is_in_doubt_only_on(next, item);
+                match stays && self.is_the_same_track(item, next) {
                     true => {
                         next.given.insert(item.id.clone(), given.clone());
                     }
@@ -124,10 +129,15 @@ impl Flow {
         let same_work = self.built().0 == next.built().0;
         match field {
             IDENTITY_ID => {
+                let is_it = |identity: Option<TmdbIdentity>| identity.map(identity_word).as_ref() == Some(&given.word);
+                // The job asks only now, and the job's own went along without a question. Another one that was passed
+                // was asked about, and the new sheet is made for it.
+                let is_asked_now = next.is_open_kind(PointKind::Identity) && !self.is_open_kind(PointKind::Identity);
+                let is_no_answer = is_asked_now && is_it(next.doc.identity.tmdb);
                 // What the new sheet was asked for is not taken back, though the list proposes another one.
-                let is_built = next.built().0.map(identity_word).as_ref() == Some(&given.word);
                 let likely = |flow: &Flow| (flow.listed_identity(), flow.doc.identity.tmdb);
-                same(is_the_users || is_built || likely(self) == likely(next))
+                let still_fits = is_it(next.built().0) || likely(self) == likely(next);
+                same(is_the_users || (still_fits && !is_no_answer))
             }
             SEASON_ID => {
                 let proposed = next.doc.show.as_ref().map(|show| show.season.map(|season| season.to_string()));
@@ -160,6 +170,7 @@ impl Flow {
                 let ((old_title, old), (title, new)) = (self.item(field)?, next.item(field)?);
                 same(match old.kind {
                     ItemKind::Collision => is_the_same_file(old, new),
+                    _ if !is_the_users && self.is_in_doubt_only_on(next, new) => false,
                     _ if self.asks_about(&old_title.key, old) && !next.asks_about(&title.key, new) => false,
                     // A number that the user typed stays. What the sheet doubts is its own number.
                     ItemKind::Episode if is_the_users => {
@@ -234,6 +245,29 @@ impl Flow {
         same && (next.asks_about(&title.key, item) || !self.asks_about(&title.key, item))
     }
 
+    /// Whether the track or the title of `item` is in doubt on the sheet of `next` and was not on this one.
+    fn is_in_doubt_only_on(&self, next: &Flow, item: &Item) -> bool {
+        let is_in_doubt = |flow: &Flow| flow.item(&item.id).is_some_and(|(_, item)| item.in_doubt);
+        is_in_doubt(next) && !is_in_doubt(self)
+    }
+
+    /// Whether `question` says something that no question of its kind on the sheet of `old` did, or is about a track or
+    /// title that is in doubt only now. How much too long a movie is for the disc is said of the movie that the sheet
+    /// is made for, so of another one it is something else.
+    fn says_more(&self, question: &Question, old: &Flow) -> bool {
+        let kind = kind_of(&question.id);
+        let is_another = old.built().0 != self.built().0;
+        let points = old.doc.points.iter().filter(|point| point.kind == kind);
+        let mut said: Vec<&Fact> = points.flat_map(|point| &point.facts).collect();
+        if kind == PointKind::Identity {
+            said.extend(old.not_copied());
+            said.retain(|fact| !is_another || !matches!(fact, Fact::ShortMovie { .. }));
+        }
+        let titles = self.doc.titles.iter().filter(|title| question.titles.contains(&title.key));
+        let mut asked = titles.flat_map(|title| title.items.iter().filter(move |item| point_of(item.kind) == kind));
+        question.facts.iter().any(|fact| !said.contains(&fact)) || asked.any(|item| old.is_in_doubt_only_on(self, item))
+    }
+
     /// Whether a point of the sheet asks about the track or the row `item` of the title `key`.
     fn asks_about(&self, key: &str, item: &Item) -> bool {
         let mut points = self.doc.points.iter().filter(|point| point.answerable);
@@ -301,6 +335,29 @@ struct Asked {
     must_choose: bool,
     choices: Vec<Choice>,
     proposed: Option<String>,
+}
+
+/// The kind of the sheet's points that the question `id` is made of.
+fn kind_of(id: &QuestionId) -> PointKind {
+    match id {
+        QuestionId::Identity => PointKind::Identity,
+        QuestionId::Folder => PointKind::Folder,
+        QuestionId::Episodes | QuestionId::Titles => PointKind::Titles,
+        QuestionId::Sound(_) => PointKind::Audio,
+        QuestionId::Subtitles(_) => PointKind::Subtitles,
+        QuestionId::Collision(_) => PointKind::Collision,
+        QuestionId::Damage => PointKind::Rip,
+    }
+}
+
+/// The kind of the points that ask about an item of the kind `kind`.
+fn point_of(kind: ItemKind) -> PointKind {
+    match kind {
+        ItemKind::Title | ItemKind::Episode => PointKind::Titles,
+        ItemKind::Audio => PointKind::Audio,
+        ItemKind::Subtitle => PointKind::Subtitles,
+        ItemKind::Collision => PointKind::Collision,
+    }
 }
 
 /// What `doc` was asked for with, where `wanted` was asked for: the same, unless the sheet says that it was made for

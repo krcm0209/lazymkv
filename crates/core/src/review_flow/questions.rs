@@ -204,10 +204,22 @@ impl Flow {
         Some(Question { id: QuestionId::Identity, open, facts: once(facts), titles: Vec::new(), fields })
     }
 
-    /// The list's proposal, else the job's own movie or show. None after "It is another movie": the job's own is the
-    /// one that it is not.
+    /// The word of what is shown as chosen where no movie or show is answered.
     pub(super) fn proposed_identity(&self) -> Option<String> {
-        self.listed_identity().or(self.own_identity()).map(identity_word)
+        self.proposed_work().map(identity_word)
+    }
+
+    /// Where the job waits for the answer the list's proposal, else the job's own movie or show; where it does not, the
+    /// job's own comes first. None after "It is another movie": the job's own is the one that it is not.
+    fn proposed_work(&self) -> Option<TmdbIdentity> {
+        let (listed, own) = (self.listed_identity(), self.own_identity());
+        if self.is_open_kind(PointKind::Identity) { listed.or(own) } else { own.or(listed) }
+    }
+
+    /// The movie or show that is shown as chosen: the one answered, else the one proposed, else the job's own. Use:
+    /// `review_words`.
+    pub(crate) fn shown_identity(&self) -> Option<TmdbIdentity> {
+        self.answered_identity().or_else(|| self.proposed_work()).or(self.doc.identity.tmdb)
     }
 
     /// The job's own movie or show; None once it is said that it is another one.
@@ -265,7 +277,7 @@ impl Flow {
 
     // ---- The episodes and the titles ----
 
-    fn titles_question(&self) -> Option<Question> {
+    pub(super) fn titles_question(&self) -> Option<Question> {
         let point = self.point(PointKind::Titles).filter(|point| point.answerable)?;
         let rows: Vec<(&DocTitle, &Item)> = point.items.iter().filter_map(|id| self.item(id)).collect();
         let mut fields = Vec::new();
@@ -517,7 +529,7 @@ impl Flow {
     }
 
     /// One question for all of them: today's sheet shows them and takes any approval as a yes (RC-8, RF-R14).
-    fn damage_question(&self) -> Option<Question> {
+    pub(super) fn damage_question(&self) -> Option<Question> {
         let damaged = self.damaged();
         if damaged.is_empty() {
             return None;

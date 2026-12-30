@@ -110,20 +110,28 @@ impl Flow {
     }
 
     /// Answers `field` with `word`. A word that is no answer is refused as the engine refuses it, and nothing changes.
-    /// So is one that is given as the proposal and is not it: what is only passed is sent as what stands. The job's own
-    /// movie or show can be passed too where the list proposes another one.
+    /// So is one that is given as the proposal and is not it: what is only passed is sent as what stands. Of the movie
+    /// or show both the list's proposal and the job's own can be passed, whichever of them is shown as chosen.
     ///
     /// A few answers change another one. Another movie or show takes back what was only proposed for the season and the
     /// first episode, and that the copy is deleted and the movie or show remembered; another season takes back what was
     /// proposed for the first episode. A second sound track that plays first takes that from the one before it, which
     /// stays kept. An answer about a file in the way is forgotten once its video goes to another place (RF-R17), and
-    /// one that comes after that is not kept, so the question is open again if the video comes back. The answer about
-    /// damage is forgotten once a damaged video is kept that it was not given for.
+    /// one that comes after that is not kept, so the question is open again if the video comes back. "The old one" is
+    /// forgotten too once the user keeps that video by a later answer. The answer about damage is forgotten once a
+    /// damaged video is kept that it was not given for. And the copy is deleted for the movie or show that is shown as
+    /// chosen: without an answer to that question, that one counts as passed.
     pub fn answer(&mut self, field: &str, word: &str, by: By) -> Result<(), Refusal> {
         let mut word = self.read(field, word.trim())?;
         if by == By::Proposal {
-            let is_own = field == IDENTITY_ID && self.own_identity().map(identity_word).as_ref() == Some(&word);
-            if !is_own && self.proposal(field)?.as_ref() != Some(&word) {
+            let can_be_passed = match field {
+                IDENTITY_ID => {
+                    let mut either = [self.listed_identity(), self.own_identity()].into_iter().flatten();
+                    either.any(|identity| identity_word(identity) == word)
+                }
+                _ => self.proposal(field)?.as_ref() == Some(&word),
+            };
+            if !can_be_passed {
                 let message = format!("\"{word}\" is not what is proposed for {field}");
                 return Err(Refusal::new(RefusalCode::NotAChoice, message).about(field));
             }
@@ -162,7 +170,7 @@ impl Flow {
     /// The movie or show can be accepted without its question too, since the answers after a copy of the whole disc
     /// carry it (RF-R16). Where the sheet of such a disc does not ask for it, neither does `missing`, so the program
     /// calls `accept("identity")` by itself before the approval; else a show would not be named in it. The job's own is
-    /// taken there, whatever the list starts with.
+    /// taken there, whatever the list starts with, also on a sheet asked for with `all`, which has the question.
     pub fn accept(&mut self, field: &str) -> Result<(), Refusal> {
         if self.given.contains_key(field) {
             return Ok(());
@@ -200,14 +208,12 @@ impl Flow {
 
     /// Takes the answer of `field` back.
     pub fn take_back(&mut self, field: &str) {
-        let before = self.identity();
+        let before = self.answered_for();
         self.given.remove(field);
         if field == WHOLE_ID {
             self.forget_the_other_movie();
         }
-        if self.identity() != before {
-            self.given.remove(COPIED_ID);
-        }
+        self.forget_what_was_of_another(before);
         self.settle();
     }
 
@@ -291,6 +297,18 @@ impl Flow {
     /// The number answered for the season or the first episode.
     fn number(&self, field: &str) -> Option<u32> {
         self.given.get(field)?.word.parse().ok()
+    }
+
+    /// The movie or show, and the season, that the answers are for (`forget_what_was_of_another`).
+    fn answered_for(&self) -> (Option<TmdbIdentity>, Option<u32>) {
+        let is_own = self.identity() == self.doc.identity.tmdb;
+        let without_an_answer = match self.asked.season {
+            // The sheet in hand was made with a season that is not answered any more, so it does not say which one the
+            // next sheet has. Of the job's own movie or show that is known.
+            Some(_) => self.own_season.filter(|_| is_own),
+            None => self.doc.show.as_ref().and_then(|show| show.season),
+        };
+        (self.identity(), self.number(SEASON_ID).or(without_an_answer))
     }
 
     /// The season that a number without one is of.
@@ -465,22 +483,22 @@ impl Flow {
     /// Keeps the answer `given` of `field`, and forgets what was said of something else than it now is. Each word that
     /// a program gives comes through here, by `answer`, `accept` or `keep_typed`.
     fn keep(&mut self, field: &str, given: Given) {
-        let before = (self.identity(), self.season());
+        if field == COPIED_ID && given.word == DELETE_AND_REMEMBER {
+            self.pass_the_shown_identity();
+        }
+        let before = self.answered_for();
         if field == DAMAGE_ID {
             self.damage_given_for = self.damaged().into_iter().map(|point| point.title_key.clone()).collect();
         }
+        let by = given.by;
         self.given.insert(field.to_string(), given);
         match field {
-            IDENTITY_ID if self.identity() != before.0 => {
-                self.drop_proposal(SEASON_ID);
-                self.drop_proposal(FIRST_ID);
-                // It was said of the other one, which would no longer be the one that is remembered.
-                self.given.remove(COPIED_ID);
-            }
-            SEASON_ID if self.season() != before.1 => self.drop_proposal(FIRST_ID),
             WHOLE_ID if self.says(WHOLE_ID, USE) => self.forget_the_other_movie(),
+            // Next says nothing new of the video, so it does not take back what the user said of the file.
+            _ if by == By::User => self.forget_the_old_one(field),
             _ => {}
         }
+        self.forget_what_was_of_another(before);
         // The movie of the job is no other one, so whether it is the whole movie is open again.
         if field == IDENTITY_ID && self.wants_another_movie() {
             self.given.remove(WHOLE_ID);
@@ -499,6 +517,38 @@ impl Flow {
         let ids: Vec<String> = others.map(|other| other.id.clone()).collect();
         for id in ids {
             self.given.entry(id).and_modify(|given| given.word = KEEP.to_string());
+        }
+    }
+
+    /// Forgets what was only proposed, or said, for another movie, show or season than the answers are for now: each
+    /// answer, and each one that is taken back, comes through here with what they were for `before` (`answered_for`).
+    fn forget_what_was_of_another(&mut self, before: (Option<TmdbIdentity>, Option<u32>)) {
+        let now = self.answered_for();
+        if now.0 != before.0 {
+            self.drop_proposal(SEASON_ID);
+            // It was said of the other one, which would no longer be the one that is remembered.
+            self.given.remove(COPIED_ID);
+        }
+        if now != before {
+            self.drop_proposal(FIRST_ID);
+        }
+    }
+
+    /// "Delete this copy and remember it" names the movie or show that is shown as chosen. Where that question has no
+    /// answer, that one is passed, so that it is the one that is remembered.
+    fn pass_the_shown_identity(&mut self) {
+        let shown = self.proposed_identity().filter(|_| !self.given.contains_key(IDENTITY_ID));
+        if let Some(word) = shown {
+            self.keep(IDENTITY_ID, Given { word, by: By::Proposal });
+        }
+    }
+
+    /// Forgets "The old one" at a video that the answer `field` keeps after all.
+    fn forget_the_old_one(&mut self, field: &str) {
+        let kept = self.doc.titles.iter().find(|title| row_of(title).is_some_and(|row| row.id == field));
+        let kept = kept.filter(|title| self.keeps_the_old(&title.key) && !self.is_left_by_its_row(title));
+        if let Some(file) = kept.map(|title| format!("{} collision", title.key)) {
+            self.given.remove(&file);
         }
     }
 

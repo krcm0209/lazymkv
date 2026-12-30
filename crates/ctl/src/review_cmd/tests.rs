@@ -3352,6 +3352,21 @@ fn r_remembers_the_film_picked() {
     assert!(out.contains("r discard it and remember the movie"), "{out}");
 }
 
+/// After a search, Enter leaves the job's own film, whatever the sheet's list proposed before it: `r` then names that
+/// one, and remembers the one it named.
+#[test]
+fn r_remembers_the_film_it_names_after_a_search() {
+    let mut doc = identity_doc(three_listed());
+    (doc.identity.default, doc.identity.tmdb, doc.not_ripped) = (Some(0), the_film(44), 2);
+    let preview = Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let then = vec![found(&[("movie", 500, "Made Up", None)]), preview, Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "made up\n\nr\ny\ndiscard\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "identity_search", "discard_preview", "discard"]);
+    assert!(out.contains("Discard the job and remember movie 44?  y yes   n no     [Enter = n]\n"), "{out}");
+    assert_eq!(requests[3]["payload"], json!({"job": JOB, "remember": {"kind": "movie", "id": 44}}));
+}
+
 /// T33-R13 on a show's sheet: a filed show answered with Enter everywhere changes nothing and sends nothing.
 #[test]
 fn enter_everywhere_on_a_filed_shows_sheet_sends_nothing() {

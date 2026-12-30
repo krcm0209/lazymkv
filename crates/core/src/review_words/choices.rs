@@ -32,7 +32,7 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
     match choice.does {
         Does::ThisOne => this_one(doc, &choice.word),
         Does::GoOn => with("Go on with what was copied.", "The other videos are left out."),
-        Does::DeleteAndRemember => match flow.identity().map(|identity| identity.kind) {
+        Does::DeleteAndRemember => match flow.shown_identity().map(|identity| identity.kind) {
             Some(TmdbKind::Movie) => with(
                 "Delete this copy and remember the movie.",
                 "Put the disc in again, and lazymkv copies the movie.",

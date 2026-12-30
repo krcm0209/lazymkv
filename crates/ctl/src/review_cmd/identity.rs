@@ -144,7 +144,7 @@ fn named(found: &IdentityCandidate) -> String {
 }
 
 /// The answer word for the ID `identity`: `movie <id>` or `tv <id>`.
-fn identity_word(identity: TmdbIdentity) -> String {
+pub(super) fn identity_word(identity: TmdbIdentity) -> String {
     format!("{} {}", kind_word(identity.kind), identity.id)
 }
 

@@ -94,7 +94,7 @@ fn every_reason_answer_problem_and_refusal_has_a_sentence() {
     }
     for code in RefusalCode::ALL {
         for doc in both_with(&json!([])) {
-            let said = refusal(&doc, *code).unwrap_or_else(|| panic!("{code:?} is not said"));
+            let said = refusal(&doc, *code, None).unwrap_or_else(|| panic!("{code:?} is not said"));
             match code {
                 // The design's own words for a wait, with no full stop (part 7).
                 RefusalCode::Busy => assert_eq!(said, "One moment"),
@@ -103,7 +103,11 @@ fn every_reason_answer_problem_and_refusal_has_a_sentence() {
         }
     }
     let [doc, _] = both_with(&json!([]));
-    assert_eq!(refusal(&doc, RefusalCode::Other), None, "the engine's own text is shown");
+    assert_eq!(refusal(&doc, RefusalCode::Other, None), None, "the engine's own text is shown");
+    for (doc, place, _) in page::places() {
+        let said = refusal(&doc, RefusalCode::NeedsAnAnswer, Some(&place)).unwrap();
+        assert_sentence(&said, &place);
+    }
     for cause in page::causes() {
         assert_sentence(&not_changeable(&cause), &format!("{cause:?}"));
     }
@@ -346,7 +350,11 @@ fn every_sentence_is_on_the_page() {
         }
     }
     for code in RefusalCode::ALL {
-        both_with(&json!([])).iter().for_each(|doc| look_for(format!("{code:?}"), &refusal(doc, *code).unwrap()));
+        let of = |doc: &ReviewDoc| refusal(doc, *code, None).unwrap();
+        both_with(&json!([])).iter().for_each(|doc| look_for(format!("{code:?}"), &of(doc)));
+    }
+    for (doc, place, _) in page::places() {
+        look_for(place.clone(), &refusal(&doc, RefusalCode::NeedsAnAnswer, Some(&place)).unwrap());
     }
     page::causes().iter().for_each(|cause| look_for(format!("{cause:?}"), &not_changeable(cause)));
     for (name, doc) in crate::review_flow::tests::documents() {
@@ -1070,7 +1078,49 @@ fn what_is_missing_names_the_video_among_several() {
     assert_eq!(missing(&one, &of(&[1])), "Type an episode number, or leave this video out.");
 }
 
-/// The movie or show that is remembered with the deletion is the one that was picked.
+/// What may be bad and has no answer: a video is named among several, and the other questions have their answers below.
+#[test]
+fn what_has_to_be_chosen_is_said_at_its_place() {
+    let choice = |field: String| Missing::Choice(field);
+    let several = Flow::new(page::three_episodes(json!(["episode_unlisted"])));
+    let row = |number: u32, kind: &str| choice(format!("{} {kind}", page::key(number)));
+    assert_eq!(missing(&several, &row(2, "episode")), "Say what video 2 is.");
+    let one = Flow::new(page::cards(&[7140], json!(["film_too_short"])));
+    assert_eq!(missing(&one, &row(1, "title")), "Say what this video is.");
+    for field in [crate::review_flow::WHOLE_ID, crate::review_flow::DAMAGE_ID] {
+        assert_eq!(missing(&several, &choice(field.to_string())), "Choose one of the answers.");
+    }
+}
+
+/// An answer that lacks is refused with one code for every question, so the sentence goes by the place.
+#[test]
+fn an_answer_that_lacks_is_told_by_its_place() {
+    let doc = page::cards(&[7140, 7200], json!([]));
+    let said = |doc: &ReviewDoc, place: Option<&str>| refusal(doc, RefusalCode::NeedsAnAnswer, place).unwrap();
+    let video = "Say what this video is.";
+    let any = "Choose one of the answers.";
+    let row = format!("{} title", page::key(2));
+    for (place, expected) in [
+        (Some("identity"), "Pick a movie or show from the list, or search for it."),
+        (Some("folder"), "Pick a folder from the list, or make a new one."),
+        (Some(row.as_str()), video),
+        // The engine names the title itself where nothing says what it is.
+        (Some(page::key(2).as_str()), video),
+        (Some("damage"), any),
+        (Some("title 7 sub 3"), any),
+        (None, any),
+    ] {
+        assert_eq!(said(&doc, place), expected, "{place:?}");
+    }
+    let mut file = doc;
+    file.titles[1].items[0].kind = crate::review_doc::ItemKind::Collision;
+    assert_eq!(said(&file, Some(&row)), "Choose which one you want.");
+    // Any other code says the same at every place.
+    assert_eq!(refusal(&file, RefusalCode::Twice, Some(&row)), refusal(&file, RefusalCode::Twice, None));
+}
+
+/// The movie or show that is remembered with the deletion is the one that was picked, or the one that is shown as
+/// chosen.
 #[test]
 fn what_is_remembered_is_the_kind_that_was_picked() {
     let heads = |doc: ReviewDoc| {
@@ -1081,6 +1131,11 @@ fn what_is_remembered_is_the_kind_that_was_picked() {
     };
     assert_eq!(heads(picked("tv", 5))[1], "Delete this copy and remember the show.");
     assert_eq!(heads(picked("movie", 1))[1], "Delete this copy and remember the movie.");
+    let mut listed = picked("movie", 1);
+    let show = json!([{"kind": "tv", "id": 900_003, "title": "Marmalade Station", "year": 2008}]);
+    (listed.identity.candidates, listed.identity.default) = (serde_json::from_value(show).unwrap(), Some(0));
+    listed.points[0].reasons = vec![ReviewReason::IdentityAmbiguous];
+    assert_eq!(heads(listed)[1], "Delete this copy and remember the show.");
 }
 
 // ---- The page for the owner ----
@@ -1092,7 +1147,9 @@ fn the_file() -> PathBuf {
 /// After a change of a sentence: write the page again with `write_the_page`, and have the owner read it.
 #[test]
 fn the_page_of_words_is_current() {
-    let written = std::fs::read_to_string(the_file()).unwrap_or_default().replace("\r\n", "\n");
+    let read = std::fs::read_to_string(the_file());
+    let written = read.unwrap_or_else(|error| panic!("docs/phase5/review-words.md cannot be read: {error}"));
+    let written = written.replace("\r\n", "\n");
     let made = page::made().text;
     let differs = written.lines().zip(made.lines()).find(|(one, other)| one != other);
     assert!(written == made, "docs/phase5/review-words.md is not what the code says. First difference: {differs:?}");

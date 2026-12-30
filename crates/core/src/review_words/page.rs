@@ -13,7 +13,7 @@ use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::refusal::RefusalCode;
 use crate::review::ReviewReason;
-use crate::review_doc::{ReviewDoc, DOC_FORMAT, FOLDER_ID, IDENTITY_ID};
+use crate::review_doc::{ItemKind, ReviewDoc, DOC_FORMAT, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::{Became, DocTrack, Fact, NoOwnSound, NotChangeable};
 use crate::review_flow::{By, Choice, Does, Field, Flow, Missing, COPIED_ID, DAMAGE_ID, WHOLE_ID};
 use crate::tracks::audio::AudioDrop;
@@ -472,9 +472,37 @@ pub(super) fn every_missing() -> Vec<Missing> {
         Missing::Video => Some(Missing::SameName(vec![key(1), key(2)])),
         Missing::SameName(_) => Some(Missing::FileInTheWay(key(1))),
         Missing::FileInTheWay(_) => Some(Missing::OwnSound(key(1))),
-        Missing::OwnSound(_) => None,
+        Missing::OwnSound(_) => Some(Missing::Choice(DAMAGE_ID.to_string())),
+        Missing::Choice(field) if field == DAMAGE_ID => Some(Missing::Choice(format!("{} title", key(1)))),
+        Missing::Choice(_) => None,
     };
     std::iter::successors(Some(Missing::Identity), next).collect()
+}
+
+/// Each place where an answer can lack that has a sentence of its own (`refusal`): a sheet that has it, the place, and
+/// when it is said.
+pub(super) fn places() -> Vec<(ReviewDoc, String, &'static str)> {
+    let next = |kind: &ItemKind| match kind {
+        ItemKind::Title => Some(ItemKind::Episode),
+        ItemKind::Episode => Some(ItemKind::Collision),
+        ItemKind::Collision => Some(ItemKind::Audio),
+        ItemKind::Audio => Some(ItemKind::Subtitle),
+        ItemKind::Subtitle => None,
+    };
+    let of_an_item = |kind: ItemKind| {
+        let mut doc = cards(&[7140], json!([]));
+        doc.titles[0].items[0].kind = kind;
+        let when = match kind {
+            ItemKind::Title | ItemKind::Episode => "a video has no answer",
+            ItemKind::Collision => "nothing is chosen for a file in the way",
+            ItemKind::Audio | ItemKind::Subtitle => "a track has no answer",
+        };
+        let id = doc.titles[0].items[0].id.clone();
+        (doc, id, when)
+    };
+    let of_the_job = [(IDENTITY_ID, "no movie or show is picked"), (FOLDER_ID, "no folder is picked")];
+    let of_the_job = of_the_job.map(|(id, when)| (cards(&[7140], json!([])), id.to_string(), when));
+    of_the_job.into_iter().chain(std::iter::successors(Some(ItemKind::Title), next).map(of_an_item)).collect()
 }
 
 fn no_own_sounds() -> Vec<NoOwnSound> {
@@ -652,7 +680,7 @@ fn when_refused(code: RefusalCode) -> &'static str {
         RefusalCode::VersionNeedsName => "you keep another version and type no name",
         RefusalCode::SameName => "two versions have one name",
         RefusalCode::NothingKept => "you leave out every video",
-        RefusalCode::NeedsAnAnswer => "a video has no answer",
+        RefusalCode::NeedsAnAnswer => "any other question has no answer",
         RefusalCode::NotCopied => "you choose a video that stayed on the disc",
         RefusalCode::NoSound => "you leave out all sound that is not a commentary or the like",
         RefusalCode::TwoFirst => "two sound tracks are to play first",
@@ -1286,6 +1314,17 @@ fn lacks(page: &mut Made) {
         ("the same, on a disc with several videos", three(), Missing::FileInTheWay(key(2))),
         ("all of the movie's own sound is left out", one_video(), Missing::OwnSound(key(1))),
         ("the same, on a disc with several videos", three(), Missing::OwnSound(key(2))),
+        (
+            "nothing is chosen for a video whose number or length may be wrong",
+            one_video(),
+            Missing::Choice(format!("{} title", key(1))),
+        ),
+        ("the same, on a disc with several videos", three(), Missing::Choice(format!("{} episode", key(2)))),
+        (
+            "nothing is chosen for a copy that may be damaged, or for a movie that is too short",
+            one_video(),
+            Missing::Choice(DAMAGE_ID.to_string()),
+        ),
     ];
     let mut cells = Vec::new();
     for (when, flow, lacks) in rows {
@@ -1303,9 +1342,19 @@ fn refusals(page: &mut Made) {
     let (of_movie, of_show) = (cards(&[7140], json!([])), three_episodes(json!([])));
     let mut cells = Vec::new();
     for code in RefusalCode::ALL {
-        let said = refusal(&of_movie, *code).expect("a sentence");
-        let of_a_show = refusal(&of_show, *code).expect("a sentence");
+        let said = refusal(&of_movie, *code, None).expect("a sentence");
+        let of_a_show = refusal(&of_show, *code, None).expect("a sentence");
         let is_head = *code == RefusalCode::Busy;
+        if *code == RefusalCode::NeedsAnAnswer {
+            let mut before: Vec<String> = vec![said.clone()];
+            for (doc, place, when) in places() {
+                let at_the_place = refusal(&doc, *code, Some(&place)).expect("a sentence");
+                if !before.contains(&at_the_place) {
+                    before.push(at_the_place.clone());
+                    cells.push([page.say(at_the_place, false), when.to_string()]);
+                }
+            }
+        }
         cells.push([page.say(said.clone(), is_head), when_refused(*code).to_string()]);
         if of_a_show != said {
             cells.push([page.say(of_a_show, is_head), "the same, for a show".to_string()]);

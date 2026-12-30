@@ -525,6 +525,9 @@ The page says this when you go on without an answer that lazymkv needs.
 | There is already a file with the name of video 2. Choose which one you want. | the same, on a disc with several videos |
 | Keep at least one sound track with the movie's own sound. | all of the movie's own sound is left out |
 | For video 2, keep at least one sound track with the show's own sound. | the same, on a disc with several videos |
+| Say what this video is. | nothing is chosen for a video whose number or length may be wrong |
+| Say what video 2 is. | the same, on a disc with several videos |
+| Choose one of the answers. | nothing is chosen for a copy that may be damaged, or for a movie that is too short |
 
 ## When an answer is not taken
 
@@ -557,7 +560,11 @@ video.
 | Two videos have the same name. Give each version its own. | two versions have one name |
 | Choose the video that is the movie. | you leave out every video |
 | Keep at least one video as an episode. | the same, for a show |
+| Pick a movie or show from the list, or search for it. | no movie or show is picked |
+| Pick a folder from the list, or make a new one. | no folder is picked |
 | Say what this video is. | a video has no answer |
+| Choose which one you want. | nothing is chosen for a file in the way |
+| Choose one of the answers. | any other question has no answer |
 | This video was not copied, so it can't be chosen. | you choose a video that stayed on the disc |
 | Keep at least one sound track with the movie's own sound. | you leave out all sound that is not a commentary or the like |
 | Keep at least one sound track with the show's own sound. | the same, for a show |

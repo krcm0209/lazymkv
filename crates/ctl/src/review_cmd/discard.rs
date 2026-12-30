@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::review_doc::IDENTITY_ID;
 use lazymkv_core::review_flow::{By, Does, COPIED_ID};
 use lazymkv_dev::Args;
 use lazymkv_platform::IpcConnector;
@@ -10,7 +11,7 @@ use crate::engine_cmds::ENGINE_COMMANDS;
 use crate::peer::{ask, Failure};
 use crate::{argument_error, Env};
 
-use super::identity::{kind_word, typed_identity};
+use super::identity::{identity_word, kind_word, typed_identity};
 use super::{discarded, Session, Stop, NOTHING_CHANGED};
 
 impl Session<'_> {
@@ -27,6 +28,11 @@ impl Session<'_> {
     /// nothing, as at `x`; the engine's refusal (sentence 29's second half) is printed as any refusal is.
     pub(super) fn discard_remembering(&mut self) -> Result<i32, Stop> {
         if let Some(word) = self.word_to_remember() {
+            // The question before this one named the identity of `can_remember`. Without an answer to which one it is,
+            // the conversation would remember the one that the sheet's list proposes, which a search took the place of.
+            if let Some(named) = self.flow.identity().filter(|_| self.flow.given(IDENTITY_ID).is_none()) {
+                let _ = self.flow.answer(IDENTITY_ID, &identity_word(named), By::Proposal);
+            }
             // It is one of the field's own choices, so it is not refused.
             let _ = self.flow.answer(COPIED_ID, &word, By::User);
         }

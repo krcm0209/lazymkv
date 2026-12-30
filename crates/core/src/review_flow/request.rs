@@ -18,7 +18,7 @@ use crate::review_facts::NotChangeable;
 use crate::review_tv::{self, EXTRA, NOT_WANTED};
 use crate::settings::same_path;
 
-use super::questions::{is_a_proposal, members};
+use super::questions::{is_a_proposal, members, Question};
 use super::{
     film_role, positions, row_of, By, Flow, Given, AS_IT_IS, COPIED_ID, DAMAGE_ID, DELETE, DELETE_AND_REMEMBER,
     KEEP_OLD, LOOK_AGAIN,
@@ -46,6 +46,10 @@ pub enum Missing {
     FileInTheWay(String),
     /// This title would have no sound of the movie's own.
     OwnSound(String),
+    /// What this field, by its ID, may have wrong is not answered (`Field.must_choose`), and nothing else here is about
+    /// it: a number that TMDb does not have or whose length is far off, a movie that is too short, a damaged copy.
+    /// Nothing is refused for it. The page asks for it, since it shows nothing as chosen there (RF-R15).
+    Choice(String),
 }
 
 /// The answers in the words that the engine reads.
@@ -68,8 +72,9 @@ impl Words {
 
 impl Flow {
     /// What has to be answered before an approval does more than hold the job again, in the order of the questions.
-    /// What stands counts, and what is only proposed does not until it is accepted. It is about the sheet in hand, so
-    /// while another one is wanted (`wants`) that comes first. Empty for a copy that is deleted.
+    /// What stands counts, but where it may be bad (`Field.must_choose`), and what is only proposed does not until it is
+    /// accepted. It is about the sheet in hand, so while another one is wanted (`wants`) that comes first. Empty for a
+    /// copy that is deleted.
     pub fn missing(&self) -> Vec<Missing> {
         if self.deletes() {
             return Vec::new();
@@ -83,9 +88,11 @@ impl Flow {
             true => self.episodes_missing(&mut missing),
             false => self.titles_missing(&mut missing),
         }
+        self.choices_missing(self.titles_question(), &mut missing);
         let open = self.files_in_the_way().into_iter().filter(|(_, _, item)| !self.given.contains_key(&item.id));
         missing.extend(open.map(|(_, title, _)| Missing::FileInTheWay(title.key.clone())));
         missing.extend(self.without_sound().into_iter().map(Missing::OwnSound));
+        self.choices_missing(self.damage_question(), &mut missing);
         missing
     }
 
@@ -133,7 +140,8 @@ impl Flow {
 
     /// The payload of `review_action`: `approve`, or `refinalise` for a filed job. Refused as the engine would refuse
     /// it, and for a filed job that nothing changes. Not refused for all that `missing` names: the engine takes some of
-    /// it and holds the job again.
+    /// it and holds the job again, and a copy that may be damaged or a movie that is too short it takes as it is. So a
+    /// program that has nothing chosen there asks `missing` first, and this only once nothing is missing.
     ///
     /// It is made for the sheet in hand and is not refused while another one is wanted, so the program gets that one
     /// first (`wants`, `renew`). After a copy of the whole disc it names the movie or show only once that is answered
@@ -235,7 +243,7 @@ impl Flow {
         if let Some(given) = self.given.get(IDENTITY_ID) {
             // Passing the job's own movie or show says nothing new, but after a copy of the whole disc: there the job
             // would be held again for it once its titles are taken out (RF-R16).
-            let is_own = self.identity() == doc.identity.tmdb && doc.identity.default.is_none();
+            let is_own = self.identity() == doc.identity.tmdb && self.listed_identity().is_none();
             if given.by == By::User || !is_own || doc.held == HeldAs::AfterCopy {
                 words.push(IDENTITY_ID, &given.word, given.by);
             }
@@ -319,7 +327,7 @@ impl Flow {
 
     // ---- What is missing ----
 
-    fn is_open_kind(&self, kind: PointKind) -> bool {
+    pub(super) fn is_open_kind(&self, kind: PointKind) -> bool {
         self.point(kind).is_some_and(|point| is_open(&self.doc, point))
     }
 
@@ -449,6 +457,25 @@ impl Flow {
             }
         };
         missing.extend(alike(roles.len(), same, |at| roles[at].0.key.clone()));
+    }
+
+    /// The fields of `question` that have to be chosen (RF-R15) and are not, but for a title that `missing` names
+    /// already or that gives way to the file that is there, and for one that offers no answer.
+    fn choices_missing(&self, question: Option<Question>, missing: &mut Vec<Missing>) {
+        let is_settled = |id: &str| {
+            let Some((title, _)) = self.item(id) else { return false };
+            self.keeps_the_old(&title.key)
+                || missing.iter().any(|lacks| match lacks {
+                    Missing::Video => true,
+                    Missing::Episodes(titles) | Missing::SameName(titles) => titles.contains(&title.key),
+                    _ => false,
+                })
+        };
+        let open = question.into_iter().flat_map(|question| question.fields).filter(|field| {
+            field.must_choose && field.given.is_none() && !field.choices.is_empty() && !is_settled(&field.id)
+        });
+        let choices: Vec<Missing> = open.map(|field| Missing::Choice(field.id)).collect();
+        missing.extend(choices);
     }
 
     /// The titles that the answers leave without sound of the movie's own (KC-9), as `review_doc::check_after` judges.

@@ -3,18 +3,21 @@
 
 use crate::refusal::RefusalCode;
 use crate::remembered::TitleRole;
-use crate::review_doc::{DocTitle, ReviewDoc};
+use crate::review_doc::{DocTitle, Item, ItemKind, ReviewDoc, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::NotChangeable;
 use crate::review_flow::{Flow, Missing};
 
 use super::reasons::no_library_folder;
-use super::{day, kind_word, number, quoted, title_of, videos};
+use super::{day, item_of, kind_word, number, quoted, title_of, videos};
 
 /// The sentences that a refusal and something missing share.
 const PICK_A_FOLDER: &str = "Pick a folder from the list, or make a new one.";
 const PICK_A_NAME: &str = "Pick a movie or show from the list, or search for it.";
 const CHOOSE_THE_MOVIE: &str = "Choose the video that is the movie.";
 const SAY_WHAT_EACH_IS: &str = "Say what each video is, or leave it out.";
+const SAY_WHAT_IT_IS: &str = "Say what this video is.";
+const CHOOSE_AN_ANSWER: &str = "Choose one of the answers.";
+const CHOOSE_A_FILE: &str = "Choose which one you want.";
 const KEEP_AN_EPISODE: &str = "Keep at least one video as an episode.";
 const TYPE_A_SEASON: &str = "Type the season first.";
 const TYPE_A_NUMBER: &str = "Type an episode number, or leave this video out.";
@@ -51,7 +54,19 @@ pub fn missing(flow: &Flow, missing: &Missing) -> String {
             }
             None => own_sound(doc),
         },
+        Missing::Choice(field) => match item_of(doc, field).filter(|(_, item)| is_row(item)) {
+            Some((title, _)) => match which(doc, &title.key) {
+                Some(video) => format!("Say what {video} is."),
+                None => SAY_WHAT_IT_IS.to_string(),
+            },
+            None => CHOOSE_AN_ANSWER.to_string(),
+        },
     }
+}
+
+/// Whether `item` is what a video is: the movie, an episode, an extra or nothing.
+fn is_row(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::Title | ItemKind::Episode)
 }
 
 /// Whether some video of a movie's disc is kept, as it stands or by an answer.
@@ -116,9 +131,10 @@ fn own_sound(doc: &ReviewDoc) -> String {
     format!("Keep at least one sound track with the {}'s own sound.", kind_word(doc))
 }
 
-/// Why an answer or a request was refused; None for a code of a newer engine, where the engine's own text is shown. The
-/// place it is about can be one that the sheet does not show, so each sentence stands without it.
-pub fn refusal(doc: &ReviewDoc, code: RefusalCode) -> Option<String> {
+/// Why an answer or a request was refused; None for a code of a newer engine, where the engine's own text is shown.
+/// `about` is the place the refusal names (`Refusal.about`). It can be one that the sheet does not show, so each
+/// sentence stands without it.
+pub fn refusal(doc: &ReviewDoc, code: RefusalCode, about: Option<&str>) -> Option<String> {
     let said = match code {
         RefusalCode::AnsweredAlready => "This disc was answered already.",
         RefusalCode::OutOfDate => "This disc changed. Here are its questions as they are now.",
@@ -144,7 +160,7 @@ pub fn refusal(doc: &ReviewDoc, code: RefusalCode) -> Option<String> {
         RefusalCode::SameName => SAME_NAME,
         RefusalCode::NothingKept if doc.tv => KEEP_AN_EPISODE,
         RefusalCode::NothingKept => CHOOSE_THE_MOVIE,
-        RefusalCode::NeedsAnAnswer => "Say what this video is.",
+        RefusalCode::NeedsAnAnswer => needs_an_answer(doc, about),
         RefusalCode::NotCopied => "This video was not copied, so it can't be chosen.",
         RefusalCode::NoSound => return Some(own_sound(doc)),
         RefusalCode::TwoFirst => "Only one sound track can play first.",
@@ -164,6 +180,22 @@ pub fn refusal(doc: &ReviewDoc, code: RefusalCode) -> Option<String> {
         RefusalCode::Other => return None,
     };
     Some(said.to_string())
+}
+
+/// What lacks an answer has one code for every question, so the sentence goes by the place. The engine names a title by
+/// its key where nothing says what it is.
+fn needs_an_answer(doc: &ReviewDoc, about: Option<&str>) -> &'static str {
+    match about {
+        Some(IDENTITY_ID) => PICK_A_NAME,
+        Some(FOLDER_ID) => PICK_A_FOLDER,
+        Some(place) if title_of(doc, place).is_some() => SAY_WHAT_IT_IS,
+        Some(place) => match item_of(doc, place).map(|(_, item)| item.kind) {
+            Some(ItemKind::Title | ItemKind::Episode) => SAY_WHAT_IT_IS,
+            Some(ItemKind::Collision) => CHOOSE_A_FILE,
+            Some(ItemKind::Audio | ItemKind::Subtitle) | None => CHOOSE_AN_ANSWER,
+        },
+        None => CHOOSE_AN_ANSWER,
+    }
 }
 
 /// Why nothing of a finished job can be changed any more.
