@@ -16,7 +16,8 @@ use lazymkv_core::subtitle::bitmap::evidence::{
 use lazymkv_core::subtitle::text::{is_text_codec, packet_events, READING};
 use lazymkv_platform::write_atomic;
 use lazymkv_tools::{
-    end_reason, ffprobe, mkvmerge, ocr_args, run_worker_limited, with_suffix, ToolCtx, WorkerEnd, WORKER_MEMORY_LIMIT,
+    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, ocr_args, run_worker_limited, with_suffix, ToolCtx,
+    WorkerEnd, WORKER_MEMORY_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -28,8 +29,9 @@ use crate::steps::{code_text, ended_line, exit_file, not_run_line, run_line, sho
 /// Use: T5-15.
 pub(crate) const OCR_MISSING: &str = "lazymkv-ocr is not beside the engine, so step 10 cannot read subtitles";
 
-/// The extraction's capture in the job folder's `<title key>\`.
-pub(crate) const EVIDENCE_OUTPUT: &str = "evidence-mkvmerge.txt";
+/// The record of the subtitle copy in the job folder's `<title key>\`. A job of an older version has
+/// `evidence-mkvmerge.txt` there, which nothing but the problem report reads.
+pub(crate) const EVIDENCE_OUTPUT: &str = "evidence-ffmpeg.txt";
 
 /// How one stream's reading ended (design parts 10.2, 10.8): read with its whole records, or unread with the note's
 /// reason, which holds no subtitle text. Def: T5-15. Use: T5-15, T5-18.
@@ -77,12 +79,14 @@ struct Summary {
     evidence_ms: Option<u64>,
 }
 
-/// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). Each packet listing
-/// runs under `ceiling` (`pass_ceiling`, T35-R11). Def: T5-14. Use: T5-14, T5-18.
+/// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). The subtitle copy and
+/// each packet listing run under `ceiling` (`pass_ceiling`, T35-R11, FM-R14). A listing that does not hold as many
+/// packets as the copy wrote fails the title: `ffprobe` can end with 0 after a read error and say nothing (FM-R9).
+/// Def: T5-14. Use: T5-14, T5-18. Changed: FM-12.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract(
     ctx: &ToolCtx,
-    mkvmerge: &Path,
+    ffmpeg: &Path,
     ffprobe: &Path,
     raw: &Path,
     ident: &MkvmergeIdent,
@@ -92,7 +96,7 @@ pub(crate) fn extract(
     log: &dyn Fn(&str),
 ) -> Result<Extracted, UnitError> {
     let mut summary = Summary::default();
-    let made = extract_into(ctx, mkvmerge, ffprobe, raw, ident, evidence, label_dir, ceiling, log, &mut summary);
+    let made = extract_into(ctx, ffmpeg, ffprobe, raw, ident, evidence, label_dir, ceiling, log, &mut summary);
     let path = label_dir.join("probe-summary.json");
     match made {
         Ok(extracted) => {
@@ -137,7 +141,7 @@ fn pretty(value: &Value) -> Vec<u8> {
 #[allow(clippy::too_many_arguments)]
 fn extract_into(
     ctx: &ToolCtx,
-    mkvmerge: &Path,
+    ffmpeg: &Path,
     ffprobe: &Path,
     raw: &Path,
     ident: &MkvmergeIdent,
@@ -173,12 +177,12 @@ fn extract_into(
 
     let out = label_dir.join(EVIDENCE_OUTPUT);
     let name = format!("{key}/{EVIDENCE_OUTPUT}");
-    let args = mkvmerge::extract_args(evidence, &ids, raw);
+    let args = evidence_args(evidence, &ids, raw);
     let started = ctx.host.now_ms();
-    let ran = recorded(&name, mkvmerge, &args, &out, log, || mkvmerge::extract(ctx, mkvmerge, &args, &out));
+    let ran = recorded(&name, ffmpeg, &args, &out, log, || copy_subtitles(ctx, ffmpeg, &args, ceiling, &out));
     summary.evidence_ms = Some(ctx.host.now_ms().saturating_sub(started));
     match ran {
-        Err(error) => return Err(UnitError::Failed(format!("mkvmerge could not run: {error}"))),
+        Err(error) => return Err(UnitError::Failed(format!("ffmpeg could not run: {error}"))),
         Ok(Err(message)) => return Err(UnitError::Failed(message)),
         Ok(Ok(())) => {}
     }
@@ -186,7 +190,7 @@ fn extract_into(
     let evidence_bytes = match fs::metadata(evidence) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let wrote = format!("mkvmerge wrote no {}; see {key}/evidence-mkvmerge.txt", evidence.display());
+            let wrote = format!("ffmpeg wrote no {}; see {key}/{EVIDENCE_OUTPUT}", evidence.display());
             return Err(UnitError::Failed(wrote));
         }
         Err(error) => return Err(UnitError::Staging(shown(evidence, error))),
@@ -195,9 +199,16 @@ fn extract_into(
         return Err(UnitError::Failed(format!("{} is empty", evidence.display())));
     }
     summary.evidence_bytes = Some(evidence_bytes);
+    let report = with_suffix(&out, ".stderr");
+    let said = fs::read(&report).map_err(|error| UnitError::Failed(shown(&report, error)))?;
+    let written = copy_counts(&String::from_utf8_lossy(&said)).written;
 
     for n in 0..tracks.len() {
         let stream = n as i64;
+        let Some(wrote) = u32::try_from(n).ok().and_then(|n| written.get(&n)).map(|count| count.packets) else {
+            let unsaid = format!("subtitle stream s:{n}: ffmpeg did not say how many packets it wrote");
+            return Err(UnitError::Failed(unsaid));
+        };
         let out = subs.join(format!("sub-{n}.packets.json"));
         let name = format!("{key}/subs/sub-{n}.packets.json");
         let args = ffprobe::packets_args(stream, evidence);
@@ -205,6 +216,11 @@ fn extract_into(
             Err(error) => return Err(UnitError::Failed(format!("ffprobe could not run: {error}"))),
             Ok(Err(message)) => return Err(UnitError::Failed(format!("subtitle stream s:{n}: {message}"))),
             Ok(Ok(())) => {}
+        }
+        let listed = packets_in(&out)?.packets().len() as u64;
+        if listed != wrote {
+            let short = format!("subtitle stream s:{n}: ffprobe listed {listed} packets, ffmpeg wrote {wrote}");
+            return Err(UnitError::Failed(short));
         }
     }
 
@@ -242,6 +258,12 @@ fn extract_into(
     let path = subs.join("index.json");
     write_atomic(&path, &pretty(&Value::Array(doc))).map_err(|error| UnitError::Failed(shown(&path, error)))?;
     Ok(Extracted { evidence: evidence.to_path_buf(), index })
+}
+
+/// The packet listing `path` of the job folder.
+fn packets_in(path: &Path) -> Result<PacketsFile, UnitError> {
+    let bytes = fs::read(path).map_err(|error| UnitError::Failed(shown(path, error)))?;
+    serde_json::from_slice(&bytes).map_err(|error| UnitError::Failed(shown(path, error)))
 }
 
 /// Whether the worker reads a subtitle track of this language: English, or one that is not named.
@@ -333,10 +355,7 @@ fn read_output(out: &Path, n: i64, packets: &[Packet], clear_max: i64) -> Result
 fn to_read<'a>(index: &'a [SubsIndexEntry], label_dir: &Path, clear_max: i64) -> Result<Vec<ToRead<'a>>, UnitError> {
     let mut streams = Vec::new();
     for entry in ocr_streams(index) {
-        let path = label_dir.join("subs").join(format!("sub-{}.packets.json", entry.n));
-        let failed = |error: &dyn std::fmt::Display| UnitError::Failed(shown(&path, error));
-        let bytes = fs::read(&path).map_err(|error| failed(&error))?;
-        let packets: PacketsFile = serde_json::from_slice(&bytes).map_err(|error| failed(&error))?;
+        let packets = packets_in(&label_dir.join("subs").join(format!("sub-{}.packets.json", entry.n)))?;
         let events = packet_events(packets.packets(), clear_max).map_err(UnitError::Failed)?.len();
         streams.push(ToRead { entry, packets, events });
     }

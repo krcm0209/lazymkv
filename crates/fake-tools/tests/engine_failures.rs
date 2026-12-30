@@ -25,7 +25,7 @@ use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTE
 use lazymkv_platform::fakes::StallGate;
 use lazymkv_platform::Reach;
 use lazymkv_tools::mkvmerge::STALLED;
-use lazymkv_tools::Limits;
+use lazymkv_tools::{ceiling_passed, Limits};
 use serde_json::{json, Value};
 
 /// The share limit these tests give the engine: short, so no test meets the real 30 s.
@@ -484,20 +484,63 @@ fn a_remux_that_stalls_with_the_shares_healthy_fails_as_unknown() {
     fails_as_unknown(&h, &mut c, State::Remuxing, STALLED);
 }
 
-/// T35-R10, T35-R14: step 10's extraction killed without a progress line while the staging share stops answering
-/// waits in AwaitingShare to return to Inspecting. Only the first `.mks` extraction hangs, and it is the only one: the
-/// step ends at its failure.
+/// FM-R14, T35-R14: step 10's subtitle copy has the ceiling of a packet listing, the longer of `exit_wait_min` and the
+/// title's length. A copy killed there while the staging share stops answering waits in AwaitingShare to return to
+/// Inspecting. In the scan that the step reads the film's two hours are made one second, or the test would last as
+/// long.
 #[test]
-fn an_extraction_that_stalls_with_staging_lost_waits_in_awaiting_share() {
+fn a_subtitle_copy_past_its_ceiling_with_staging_lost_waits_in_awaiting_share() {
     let variants = ["movie-direct-two-subs", "movie-direct-two-subs-extract-hang"];
-    let (h, mut c) = watched_over(&variants, limits(|limits| limits.no_line = floor()));
+    let (h, mut c) = watched_over(&variants, limits(|limits| limits.exit_wait = floor()));
+    let scan = h.job_dir(&format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase())).join("scan.txt");
+    h.on_spawn(&["-show_streams"], move || {
+        let text = fs::read_to_string(&scan).unwrap();
+        assert!(text.contains(r#"TINFO:0,9,0,"1:59:10""#), "{text}");
+        fs::write(&scan, text.replace(r#"TINFO:0,9,0,"1:59:10""#, r#"TINFO:0,9,0,"0:00:01""#)).unwrap();
+    });
     let staging = root(h.staging());
-    let loss = lose_at_spawn(&h, &["--gui-mode", ".mks"]);
+    let loss = lose_at_spawn(&h, &["pipe:1", ".mks"]);
     insert(&h);
     loss.lose(&h, &staging);
-    let message = format!("{STALLED}; {}", unanswered(&staging));
+    let message = format!("{}; {}", ceiling_passed(Path::new("ffmpeg"), floor()), unanswered(&staging));
     let failed = Event::DecisionFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Inspecting, failed, &message);
+}
+
+/// FM-R9: `ffmpeg` ends with 0 after a read error in the middle of the rip, and its file and its report look whole. The
+/// decision fails, or waits for the share while staging does not answer, and nothing of the half file is read.
+#[test]
+fn subtitles_cut_short_decide_nothing() {
+    let nothing_is_read = |h: &Harness| {
+        let reads = h.spawns().into_iter().filter(|spawn| {
+            let is_reader = spawn.program.file_stem().is_some_and(|stem| stem == "lazymkv-ocr");
+            is_reader || spawn.args.iter().any(|arg| arg == "-select_streams")
+        });
+        assert_eq!(reads.map(|spawn| spawn.args).collect::<Vec<_>>(), Vec::<Vec<String>>::new());
+    };
+    let cut_short = || {
+        let (h, c) = watched_over(&["movie-direct-two-subs"], limits(|_| {}));
+        let path = h.tools().join("evidence-report.txt");
+        let report = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("[in#0/matroska,webm @ 0x1] [error] Read error\n{report}")).unwrap();
+        (h, c)
+    };
+    let said = "ffmpeg could not read title_t00.mkv to its end (Read error)";
+
+    let (h, mut c) = cut_short();
+    insert(&h);
+    fails_as_unknown(&h, &mut c, State::Inspecting, said);
+    nothing_is_read(&h);
+
+    let (h, mut c) = cut_short();
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &["pipe:1", ".mks"]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let failed = Event::DecisionFailed { failure: SHARE_LOST };
+    let message = format!("{said}; {}", unanswered(&staging));
+    waits_for_the_share(&h, &mut c, State::Inspecting, failed, &message);
+    nothing_is_read(&h);
 }
 
 /// T35-R14: the `mkvmerge -J` of the partial file fails while the library share stops answering, so VerifyFile in

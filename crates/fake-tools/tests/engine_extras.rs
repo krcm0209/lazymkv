@@ -30,7 +30,7 @@ use lazymkv_core::record::{FiledFile, TitleRecord};
 use lazymkv_core::review::Note;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_engine::SHARE_CHECK_MINUTES;
+use lazymkv_engine::{SHARE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::Reach;
 use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
@@ -2486,6 +2486,38 @@ fn a_missing_ffprobe_while_a_named_extra_is_read_waits_for_the_tool() {
     h.settle();
     assert_eq!(reads_of_the_short_one(&h), 1);
     assert_eq!(files_under(&h.shows()), three_episodes());
+}
+
+/// The check of a waiting job looks for all the tools that this step needs, `ffprobe` and `ffmpeg` too. While one of
+/// them is missing the job waits where it is, and does not go on and come back at every check.
+#[test]
+fn a_named_extra_waits_for_its_tool_and_does_not_start_again_at_each_check() {
+    for tool in [Tool::Ffprobe, Tool::Ffmpeg] {
+        // With the tuning evidence kept each title that is read has a pass of ffmpeg's.
+        let h = an_unmapped_show_with(json!({"keep": {"extras": "keep"}, "keep_tuning_evidence": true}));
+        let id = held(&h, DISC);
+        h.settle();
+        let program = h.tools().join(exe_name(tool));
+        let away = program.with_extension("away");
+        fs::rename(&program, &away).unwrap();
+        review(&h, &id, "approve", the_short_one_is_the_first());
+        h.wait("the job waits for the tool", |h| logged_state(h, &id) == "AwaitingTool");
+        h.settle();
+        let states = |h: &Harness| h.transitions(&id).into_iter().map(|line| line.new).collect::<Vec<State>>();
+        let waiting = states(&h);
+        for _ in 0..2 {
+            h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+            h.settle();
+        }
+        let since = states(&h).split_off(waiting.len());
+        assert!(since.is_empty(), "{tool:?}: {since:?}");
+
+        fs::rename(&away, &program).unwrap();
+        h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(files_under(&h.shows()), three_episodes(), "{tool:?}");
+    }
 }
 
 /// An extra that could not be read from the disc has no file, so it cannot be named an episode. Nothing tries to read

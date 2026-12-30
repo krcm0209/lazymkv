@@ -622,8 +622,10 @@ fn a_discard_while_a_newer_rip_is_past_the_gate_leaves_its_episodes() {
     assert_eq!(h.state_of(&first), "Failed", "{:?}", h.record(&first).message);
     let fingerprint = h.fingerprint(DISC);
     assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4], "a failed job keeps its entries");
-    let remux = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season/mkvmerge.json");
-    fs::copy(remux, h.tools().join("mkvmerge.json")).unwrap();
+    let season = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season");
+    for answers in ["mkvmerge.json", "ffmpeg-files.json"] {
+        fs::copy(season.join(answers), h.tools().join(answers)).unwrap();
+    }
     let second = format!("{}-2", fingerprint.to_ascii_lowercase());
     let (let_go, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);

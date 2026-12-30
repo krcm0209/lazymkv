@@ -1067,8 +1067,8 @@ fn stale_before_the_probe(h: &Harness) -> String {
     id
 }
 
-/// The spawns of steps 10 and 10a (the worker, ffmpeg but its `-version`, mkvmerge's extraction into an `.mks` file),
-/// over the harness's whole life: its spawn list spans a restart.
+/// The spawns of steps 10 and 10a (the worker, and ffmpeg but its `-version`, which copies the subtitles out and reads
+/// the sound), over the harness's whole life: its spawn list spans a restart.
 fn unit_spawns(h: &Harness) -> Vec<String> {
     h.spawns()
         .into_iter()
@@ -1077,7 +1077,6 @@ fn unit_spawns(h: &Harness) -> Vec<String> {
             let unit = match stem.as_str() {
                 "lazymkv-ocr" => true,
                 "ffmpeg" => !s.args.iter().any(|a| a == "-version"),
-                "mkvmerge" => s.args.iter().any(|a| a.ends_with(".mks")),
                 _ => false,
             };
             unit.then(|| format!("{stem} {}", s.args.join(" ")))
@@ -1167,7 +1166,7 @@ fn a_restart_with_a_complete_staged_folder_skips_steps_10_and_10a() {
         let first = [
             "rip t00-00800 4096: t00-00800/rip.txt",
             "rip t00-00800 4096: measured",
-            "subtitles t00-00800 4096: t00-00800/evidence-mkvmerge.txt",
+            "subtitles t00-00800 4096: t00-00800/evidence-ffmpeg.txt",
             "subtitles t00-00800 4096: measured",
             "reading t00-00800 4: lazymkv-ocr s0",
             reading,
@@ -1205,6 +1204,35 @@ fn a_restart_after_a_torn_move_deletes_the_staged_folder_and_reads_again() {
     assert!(log.contains(
         "t00-00800: the staged tuning folder was incomplete, so it was deleted and steps 10 and 10a run again"), "{log}");
     assert_eq!(got, expected);
+}
+
+/// FM-12: a job whose subtitles `mkvmerge` copied out, so that their record is `evidence-mkvmerge.txt`, goes on after
+/// the update. With its staged folder complete nothing runs again; else `ffmpeg` copies the subtitles and writes its
+/// own record beside the old one.
+#[test]
+fn a_restart_goes_on_with_a_job_whose_subtitles_mkvmerge_copied_out() {
+    let expected = straight(&[DISC, "movie-direct-two-subs"]);
+    for complete in [true, false] {
+        let (h, id) = restarted_in_awaiting_lookup(&[DISC, "movie-direct-two-subs"]);
+        let folder = h.job_dir(&id).join(KEY);
+        let names = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let records: Vec<String> = names.filter(|name| name.starts_with("evidence-ffmpeg.txt")).collect();
+        for record in &records {
+            fs::rename(folder.join(record), folder.join(record.replacen("ffmpeg", "mkvmerge", 1))).unwrap();
+        }
+        if !complete {
+            let read = h.staging().join(&id).join("tuning").join(KEY).join("subs-ocr");
+            fs::remove_file(read.join("summary.json")).unwrap();
+            // The stand-in worker answers its runs in turn, so its count starts again for the two streams.
+            fs::remove_file(h.tools().join("lazymkv-ocr.calls.json")).unwrap();
+        }
+        let first = unit_spawns(&h).len();
+        h.fire_timers();
+        assert_eq!(decided(&h, &id), expected, "complete: {complete}");
+        assert_eq!(unit_spawns(&h).len() == first, complete);
+        assert!(folder.join("evidence-mkvmerge.txt").is_file(), "complete: {complete}");
+        assert_eq!(folder.join("evidence-ffmpeg.txt").is_file(), !complete);
+    }
 }
 
 /// Design part 5.10, T5-R51: a held two-stream job with one stream unread, approved after a restart, decides from the

@@ -22,9 +22,8 @@ use lazymkv_engine::testkit::ci_factor;
 use lazymkv_engine::testkit::Harness;
 use lazymkv_platform::Spawn;
 use lazymkv_platform::{Host, Reach, SecretStore};
-use lazymkv_tools::{exe_name, WORKER_MEMORY_LIMIT};
+use lazymkv_tools::{evidence_args, exe_name, WORKER_MEMORY_LIMIT};
 use lazymkv_tools::ffprobe::packets_args;
-use lazymkv_tools::mkvmerge::extract_args;
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -1141,8 +1140,8 @@ fn a_worker_that_panics_leaves_the_stream_unread_with_its_exit_code_and_no_stder
 }
 
 /// Notes A1 and call 10, T6-R2: the worker runs under the memory limit and no other tool of the job does. The job is
-/// stopped at its DecisionDone, as the worker test above does, by which point the scan and the rip, the identification,
-/// step 10's extraction and packet lists, the worker and step 10a's ffmpeg passes have all run.
+/// stopped at its DecisionDone, as the worker test above does, by which point the scan and the rip, the header's read,
+/// step 10's subtitle copy and packet lists, the worker and step 10a's ffmpeg passes have all run.
 #[test]
 fn only_the_worker_runs_under_a_memory_limit() {
     let h = two_subs(&[], evidence_on());
@@ -1150,7 +1149,7 @@ fn only_the_worker_runs_under_a_memory_limit() {
     let spawns = h.spawns();
     let stem = |spawn: &Spawn| spawn.program.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let stems: BTreeSet<String> = spawns.iter().map(stem).collect();
-    assert!(stems.is_superset(&set(&["ffmpeg", "ffprobe", "lazymkv-ocr", "makemkvcon64", "mkvmerge"])), "{stems:?}");
+    assert!(stems.is_superset(&set(&["ffmpeg", "ffprobe", "lazymkv-ocr", "makemkvcon64"])), "{stems:?}");
     for spawn in &spawns {
         let want = (stem(spawn) == "lazymkv-ocr").then_some(WORKER_MEMORY_LIMIT);
         assert_eq!(spawn.memory_limit, want, "{}", spawn.program.display());
@@ -1402,6 +1401,12 @@ fn until_decided(h: &Harness) -> String {
     id
 }
 
+/// The arguments of every run that copies subtitles out, in order: `ffmpeg`'s with `pipe:1`, where it says how far it
+/// is, into an `.mks` file.
+fn subtitle_copies(h: &Harness) -> Vec<Vec<String>> {
+    spawns_with(h, "pipe:1").into_iter().filter(|args| args.last().is_some_and(|to| to.ends_with(".mks"))).collect()
+}
+
 /// The arguments of every spawn holding the argument `word` exactly, in order.
 fn spawns_with(h: &Harness, word: &str) -> Vec<Vec<String>> {
     h.spawns().into_iter().filter(|s| s.args.iter().any(|a| a == word)).map(|s| s.args).collect()
@@ -1419,10 +1424,15 @@ fn step_10_writes_the_evidence_file_the_subtitle_index_and_one_packet_list_per_s
     let id = until_decided(&h);
     let (evidence, raw) = evidence_and_raw(&h, &id);
     assert_eq!(fs::read(&evidence).unwrap(), b"lazymkv-test-mks");
-    assert_eq!(spawns_with(&h, "-D"), vec![extract_args(&evidence, &[2, 3], &raw)]);
+    assert_eq!(subtitle_copies(&h), vec![evidence_args(&evidence, &[2, 3], &raw)]);
     assert_eq!(spawns_with(&h, "-select_streams"), vec![packets_args(0, &evidence), packets_args(1, &evidence)]);
     let dir = h.job_dir(&id).join(KEY);
-    assert_eq!(fs::read(dir.join("evidence-mkvmerge.txt")).unwrap(), b"#GUI#progress 100%\n");
+    for (record, said) in
+        [("evidence-ffmpeg.txt", "copy-progress.txt"), ("evidence-ffmpeg.txt.stderr", "evidence-report.txt")]
+    {
+        assert_eq!(fs::read(dir.join(record)).unwrap(), fs::read(h.tools().join(said)).unwrap(), "{record}");
+    }
+    assert!(!dir.join("evidence-mkvmerge.txt").exists());
     for n in 0..2 {
         let packets = dir.join("subs").join(format!("sub-{n}.packets.json"));
         assert_eq!(fs::read(&packets).unwrap(), fs::read(h.tools().join(format!("packets-s{n}.json"))).unwrap());
@@ -1436,7 +1446,7 @@ fn step_10_writes_the_evidence_file_the_subtitle_index_and_one_packet_list_per_s
     assert_eq!(json_of(&index), json!([track(0), track(1)]));
     assert!(fs::read_to_string(&index).unwrap().ends_with("}\n]\n"), "pretty JSON and a final newline");
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
-    assert!(log.contains(&format!("run {KEY}/evidence-mkvmerge.txt: ")), "{log}");
+    assert!(log.contains(&format!("run {KEY}/evidence-ffmpeg.txt: ")), "{log}");
     assert!(log.contains(&format!("ended {KEY}/subs/sub-1.packets.json: exit 0 after ")), "{log}");
 }
 
@@ -1463,46 +1473,119 @@ fn probe_summary_json_holds_its_seven_keys_and_no_remux_test_key() {
 fn a_title_with_one_english_subtitle_stream_runs_no_extraction() {
     let h = harness(&["movie-direct-one-sub"], json!({}));
     let id = until_decided(&h);
-    assert!(spawns_with(&h, "-D").is_empty() && spawns_with(&h, "-select_streams").is_empty());
+    assert!(subtitle_copies(&h).is_empty() && spawns_with(&h, "-select_streams").is_empty());
     assert!(!h.staging().join(&id).join("evidence").exists());
     let dir = h.job_dir(&id).join(KEY);
-    for absent in ["subs", "probe-summary.json", "evidence-mkvmerge.txt"] {
+    for absent in ["subs", "probe-summary.json", "evidence-ffmpeg.txt"] {
         assert!(!dir.join(absent).exists(), "{absent}");
     }
 }
 
+/// FM-R9: `ffmpeg` ends with 1 after any failure, so nothing it wrote is read: not a file that looks whole, beside a
+/// report that names every packet, and none where it wrote no file.
 #[test]
-fn mkvmerge_exit_1_is_accepted_and_exit_2_fails_the_decision() {
-    let warned = harness(&[TWO_SUBS, "movie-direct-two-subs-extract-warn"], json!({}));
-    let id = until_decided(&warned);
-    assert_eq!(spawns_with(&warned, "-select_streams").len(), 2);
-    assert_eq!(json_of(&warned.job_dir(&id).join(KEY).join("probe-summary.json"))["ok"], json!(true));
-
-    let h = harness(&[TWO_SUBS, "movie-direct-two-subs-extract-error"], json!({}));
-    let id = until_decided(&h);
-    let record = h.record(&id);
-    assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) });
-    assert_eq!(record.message.as_deref(), Some("mkvmerge exited with code 2"));
-    assert!(spawns_with(&h, "-select_streams").is_empty());
-    let summary = json_of(&h.job_dir(&id).join(KEY).join("probe-summary.json"));
-    assert_eq!((&summary["ok"], &summary["result"]), (&json!(false), &json!("FAILED: mkvmerge exited with code 2")));
-    assert_eq!((&summary["subtitle_tracks"], &summary["evidence_bytes"]), (&json!(2), &Value::Null));
-    assert!(!h.job_dir(&id).join(KEY).join("subs").join("index.json").exists());
+fn exit_1_fails_the_subtitle_copy() {
+    for (scenario, wrote) in
+        [("movie-direct-two-subs-extract-exit-1", true), ("movie-direct-two-subs-extract-error", false)]
+    {
+        let h = harness(&[TWO_SUBS, scenario], json!({}));
+        let id = until_decided(&h);
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "{scenario}");
+        assert_eq!(record.message.as_deref(), Some("ffmpeg exited with code 1"), "{scenario}");
+        assert_eq!(evidence_and_raw(&h, &id).0.is_file(), wrote, "{scenario}");
+        assert!(spawns_with(&h, "-select_streams").is_empty(), "{scenario}");
+        let dir = h.job_dir(&id).join(KEY);
+        let summary = json_of(&dir.join("probe-summary.json"));
+        let result = (&summary["ok"], &summary["result"]);
+        assert_eq!(result, (&json!(false), &json!("FAILED: ffmpeg exited with code 1")), "{scenario}");
+        let sizes = (&summary["subtitle_tracks"], &summary["evidence_bytes"]);
+        assert_eq!(sizes, (&json!(2), &Value::Null), "{scenario}");
+        assert!(!dir.join("subs").join("index.json").exists(), "{scenario}");
+    }
 }
 
+/// FM-R9: `ffprobe` can stop at a read error without a word and with exit code 0. So each listing must hold the packets
+/// that `ffmpeg` says it wrote, and where `ffmpeg` does not say it for a track nothing vouches for its listing.
 #[test]
-fn a_missing_mkvmerge_waits_as_tool_missing() {
+fn a_listing_shorter_than_the_copy_decides_nothing() {
+    let short = |h: &Harness| {
+        let path = h.tools().join("packets-s1.json");
+        let mut listing = json_of(&path);
+        listing["packets"].as_array_mut().unwrap().pop();
+        fs::write(&path, listing.to_string()).unwrap();
+    };
+    let unnamed = |h: &Harness| {
+        let path = h.tools().join("evidence-report.txt");
+        let report = fs::read_to_string(&path).unwrap();
+        let without: Vec<&str> = report.lines().filter(|line| !line.contains("Output stream #0:1 ")).collect();
+        assert_eq!(without.len() + 1, report.lines().count());
+        fs::write(&path, without.join("\n")).unwrap();
+    };
+    let changes: [(&dyn Fn(&Harness), &str); 2] = [
+        (&short, "subtitle stream s:1: ffprobe listed 2 packets, ffmpeg wrote 3"),
+        (&unnamed, "subtitle stream s:1: ffmpeg did not say how many packets it wrote"),
+    ];
+    for (change, message) in changes {
+        let h = harness(&[TWO_SUBS], json!({}));
+        change(&h);
+        let id = until_decided(&h);
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "{message}");
+        assert_eq!(record.message.as_deref(), Some(message));
+        assert!(ocr_spawns(&h).is_empty(), "{message}: the subtitles were read");
+        let dir = h.job_dir(&id).join(KEY);
+        assert!(!dir.join("subs").join("index.json").exists() && !dir.join("decide.json").exists(), "{message}");
+    }
+}
+
+/// FM-R31, design part 10.7: a cancel or a forced stop ends the running copy, and the job ends as cancelled by the
+/// owner, not with what a killed copy says.
+#[test]
+fn a_cancel_or_a_forced_stop_during_the_subtitle_copy_ends_as_cancelled() {
+    for forced in [false, true] {
+        let h = two_subs(&["movie-direct-two-subs-extract-hang"], json!({}));
+        let mut c = Client::open(&h);
+        c.snapshot();
+        h.insert("tok0", "movie-direct");
+        h.deliver();
+        let id = job_id(&h);
+        let (evidence, _) = evidence_and_raw(&h, &id);
+        h.wait("the copy's file", |_| evidence.is_file());
+        if forced {
+            assert_eq!(c.ok("shutdown", json!({"force": true})), Value::Null);
+            assert_eq!(c.line(), None);
+        } else {
+            c.ok("cancel", json!({"job": id}));
+            h.settle();
+        }
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "forced: {forced}");
+        assert_eq!(record.message.as_deref(), Some("cancelled by the owner"), "forced: {forced}");
+        // One event, the one that a cancel gives in this step, and none for the copy that was killed.
+        let failures = events(&h, &id).iter().filter(|event| matches!(event, Event::DecisionFailed { .. })).count();
+        assert_eq!(failures, 1, "forced: {forced}: {:?}", events(&h, &id));
+        assert!(spawns_with(&h, "-select_streams").is_empty(), "forced: {forced}");
+    }
+}
+
+/// Step 10 needs `ffmpeg` too: a film with one sound track has no other pass that would ask for it.
+#[test]
+fn a_missing_ffmpeg_before_the_subtitle_copy_waits_as_tool_missing() {
     let h = harness(&[TWO_SUBS], json!({}));
-    let mkvmerge = h.tools().join(exe_name(Tool::Mkvmerge));
-    // Removed when the probe starts, so the disc phase had it and only step 10 finds it missing.
-    h.on_spawn(&["-show_streams"], move || fs::remove_file(&mkvmerge).unwrap());
+    let ffmpeg = h.tools().join(exe_name(Tool::Ffmpeg));
+    // Removed when the probe starts, so only step 10 finds it missing.
+    h.on_spawn(&["-show_streams"], move || fs::remove_file(&ffmpeg).unwrap());
     let id = run_to(&h, "AwaitingTool");
     h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
     let found = events(&h, &id);
     let probed = found.iter().position(|e| *e == Event::ProbeDone).expect("the probe ran");
-    let missing = found.iter().position(|e| *e == Event::ToolMissing { tool: Tool::Mkvmerge }).unwrap_or_else(|| panic!("no ToolMissing {{ Mkvmerge }}: {found:?}"));
-    assert!(probed < missing, "{found:?}");
+    let missing = found.iter().position(|e| *e == Event::ToolMissing { tool: Tool::Ffmpeg });
+    assert!(missing.is_some_and(|missing| probed < missing), "{found:?}");
     assert!(spawns_with(&h, "-select_streams").is_empty());
 }
 
@@ -1526,7 +1609,7 @@ fn a_staging_share_that_stops_answering_during_the_extraction_waits_as_awaiting_
     assert!(events(&h, &id).contains(&Event::DecisionFailed { failure: share }));
     let message = record.message.unwrap();
     assert!(message.starts_with(&format!("{}: ", folder.display())), "{message}");
-    assert!(spawns_with(&h, "-D").is_empty());
+    assert!(subtitle_copies(&h).is_empty());
 }
 
 #[test]
@@ -3194,8 +3277,8 @@ mod rerun {
         id
     }
 
-    /// The spawns of steps 10 and 10a: the worker, ffmpeg (not its `-version`), and mkvmerge's extraction into an
-    /// `.mks` evidence file; each as its program's stem and its arguments.
+    /// The spawns of steps 10 and 10a: the worker, and ffmpeg but its `-version`, which copies the subtitles into an
+    /// `.mks` evidence file and reads the sound; each as its program's stem and its arguments.
     pub(super) fn unit_spawns(h: &Harness) -> Vec<String> {
         h.spawns()
             .into_iter()
@@ -3204,7 +3287,6 @@ mod rerun {
                 let unit = match stem.as_str() {
                     "lazymkv-ocr" => true,
                     "ffmpeg" => !s.args.iter().any(|a| a == "-version"),
-                    "mkvmerge" => s.args.iter().any(|a| a.ends_with(".mks")),
                     _ => false,
                 };
                 unit.then(|| format!("{stem} {}", s.args.join(" ")))
@@ -4459,6 +4541,22 @@ mod due_passes {
                 }
             }
         }
+    }
+
+    /// With one sound track no pass over the sound is due. `ffmpeg` is found for the subtitles all the same, which are
+    /// its only run, and `mkvmerge`, which copied them out before, is not asked for.
+    #[test]
+    fn only_the_subtitle_pass_finds_ffmpeg() {
+        let h = harness(&[TWO_SUBS], json!({"tool_paths": {"mkvmerge": null}}));
+        let id = until_decided(&h);
+        let doc = json_of(&label(&h, &id).join("decide.json"));
+        assert_eq!(words(&doc), [NOT_DUE, NOT_DUE, RAN]);
+        let ffmpeg = h.tools().join(exe_name(Tool::Ffmpeg));
+        let mut runs = h.spawns();
+        runs.retain(|spawn| spawn.program == ffmpeg && !holds(spawn, "-version"));
+        let [copy] = &runs[..] else { panic!("one run of ffmpeg: {runs:?}") };
+        assert_eq!(subtitle_copies(&h), [copy.args.clone()]);
+        assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ToolMissing { .. })));
     }
 
     #[test]

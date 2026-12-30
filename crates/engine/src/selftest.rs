@@ -1559,14 +1559,18 @@ fn names_its_own(settings: &Settings, tool: Tool) -> bool {
 
 /// The tools a job returning to `return_to` from AwaitingTool needs, those its steps use (Ruling S81, T35-R20): a
 /// disc-phase return (RunScan, RipTitle, VerifyFile in Ripping) and an extraction need `makemkvcon` and `ffprobe`;
-/// Inspecting (Probe, ExtractSubtitleEvidence) and Ejected, whose next steps are Inspecting's, need `mkvmerge`,
-/// `ffprobe` and `ffmpeg`; Verified (File) needs none; any other file-phase return (Remux and VerifyFile in Remuxing,
-/// and Decided, which goes on to Remuxing) needs `mkvmerge`.
+/// Inspecting (Probe, ExtractSubtitleEvidence) and Ejected, whose next steps are Inspecting's, need `ffprobe` and
+/// `ffmpeg`, which copies the subtitles out too (FM-12). Decided needs `mkvmerge`, since it goes on to Remuxing, and
+/// both of Inspecting's tools: its Decide reads and measures a title that an answer made a main title
+/// (`read_named_extras`). Looking for `mkvmerge` alone, the check found it, and a job without one of the others went to
+/// Decided and back to AwaitingTool each time. Verified (File) needs none; any other file-phase return (Remux and
+/// VerifyFile in Remuxing) needs `mkvmerge`.
 fn needed_tools(return_to: &State) -> &'static [Tool] {
     match return_to {
         _ if return_to.is_disc_phase() => &[Tool::Makemkvcon, Tool::Ffprobe],
         State::Extracting => &[Tool::Makemkvcon, Tool::Ffprobe],
-        State::Inspecting | State::Ejected { .. } => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
+        State::Inspecting | State::Ejected { .. } => &[Tool::Ffprobe, Tool::Ffmpeg],
+        State::Decided { .. } => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
         State::Verified => &[],
         _ => &[Tool::Mkvmerge],
     }
@@ -3458,9 +3462,9 @@ pub(crate) mod tests {
         let tool_found = || env.tool_found(&settings, &State::Inspecting, None, || not_checked("makemkvcon"));
         assert_eq!(tool_found(), found, "a tool never judged");
         let completed = |version: &str| VersionRun::Completed(Some(version.to_string()));
-        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("64.0"));
+        env.judged.judge(Tool::Ffprobe, &ffprobe, || completed("6.1"));
         assert_eq!(tool_found(), None);
-        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("65.0"));
+        env.judged.judge(Tool::Ffprobe, &ffprobe, || completed("7.1"));
         assert_eq!(tool_found(), found);
         env.judged.judge(Tool::Ffprobe, &ffprobe, || completed("6.1"));
         assert_eq!(tool_found(), None);
@@ -3476,8 +3480,12 @@ pub(crate) mod tests {
         // one that returns to Remuxing, which never runs it.
         env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("6.1.1"));
         assert_eq!(tool_found(), None);
-        let remuxing = env.tool_found(&settings, &State::Remuxing, None, || not_checked("makemkvcon"));
-        assert_eq!(remuxing, found);
+        let returning_to = |state: State| env.tool_found(&settings, &state, None, || not_checked("makemkvcon"));
+        assert_eq!(returning_to(State::Remuxing), found);
+        // FM-R9: mkvmerge copies no subtitles out any more, so it holds the return to Remuxing alone.
+        env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("7.1"));
+        env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("64.0"));
+        assert_eq!((tool_found(), returning_to(State::Remuxing)), (found, None));
     }
 
     /// The tools of each return state (fix round 1): those its steps use.
@@ -3487,14 +3495,13 @@ pub(crate) mod tests {
         for state in [State::Fingerprinted, State::Ripping, State::Extracting] {
             assert_eq!(needed_tools(&state), disc, "{state:?}");
         }
-        let inspecting = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        let inspecting = [Tool::Ffprobe, Tool::Ffmpeg];
         for state in [State::Inspecting, State::Ejected { after_copy: false }] {
             assert_eq!(needed_tools(&state), inspecting, "{state:?}");
         }
-        let decided = State::Decided { approved: None };
-        for state in [State::Remuxing, decided] {
-            assert_eq!(needed_tools(&state), [Tool::Mkvmerge], "{state:?}");
-        }
+        let decided = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        assert_eq!(needed_tools(&State::Decided { approved: None }), decided);
+        assert_eq!(needed_tools(&State::Remuxing), [Tool::Mkvmerge]);
         assert_eq!(needed_tools(&State::Verified), []);
     }
 

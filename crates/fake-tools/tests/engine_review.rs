@@ -295,6 +295,11 @@ fn a_question_that_names_no_track_is_not_asked_at_the_next_rip() {
         for packets in ["packets-s0.json", "packets-s1.json"] {
             fs::write(h.tools().join(packets), no_line).unwrap();
         }
+        // What the copy says it wrote is what the listings hold, or the job fails there.
+        let path = h.tools().join("evidence-report.txt");
+        let report = fs::read_to_string(&path).unwrap();
+        assert_eq!(report.matches(": 3 packets ").count(), 4, "{report}");
+        fs::write(&path, report.replace(": 3 packets ", ": 1 packets ")).unwrap();
         let fingerprint = h.fingerprint("movie-direct");
         let [first, second] = [1, 2].map(|n| format!("{}-{n}", fingerprint.to_ascii_lowercase()));
         let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();

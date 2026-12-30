@@ -158,7 +158,9 @@ fn a_disc_that_failed_and_was_retried_is_after_a_failure() {
     assert_eq!(score(&mut c), Score { failed: 1, ..Score::default() });
 
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("corpus").join("scenarios");
-    fs::copy(base.join(DISC).join("mkvmerge.json"), h.tools().join("mkvmerge.json")).unwrap();
+    for answers in ["mkvmerge.json", "ffmpeg-files.json"] {
+        fs::copy(base.join(DISC).join(answers), h.tools().join(answers)).unwrap();
+    }
     c.ok("retry", json!({"job": id}));
     h.wait("Filed", |h| h.state_of(&id) == "Filed");
     h.settle();

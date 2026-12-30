@@ -3520,17 +3520,18 @@ impl Step<'_> {
     /// own `keep_tuning_evidence` the runs of `passes::runs`). Then the tools are asked for, each only where a title
     /// that is not complete has a run that starts it (KP4-R8): a missing one gives ToolMissing (design part 5.7,
     /// R5-code-28). Then the runs, a title's reading of step 10 finished before its decode of step 10a starts (design
-    /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), the evidence extraction (`step10::extract` over the
-    /// staged file and the header of `<key>`) and `read_streams`. Step 10a is `run_pass`.
+    /// part 10.7). Step 10 is the worker check (`OCR_MISSING`), ffmpeg's copy of the subtitle tracks into the evidence
+    /// file (`step10::extract` over the staged file and the header of `<key>`) and `read_streams`. Step 10a is
+    /// `run_pass`.
     /// On a re-run of the unit (a retry after a Decide whose refetch failed, a restart), a title whose files are all
     /// there (`staged_state`) runs nothing, with a job.log line, `<key>: ` and `Runs::skipped_line`, and Decide reads
     /// what the first run left in the job folder and the staged folder (design part 5.10). Of any other title what is
     /// left is deleted first (`clear_measured`) and all its runs start again (notes C3; T5-R12, T5-R13). Their errors
     /// feed DecisionFailed, a staging write classed by the share check (`unit_result`, T5-R56); a cancelled step posts
     /// nothing. It returns no event when every title is done. A staged file that cannot be found and every other unit
-    /// failure (a tool's error, a kill by `STALLED` or by the ceiling, a file error) are classed by `reach` of the
-    /// staging root (T35-R14): Unknown while it answers, else Output with ShareUnreachable and `; ` and sentence 13
-    /// after the sentence.
+    /// failure (a tool's error, a kill at the ceiling, a file error) are classed by `reach` of the staging root
+    /// (T35-R14): Unknown while it answers, else Output with ShareUnreachable and `; ` and sentence 13 after the
+    /// sentence.
     fn extract_subtitle_evidence(&self) -> Outcome {
         let failed = |failure| Event::DecisionFailed { failure };
         let plan = self.job_plan(failed)?;
@@ -3553,12 +3554,13 @@ impl Step<'_> {
         let due = |tool: Tool| to_run.iter().any(|title| title.state != Staged::Complete && title.runs.need(tool));
         // A tool is asked for only where a title still has a run that starts it (KP4-R8).
         let asked = |tool: Tool| if due(tool) { self.usable(tool) } else { Ok(PathBuf::new()) };
-        let (ffmpeg, ffprobe, mkvmerge) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?, asked(Tool::Mkvmerge)?);
+        let (ffmpeg, ffprobe) = (asked(Tool::Ffmpeg)?, asked(Tool::Ffprobe)?);
         for TitleRuns { planned, raw, runs, state } in &to_run {
             let key = planned.key.as_str();
             let label_dir = self.job.job_dir.join(key);
             let tuning = tuning_dir(staging, self.id, key);
-            // T35-R11: each run of step 10a and each packet listing gets the longer of the exit wait and the title.
+            // T35-R11, FM-R14: each run of step 10a, the subtitle copy and each packet listing get the longer of the
+            // exit wait and the title.
             let title_seconds = typed.title(planned.title).ok().and_then(|title| title.seconds).map_or(0, u64::from);
             let ceiling = pass_ceiling(&self.limits, title_seconds);
             if *state == Staged::Complete {
@@ -3582,9 +3584,9 @@ impl Step<'_> {
                 let evidence = evidence_file(staging, self.id, key);
                 let piece = title_piece(PaceKind::Subtitles, Some(plan), key);
                 self.begins(&piece);
-                let extracted = self.ctx(&on_progress, |ctx| {
+                let extracted = self.ctx(&no_progress, |ctx| {
                     let log = |line: &str| self.log(line);
-                    step10::extract(ctx, &mkvmerge, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
+                    step10::extract(ctx, &ffmpeg, &ffprobe, raw, &ident, &evidence, &label_dir, ceiling, &log)
                 });
                 self.check_cancel()?;
                 let extracted = match extracted {
