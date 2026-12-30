@@ -34,7 +34,7 @@ pub fn tray_view(link: &Link, picture: &Picture, clock: &dyn Clock, now_unix: u6
     let icon = match (&needs_you, &work) {
         (Some(_), _) => TrayIcon::NeedsYou,
         (None, Some(_)) => TrayIcon::Working,
-        // "Ready for a disc" would be untrue.
+        // "Ready for a disc" would be untrue (SP-E90).
         (None, None) if set_up_open => return cannot_work(),
         (None, None) => TrayIcon::Ready,
     };
@@ -113,8 +113,8 @@ mod tests {
 
     use super::*;
     use crate::samples::{
-        all_well, answered_before_the_extras, at, check, failed, filed, job, lighthouse, with_disc, SampleClock, Story,
-        Times, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW,
+        all_well, answered_before_the_extras, at, check, failed, filed, job, lighthouse, SampleClock, Story, Times, E,
+        HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW,
     };
     use crate::status::{Body, Status};
 
@@ -320,23 +320,28 @@ mod tests {
         assert_eq!(told(view(&in_line)), shows(TrayIcon::Working, "The Paper Lighthouse: 62%"));
     }
 
-    /// Without something to do on the page or at the drive the icon would call for good.
+    /// It has come out, and its movie is in the library. "Copy it again" is an offer, which the page has for as long as
+    /// no other disc comes into that drive, so the icon does not call for it (SP-E91).
     #[test]
-    fn a_disc_beside_the_jobs_needs_you_while_there_is_something_to_do() {
+    fn a_disc_that_was_copied_before_needs_you_only_to_be_copied_again() {
         let harbour = filed("harbour", HARBOUR, None, at(16, 12));
-        let again = |copied: &JobSummary| {
-            let story = Story::begins(all_well(), vec![copied.clone()]).drive(at(20, 6), E, Reading, None);
-            let said = "This disc was copied before, so it comes out again.";
-            story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(copied), said).drive(at(20, 8), E, Empty, None)
-        };
-        // It has the button "Copy it again".
-        assert_eq!(told(view(&again(&harbour))), shows(TrayIcon::NeedsYou, "Needs you: Winter at Tin Harbour"));
-        // The engine refuses that for a disc that it copies at this moment, so then the entry has no button.
-        let at_work = with_disc(JobSummary { drive: F.into(), ..lighthouse(at(20, 5), State::Ripping) });
-        assert_eq!(entries(&again(&at_work).page()), [LIGHTHOUSE]);
-        assert_eq!(view(&again(&at_work)).icon, TrayIcon::Working);
+        let story = Story::begins(all_well(), vec![harbour.clone()]).drive(at(20, 6), E, Reading, None);
+        let said = "This disc was copied before, so it comes out again.";
+        let story = story.notice(at(20, 7), E, NotifyEvent::AlreadyRipped, Some(&harbour), said);
+        let mut story = story.drive(at(20, 8), E, Empty, None);
+        let has_it = "Winter at Tin Harbour: You already have this one. The disc comes out.";
+        assert_eq!(told(view(&story)), shows(TrayIcon::Ready, has_it));
+        let later = tray_view(&Link::Live, &story.picture, &SampleClock, NOW + 3_600);
+        assert_eq!(told(later), shows(TrayIcon::Ready, "Ready for a disc"));
+        assert_eq!(entries(&story.page_at(NOW + 3_600)), [HARBOUR]);
+        // Now it has to be put in once more.
+        story.picture.copy_again_asked("harbour");
+        assert_eq!(told(view(&story)), shows(TrayIcon::NeedsYou, "Needs you: Winter at Tin Harbour"));
+    }
 
-        // One that lazymkv does not copy has to be taken out. After that there is nothing to do.
+    /// It has to be taken out. After that there is nothing to do, and the icon would call for good.
+    #[test]
+    fn a_disc_that_is_not_copied_needs_you_while_it_is_in_its_drive() {
         let refused = NotifyEvent::Failed { class: FailureClass::Unknown };
         let photos = quiet().drive(at(20, 6), E, Reading, None);
         let photos = photos.notice(at(20, 7), E, refused, None, "This is no Blu-ray or DVD movie disc.");

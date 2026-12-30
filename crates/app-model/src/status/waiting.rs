@@ -178,7 +178,7 @@ fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> En
 }
 
 /// The entry of a disc that no job's state tells of, and whether it needs somebody. It stays until the next disc comes
-/// into the drive, which can take weeks, so there has to be something to do still.
+/// into the drive, which can take weeks, so it needs somebody only while something has to be done.
 fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> (Entry, bool) {
     let own_words = match aside.kind {
         AsideKind::CopiedBefore => copied_before(aside.job.as_ref().and_then(|id| job_of(view.picture, id))).0,
@@ -195,11 +195,11 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> (Entry, bool) {
         known.is_none_or(|job| reduce(&job.summary.state, &Event::RipAgain).is_ok())
     };
     let again = |id: &String| view.pending.button(words::BUTTON_COPY_AGAIN, Press::CopyAgain(id.clone()), false);
-    let buttons: Vec<PageButton> = job.filter(can_again).map(again).into_iter().collect();
+    let buttons = job.filter(can_again).map(again).into_iter().collect();
     let needs_you = match aside.kind {
         AsideKind::ByHand => true,
-        // It can be copied again, or was asked for already.
-        AsideKind::CopiedBefore => aside.copy_again_asked || !buttons.is_empty(),
+        // It has come out, and "Copy it again" is an offer. Once that was pressed it has to be put in again (SP-E91).
+        AsideKind::CopiedBefore => aside.copy_again_asked,
         // It has to be taken out.
         AsideKind::NotCopied => view.drive(&aside.drive).is_some_and(|drive| drive.state != DriveState::Empty),
     };

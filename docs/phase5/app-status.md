@@ -7,7 +7,7 @@ second half (3b) has the icon's states, the messages from the icon and the app i
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
 while it was built and after its review SP-E1 to SP-E77. Both are in tables below, with those that came first in 3b:
-SP-E80 to SP-E82 and SP-E87 to SP-E89.
+SP-E80 to SP-E82 and SP-E87 to SP-E91.
 
 ## What this pull request delivers
 
@@ -73,7 +73,7 @@ counts:
 | Cannot work | the app is not connected, unless it looks for lazymkv or lazymkv starts or is being updated | "Cannot work: open to see why" |
 | Needs you | an entry of "Waiting for you" is for a person | the disc in work, if there is one, then "Needs you:" with the title of the first such entry |
 | Working | the page counts a disc as in work: it is read or copied, or lazymkv works on its copy | its title with the percentage, or with what happens with it |
-| Cannot work | the set-up is not finished, so no disc starts | as above |
+| Cannot work | the set-up is not finished, so no disc starts (SP-E90) | as above |
 | Ready | else | "Ready for a disc", or the disc that the sign tells of and its state |
 
 **What is for a person.** `waiting.rs` makes the entries of the card, and says of each whether it needs somebody. So the
@@ -82,8 +82,9 @@ icon calls for nothing that is not on the page. These stand in the card and do n
 - a job that waits for the network folder, the internet or the databases, which come back by themselves;
 - a failed job that waits for its turn after "Try again" (SP-E68);
 - the new question on what to keep (SP-E82);
-- a disc that lazymkv does not copy, once it is out of its drive, and a disc that was copied before and has no "Copy it
-  again". Such an entry stays until the next disc comes into that drive, and nothing is left to do about it.
+- a disc that lazymkv does not copy, once it is out of its drive, and a disc that was copied before, until "Copy it
+  again" is pressed (SP-E91). Such an entry stays until the next disc comes into that drive, and nothing has to be done
+  about it.
 
 A disc that has to be taken out by hand can be the one in work too. Then only "Needs you" tells of it.
 
@@ -266,6 +267,8 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E87 | Of a failed copy the engine's own sentence asks for the disc, and only while that is in no drive. The page adds no line to it. | An old entry of a stopped copy goes on saying how to start it again, also while a new copy of that disc runs. |
 | SP-E88 | A disc of which only the engine's `in_line` tells reads "This disc waits for its turn" on the sign, and "Nothing happens with this disc right now" is left for one of which nothing is known. The first kind comes before the second. | One more sentence. |
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
+| SP-E90 | While the set-up is open and nothing waits for a person, the icon says "Cannot work: open to see why" and not "Ready", since no disc starts then. | The app's pull request 4, which builds the set-up, has to look at these words again. |
+| SP-E91 | A disc that was copied before makes the icon "Needs you" only after "Copy it again" was pressed, when it has to be put in again. It has come out, its movie is in the library, and the button is an offer: the icon would call for weeks for nothing. A disc that lazymkv does not copy calls only while it is in its drive. | Whoever wants a second copy finds it on the page only. |
 
 ## What differs from the design
 
@@ -357,6 +360,4 @@ keep in the app, and a button for a wrong setting.
 - Windows may leave the sign "&" of a title out of the tooltip: its tooltips can take it for the mark of a shortcut, and
   Microsoft does not say what the taskbar does. It is passed on as it is, since writing it twice would show two where
   the taskbar takes it as a letter. In the menu it is always right.
-- The icon goes on saying "Needs you" about a disc that was copied before, and can be copied again, until the next disc
-  comes into that drive. So does the page.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

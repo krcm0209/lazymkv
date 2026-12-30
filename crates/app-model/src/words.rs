@@ -26,7 +26,7 @@ pub const CLOSE: &str = "Close";
 pub const MENU_OPEN: &str = "Open lazymkv";
 /// The icon's menu: end the app, not the engine.
 pub const MENU_CLOSE: &str = "Close this icon (discs still work)";
-/// The icon's tooltip while no disc is in a drive and nothing waits. For a disc it is [`NEW_STATE`].
+/// The icon's tooltip while no disc is in a drive and nothing needs the user. For a disc it is [`NEW_STATE`].
 pub const ICON_READY: &str = "Ready for a disc";
 /// A row of the tooltip: what is first in "Waiting for you" and goes on only when somebody does something.
 pub const ICON_NEEDS_YOU: &str = "Needs you: {title}";

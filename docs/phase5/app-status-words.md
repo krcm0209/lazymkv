@@ -462,7 +462,7 @@ The menu begins with the same line for the disc in work.
 
 | Text | Where |
 |---|---|
-| Ready for a disc | the tooltip: no disc is in a drive, and nothing waits for you |
+| Ready for a disc | the tooltip: no disc is in a drive, and nothing needs you |
 | Needs you: {title} | the tooltip: the first thing in "Waiting for you" that goes on only when you do something |
 | Cannot work: open to see why | the tooltip: lazymkv does not run, can't be reached or was updated, or its set-up is not finished |
 | Disc comes out at about {time} | its menu, below the disc that is copied; left out while there is no time |
