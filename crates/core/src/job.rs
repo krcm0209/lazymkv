@@ -445,6 +445,9 @@ pub enum NotifyEvent {
     /// The engine before this one ended by itself and the watcher started this one; no job sends it. Def: the
     /// installer's watcher, task 3. Use: the same.
     EngineRestarted,
+    /// GitHub has a release of lazymkv, `version`, that is newer than this engine; no job sends it. Def: the notice
+    /// about new versions, task 3. Use: the same.
+    NewVersion { version: String },
 }
 
 impl NotifyEvent {
@@ -463,6 +466,7 @@ impl NotifyEvent {
             NotifyEvent::Test => "test",
             NotifyEvent::NewQuestion => "new_question",
             NotifyEvent::EngineRestarted => "engine_restarted",
+            NotifyEvent::NewVersion { .. } => "new_version",
         }
     }
 }

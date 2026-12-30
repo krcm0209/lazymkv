@@ -103,9 +103,19 @@ pub(crate) const TEST: &str = "This is a test message from lazymkv. If you can r
 pub(crate) const RESTARTED: &str = "lazymkv stopped by itself and was started again. A disc in work repeats the step \
 it was at. If this happens often, please report it.";
 
+/// The message about the release `version`, for a program that is version `own`; it is about no job and no drive. Def:
+/// the notice about new versions, task 3. Use: the same.
+pub(crate) fn new_version(version: &str, own: &str) -> String {
+    format!(
+        "lazymkv {version} is out. You have {own}. You can download it from the lazymkv page on GitHub. Nothing is \
+         installed by itself."
+    )
+}
+
 /// The message of `event` (spec 12's `message`): the first words, a colon, then what happened and what to do. The
 /// record's message, the technical sentence, follows `Details:` where it helps. A test message is `TEST` alone, the one
-/// after a crash `RESTARTED` alone, and one about closed folders `closed_text` alone, since none is about a disc.
+/// after a crash `RESTARTED` alone, one about closed folders `closed_text` alone and one about a new version
+/// `new_version` alone, since none is about a disc.
 pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
     let record = about.record;
     // Every event that names the job's number has a job.
@@ -136,6 +146,7 @@ pub(crate) fn message(event: &NotifyEvent, about: &About<'_>) -> String {
         NotifyEvent::Test => return TEST.to_string(),
         NotifyEvent::NewQuestion => return about.news.map_or_else(String::new, |news| news.text().to_string()),
         NotifyEvent::EngineRestarted => return RESTARTED.to_string(),
+        NotifyEvent::NewVersion { version } => return new_version(version, lazymkv_core::VERSION),
     };
     format!("{}: {said}", first_words(Some(event), about))
 }
@@ -537,7 +548,7 @@ mod tests {
     use lazymkv_tools::makemkv::WRONG_REGION;
     use serde_json::{json, Value};
 
-    use super::{answers_wait, arrival_message, event_of, message, About, NoFolder};
+    use super::{answers_wait, arrival_message, event_of, message, new_version, About, NoFolder};
     use crate::arrival::{ArrivalFailure, ArrivalFailureKind};
     use crate::selftest::{check, folder_row};
 
@@ -1387,6 +1398,17 @@ mod tests {
             "lazymkv stopped by itself and was started again. A disc in work repeats the step it was at. If this \
              happens often, please report it."
         );
+    }
+
+    #[test]
+    fn the_message_about_a_new_version_names_both_and_no_disc() {
+        assert_eq!(
+            new_version("0.2.0", "0.1.0"),
+            "lazymkv 0.2.0 is out. You have 0.1.0. You can download it from the lazymkv page on GitHub. Nothing is \
+             installed by itself."
+        );
+        let event = NotifyEvent::NewVersion { version: "0.2.0".to_string() };
+        assert_eq!(message(&event, &About::default()), new_version("0.2.0", lazymkv_core::VERSION));
     }
 
     /// The message about the folders of `rows`, which has no first words.

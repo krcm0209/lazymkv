@@ -146,6 +146,10 @@ pub struct EngineConfig {
     /// to engine.log and tells of (WR-R10); None for every other start. Def: the installer's watcher, task 3. Use: the
     /// same.
     pub restarted_after: Option<String>,
+    /// The version that a new release is compared with: this program's own in a native run, None in the testkit harness
+    /// until `Harness::own_version`. None, and one that is no release's, as every build's before the first is, asks
+    /// GitHub nothing. Def: the notice about new versions, task 3. Use: the same.
+    pub own_version: Option<String>,
 }
 
 /// The binary's usage line; `--no-window` and `--data` are both optional (design part 3.1; Ruling W1; OR-10).
@@ -172,6 +176,14 @@ pub const WAIT_CHECK_MOST_MINUTES: u32 = 60;
 /// How long after the first look at the folders after a start the second one comes (EP-R24): the network of a PC that
 /// has just started may need that long. Def: the desktop app's engine part, task 13. Use: the same.
 pub const SECOND_LOOK_MINUTES: u32 = 2;
+
+/// How long after a start the engine looks for the first time whether GitHub is to be asked for a new version (VN-R1).
+/// Def: the notice about new versions, task 3. Use: the same.
+pub const VERSION_FIRST_LOOK_MINUTES: u32 = 5;
+
+/// The time between two such looks (VN-R1). A look reads local files only; a request goes out once a day at most. Def:
+/// the notice about new versions, task 3. Use: the same.
+pub const VERSION_LOOK_MINUTES: u32 = 60;
 
 /// The lazymkv-engine binary's run (design parts 3.1, 4.2, 4.6; S28; Rulings W1, W2). On Windows, `--no-window` without
 /// the watcher's own word is the watcher, `native::run_watched` (WR-R1), and everything else
