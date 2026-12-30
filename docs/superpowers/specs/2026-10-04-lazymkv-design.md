@@ -88,6 +88,8 @@ Until phase 5's autostart exists, a development script registers a task with the
 
 When the owner closes the app's icon from its menu, the UI sends `ui_quit` and exits; the engine keeps running and does not start the UI again until the engine's next start. If the owner opens the app again, the engine watches it again. The app's side of this is still to be built.
 
+Both tasks lie in the folder `\lazymkv` of Task Scheduler, which Administrators own: SYSTEM and Administrators may change it, and the owner's account may read it and start what is in it (the installer's design, part 6.5). The installer ends the app, in every session, by the named event `Global\lazymkv-app-close`, which only administrators may set (`docs/phase5/tasks-and-setup.md`).
+
 ### 4.2 Workspace
 
 | Crate | Purpose | Depends on |
@@ -116,7 +118,7 @@ Each has a Windows implementation in the first version:
 - `ShareConnector`: reach a network path with the engine's own session access first and, only when that access is denied, connect deviceless with lazymkv's stored credential (P7); never map a drive letter; report reachability and free space. It also says why a share did not open (no answer, nothing shared under that name, no login, a refused login, a login without rights there, or a connection under another name), and it can try a name and a password without keeping them.
 - `SecretStore`: Windows Credential Manager.
 - `Tray`: the icon beside the clock with its tooltip and its menu, and Windows messages without buttons. Windows: `Shell_NotifyIconW`, with a hidden window on a thread of its own; the icon comes back when Explorer restarts.
-- `Autostart`: make, look up, remove and start the two tasks in Task Scheduler, `lazymkv\engine` (30 seconds after sign-in) and `lazymkv\app` (only when asked), and only for programs that no ordinary program can change. Windows: they are made through Task Scheduler's own programming interface, and looked up, started and removed with `schtasks.exe` (SH-E18, SH-E23, `docs/phase5/app-shell.md`). A task is there and on, there and off, or missing; it counts as missing only after that programming interface has answered too. The installer will be the first to use them; until then the development script of 4.1 stays.
+- `Autostart`: make, look up, remove and start the two tasks in Task Scheduler, `lazymkv\engine` (30 seconds after sign-in) and `lazymkv\app` (only when asked), and only for programs that no ordinary program can change. Windows: they and their folder are made, read and removed through Task Scheduler's own programming interface, and started, and looked up whether they are on, with `schtasks.exe` (SH-E18, SH-E23, `docs/phase5/app-shell.md`; `docs/phase5/tasks-and-setup.md`). A task is there and on, there and off, or missing; it counts as missing only after that programming interface has answered too. The installer will be the first to use them; until then the development script of 4.1 stays.
 - `AppProgram`: whether the desktop app runs, and start it. Windows: it is seen by the app's own mutex and started with `CreateProcessW`, with no inherited handle, at normal priority, and only from a folder that no ordinary program can change.
 - `IpcTransport`: the named pipe `\\.\pipe\lazymkv`, open only to elevated processes of the owner's account on the same machine (P6, ARCH-16).
 
@@ -146,6 +148,7 @@ Newline-delimited JSON over the pipe. Every message is `{ "v": 1, "type": ..., "
 - `cancel` kills the running tool's process tree and fails the step with class Unknown and 'cancelled by the owner'; the disc stays in, and the data stays until Retry or Discard (ENG-13).
 - A client that reconnects gets a fresh `snapshot`. A client that connects or reconnects while the engine stops gets `stopping` alone, then the end of the connection.
 - A start that is refused once the data folder is known to be safe leaves its reason in `start-refused.json` there, for a client that then finds no engine.
+- `lazymkvctl setup stop`, for the installer, asks with the same `shutdown`: plain, with `wait` or with `force`, and with the reason `update` unless lazymkv is being removed (`docs/phase5/tasks-and-setup.md`).
 - `lazymkvctl report JOB` needs no engine: it reads the job's folder, writes a problem report to a file and sends nothing (PU-11, 16.1).
 
 ### 4.6 Version pins
