@@ -2852,6 +2852,25 @@ fn insert_and_say(h: &Harness, runs: &[(&str, u64)]) -> String {
     id
 }
 
+/// Makes each rip and extraction take 20 ms or more. A stand-in alone can be over in less than one, and a run of 0 ms
+/// leaves no speed.
+fn no_rip_in_no_time(h: &Harness) {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for answer in scenario["responses"].as_array_mut().unwrap() {
+        if answer["args_contain"].as_array().unwrap().contains(&json!("mkv")) {
+            answer["pauses"] = json!([{"after_line": 0, "ms": 20}]);
+        }
+    }
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// The lines of job.log that say how long each run took.
+fn ended(h: &Harness, id: &str) -> String {
+    let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap();
+    log.lines().filter(|line| line.contains("ended ")).map(|line| format!("{line}\n")).collect()
+}
+
 /// An extra is slower than a movie, so its speed would say hours too much for one. `pace.json` keeps the two apart, and
 /// an extra's without the time in which the disc is opened. An extra that was ripped faster than the disc was scanned
 /// says nothing.
@@ -2862,18 +2881,20 @@ fn the_speed_of_an_extra_is_kept_apart() {
     let film = film.map(|kind| (kind, Some(4096)));
     for (scan_s, extras) in [(0, &extras[..]), (3600, &[])] {
         let h = with_two_extras();
+        no_rip_in_no_time(&h);
         let id = insert_and_say(&h, &[("scan.txt", scan_s)]);
         wait_filed(&h, &id);
         h.settle();
         film_is_filed(&h, &id);
         assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1]]);
         let kept: Vec<_> = samples(&h).into_iter().map(|sample| (sample.kind, sample.size)).collect();
-        assert_eq!(kept, [&film[..1], extras, &film[1..]].concat(), "{scan_s}");
+        assert_eq!(kept, [&film[..1], extras, &film[1..]].concat(), "{scan_s}\n{}", ended(&h, &id));
     }
 
     // The same of a disc that was copied whole, by the scan of its copy.
     for (scan_s, extras) in [(0, 4), (3600, 0)] {
         let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+        no_rip_in_no_time(&h);
         let id = held_after_copy(&h, DISC);
         took(&h, &id, &[("scan.txt", 1800), ("copy-scan.txt", scan_s)]);
         let mut c = Client::open(&h);
@@ -2883,7 +2904,8 @@ fn the_speed_of_an_extra_is_kept_apart() {
         h.settle();
         assert_eq!(extracted_keys(&h).len(), 5);
         let kinds: Vec<PaceKind> = samples(&h).into_iter().map(|sample| sample.kind).collect();
-        assert_eq!(kinds, [&[Copy, Extract][..], &vec![ExtractExtra; extras], &[Remux]].concat(), "{scan_s}");
+        let expected = [&[Copy, Extract][..], &vec![ExtractExtra; extras], &[Remux]].concat();
+        assert_eq!(kinds, expected, "{scan_s}\n{}", ended(&h, &id));
     }
 }
 
