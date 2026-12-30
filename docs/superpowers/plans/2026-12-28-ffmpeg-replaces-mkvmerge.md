@@ -536,7 +536,7 @@ A new branch from a main that holds pull request 2.
 
 **Files:** Modify `README.md`, `CONTRIBUTING.md`, `docs/privacy.md`, `docs/phase2/engine.md`, `docs/phase5/what-to-keep.md`, `docs/phase5/app-engine.md`, the two design specs (`2026-10-04-lazymkv-design.md`, `2026-10-21-phase-2-engine-design.md` parts 5.3, 5.7, 5.11, 11.1 to 11.5, 12.1), the report, the notes.
 
-- [ ] **Step 1:** Each place that says what lazymkv does *now* says FFmpeg. In the specs an amendment is marked as such with its date; the owner's answer of 2026-12-27 on the libraries' sources gets the line that it is no longer needed. Rulings and notes of finished work keep their words. `CHANGELOG.md` is left alone: only the pull request that raises the version writes it.
+- [ ] **Step 1:** Each place that says what lazymkv does *now* says FFmpeg. In the specs an amendment is marked as such with its date; the owner's answer of 2026-12-27 on the libraries' sources gets the line that it is no longer needed. The older spec's two sentences that the chapter count is exact (`2026-10-04-lazymkv-design.md`, the rip's check) get FM-R5's rule. Rulings and notes of finished work keep their words. `CHANGELOG.md` is left alone: only the pull request that raises the version writes it.
 - [ ] **Step 2:** `grep -rni "mkvmerge\|mkvtoolnix" README.md CONTRIBUTING.md docs/privacy.md` gives only what is said about old jobs. Commit `docs: FFmpeg does mkvmerge's work`.
 
 ### Task 19: One disc, start to finish
