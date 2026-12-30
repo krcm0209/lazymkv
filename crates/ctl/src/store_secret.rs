@@ -19,8 +19,8 @@ const NO_VALUE: &str = "no value was given";
 const NOT_KEPT: &str = "Credential Manager took the entry but does not give it back";
 /// What helps a person when Windows stores nothing for a window with raised rights, whether it says so or not. The app
 /// shows a text of its own.
-const ELSEWHERE: &str = "Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. Then \
-                         type the same command there.";
+const ELSEWHERE: &str = "Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. In \
+                         that window, go to the folder of lazymkvctl.exe and type the same command.";
 
 /// `store-secret` (`argv[0]`); returns the exit code, as `share-login` does: 0 stored, 1 not stored, 2 an argument
 /// error, 4 no vault. Nothing that it writes holds the value. Def: the app's set-up, task 3. Use: `run_with`.
@@ -112,7 +112,7 @@ mod tests {
     const SHARE: &str = r"share:\\homeserver\my media";
     /// What a person who typed the command reads when Windows stores nothing.
     const ELSEWHERE: &str = "Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. \
-                             Then type the same command there.";
+                             In that window, go to the folder of lazymkvctl.exe and type the same command.";
 
     /// What one run gave: its exit code, standard output, standard error, and the echo calls in order.
     struct Ran {
