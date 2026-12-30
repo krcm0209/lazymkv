@@ -54,6 +54,8 @@ pub(crate) enum Happened {
     TextSize,
     /// The program was started once more and asks for the window.
     SecondStart,
+    /// Setup tells the app to end.
+    EndAsked,
     /// The window that was asked for is there, with its page, or GPUI's reason why it is not.
     Opened(Result<(AnyWindowHandle, WeakEntity<MainPage>), String>),
     /// The window was closed.
@@ -85,6 +87,7 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
         }
     };
     let (records, no_log) = Records::open(user_sid, probe);
+    note_if_it_cannot_be_ended(&instance, &records);
     // The app runs without a log too, so nothing waits for the box.
     if let Some(reason) = no_log.filter(|_| !quiet) {
         threads::say(words::with_detail(words::NO_LOG, &reason));
@@ -117,9 +120,11 @@ pub(crate) fn run(quiet: bool, user_sid: &str, probe: Probe) -> ExitCode {
 /// The sentence that is said after GPUI has ended, None for an end that the user knows of.
 type Refusal = Rc<RefCell<Option<String>>>;
 
-/// Takes the names that let one app run at a time. From then on a second start puts itself into the channel.
+/// Takes the names that let one app run at a time. From then on a second start, and Setup, put what they want into the
+/// channel.
 fn take_names(sender: &Sender<Happened>) -> Result<AppInstance, InstanceRefusal> {
-    AppInstance::take(&build::names(), Box::new(telling(sender, || Happened::SecondStart)))
+    let shows = telling(sender, || Happened::SecondStart);
+    AppInstance::take(&build::names(), Box::new(shows), Box::new(telling(sender, || Happened::EndAsked)))
 }
 
 /// Why this app cannot run without the names. None when another one has them, which runs in its place.
@@ -143,6 +148,13 @@ where
 /// Puts `happened` into the channel. It has no limit, so this fails only once nobody listens any more.
 pub(crate) fn put(sender: &Sender<Happened>, happened: Happened) {
     let _ = sender.try_send(happened);
+}
+
+/// Writes down that Setup will not be able to end this app (TS-R12).
+fn note_if_it_cannot_be_ended(instance: &AppInstance, records: &Records) {
+    if !instance.can_be_closed() {
+        records.line("another program holds the name by which Setup ends lazymkv");
+    }
 }
 
 /// The time now as the log writes it.
@@ -359,6 +371,7 @@ impl Running {
                 return true;
             }
             Happened::SecondStart => Event::Open,
+            Happened::EndAsked => Event::EndAsked,
             Happened::Opened(Ok(window)) => {
                 self.window = Some(window);
                 if !win::complete_top_bar() {
@@ -478,8 +491,9 @@ impl Running {
     fn take_names_back(&mut self) -> bool {
         match take_names(&self.sender) {
             Ok(instance) => {
-                self.instance = Some(instance);
                 self.records.names_held.store(true, Ordering::SeqCst);
+                note_if_it_cannot_be_ended(&instance, &self.records);
+                self.instance = Some(instance);
                 true
             }
             Err(refusal) => {

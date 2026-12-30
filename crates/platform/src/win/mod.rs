@@ -70,7 +70,7 @@ pub(crate) use files::{mark_sparse, move_no_replace, move_replacing};
 pub use folder::{program_data, protect_app_folder, protect_data_folder, set_windows_folder_variables};
 pub(crate) use folder::profile_folder;
 pub use host::WinHost;
-pub use instance::{prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
+pub use instance::{close_app, prepare_process, raise_self, signal_app, AppInstance, InstanceRefusal, Raise};
 pub use job::JobProcessGuard;
 pub use links::open_link;
 pub use look::{system_look, TextSizeWatch};

@@ -1,22 +1,26 @@
 //! The desktop app's own process (its design, part 7.1): what it does first, that only one runs in a logon session, how
-//! a second start asks the first to show its window, and how a start without raised rights asks for them.
+//! a second start asks the first to show its window, how Setup tells it to end, and how a start without raised rights
+//! asks for them.
 //!
-//! The running app has raised rights and other programs of the same user have not. So the mutex and the event are
+//! The running app has raised rights and other programs of the same user have not. So the mutex and the events are
 //! owned by Administrators, which such a program can neither forge nor change, and a start that finds something else
 //! under one of the names does not use it.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_INVALID_HANDLE};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
+};
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, OpenMutexW, SetEvent};
+use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, OpenMutexW, SetEvent, EVENT_MODIFY_STATE};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -25,7 +29,7 @@ use super::{
     came, fail_critical_errors, last_error, own_token, pass_front_on, set_windows_folder_variables, wide, Descriptor,
     EngineMutex, Listener, MutexRefusal,
 };
-use crate::security::{names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
+use crate::security::{close_event_sddl, names_to_drop, show_event_sddl, AppNames, SHOW_EVENT_RIGHTS};
 
 /// How long `signal_app` waits before it looks for the app again.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
@@ -50,15 +54,24 @@ pub fn prepare_process() {
     fail_critical_errors();
 }
 
-/// The one running desktop app of a logon session: it holds the mutex and listens for the show event. Dropping it ends
-/// and joins the listening thread, then frees the names. On quitting it is dropped first: until then a second start's
-/// signal is taken, that start ends, and nothing opens. `on_show` runs on the thread that the drop waits for, so it
-/// must neither drop this value nor wait for the thread that drops it.
+/// The one running desktop app of a logon session: it holds the mutex and listens for its two events. Dropping it ends
+/// and joins the listening threads, then frees the names. On quitting it is dropped first: until then a second start's
+/// signal is taken, that start ends, and nothing opens. `on_show` and `on_close` run on threads that the drop waits
+/// for, so they must neither drop this value nor wait for the thread that drops it.
 /// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub struct AppInstance {
     // Dropped in this order, so that no other app starts while this one still takes signals.
     _listener: Listener,
+    /// None when another program holds the name of the event that ends the app.
+    closing: Option<Closing>,
     _mutex: EngineMutex,
+}
+
+/// The listening for the event that ends the app. The event is kept here too: its listener ends once it came, and the
+/// name stays for as long as the app does.
+struct Closing {
+    _listener: Listener,
+    _event: Arc<OwnedHandle>,
 }
 
 /// Why `AppInstance::take` did not take the names. Def: the desktop app's shell, task 4. Use: the same, task 9.
@@ -75,8 +88,14 @@ pub enum InstanceRefusal {
 impl AppInstance {
     /// Takes `names`, which needs raised rights. From then on `on_show` is called for each signal of `signal_app`, on
     /// the instance's own thread, perhaps before this returns; signals that come while it runs become one call.
+    /// `on_close` is called once, on another thread of its own, when `close_app` ends the app. Another program that
+    /// holds the name of that event does not keep the app from starting (TS-R12): see `can_be_closed`.
     /// Def: the desktop app's shell, task 4. Use: the same, task 9.
-    pub fn take(names: &AppNames, on_show: Box<dyn Fn() + Send>) -> Result<AppInstance, InstanceRefusal> {
+    pub fn take(
+        names: &AppNames,
+        on_show: Box<dyn Fn() + Send>,
+        on_close: Box<dyn FnOnce() + Send>,
+    ) -> Result<AppInstance, InstanceRefusal> {
         let mutex = EngineMutex::take(&names.mutex).map_err(|refusal| match refusal {
             MutexRefusal::EngineRunning => InstanceRefusal::Running,
             MutexRefusal::Squatter { .. } => InstanceRefusal::NameTaken,
@@ -89,7 +108,27 @@ impl AppInstance {
             }
         };
         let listener = Listener::start("lazymkv-show", listen).map_err(InstanceRefusal::Os)?;
-        Ok(AppInstance { _listener: listener, _mutex: mutex })
+        let closing = match close_event(&names.close_event).map_err(InstanceRefusal::Os)? {
+            Some(event) => {
+                let event = Arc::new(event);
+                let seen = Arc::clone(&event);
+                let listen = move |stop: &OwnedHandle| {
+                    if came(stop, &seen) {
+                        on_close();
+                    }
+                };
+                let listener = Listener::start("lazymkv-close", listen).map_err(InstanceRefusal::Os)?;
+                Some(Closing { _listener: listener, _event: event })
+            }
+            None => None,
+        };
+        Ok(AppInstance { _listener: listener, closing, _mutex: mutex })
+    }
+
+    /// Whether `close_app` can end this app. It cannot when another program holds the event's name.
+    /// Def: the installer's tasks, task 3. Use: the same.
+    pub fn can_be_closed(&self) -> bool {
+        self.closing.is_some()
     }
 }
 
@@ -118,6 +157,55 @@ fn show_event(name: &str) -> Result<OwnedHandle, InstanceRefusal> {
         return Err(InstanceRefusal::NameTaken);
     }
     Ok(event)
+}
+
+/// The event `name` that ends the app, made with `close_event_sddl`. It stays set once it is, so that every app that
+/// waits for it ends, one in each session. One that is already there is used only when Administrators own it, as the
+/// app of another session made it. None when something else holds the name.
+fn close_event(name: &str) -> io::Result<Option<OwnedHandle>> {
+    let descriptor = Descriptor::from_sddl(close_event_sddl())?;
+    let attributes = descriptor.attributes();
+    let name = wide(name);
+    // SAFETY: the attributes point at `descriptor`, which outlives the call; the name is NUL-terminated and outlives it
+    // too. The event resets only by hand and is not set.
+    let handle = unsafe { CreateEventW(&attributes, 1, 0, name.as_ptr()) };
+    let code = last_error();
+    if handle.is_null() {
+        return match code {
+            ERROR_ACCESS_DENIED | ERROR_INVALID_HANDLE => Ok(None),
+            _ => Err(io::Error::from_raw_os_error(code as i32)),
+        };
+    }
+    // SAFETY: `handle` is the open event CreateEventW just returned, which nothing else owns.
+    let event = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let theirs = code == ERROR_ALREADY_EXISTS && !administrators_own(event.as_raw_handle());
+    Ok((!theirs).then_some(event))
+}
+
+/// Tells every desktop app under `names`, in any session, to end, which needs raised rights. False when there is no
+/// such event, so no app listens. An event that Administrators do not own is left alone, and is an Err.
+/// Def: the installer's tasks, task 3. Use: the same, task 6.
+pub fn close_app(names: &AppNames) -> Result<bool, String> {
+    let failed = |code: u32| format!("the event that ends lazymkv: {}", io::Error::from_raw_os_error(code as i32));
+    let name = wide(&names.close_event);
+    // SAFETY: the name is NUL-terminated and outlives the call; a null result is checked below.
+    let raw = unsafe { OpenEventW(EVENT_MODIFY_STATE | READ_CONTROL, 0, name.as_ptr()) };
+    if raw.is_null() {
+        return match last_error() {
+            ERROR_FILE_NOT_FOUND => Ok(false),
+            code => Err(failed(code)),
+        };
+    }
+    // SAFETY: `raw` is the open event OpenEventW just returned, which nothing else owns; it closes as it drops.
+    let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if !administrators_own(event.as_raw_handle()) {
+        return Err("another program holds the name by which Setup ends lazymkv".into());
+    }
+    // SAFETY: the event is open with the right to set it for the whole call.
+    if unsafe { SetEvent(event.as_raw_handle()) } == 0 {
+        return Err(failed(last_error()));
+    }
+    Ok(true)
 }
 
 /// Asks the running desktop app to show its window, and lets it come to the front. True once it is asked. While no app
@@ -259,6 +347,7 @@ pub(crate) mod tests {
     use crate::testutil::{ci_factor, within};
     use crate::win::folder::{windows_folder, WINDOWS_FOLDER};
     use crate::win::read_handle;
+    use crate::win::resist::as_ordinary_user;
 
     /// The longest wait for something that must happen.
     fn limit() -> Duration {
@@ -268,7 +357,8 @@ pub(crate) mod tests {
     /// Names that no other test and no app uses.
     pub(crate) fn names() -> AppNames {
         let name = |tag| format!(r"Local\{}", test_name(tag));
-        AppNames { mutex: name("app"), show_event: name("app-show") }
+        let close_event = format!(r"Global\{}", test_name("app-close"));
+        AppNames { mutex: name("app"), show_event: name("app-show"), close_event }
     }
 
     /// An app under `names`, and its calls of `on_show`.
@@ -277,12 +367,21 @@ pub(crate) mod tests {
         let on_show = Box::new(move || {
             let _ = sender.send(());
         });
-        (AppInstance::take(names, on_show).expect("the names are free"), shown)
+        (AppInstance::take(names, on_show, Box::new(|| {})).expect("the names are free"), shown)
+    }
+
+    /// An app under `names`, and its calls of `on_close`.
+    fn app_that_tells(names: &AppNames) -> (AppInstance, Receiver<()>) {
+        let (sender, closed) = mpsc::channel();
+        let on_close = Box::new(move || {
+            let _ = sender.send(());
+        });
+        (AppInstance::take(names, Box::new(|| {}), on_close).expect("the names are free"), closed)
     }
 
     /// Why `names` cannot be taken.
     fn refusal(names: &AppNames) -> InstanceRefusal {
-        AppInstance::take(names, Box::new(|| {})).err().expect("the names are taken")
+        AppInstance::take(names, Box::new(|| {}), Box::new(|| {})).err().expect("the names are taken")
     }
 
     /// The event `name`, made as another program of the user would: owned by the user.
@@ -294,6 +393,16 @@ pub(crate) mod tests {
         let name = wide(name);
         // SAFETY: the attributes point at `descriptor`, which outlives the call; the name is NUL-terminated.
         let event = unsafe { CreateEventW(&attributes, 0, 0, name.as_ptr()) };
+        assert!(!event.is_null(), "CreateEventW: {}", io::Error::last_os_error());
+        // SAFETY: `event` is the open event CreateEventW just returned, which nothing else owns.
+        unsafe { OwnedHandle::from_raw_handle(event) }
+    }
+
+    /// The event `name` with the list and the owner that Windows gives by itself.
+    fn plain_event(name: &str) -> OwnedHandle {
+        let name = wide(name);
+        // SAFETY: the name is NUL-terminated and outlives the call; no attributes are passed.
+        let event = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
         assert!(!event.is_null(), "CreateEventW: {}", io::Error::last_os_error());
         // SAFETY: `event` is the open event CreateEventW just returned, which nothing else owns.
         unsafe { OwnedHandle::from_raw_handle(event) }
@@ -431,6 +540,59 @@ pub(crate) mod tests {
         // SAFETY: the event is open; a wait of 0 ms only tests it.
         let waited = unsafe { WaitForSingleObject(event.as_raw_handle(), 0) };
         assert_eq!((waited, last_error()), (WAIT_FAILED, ERROR_ACCESS_DENIED));
+    }
+
+    #[test]
+    fn a_raised_program_ends_the_app_from_any_session() {
+        let names = names();
+        assert_eq!(close_app(&names), Ok(false), "no app yet");
+        let (app, closed) = app_that_tells(&names);
+        assert!(app.can_be_closed() && names.close_event.starts_with(r"Global\"));
+        assert_eq!(close_app(&names), Ok(true));
+        assert_eq!(closed.recv_timeout(limit()), Ok(()));
+        assert_eq!(close_app(&names), Ok(true), "the event stays while the app does");
+        assert!(closed.recv_timeout(Duration::from_millis(200)).is_err(), "one call too many");
+        drop(app);
+        assert_eq!(close_app(&names), Ok(false), "it goes with the app");
+    }
+
+    /// The apps of two administrators who are signed in: each has names of its own session, and both share this one.
+    #[test]
+    fn one_signal_ends_every_app() {
+        let first = names();
+        let second = AppNames { close_event: first.close_event.clone(), ..names() };
+        let (_first, first_closed) = app_that_tells(&first);
+        let (second_app, second_closed) = app_that_tells(&second);
+        assert!(second_app.can_be_closed());
+        assert_eq!(close_app(&first), Ok(true));
+        assert_eq!(first_closed.recv_timeout(limit()), Ok(()));
+        assert_eq!(second_closed.recv_timeout(limit()), Ok(()));
+    }
+
+    #[test]
+    fn an_ordinary_program_cannot_end_the_app() {
+        let names = names();
+        let (_app, closed) = app_that_tells(&names);
+        assert!(as_ordinary_user(|| close_app(&names)).is_err());
+        assert!(closed.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// TS-R12.
+    #[test]
+    fn a_taken_name_does_not_keep_the_app_from_starting() {
+        let names = names();
+        let theirs = as_ordinary_user(|| plain_event(&names.close_event));
+        let (app, closed) = app_that_tells(&names);
+        assert!(!app.can_be_closed());
+        assert!(close_app(&names).is_err());
+        // SAFETY: the event is open; a wait of 0 ms only tests it.
+        assert_eq!(unsafe { WaitForSingleObject(theirs.as_raw_handle(), 0) }, WAIT_TIMEOUT, "the event was set");
+        assert!(closed.try_recv().is_err());
+        drop((app, theirs));
+        // Something that is no event.
+        let _mutex = EngineMutex::take(&names.close_event).ok().expect("the name is free");
+        let (app, _closed) = app_that_tells(&names);
+        assert!(!app.can_be_closed() && close_app(&names).is_err());
     }
 
     #[test]
