@@ -192,6 +192,11 @@ pub struct ReviewDoc {
     /// them, nor is a long one of a disc that was copied whole, which has its line (KP6-E21). Left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extras: Vec<CountedExtra>,
+    /// The stamp that the answers to this sheet bring back (`review_stamp::stamp`). The engine puts it in, so
+    /// `document` gives None. Left out when None, and a client that finds none sends none. Def: the review page's
+    /// answers, task 2. Use: `lazymkvctl review`, the desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
 }
 
 /// An extra that a film's sheet only counts (`ReviewDoc.extras`): what an answer for it would name it by. Def:
@@ -2342,6 +2347,7 @@ fn document(inputs: &DocInputs<'_>, other_languages: bool) -> Result<ReviewDoc, 
         folder,
         extras_kept,
         extras,
+        stamp: None,
     })
 }
 
@@ -2646,6 +2652,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
         folder: None,
         extras_kept,
         extras,
+        stamp: None,
     })
 }
 

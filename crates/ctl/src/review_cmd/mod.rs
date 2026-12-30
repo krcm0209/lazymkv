@@ -505,7 +505,8 @@ impl Session<'_> {
             .map(|folder| format!("Accepted. The job will be held again until a {folder} folder is set."));
         let held_again: Vec<String> =
             unanswered.iter().map(|what| self.accepted_without(what)).chain(no_folder).collect();
-        match ask(self.connector, "review_action", approval(&self.job, answers, action)) {
+        let payload = approval(&self.job, self.doc.stamp.as_deref(), answers, action);
+        match ask(self.connector, "review_action", payload) {
             Ok(_) if held_again.is_empty() => {
                 let _ = writeln!(self.out, "{accepted}");
                 0

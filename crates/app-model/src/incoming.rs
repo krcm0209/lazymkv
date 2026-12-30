@@ -166,6 +166,7 @@ mod tests {
             expected_disc_out_unix: None,
             expected_in_library_unix: None,
             expected: None,
+            answered: false,
         }
     }
 

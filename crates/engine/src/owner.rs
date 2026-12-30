@@ -51,6 +51,7 @@ use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, Titl
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
+use lazymkv_core::review_stamp;
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{
@@ -1194,6 +1195,12 @@ pub(crate) fn action_tag(action: &Action) -> String {
 /// The serde tag of `event`, the name `transitions.jsonl` writes (design part 7.3).
 fn event_tag(event: &Event) -> String {
     serde_json::to_value(event).ok().and_then(|value| value["event"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// Whether `event` is a user's answer to a job's sheet: an approval, or a change of a filed job. A Retry waits for the
+/// slot as they do and is none (RF-R5). Def: the review page's answers, task 2.
+fn is_answer(event: &Event) -> bool {
+    matches!(event, Event::ReviewApproved { .. } | Event::ReFinalise { .. })
 }
 
 /// The detail of a note a RecordNote action adds (spec 10.2, 6.3).
@@ -4385,6 +4392,7 @@ impl Owner {
                         continue;
                     }
                     let tag = event_tag(&event);
+                    let was_answer = is_answer(&event);
                     let delivered = self.feed(&head, event, None) == Fed::Persisted;
                     if self.stopping {
                         return;
@@ -4393,6 +4401,10 @@ impl Owner {
                         self.slots.leave(&head);
                         let line = format!("{tag} was not delivered: its transition could not be persisted");
                         self.store.job_log(&head, &line);
+                        // The job is held or filed as before and no answer waits any more (RF-R5).
+                        if was_answer {
+                            self.publish(&head);
+                        }
                     }
                 } else {
                     self.slots.leave(&head);
@@ -4896,7 +4908,8 @@ impl Owner {
     /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
     /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions, show order and
     /// remembered folders read here from the engine's own data folder (one that cannot be read gives none), and the
-    /// record the job's last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as
+    /// record the job's last sheet fetched (`sheet_records`), and the document's stamp (`stamp_of`, whose refusal
+    /// refuses the request). Its answer, serialised there, comes back as
     /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to
     /// review gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull
     /// request 3, Task 7.
@@ -4910,6 +4923,10 @@ impl Owner {
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
+        let stamp = match self.stamp_of(job_id) {
+            Ok(stamp) => stamp,
+            Err(refusal) => return self.reply(client, id, Err(refusal)),
+        };
         let sender = self.sender.clone();
         let job = job_id.to_string();
         let answer = move |built: Built| {
@@ -4929,9 +4946,40 @@ impl Owner {
             http: Arc::clone(&self.parts.http),
             token: self.parts.secrets.get("tmdb_token"),
             today: self.parts.host.local_date(),
+            stamp,
         };
         let now = self.parts.host.now_unix();
         self.reviews.push(spawn_review(work, Arc::clone(&self.parts.shares), now, answer));
+    }
+
+    /// The stamp of the job's sheet as it would be now (`review_stamp::stamp`), of its record, its local job folder's
+    /// `review.json` and whether an answer waits. The document and the check of an answer both have it from here
+    /// (RF-R4). Refused for a job the owner does not hold (`no_job`), and when `review.json` is there and cannot be
+    /// read: nobody can tell then whether the job was answered. Def: the review page's answers, task 2.
+    fn stamp_of(&self, id: &str) -> Result<String, Refusal> {
+        let job = self.jobs.get(id).ok_or_else(|| no_job(id))?;
+        let review = review_store::bytes(&self.store.job_dir(id))?.unwrap_or_default();
+        Ok(review_stamp::stamp(&job.record, &review, self.waits_with_answer(id)))
+    }
+
+    /// Refuses an answer that brings back another stamp than the job's own (RF-R3), before anything of it is looked at
+    /// or saved. One without a stamp comes from an older program or from a command that shows no sheet, and goes on as
+    /// before there was one. Def: the review page's answers, task 2. Use: `on_request`, `discard`.
+    fn check_stamp(&self, id: &str, given: Option<&str>) -> Result<(), Refusal> {
+        if given.is_none() {
+            return Ok(());
+        }
+        review_stamp::refused(id, given, &self.stamp_of(id)?).map_or(Ok(()), Err)
+    }
+
+    /// Whether an answer to the held or filed job was taken and waits for its turn, in the slot's queue or, with its
+    /// place in the slot, for the disc phase's token (`placed`): the job goes on by itself (RF-R5). A Retry waits in
+    /// the same places, but its job has failed. Def: the review page's answers, task 2. Use: `stamp_of`,
+    /// `with_sentence`, `wait_for_slot`.
+    fn waits_with_answer(&self, id: &str) -> bool {
+        let is_open = |job: &Job| matches!(job.record.state, State::NeedsReview { .. } | State::Filed);
+        self.jobs.get(id).is_some_and(is_open)
+            && (self.slot_events.get(id).is_some_and(is_answer) || self.placed.contains(id))
     }
 
     /// `Msg::ReviewBuilt`: the answer goes to `client`, and a record the worker fetched for the sheet replaces the
@@ -5742,7 +5790,7 @@ impl Owner {
             let event = words::event_of(&job.record.state, &job.record)?;
             Some(self.job_message(&event, job, &job.record.drive))
         });
-        JobSummary { sentence, ..summary }
+        JobSummary { sentence, answered: self.waits_with_answer(&summary.id), ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -5920,7 +5968,7 @@ impl Owner {
             Request::MakeFolder { path } => return self.queue_value(client, id, CheckWork::Folder(path)),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
-            Request::Discard { job, remember } => self.discard(&job, remember),
+            Request::Discard { job, remember, stamp } => self.discard(&job, remember, stamp.as_deref()),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest { names } => match names.iter().find(|name| !CHECK_ROWS.contains(&name.as_str())) {
                 Some(name) => Err(format!("the self-test has no row \"{name}\"").into()),
@@ -5933,16 +5981,20 @@ impl Owner {
                 return self.shutdown(Asker { client, id, reason }, force, wait);
             }
             Request::Command { words } => return self.command(client, id, words),
-            // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
-            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
-                Err(already_answered(&job))
-            }
-            Request::ReviewAction { job, action, overrides, labels, named } => {
-                let given = Given { overrides: overrides.as_ref(), labels: labels.as_ref(), named };
-                if action == "refinalise" {
-                    return self.refinalise(client, id, &job, given);
+            Request::ReviewAction { job, action, overrides, labels, named, stamp } => {
+                // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
+                let is_answering = self.answering.contains_key(&job) || self.placed.contains(&job);
+                match self.check_stamp(&job, stamp.as_deref()) {
+                    Err(refusal) => Err(refusal),
+                    Ok(()) if is_answering => Err(already_answered(&job)),
+                    Ok(()) => {
+                        let given = Given { overrides: overrides.as_ref(), labels: labels.as_ref(), named };
+                        if action == "refinalise" {
+                            return self.refinalise(client, id, &job, given);
+                        }
+                        return self.review_action(client, id, &job, &action, given);
+                    }
                 }
-                return self.review_action(client, id, &job, &action, given);
             }
             Request::Review { job, all, with } => return self.review(client, id, &job, all, with),
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
@@ -6387,6 +6439,10 @@ impl Owner {
         }
         self.slots.leave(id);
         self.store.job_log(id, line);
+        // An answer that waited is gone, and its job is held as before (RF-R5). A Retry's job has failed.
+        if self.jobs.get(id).is_some_and(|job| matches!(job.record.state, State::NeedsReview { .. })) {
+            self.publish(id);
+        }
         self.grant_next();
     }
 
@@ -6420,6 +6476,10 @@ impl Owner {
         self.slots.join(id);
         self.paces.due = true;
         self.grant_next();
+        // RF-R5: no transition tells the clients that an answer was taken and waits.
+        if self.waits_with_answer(id) {
+            self.publish(id);
+        }
     }
 
     /// `cancel` (design part 9.4, R-A7, S78): refused for a job with no running step, naming its state, and for a
@@ -6456,22 +6516,29 @@ impl Owner {
     }
 
     /// `discard` (phase 3 design, part 6.8): refused, in this order, for a job the owner does not hold (`no_job`), for
-    /// a job with a step running, the worker of its current generation or one a `cancel` is stopping, as `cancel` finds
-    /// it (`discard_running`, which names `cancel`), and for a job whose state the reducer does not discard
-    /// (`no_discard`: only a held, a failed or a waiting job). Otherwise ReviewDiscarded is fed through `feed`, so
-    /// Discarded is persisted before anything else happens, and the reply is `ok` once it is; its DeleteJobData is
-    /// answered on this thread (`delete_job_data`). A transition that could not be persisted is answered with
-    /// `discard_not_persisted` and the job keeps its state. Def: P3-T10. Use: P3-T15, P3-T16.
+    /// a `stamp` of a sheet that is no longer the job's (`check_stamp`, RF-R3), for a job with a step running, the
+    /// worker of its current generation or one a `cancel` is stopping, as `cancel` finds it (`discard_running`, which
+    /// names `cancel`), and for a job whose state the reducer does not discard (`no_discard`: only a held, a failed or
+    /// a waiting job). Otherwise ReviewDiscarded is fed through `feed`, so Discarded is persisted before anything else
+    /// happens, and the reply is `ok` once it is; its DeleteJobData is answered on this thread (`delete_job_data`). A
+    /// transition that could not be persisted is answered with `discard_not_persisted` and the job keeps its state.
+    /// Def: P3-T10. Use: P3-T15, P3-T16.
     ///
     /// With `remember` (phase 4 design, parts 8.4 and 12; T43-R17, T43-R18) a job that is not held is refused with
-    /// `not_held_to_remember`, after the two refusals above. Otherwise the file `Remembered { fingerprint, tmdb,
+    /// `not_held_to_remember`, after the first three refusals. Otherwise the file `Remembered { fingerprint, tmdb,
     /// titles: [] }` replaces the disc's remembered file before anything else happens, with no TMDb request, and a
     /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Since the
     /// file is written first, a transition that is then not persisted (`discard_not_persisted`, or a stop between the
     /// two) leaves the job held with the disc's remembered file already replaced by the identity alone; a retry writes
     /// the same file, and a later filing of the disc replaces it again. Changed: phase 4 pull request 3, Task 8.
-    fn discard(&mut self, job_id: &str, remember: Option<TmdbIdentity>) -> Result<Value, Refusal> {
+    fn discard(
+        &mut self,
+        job_id: &str,
+        remember: Option<TmdbIdentity>,
+        stamp: Option<&str>,
+    ) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        self.check_stamp(job_id, stamp)?;
         let generation = job.generation;
         let running =
             |worker: &Worker| worker.job == job_id && (worker.generation == generation || worker.cancelled.is_some());
@@ -6709,8 +6776,9 @@ impl Owner {
     }
 
     /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; rulings T32-R1, T34-R11;
-    /// phase 4 design, part 8.6): `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses a job
-    /// whose approval waits for TMDb with `already_answered`), any other action refused (`not_a_review_action`). The
+    /// phase 4 design, part 8.6): `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses the
+    /// stamp of a sheet that is no longer the job's, `check_stamp`, and then a job whose approval waits for TMDb or for
+    /// the token, `already_answered`), any other action refused (`not_a_review_action`). The
     /// checks run on the owner thread (`approval`). An approval with nothing in it, of a job that was asked nothing,
     /// waits for the slot at once and is answered `ok`. An approval whose answers need a record that is not in hand
     /// (`record_source`: the identity's record, or a season the answers name, T43-R13) waits in `answering` while
@@ -7127,6 +7195,8 @@ impl Owner {
     fn refile_not_saved(&mut self, id: &str, error: &str) {
         self.slots.leave(id);
         self.store.job_log(id, &format!("refinalise: {error}; the job stays as it is filed"));
+        // RF-R5: no answer waits any more.
+        self.publish(id);
     }
 
     /// A forced shutdown drops every re-filing that waits for the slot, with its unsaved answers (ruling T33-E19): it
@@ -7135,6 +7205,7 @@ impl Owner {
         for id in std::mem::take(&mut self.refile_saves).into_keys() {
             self.slot_events.remove(&id);
             self.slots.leave(&id);
+            self.publish(&id);
         }
     }
 

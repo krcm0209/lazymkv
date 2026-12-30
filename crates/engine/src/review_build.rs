@@ -62,6 +62,10 @@ pub(crate) struct ReviewJob {
     pub http: Arc<dyn HttpTransport>,
     pub token: Option<String>,
     pub today: String,
+    /// The document's stamp. The owner thread makes it when the request comes in, from the record in `context`
+    /// (RF-R4): made later, it could be the stamp of a job that has changed since. Def: the review page's answers,
+    /// task 2.
+    pub stamp: String,
 }
 
 /// What a `review` worker built: the document or the refusal, and the record it fetched from TMDb for the sheet, if
@@ -148,6 +152,7 @@ fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64
     let mut doc = review_doc::build(&inputs);
     if let Ok(doc) = &mut doc {
         suggest_by_label(job, &scanned, doc);
+        doc.stamp = Some(job.stamp.clone());
     }
     Built { doc, fetched: sheet.fetched }
 }
@@ -614,7 +619,7 @@ mod tests {
         let mut job = ReviewJob {
             context, with: ReviewWith::default(), all: false, sessions: vec![], session_order: vec![], folders: vec![],
             now: Settings::default(), held: None, http: Arc::clone(&http) as Arc<dyn HttpTransport>, token: Some("t0k".to_string()),
-            today: "2026-12-28".to_string(),
+            today: "2026-12-28".to_string(), stamp: String::new(),
         };
         for first in [None, Some(9)] {
             job.with.first = first;
@@ -676,6 +681,7 @@ mod tests {
             http: Arc::new(OfflineTransport),
             token: None,
             today: "2026-12-27".to_string(),
+            stamp: String::new(),
         };
         let fake = Arc::new(FakeShares::new());
         let shares: Arc<dyn ShareConnector> = Arc::clone(&fake) as _;

@@ -232,10 +232,14 @@ pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> 
     Some(format!("lazymkvctl review {job} {answers}--yes"))
 }
 
-/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
-/// answers, no labels or nothing that the user named it does not carry that key.
-pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
+/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers` to the
+/// sheet with `stamp`, by which the engine refuses an answer to an outdated sheet (RF-R3): with no answers, no labels,
+/// nothing that the user named or no stamp it does not carry that key.
+pub(super) fn approval(job: &str, stamp: Option<&str>, answers: &Answers, action: &str) -> Value {
     let mut payload = json!({"job": job, "action": action});
+    if let Some(stamp) = stamp {
+        payload["stamp"] = json!(stamp);
+    }
     if !answers.overrides.is_empty() {
         payload["overrides"] = serde_json::to_value(&answers.overrides).expect("overrides serialise");
     }

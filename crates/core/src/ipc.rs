@@ -198,6 +198,9 @@ pub enum Request {
         /// The identity to remember for the job's disc, from the optional payload key `remember`; None for a
         /// discard as before.
         remember: Option<TmdbIdentity>,
+        /// The stamp of the sheet that the discard was chosen on, from the optional payload key `stamp`; None for a
+        /// discard without a sheet. Def: the review page's answers, task 2.
+        stamp: Option<String>,
     },
     /// `rip_again`: arm Rip again on a job.
     RipAgain {
@@ -244,6 +247,10 @@ pub enum Request {
         /// Every ID of the review sheet that the user gave a word for, with the word, also when it changes nothing
         /// (the what-to-keep design, plan 3, KP3-R9). Empty without the key, as in an older `lazymkvctl`'s request.
         named: BTreeMap<String, String>,
+        /// The stamp of the sheet that was answered, from the optional payload key `stamp`. The answer to a sheet that
+        /// is no longer the job's is refused (RF-R3); one without the key, as in an older `lazymkvctl`'s request, is
+        /// not. Def: the review page's answers, task 2.
+        stamp: Option<String>,
     },
     /// `review`: asks for a job's review document (phase 3 design, part 11). Def: P3-T6. Use: P3-T8, P3-T9, P3-T10,
     /// P3-T14.
@@ -339,12 +346,14 @@ struct JobPayload {
     job: String,
 }
 
-/// The payload of `discard`: `remember` is optional (phase 4 design, part 12).
+/// The payload of `discard`: `remember` (phase 4 design, part 12) and `stamp` (RF-R3) are optional.
 #[derive(serde::Deserialize)]
 struct DiscardPayload {
     job: String,
     #[serde(default)]
     remember: Option<TmdbIdentity>,
+    #[serde(default)]
+    stamp: Option<String>,
 }
 
 /// The payload of `session_action` and `folder_action`.
@@ -409,7 +418,7 @@ struct CommandPayload {
     words: Vec<String>,
 }
 
-/// The payload of `review_action`: `overrides`, `labels` and `named` are optional.
+/// The payload of `review_action`: `overrides`, `labels`, `named` and `stamp` are optional.
 #[derive(serde::Deserialize)]
 struct ReviewPayload {
     job: String,
@@ -420,6 +429,8 @@ struct ReviewPayload {
     labels: Option<Value>,
     #[serde(default)]
     named: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    stamp: Option<String>,
 }
 
 /// The payload of `review`: `all` is optional and reads as false (phase 3 design, part 11); `identity` and `season`
@@ -518,8 +529,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         "retry" => Request::Retry { job: decode::<JobPayload>(kind, payload)?.job },
         "cancel" => Request::Cancel { job: decode::<JobPayload>(kind, payload)?.job },
         "discard" => {
-            let DiscardPayload { job, remember } = decode(kind, payload)?;
-            Request::Discard { job, remember }
+            let DiscardPayload { job, remember, stamp } = decode(kind, payload)?;
+            Request::Discard { job, remember, stamp }
         }
         "rip_again" => Request::RipAgain { job: decode::<JobPayload>(kind, payload)?.job },
         "run_selftest" => Request::RunSelftest { names: decode::<RowsPayload>(kind, payload)?.names },
@@ -534,8 +545,8 @@ fn decode_request(kind: &str, payload: Value) -> Result<Request, String> {
         }
         "command" => Request::Command { words: decode::<CommandPayload>(kind, payload)?.words },
         "review_action" => {
-            let ReviewPayload { job, action, overrides, labels, named } = decode(kind, payload)?;
-            Request::ReviewAction { job, action, overrides, labels, named: named.unwrap_or_default() }
+            let ReviewPayload { job, action, overrides, labels, named, stamp } = decode(kind, payload)?;
+            Request::ReviewAction { job, action, overrides, labels, named: named.unwrap_or_default(), stamp }
         }
         "review" => {
             let ReviewDocPayload { job, all, with } = decode(kind, payload)?;
@@ -720,7 +731,7 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
 /// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18),
-/// `expected_disc_out_unix`, `expected_in_library_unix` and `expected`.
+/// `expected_disc_out_unix`, `expected_in_library_unix` and `expected`. `answered` is left out when false.
 /// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
@@ -770,6 +781,11 @@ pub struct JobSummary {
     /// The expected times as one sentence in the engine's local time, or why there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
+    /// Whether an answer to the job's sheet was taken and waits for its turn: the job is still held or filed and goes
+    /// on by itself (RF-R5). It is kept in the owner thread's memory, never in the record, so `job_summary` gives
+    /// false. Left out when false. Def: the review page's answers, task 2. Use: the desktop app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
@@ -822,6 +838,7 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         expected_disc_out_unix: None,
         expected_in_library_unix: None,
         expected: None,
+        answered: false,
     }
 }
 
@@ -1113,7 +1130,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::job::{FailureClass, NotifyEvent, State, WaitReason};
+    use crate::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
     use crate::plan::extras::ExtraKind;
     use crate::plan::{season, PlannedRole};
     use crate::record::{JobRecord, TitleRecord, JOB_FORMAT};
@@ -1307,6 +1324,7 @@ mod tests {
             overrides,
             labels,
             named: named.iter().map(|(id, word)| (id.to_string(), word.to_string())).collect(),
+            stamp: None,
         };
         let cases: Vec<(&str, Request)> = vec![
             (r#"{"v":1,"type":"secret_set","id":2,"payload":{"name":"tmdb_token","value":"t0k"}}"#,
@@ -1322,7 +1340,7 @@ mod tests {
             (r#"{"v":1,"type":"retry","id":2,"payload":{"job":"a-1"}}"#, Request::Retry { job: job() }),
             (r#"{"v":1,"type":"cancel","id":2,"payload":{"job":"a-1"}}"#, Request::Cancel { job: job() }),
             (r#"{"v":1,"type":"discard","id":2,"payload":{"job":"a-1"}}"#,
-                Request::Discard { job: job(), remember: None }),
+                Request::Discard { job: job(), remember: None, stamp: None }),
             (r#"{"v":1,"type":"rip_again","id":2,"payload":{"job":"a-1"}}"#, Request::RipAgain { job: job() }),
             (r#"{"v":1,"type":"run_selftest","id":2,"payload":null}"#, Request::RunSelftest { names: Vec::new() }),
             (r#"{"v":1,"type":"history","id":2,"payload":{"before":"a-1"}}"#, Request::History { before: Some(job()) }),
@@ -1377,6 +1395,30 @@ mod tests {
         let line = r#"{"v":1,"type":"review","id":2,"payload":{"job":"j","identity":"x"}}"#;
         let refused = parse_request(line).unwrap_err();
         assert!(refused.contains("the review payload does not fit: "), "{refused}");
+    }
+
+    /// RF-R3: an approval and a discard bring back the stamp of the sheet they answer. A program from before the stamp
+    /// sends none, and its request is what it was.
+    #[test]
+    fn a_request_without_a_stamp_reads_as_today() {
+        let stamps = [("", None), (r#","stamp":null"#, None), (r#","stamp":"0a-1b""#, Some("0a-1b".to_string()))];
+        for (key, stamp) in stamps {
+            let line = format!(
+                r#"{{"v":1,"type":"review_action","id":2,"payload":{{"job":"j","action":"approve"{key}}}}}"#
+            );
+            let approval = Request::ReviewAction {
+                job: "j".to_string(),
+                action: "approve".to_string(),
+                overrides: None,
+                labels: None,
+                named: BTreeMap::new(),
+                stamp: stamp.clone(),
+            };
+            assert_eq!(parse_request(&line), Ok((Some(2), approval)), "{line}");
+            let line = format!(r#"{{"v":1,"type":"discard","id":2,"payload":{{"job":"j"{key}}}}}"#);
+            let discard = Request::Discard { job: "j".to_string(), remember: None, stamp };
+            assert_eq!(parse_request(&line), Ok((Some(2), discard)), "{line}");
+        }
     }
 
     /// PU-15: `review` takes an optional first episode of the disc, a number from 1.
@@ -1466,11 +1508,12 @@ mod tests {
     #[test]
     fn discard_takes_an_identity_to_remember() {
         use crate::lookup::tmdb::TmdbKind;
+        let discard = |remember| Request::Discard { job: "j".to_string(), remember, stamp: None };
         let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":{"kind":"tv","id":900401}}}"#;
         let show = TmdbIdentity { kind: TmdbKind::Tv, id: 900401 };
-        assert_eq!(parse_request(line), Ok((Some(2), Request::Discard { job: "j".to_string(), remember: Some(show) })));
+        assert_eq!(parse_request(line), Ok((Some(2), discard(Some(show)))));
         let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":null}}"#;
-        assert_eq!(parse_request(line), Ok((Some(2), Request::Discard { job: "j".to_string(), remember: None })));
+        assert_eq!(parse_request(line), Ok((Some(2), discard(None))));
         let line = r#"{"v":1,"type":"discard","id":2,"payload":{"job":"j","remember":"tv 900401"}}"#;
         let refused = parse_request(line).unwrap_err();
         assert!(refused.contains("the discard payload does not fit: "), "{refused}");
@@ -1552,6 +1595,21 @@ mod tests {
         assert!(text.ends_with(concat!(
             r#""struggling":false,"filed_unix":null,"sentence":null,"expected_disc_out_unix":1800003600,"#,
             r#""expected_in_library_unix":1800006600,"expected":"No estimate yet."}"#)), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
+    }
+
+    /// RF-R5: only a job whose answer waits for its turn has the key, the last one, so the line of every other job is
+    /// what it was, and a line from before the key reads.
+    #[test]
+    fn a_summary_without_an_answer_writes_the_line_of_today() {
+        let mut summary = job_summary(&record(State::NeedsReview { held: Held::DispositionGate }, None));
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(!summary.answered && text.ends_with(r#""filed_unix":null,"sentence":null}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
+        summary.answered = true;
+        summary.expected = Some("No estimate yet.".to_string());
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(text.ends_with(r#""sentence":null,"expected":"No estimate yet.","answered":true}"#), "{text}");
         assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), summary);
     }
 

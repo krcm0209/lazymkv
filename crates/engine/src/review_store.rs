@@ -54,18 +54,27 @@ pub(crate) struct ReviewFile {
     pub reviews: Vec<Reviewed>,
 }
 
+/// The bytes of `<job_dir>/review.json`, Ok(None) when there is none. A file that is there and cannot be read is never
+/// none: a job that was answered would pass for one that nobody answered. The Err is `<path>: <reason>`. Def: the
+/// review page's answers, task 2 (from `read`). Use: `read`, `Owner::stamp_of`.
+pub(crate) fn bytes(job_dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = job_dir.join(REVIEW_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// `<job_dir>/review.json` read back (phase 3 design, parts 6.4, 6.5): Ok(None) when there is none; else its bytes (a
 /// leading byte-order mark skipped, as `--overrides`' reader skips it) as JSON, its format and answers through
 /// `review_overrides` (another format, or an answer key the strict reader does not know, is refused) and its `reviews`.
 /// Every Err is `<path>: <reason>`. Def: P3-T7. Use: P3-T8, P3-T12, P3-T16.
 pub(crate) fn read(job_dir: &Path) -> Result<Option<ReviewFile>, String> {
-    let path = job_dir.join(REVIEW_FILE);
-    let shown = path.display().to_string();
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{shown}: {error}")),
+    let Some(bytes) = bytes(job_dir)? else {
+        return Ok(None);
     };
+    let shown = job_dir.join(REVIEW_FILE).display().to_string();
     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let value: Value = serde_json::from_slice(text).map_err(|error| format!("{shown}: {error}"))?;
     let overrides = review_overrides(&value, &shown)?;

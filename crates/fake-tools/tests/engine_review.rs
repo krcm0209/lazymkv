@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::{first_kept_subtitle, held, hold_two_subs, remux_subtitle_tracks, subtitle_item_id};
 use common::{Client, WAIT};
 use lazymkv_core::decision::FileDecision;
-use lazymkv_core::ipc::Reply;
+use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::remembered::{
@@ -243,13 +243,327 @@ fn a_refused_answer_names_its_code_and_its_place() {
     assert!(!h.job_dir(&id).join("review.json").exists());
 }
 
+/// `movie-direct` as it is, which is held for the file at its path alone (`hold_two_subs`): it is asked nothing, so an
+/// approval without an answer writes no review.json.
+fn one_track() -> Harness {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings)
+}
+
+/// The `review_action` that approves the sheet `doc` with its stamp and the keys of `more`.
+fn approving(doc: &ReviewDoc, more: Value) -> Value {
+    let stamp = doc.stamp.as_ref().expect("the sheet has a stamp");
+    let mut approval = json!({"job": doc.job, "action": "approve", "stamp": stamp});
+    approval.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    approval
+}
+
+/// The engine's refusal of a request: its code and its sentence.
+fn refusal_of(c: &mut Client, kind: &str, payload: Value) -> (Option<RefusalCode>, String) {
+    match c.request(kind, payload) {
+        Reply::Error { message, code, .. } => (code, message),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// RF-R3's two refusals of an answer to a sheet that is no longer the job's.
+fn answered_already(id: &str) -> (Option<RefusalCode>, String) {
+    (Some(RefusalCode::AnsweredAlready), format!("job {id} was answered already"))
+}
+
+fn out_of_date(id: &str) -> (Option<RefusalCode>, String) {
+    let sentence = format!("job {id} changed since this sheet was made; ask for it again");
+    (Some(RefusalCode::OutOfDate), sentence)
+}
+
+/// The `job_update`s of `id` that came since the last read of the pushes: the state and the key `answered` of each. The
+/// engine answers a request first, so that every push before it is in.
+fn updates(c: &mut Client, id: &str) -> Vec<(String, Option<bool>)> {
+    c.ok("sessions", json!({}));
+    let of_the_job = c.pushes.drain(..).filter(|push| push.kind == "job_update" && push.payload["id"] == json!(id));
+    let told = |job: &Value| job.get("answered").map(|answered| answered.as_bool().unwrap());
+    of_the_job
+        .map(|push| (push.payload["state"]["state"].as_str().unwrap().to_string(), told(&push.payload)))
+        .collect()
+}
+
+/// Whether a new client is told that the job `id` is answered (`updates`' second word).
+fn seen_answered(h: &Harness, id: &str) -> Option<bool> {
+    common::seen(h, id).get("answered").map(|answered| answered.as_bool().unwrap())
+}
+
+/// Review Focus 1 (RF-R3): two windows show one sheet. The second one approves it, and the job is held again by a file
+/// that came to its path. The first one's answer then changes nothing, and its user is told that the job was answered.
+/// The sheet of now takes an answer.
+#[test]
+fn an_answer_to_an_old_sheet_is_refused_and_nothing_is_saved() {
+    let h = harness();
+    let (id, target) = hold_two_subs(&h);
+    let (mut first, mut second) = (client(&h), client(&h));
+    let old = document(&mut first, &id);
+    fs::remove_file(&target).unwrap();
+    common::file_with_both_subtitles(&h, &id);
+    let late = target.clone();
+    h.on_spawn(&["-J", ".partial"], move || {
+        fs::create_dir_all(late.parent().unwrap()).unwrap();
+        fs::write(&late, b"late").unwrap();
+    });
+    let sheet = document(&mut second, &id);
+    assert_eq!(sheet.stamp, old.stamp);
+    second.ok("review_action", approving(&sheet, json!({})));
+    h.wait("FileCollided", |h| events(h, &id).iter().any(|event| matches!(event, Event::FileCollided { .. })));
+    h.settle();
+    assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::DispositionGate });
+    let files = || ["review.json", "state.json"].map(|name| fs::read_to_string(h.job_dir(&id).join(name)).unwrap());
+    let before = files();
+    let answer = approving(&old, json!({"overrides": drop_the_first_kept(&h, &id, &old)}));
+    assert_eq!(refusal_of(&mut first, "review_action", answer), answered_already(&id));
+    assert_eq!(files(), before);
+    fs::remove_file(&target).unwrap();
+    let now = document(&mut first, &id);
+    assert_ne!(now.stamp, old.stamp);
+    first.ok("review_action", approving(&now, json!({})));
+    filed(&h, &id);
+}
+
+/// RF-R3: nobody answered anything, but the job was decided again and its sheet says something else now: the approval
+/// left no answer, its decision failed, and the retry finds the film in the library under another name. The user is
+/// told to ask for the sheet again, also by a discard, which deletes nothing.
+#[test]
+fn a_job_decided_again_with_another_result_is_out_of_date() {
+    let h = one_track();
+    let (id, target) = hold_two_subs(&h);
+    let staged = h.staging().join(&id);
+    let mut c = client(&h);
+    let old = document(&mut c, &id);
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::DecisionDone { .. })));
+    c.ok("review_action", approving(&old, json!({})));
+    h.wait("the decision that failed", |h| h.state_of(&id) == "Failed");
+    h.allow_persists();
+    let folder = "Synthetic Movie (2001) {tmdb-900001}";
+    fs::rename(&target, target.with_file_name(format!("{folder} - 1080p Theatrical Cut.mkv"))).unwrap();
+    c.ok("retry", json!({"job": id}));
+    let decisions = |h: &Harness| common::decided_reasons(h, &id).len();
+    h.wait("held again", |h| h.state_of(&id) == "NeedsReview" && decisions(h) == 2);
+    assert!(!h.job_dir(&id).join("review.json").exists());
+    assert_eq!(refusal_of(&mut c, "review_action", approving(&old, json!({}))), out_of_date(&id));
+    let discard = |doc: &ReviewDoc| json!({"job": id, "stamp": doc.stamp});
+    assert_eq!(refusal_of(&mut c, "discard", discard(&old)), out_of_date(&id));
+    assert!(staged.is_dir());
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    let now = document(&mut c, &id);
+    assert_eq!(c.ok("discard", discard(&now)), Value::Null);
+    h.wait("the staging folder deleted", |_| !staged.exists());
+}
+
+/// RF-R2: the approval changed nothing, since the file is still at the job's path, so the sheet says what it said and
+/// the old one is taken.
+#[test]
+fn a_job_decided_again_with_the_same_result_takes_the_old_sheet() {
+    let h = one_track();
+    let (id, target) = hold_two_subs(&h);
+    let mut c = client(&h);
+    let old = document(&mut c, &id);
+    c.ok("review_action", approving(&old, json!({})));
+    assert_eq!(common::stopped_after(&h, &id, 2), "NeedsReview");
+    assert_eq!(document(&mut c, &id).stamp, old.stamp);
+    fs::remove_file(&target).unwrap();
+    c.ok("review_action", approving(&old, json!({})));
+    filed(&h, &id);
+}
+
+/// RF-R3: an older program sends no stamp. Its second approval is taken while the first one waits for its turn, and so
+/// is its discard, as before there was a stamp.
+#[test]
+fn a_program_without_a_stamp_is_treated_as_today() {
+    let h = harness();
+    let id = held(&h, "movie-direct");
+    let (_slot, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = client(&h);
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    c.ok("review_action", json!({"job": id, "action": "approve", "stamp": null}));
+    let review = json_file(&h.job_dir(&id).join("review.json"));
+    assert_eq!(review["reviews"].as_array().unwrap().len(), 2, "{review}");
+    assert_eq!(c.ok("discard", json!({"job": id})), Value::Null);
+    assert_eq!(h.state_of(&id), "Discarded");
+}
+
+/// RF-R3: while another job has the slot, an answer is taken and waits, and its user can change their mind: the sheet
+/// asked for anew takes another answer, the one from before does not. Both answers are in review.json, and of two for
+/// one track the later one is what the file gets.
+#[test]
+fn an_answer_can_be_corrected_while_the_disc_waits_for_its_turn() {
+    let h = harness();
+    let id = held(&h, "movie-direct");
+    let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = client(&h);
+    let first = document(&mut c, &id);
+    let dropped = first_kept_subtitle(&h, &id);
+    c.ok("review_action", approving(&first, json!({"overrides": drop_the_first_kept(&h, &id, &first)})));
+    let again = document(&mut c, &id);
+    assert_ne!(again.stamp, first.stamp);
+    assert_eq!(refusal_of(&mut c, "review_action", approving(&first, json!({}))), answered_already(&id));
+    // The dropped track comes back in another role, and the other one goes.
+    let items = again.titles.iter().flat_map(|title| &title.items).filter(|item| item.kind == ItemKind::Subtitle);
+    let (back, others): (Vec<_>, Vec<_>) = items.partition(|item| item.stream == Some(dropped));
+    let role = if back[0].stands == "sdh" { "regular" } else { "sdh" };
+    let words = [(back[0].id.clone(), role.to_string()), (others[0].id.clone(), "drop".to_string())];
+    let answers = answers_of(&again, &words).unwrap();
+    common::ident_follows_the_next_remux(&h, &id);
+    c.ok("review_action", approving(&again, json!({"overrides": answers.overrides, "labels": answers.labels})));
+    let review = json_file(&h.job_dir(&id).join("review.json"));
+    assert_eq!(review["reviews"].as_array().unwrap().len(), 2, "{review}");
+    slot.release();
+    filed(&h, &id);
+    let decision = h.record(&id).titles[0].decision.clone().unwrap();
+    let kept: Vec<_> = decision.subtitles.kept.iter().map(|track| (track.stream, track.role.as_str())).collect();
+    assert_eq!(kept, [(dropped, role)]);
+}
+
+/// RF-R5: while another job has the slot, a job whose answer was taken is still held, and its summary says that it is
+/// answered: in one update to the clients that are there, and in the snapshot of a new one. Once it goes on it says so
+/// no more. So it is with an answer and with an approval that has none and writes no file.
+#[test]
+fn an_answered_disc_says_so_until_it_goes_on() {
+    for has_answer in [true, false] {
+        let h = if has_answer { harness() } else { one_track() };
+        let id = if has_answer { held(&h, "movie-direct") } else { hold_two_subs(&h).0 };
+        let (slot, second) = common::second_rip_holds_the_slot(&h, &id);
+        let mut c = client(&h);
+        let doc = document(&mut c, &id);
+        updates(&mut c, &id);
+        assert_eq!(seen_answered(&h, &id), None);
+        let more = if has_answer { json!({"overrides": drop_the_first_kept(&h, &id, &doc)}) } else { json!({}) };
+        c.ok("review_action", approving(&doc, more));
+        assert_eq!(updates(&mut c, &id), [("NeedsReview".to_string(), Some(true))], "{has_answer}");
+        assert_eq!((seen_answered(&h, &id), seen_answered(&h, &second)), (Some(true), None));
+        assert_eq!(h.job_dir(&id).join("review.json").exists(), has_answer);
+        slot.release();
+        let on = c.until_state(Some(&id), "Decided");
+        assert_eq!(on.get("answered"), None, "{on}");
+        assert_eq!(seen_answered(&h, &id), None);
+    }
+}
+
+/// RF-R5: an approval after the copy waits for the disc drive's turn with its place in the slot, and is an answer that
+/// waits too. The old sheet is refused as answered, before the older refusal that the sheet of now still gets: such an
+/// answer cannot be corrected. One that cannot be written into the job's record at its turn is taken back.
+#[test]
+fn an_answer_that_waits_for_another_discs_copy_says_so_too() {
+    for is_delivered in [true, false] {
+        an_answer_waits_for_another_discs_copy(is_delivered);
+    }
+}
+
+fn an_answer_waits_for_another_discs_copy(is_delivered: bool) {
+    let h = copy_harness();
+    let id = common::held_after_copy(&h, "movie-direct");
+    let copy = common::ProbeHold::on(&h, &["backup"]);
+    h.scan_waits_for_lookups(false);
+    h.remove("tok0");
+    h.insert("tok0", "disc-b");
+    h.deliver();
+    assert!(copy.wait_reached(), "the second disc's copy never started");
+    let mut c = client(&h);
+    let old = document(&mut c, &id);
+    updates(&mut c, &id);
+    let film = json!({"overrides": {"titles": [{"title": 0, "role": "feature"}]}});
+    c.ok("review_action", approving(&old, film.clone()));
+    assert_eq!(updates(&mut c, &id), [("NeedsReview".to_string(), Some(true))]);
+    assert_eq!(refusal_of(&mut c, "review_action", approving(&old, film.clone())), answered_already(&id));
+    let now = document(&mut c, &id);
+    let waits = (Some(RefusalCode::AnsweredAlready), format!("job {id} is already being answered"));
+    assert_eq!(refusal_of(&mut c, "review_action", approving(&now, film.clone())), waits);
+    if !is_delivered {
+        h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::ReviewApproved { .. })));
+        copy.release();
+        let taken_back = |push: &Envelope| {
+            push.kind == "job_update" && push.payload["id"] == json!(id) && push.payload.get("answered").is_none()
+        };
+        let told = c.until("the answer taken back", taken_back);
+        assert_eq!(told.last().unwrap().payload["state"]["state"], "NeedsReview");
+        assert_eq!(seen_answered(&h, &id), None);
+        h.allow_persists();
+        let again = document(&mut c, &id);
+        c.ok("review_action", approving(&again, film));
+    }
+    copy.release();
+    let on = c.until_state(Some(&id), "Extracting");
+    assert_eq!(on.get("answered"), None, "{on}");
+}
+
+/// RF-R5: a `retry` that waits for the slot is no answer: the job has failed and says so.
+#[test]
+fn a_retry_that_waits_for_its_turn_is_no_answer() {
+    let h = one_track();
+    let (id, _) = hold_two_subs(&h);
+    let mut c = client(&h);
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::DecisionDone { .. })));
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    h.wait("the decision that failed", |h| h.state_of(&id) == "Failed");
+    h.allow_persists();
+    let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+    updates(&mut c, &id);
+    c.ok("retry", json!({"job": id}));
+    let told = updates(&mut c, &id);
+    assert!(told.iter().all(|(state, answered)| state == "Failed" && answered.is_none()), "{told:?}");
+    assert_eq!((h.state_of(&id).as_str(), seen_answered(&h, &id)), ("Failed", None));
+    slot.release();
+    let on = c.until_state(Some(&id), "Decided");
+    assert_eq!(on.get("answered"), None, "{on}");
+}
+
+/// RF-R5: the slot is granted, but the approval cannot be written into the job's record, so it is gone and the job is
+/// held as before. The clients are told that it waits for an answer again, and its sheet takes one.
+#[test]
+fn an_answer_that_could_not_be_delivered_is_taken_back() {
+    let h = one_track();
+    let (id, target) = hold_two_subs(&h);
+    let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    updates(&mut c, &id);
+    h.refuse_persists(|_, transition| matches!(transition.event, Some(Event::ReviewApproved { .. })));
+    c.ok("review_action", approving(&doc, json!({})));
+    assert_eq!(updates(&mut c, &id), [("NeedsReview".to_string(), Some(true))]);
+    slot.release();
+    let of_the_job = |push: &Envelope| push.kind == "job_update" && push.payload["id"] == json!(id);
+    let told = c.until("the answer taken back", |push| of_the_job(push) && push.payload.get("answered").is_none());
+    assert_eq!(told.last().unwrap().payload["state"]["state"], "NeedsReview");
+    assert_eq!(seen_answered(&h, &id), None);
+    h.allow_persists();
+    fs::remove_file(&target).unwrap();
+    c.ok("review_action", approving(&doc, json!({})));
+    filed(&h, &id);
+}
+
+/// A review.json that is there and cannot be read is no empty one: nobody could tell whether the job was answered. The
+/// sheet and every answer that brings a stamp are refused with the file and the reason, until it can be read again.
+#[test]
+fn a_review_file_that_cannot_be_read_is_not_taken_for_none() {
+    let h = one_track();
+    let (id, _) = hold_two_subs(&h);
+    let mut c = client(&h);
+    let doc = document(&mut c, &id);
+    let review = h.job_dir(&id).join("review.json");
+    fs::create_dir(&review).unwrap();
+    let discard = json!({"job": id, "stamp": doc.stamp});
+    let approval = approving(&doc, json!({}));
+    for (kind, payload) in [("review", json!({"job": id})), ("review_action", approval), ("discard", discard.clone())] {
+        let (code, message) = refusal_of(&mut c, kind, payload);
+        assert!(code.is_none() && message.starts_with(&format!("{}: ", review.display())), "{kind}: {message}");
+    }
+    assert_eq!(h.state_of(&id), "NeedsReview");
+    fs::remove_dir(&review).unwrap();
+    assert_eq!(document(&mut c, &id).stamp, doc.stamp);
+    assert_eq!(c.ok("discard", discard), Value::Null);
+}
+
 /// KP3-R9: an approval that only names a track with the word it stands as is recorded, in review.json and in the disc's
 /// remembered file, though it changes nothing; and so is one with nothing in it of a job whose two tracks were asked
 /// about. A job held for the file at its path alone was asked nothing: approved with nothing, it writes neither file.
 #[test]
 fn an_approval_that_only_confirms_writes_both_files() {
-    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
-    let one_track = || Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &["movie-direct"], settings.clone());
     for (h, asks, confirms) in [(harness(), true, true), (harness(), true, false), (one_track(), false, false)] {
         let (id, target) = hold_two_subs(&h);
         let mut c = client(&h);

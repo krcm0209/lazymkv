@@ -123,6 +123,7 @@ fn doc_of(points: Vec<Point>, items: Vec<Item>) -> ReviewDoc {
         folder: None,
         extras_kept: false,
         extras: Vec::new(),
+        stamp: None,
     }
 }
 
@@ -534,6 +535,38 @@ fn x_asks_for_the_word_discard() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(kinds(&requests), ["review", "discard_preview"], "the preview is read-only; discard is not sent");
     assert!(out.ends_with("Nothing was changed.\n"), "{out}");
+}
+
+/// RF-R3: what is sent from a sheet brings back the sheet's stamp: an approval, a change of a filed job, and a discard,
+/// with an identity to remember or without. Of two sheets it is the later one's. A sheet of an older engine has none,
+/// and then nothing is sent for it. (`lazymkvctl discard` shows no sheet and sends none:
+/// `discard_asks_with_the_size_and_sends_on_the_word`.)
+#[test]
+fn what_is_sent_brings_back_the_sheets_stamp() {
+    let stamped = |mut doc: ReviewDoc, stamp: &str| {
+        doc.stamp = Some(stamp.to_string());
+        doc
+    };
+    let preview = || Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let done = || Say::Ok(Value::Null);
+    let mut to_remember = held_for(vec![ReviewReason::FilmTooShort]);
+    to_remember.not_ripped = 1;
+    let another = Say::Ok(value_of(&stamped(other_show_doc(), "0c-0d")));
+    let rows = [
+        (rip_doc(), vec!["review", JOB, "--yes"], vec![done()], "", "review_action", "0a-0b"),
+        (filed_doc(), vec!["review", JOB], vec![done()], "s\nc\ny\n", "review_action", "0a-0b"),
+        (rip_doc(), vec!["review", JOB], vec![preview(), done()], "x\ndiscard\n", "discard", "0a-0b"),
+        (to_remember, vec!["review", JOB], vec![preview(), done()], "\n\nr\ny\ndiscard\n", "discard", "0a-0b"),
+        (show_doc(), vec!["review", JOB], vec![another, done()], "2\n\n\n\n\ny\n", "review_action", "0c-0d"),
+    ];
+    for (doc, argv, then, stdin, kind, stamp) in rows {
+        let (code, out, err, requests) = review(&argv, &stamped(doc, "0a-0b"), then, stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{argv:?}: {out}");
+        let last = requests.last().unwrap();
+        assert_eq!((&last["type"], &last["payload"]["stamp"]), (&json!(kind), &json!(stamp)), "{argv:?}");
+    }
+    let (_, _, _, requests) = review(&["review", JOB, "--yes"], &rip_doc(), vec![done()], "", true);
+    assert_eq!(requests[1]["payload"].get("stamp"), None, "{requests:?}");
 }
 
 #[test]
