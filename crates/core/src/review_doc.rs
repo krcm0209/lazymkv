@@ -902,34 +902,36 @@ fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
     }
 }
 
-/// The refusal of a role for an extra that was left out for `why`: it has no file to be the film or an episode. Use:
-/// `not_copied_for`, `check_titles`, `review_tv::check_episodes`, the engine's Decide.
-pub fn not_copied(title: u32, why: &str) -> String {
-    format!("title {title} was not copied from the disc: {}. Rip the disc again to have it.", shown_text(why))
+/// The refusal of a role for an extra, whose key is `key`, that was left out for `why`: it has no file to be the film
+/// or an episode. Use: `not_copied_for`, `check_titles`, `review_tv::check_episodes`, the engine's Decide.
+pub fn not_copied(title: u32, key: &str, why: &str) -> Refusal {
+    let why = shown_text(why);
+    let message = format!("title {title} was not copied from the disc: {why}. Rip the disc again to have it.");
+    Refusal::new(RefusalCode::NotCopied, message).about(key)
 }
 
 /// The refusal of `role` for `title` when the title has no file: a title of a copy job that was never extracted takes
 /// no role (T36-R21, T36-E21: sentence 14 on a filed job, sentence 23 at a hold after the extraction), and an extra
 /// that was left out can still be one. None when nothing is refused. Use: `check_titles`, `review_tv::check_episodes`.
-pub(crate) fn has_no_file(doc: &ReviewDoc, title: &DocTitle, role: &TitleRole) -> Option<String> {
+pub(crate) fn has_no_file(doc: &ReviewDoc, title: &DocTitle, role: &TitleRole) -> Option<Refusal> {
     let is_out = match role {
         TitleRole::Ignored => true,
         TitleRole::Extra => title.left_out.is_some(),
         TitleRole::Feature | TitleRole::Cut { .. } | TitleRole::Episodes { .. } => false,
     };
     (title.not_extracted && !is_out).then(|| match (&title.left_out, doc.held) {
-        (Some(why), _) => not_copied(title.scan_title, why),
-        (None, HeldAs::Filed) => not_extracted(title.scan_title),
-        (None, _) => not_extracted_at_hold(title.scan_title),
+        (Some(why), _) => not_copied(title.scan_title, &title.key, why),
+        (None, HeldAs::Filed) => not_extracted(title.scan_title).into(),
+        (None, _) => not_extracted_at_hold(title.scan_title).into(),
     })
 }
 
 /// `not_copied` when `title` was left out and `word` calls it anything but an extra or not wanted.
-fn not_copied_for(title: &DocTitle, word: &str) -> Option<String> {
+fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
     let why = title.left_out.as_ref()?;
     let said = review_tv::episode_answer(&title.key, word, None, true);
     let is_out = matches!(said, Ok(TitleRole::Ignored | TitleRole::Extra));
-    (!is_out).then(|| not_copied(title.scan_title, why))
+    (!is_out).then(|| not_copied(title.scan_title, &title.key, why))
 }
 
 /// How many extras are filed that have no row of their own on the sheet; None for none. Those are the ones that the
@@ -2839,7 +2841,7 @@ pub fn answers_given(
             doc.titles.iter().find_map(|title| Some((title, title.items.iter().find(|item| item.id == *id)?)));
         let (title, item) = found.ok_or_else(|| no_item(doc, id))?;
         if let Some(refused) = not_copied_for(title, word) {
-            return Err(refused.into());
+            return Err(refused);
         }
         if item.kind != ItemKind::Episode {
             offered(doc, id, word)?;
@@ -3070,7 +3072,7 @@ fn check_titles(doc: &ReviewDoc, entries: &[TitleOverrideEntry]) -> Result<(), R
     }
     let titled = |entry: &TitleOverrideEntry| doc.titles.iter().find(|shown| shown.scan_title == entry.title);
     if let Some(refused) = entries.iter().find_map(|entry| has_no_file(doc, titled(entry)?, &entry.role)) {
-        return Err(refused.into());
+        return Err(refused);
     }
     // An extra is not the film, so it is no title to file by itself.
     let is_left = |entry: &TitleOverrideEntry| matches!(entry.role, TitleRole::Ignored | TitleRole::Extra);
@@ -4411,6 +4413,11 @@ mod tests {
         let mut held = copy_hold(&copied);
         held.titles[2].copy_index = None;
         let copy = copy_doc(&held, &copied);
+        // Two titles, the second an extra that was left out.
+        let rivals_disc = rival_disc();
+        let mut left_out = rivals(&rivals_disc);
+        left_out.titles[1].left_out = Some("it could not be read".to_string());
+        let left_out = sheet(&left_out, &rivals_disc, false);
         let copy_tracks = "job job-1 is held after its copy: its tracks are answered once its titles are extracted";
         let one_file = "titles 2 and 5 are given the same role and name, so both would be one file";
         let an_extra = "title 4 is an extra and takes no answer here";
@@ -4571,6 +4578,12 @@ mod tests {
                 "title 7 is not in the copy's scan, so it cannot be extracted",
                 RefusalCode::NotCopied,
                 Some("t02-00807"),
+            ),
+            (
+                said(&left_out, SECOND_ID, "feature"),
+                "title 5 was not copied from the disc: it could not be read. Rip the disc again to have it.",
+                RefusalCode::NotCopied,
+                Some(RIVAL),
             ),
             (
                 given(&chosen, drops(&[1, 8])),
@@ -8297,14 +8310,15 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     fn a_title_that_was_never_extracted_cannot_be_given_a_role_after_filing() {
         let disc = copy_disc();
         let doc = sheet(&filed_copy(&disc, Mode::Copy), &disc, false);
-        let given = |entries: Vec<TitleOverrideEntry>| check(&doc, &roles(entries));
+        // The whole refusal: this one has no code and no place.
+        let given = |entries: Vec<TitleOverrideEntry>| super::check(&doc, &roles(entries));
         let feature = || entry(SCAN_TITLE, TitleRole::Feature);
         let no_role = |title| entry(title, TitleRole::Ignored);
         // A feature, or a cut, for a title that was never extracted: sentence 14, for the title named.
         let refused = given(vec![feature(), entry(SECOND, TitleRole::Feature)]);
-        assert_eq!(refused, Err(sentence_14(SECOND)));
+        assert_eq!(refused, Err(sentence_14(SECOND).into()));
         let refused = given(vec![feature(), no_role(SECOND), entry(THIRD, cut("Extended Cut"))]);
-        assert_eq!(refused, Err(sentence_14(THIRD)));
+        assert_eq!(refused, Err(sentence_14(THIRD).into()));
         // Not wanted is what it stands as, so it is taken; so is a role for the title that was extracted.
         assert_eq!(given(vec![feature(), no_role(SECOND), no_role(THIRD)]), Ok(()));
         let cut_it = given(vec![entry(SCAN_TITLE, cut("Extended Cut")), no_role(SECOND), no_role(THIRD)]);
@@ -8319,12 +8333,14 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(doc.held, HeldAs::Gate);
         let never: Vec<bool> = doc.titles.iter().map(|title| title.not_extracted).collect();
         assert_eq!(never, vec![false, true, true]);
-        let given = |entries: Vec<TitleOverrideEntry>| check(&doc, &roles(entries));
+        // The whole refusal: this one has no code and no place.
+        let given = |entries: Vec<TitleOverrideEntry>| super::check(&doc, &roles(entries));
         let film = entry(SCAN_TITLE, TitleRole::Feature);
         let none = |title| entry(title, TitleRole::Ignored);
         let refused = given(vec![film.clone(), entry(SECOND, cut("Extended Cut")), none(THIRD)]);
-        assert_eq!(refused, Err(sentence_23(SECOND)));
-        assert_eq!(given(vec![film.clone(), none(SECOND), entry(THIRD, TitleRole::Feature)]), Err(sentence_23(THIRD)));
+        assert_eq!(refused, Err(sentence_23(SECOND).into()));
+        let refused = given(vec![film.clone(), none(SECOND), entry(THIRD, TitleRole::Feature)]);
+        assert_eq!(refused, Err(sentence_23(THIRD).into()));
         assert_eq!(given(vec![film, none(SECOND), none(THIRD)]), Ok(()));
     }
 

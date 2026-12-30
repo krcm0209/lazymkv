@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use common::{without_the_questions, Client};
+use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
 use lazymkv_core::plan::guards::ShortFilm;
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_dev::cmd::decide::{decide_doc, read_decide_inputs, rec_folder, DecideInputs, DecisionEntry};
 use lazymkv_dev::cmd::plan::PlanOptions;
@@ -3030,7 +3032,7 @@ fn an_approval_with_no_movies_folder_set_holds_the_film_again() {
 }
 
 /// The job's own staging folder may not lie inside a library folder, so a folder that holds it is not taken: the
-/// approval is refused with the settings' own sentence, and nothing of the job changes.
+/// approval is refused with the settings' own sentence and the library folder's code, and nothing of the job changes.
 #[test]
 fn a_folder_that_holds_the_jobs_staging_folder_is_refused() {
     let h = harness(&[], json!({"movies_root": null, "tuning_root": null}));
@@ -3044,9 +3046,14 @@ fn a_folder_that_holds_the_jobs_staging_folder_is_refused() {
     set_settings(&h, json!({"staging_root": "/elsewhere/staging", "movies_root": around.to_str().unwrap()}));
     let (before, first) = (own_settings(&h, &id), h.transitions(&id).len());
     let mut c = copy_client(&h);
-    let refusal = c.err("review_action", json!({"job": id, "action": "approve", "overrides": {}}));
     let head = format!("staging_root {} is inside movies_root {}: ", work.display(), around.display());
-    assert!(refusal.starts_with(&head), "{refusal}");
+    match c.request("review_action", json!({"job": id, "action": "approve", "overrides": {}})) {
+        Reply::Error { message, code, about, .. } => {
+            assert!(message.starts_with(&head), "{message}");
+            assert_eq!((code, about), (Some(RefusalCode::LibraryFolder), None));
+        }
+        other => panic!("not refused: {other:?}"),
+    }
     h.settle();
     assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("NeedsReview", first));
     assert_eq!(own_settings(&h, &id), before);

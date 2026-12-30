@@ -120,7 +120,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use lazymkv_core::check_text::CheckCode;
-    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, EngineInfo, JobSummary, OutputStream, Push,
+    use lazymkv_core::ipc::{error_line, push_line, reply_ok, EngineInfo, JobSummary, OutputStream, Push,
         SelfTestCheck};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
     use lazymkv_core::plan::Mode;
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn an_answer_is_read_in_every_protocol() {
         let foreign = |line: String| changed(&line, |message| message["v"] = json!(2));
-        let refused = reply_error(Some(4), "protocol version 1 is not supported", &[]);
+        let refused = error_line(Some(4), "protocol version 1 is not supported");
         let expected = |result| Incoming::Answer { id: 4, result };
         for line in [refused.clone(), foreign(refused)] {
             assert_eq!(incoming(&line, OWN), expected(Err("protocol version 1 is not supported".into())));
@@ -227,7 +227,7 @@ mod tests {
         // A refusal without words is one all the same.
         assert_eq!(incoming(r#"{"v":2,"type":"error","id":4}"#, OWN), expected(Err(String::new())));
         // An answer to nobody's request.
-        assert_eq!(incoming(&reply_error(None, "the line is not a JSON message", &[]), OWN), Incoming::Unknown);
+        assert_eq!(incoming(&error_line(None, "the line is not a JSON message"), OWN), Incoming::Unknown);
     }
 
     #[test]

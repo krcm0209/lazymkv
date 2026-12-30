@@ -4162,7 +4162,7 @@ impl Step<'_> {
         let left_out = self.job.record.titles.iter().filter_map(|title| Some((title, title.left_out.as_deref()?)));
         for (title, why) in left_out {
             if titles.iter().any(|planned| planned.key == title.key) {
-                return Err(unknown(failed, not_copied(title.scan_title, why)));
+                return Err(unknown(failed, not_copied(title.scan_title, &title.key, why).message));
             }
         }
         self.probe_titles(&titles, failed)?;

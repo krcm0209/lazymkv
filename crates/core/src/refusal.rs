@@ -141,7 +141,8 @@ pub struct Refusal {
     /// What is wrong. None for an error of a program and for a file that cannot be read or written.
     pub code: Option<RefusalCode>,
     /// The place the sentence speaks of: an answer's ID (`identity`, `season`, `folder`, `first`, an item) or a title's
-    /// key. None when it speaks of the job, or of a title that the sheet does not show.
+    /// key. It can name something that the sheet does not show, such as `title 7 sub 3`: a reader that does not find it
+    /// shows the sentence without a place. None when the sentence speaks of the job, or of a title by its number alone.
     pub about: Option<String>,
 }
 

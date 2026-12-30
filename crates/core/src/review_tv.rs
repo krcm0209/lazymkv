@@ -1565,7 +1565,7 @@ pub fn check_episodes(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refu
         // Numbers for a title of a copy job that was never extracted are not refused here, as before.
         let numbered = title.left_out.is_none() && matches!(entry.role, TitleRole::Episodes { .. });
         if let Some(refused) = has_no_file(doc, title, &entry.role).filter(|_| !numbered) {
-            return Err(refused.into());
+            return Err(refused);
         }
     }
     if let Some(answered) = overrides.season {
@@ -4163,7 +4163,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let (feature, ignored) = (TitleRole::Feature, TitleRole::Ignored);
 
         // Three titles whose numbers are suggestions; the same with numbers that stand in season 3; with numbers that
-        // stand in no season; and nine titles held after their copy, which lacks one.
+        // stand in no season; nine titles held after their copy, which lacks one; and three episodes with two extras,
+        // the second of them left out.
         let (disc, mut record) = three();
         let show = sheet(&record, &disc, &Given::default());
         let (_, stands) = mapped();
@@ -4176,6 +4177,9 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let copy = copy_sheet(&copy_hold(&copied, &[LACKING]), &season_1(), &copied);
         let lacking = copy.titles.iter().find(|title| title.scan_title == LACKING).unwrap().key.clone();
         let second = copy.titles.iter().find(|title| title.scan_title == 2).unwrap().key.clone();
+        let (disc, mut record) = three_and_two_extras();
+        record.titles[4].left_out = Some("it could not be read".to_string());
+        let left_out = sheet(&record, &disc, &keeping_extras(Given::default()));
         let films = "job job-1: a film's titles take film roles, not episode numbers.";
 
         assert_refusals(vec![
@@ -4279,6 +4283,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
                 "title 8 is not in the copy's scan, so it cannot be extracted",
                 RefusalCode::NotCopied,
                 Some(lacking.as_str()),
+            ),
+            (
+                refused(&left_out, &given(&[(4, episodes(3, &[4]))])),
+                "title 4 was not copied from the disc: it could not be read. Rip the disc again to have it.",
+                RefusalCode::NotCopied,
+                Some("t04-00005"),
             ),
         ]);
     }
