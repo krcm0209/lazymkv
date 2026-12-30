@@ -1080,27 +1080,36 @@ fn a_drives_name_comes_with_makemkvs_listing() {
     assert_eq!(drives(&named), drives(&disc), "nothing else has changed");
 }
 
-/// SP-E80, over the copy of a whole disc: every update of the job says that its disc is in, and the first one after the
-/// drive is empty says it no more.
+/// SP-E80, over the copy of a whole disc: every update of the job says that its disc is in until it is out, and none
+/// does from then on. The drive says that it is empty, and the step that opens it says that it is done. Either can
+/// reach the engine first: the update of `Ejected` is without the disc already, or it still has it and one more
+/// update follows.
 #[test]
 fn a_job_says_where_its_disc_is_until_it_is_out() {
     let h = stand_in(&[DISC_A]);
     let (mut c, _) = opened(&h);
-    let place = |envelope: &Envelope| envelope.payload.get("disc").cloned();
     let is_update = |envelope: &Envelope| envelope.kind == "job_update";
+    let place = |update: &Envelope| update.payload.get("disc").cloned();
+    let is = |e: &Envelope, state: &str| is_update(e) && e.payload["state"]["state"] == json!(state);
     h.insert("tok0", DISC_A);
     h.deliver();
-    let told = c.until("Ejected", |e| is_update(e) && e.payload["state"]["state"] == json!("Ejected"));
+    let told = c.until("a job without its disc", |e| is_update(e) && place(e).is_none());
+    let (out, before) = told.split_last().expect("the disc is out");
     let updates: Vec<&Envelope> = told.iter().filter(|envelope| is_update(envelope)).collect();
-    assert_eq!(updates[0].payload["state"]["state"], json!("Detected"));
-    for update in updates {
+    assert!(is(updates[0], "Detected"), "{}", updates[0].payload);
+    for update in before.iter().filter(|envelope| is_update(envelope)) {
         assert_eq!(place(update), Some(json!("in")), "{}", update.payload);
     }
-    h.remove("tok0");
-    h.deliver();
-    let told = c.until("a job without its disc", |e| is_update(e) && place(e).is_none());
+    let ejected = told.iter().position(|e| is(e, "Ejected")).expect("the place goes no earlier than that");
+    // When the step came first, the job says so before its drive does.
     let drives_say = |e: &Envelope| e.kind == "overview" && drives(&e.payload) == ["tok0 empty"];
-    assert!(!told.iter().any(drives_say), "the job says so before its drive does");
+    assert!(!told[ejected..].iter().any(drives_say), "{told:?}");
+
+    if !is(out, "Filed") {
+        for update in c.until("Filed", |e| is(e, "Filed")).iter().filter(|envelope| is_update(envelope)) {
+            assert_eq!(place(update), None, "{}", update.payload);
+        }
+    }
 }
 
 // ---- The desktop app ----
