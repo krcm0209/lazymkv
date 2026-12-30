@@ -215,7 +215,7 @@ scans every pull request.
 |---|---|---|
 | `crates/core` | library | Every decision, with no I/O: the MakeMKV output parser and disc model, identification, the title planner, the audio and subtitle rules, naming, the check of a rip against its scan, confidence, the job state machine, the review sheet, and the decoders for bitmap subtitles. |
 | `crates/platform` | library | What lazymkv asks of the operating system (drives, eject, shares, the credential store, child processes, the named pipe) as traits, with the Windows implementations and in-memory fakes. |
-| `crates/tools` | library | Drivers for `makemkvcon`, `mkvmerge`, `ffprobe`, `ffmpeg` and the OCR worker: command lines, watchdogs, parsed output, and finding each tool. |
+| `crates/tools` | library | Drivers for `makemkvcon`, `ffprobe`, `ffmpeg` and the OCR worker: command lines, watchdogs, parsed output, and finding each tool. |
 | `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
 | `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
 | `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |
