@@ -497,8 +497,8 @@ impl Found {
              count as by the measure, and {renamed} of them change between (Forced) and (Other); of {elsewhere} kept \
              subtitle tracks in another language than English {both} are counted and measured, {uncounted} have no \
              count, {by_count} are short by the count and not by the measure, {by_measure} by the measure and not by \
-             the count; titles with other tracks than the listing: {:?}; {} folders with a header.json or mkvmerge.json found = {} \
-             compared + {} not compared: {:?}",
+             the count; titles with other tracks than the listing: {:?}; {} folders with a header.json or \
+             mkvmerge.json found = {} compared + {} not compared: {:?}",
             self.titles,
             self.sound.line(),
             self.subtitles.line(),
@@ -1482,7 +1482,8 @@ fn every_shape_of_recording_is_found_and_accounted_for() {
     let planned = [found.due_of(Kind::Movie), found.due_of(Kind::Episode), found.due_of(Kind::NotPlanned)];
     assert_eq!(planned.map(|[titles, files]| [titles[0], files[0]]), [[3, 1], [0, 0], [1, 1]]);
     let line = found.line();
-    assert!(line.contains("; 8 folders with a header.json or mkvmerge.json found = 4 compared + 4 not compared: {"), "{line}");
+    let found = "; 8 folders with a header.json or mkvmerge.json found = 4 compared + 4 not compared: {";
+    assert!(line.contains(found), "{line}");
     let root = tree.0.display().to_string();
     for private in ["a-disc", "b-run", "job-", "t00", "x1", "Made Up", "4242", root.as_str()] {
         assert!(!line.contains(private), "{private} in {line}");

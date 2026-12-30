@@ -675,6 +675,22 @@ fn a_first_decide_reads_ffprobes_header_in_place_of_mkvmerges() {
     assert!(!log.contains("decide inputs read back"), "{log}");
 }
 
+/// FM-9: a title whose folder has lost its header is not filed, and the job's message names both files. The header is
+/// removed when the remux starts, after the last reader that takes a recording's folder.
+#[test]
+fn a_title_folder_without_a_header_fails_naming_both_files() {
+    let h = harness(&["movie-direct"], settings());
+    h.insert("tok0", DISC);
+    let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
+    let folder = h.job_dir(&id).join("t00-00800");
+    let header = folder.join("mkvmerge.json");
+    h.on_spawn(&["--track-order"], move || fs::remove_file(&header).unwrap());
+    h.run_until("Failed");
+    let message = h.record(&id).message.expect("a failed job says why");
+    let [new, old] = ["header.json", "mkvmerge.json"].map(|name| folder.join(name).display().to_string());
+    assert!(message.contains(&format!("neither {new} nor {old} is there")), "{message}");
+}
+
 /// The PR #6 review's V14 (R-B1, RR1-14): a Decide after a restart reads the job's remembered.json back with dev's
 /// readers and applies the same track overrides, even with the data folder's remembered decision gone: Decide never
 /// reads the data folder's file. The remembered decision keeps movie-direct's one audio stream first and as the

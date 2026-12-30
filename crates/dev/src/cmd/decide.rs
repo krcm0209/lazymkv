@@ -174,9 +174,8 @@ parsed, or a library root in the settings file that is not absolute (a map never
 with a meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence
 clone is not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again
 (TMDB_TOKEN unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file
-that is
-missing, of another format or holds anything but sessions changes no exit code: the plan section is skipped, naming
-the file.
+that is missing, of another format or holds anything but sessions changes no exit code: the plan section is skipped,
+naming the file.
 ";
 /// The level folders of a label: the folders the tuning harness measures. Py: audio_dataset.find_folders' glob.
 const LEVEL_FOLDERS: &str = "audio-levels-20ms-*";
@@ -1058,7 +1057,7 @@ struct ContentVerdicts {
 /// The file phase of one rip label (RP14, spec 6.4 step 11), as phase 2's engine runs it after a Direct rip, rendered
 /// from the read inputs (K5): it reads no file. The label's title (`doc.reconcile.title`, with the selection decide
 /// used) must be one of `plan`'s titles (Err "the plan does not include title <n> (planned: <titles>)"). The scan
-/// (`inputs.scan`) is typed (`disc::disc`) and the rip's mkvmerge.json (`inputs.ident`) is verified against the scan's
+/// (`inputs.scan`) is typed (`disc::disc`) and the rip's header (`inputs.ident`) is verified against the scan's
 /// title with the rip log (`verify::verify_rip`, spec 6.2 step 7), whose pairs map every file track onto its scan
 /// stream. The title is narrowed to the selected streams (`verify::rip_title`, the one copy `retune --subtitles`
 /// shares), so a rip with the eng selection is decided over the streams it holds. The facts of `inputs.file`, each
@@ -1690,8 +1689,8 @@ mod tests {
     use lazymkv_core::robot::parse;
     use lazymkv_core::settings::Settings;
     use lazymkv_core::subtitle::text::{Class, Decision, Role, SubsStreamJson};
-    use lazymkv_core::testsupport::{header_json, 
-        commentary, level_file_text, programme, raw_file_text, scan_text, search_json, tmdb_movie_json,
+    use lazymkv_core::testsupport::{
+        commentary, header_json, level_file_text, programme, raw_file_text, scan_text, search_json, tmdb_movie_json,
     };
     use lazymkv_core::tracks::audio::{Alignment, AudioDrop};
     use lazymkv_core::tracks::subtitle::SubtitleDrop;

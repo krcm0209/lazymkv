@@ -30,7 +30,7 @@ use crate::audio::rule::{
 };
 use crate::lang::NO_LANGUAGE;
 use crate::recording::files::{FfprobeStream, FfprobeStreams};
-use crate::recording::header::{header_of, HEADER, OLD_HEADER};
+use crate::recording::header::header_of;
 use crate::recording::{
     py_float, py_int, py_int_value, py_repr, py_repr_str, py_str, py_truthy, read_json, read_text, Encoding, Errors,
     Ordered, PathKey, Tree,
@@ -312,9 +312,8 @@ pub fn levels_args(tree: &dyn Tree, slug_dir: &PathKey, label: &str) -> Result<V
             py_str(&sib.bytes)
         );
         (ffprobe_audio(&streams), source)
-    } else if let Some(header) = header_of(tree, &d) {
+    } else if let Some((name, header)) = header_of(tree, &d) {
         let ident = header?;
-        let name = if tree.exists(&d.join(HEADER)) { HEADER } else { OLD_HEADER };
         let mut audio = Vec::new();
         for t in &ident.tracks {
             if t.r#type != "audio" {

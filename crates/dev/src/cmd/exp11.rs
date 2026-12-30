@@ -677,6 +677,15 @@ mod tests {
     }
 
     #[test]
+    fn exp11_does_not_read_past_a_header_that_is_broken() {
+        let tmp = TempDir::new("broken-header");
+        write_m(&tmp);
+        tmp.write("m/eng-only/header.json", "{}");
+        let why = "lazymkv-dev exp11: error: m/eng-only/header.json: the header holds no chapter list\n";
+        assert_eq!(run_in(&tmp.0, &["match", "m", "0", "eng-only"]), (2, String::new(), why.to_string()));
+    }
+
+    #[test]
     fn exp11_a_title_the_scan_does_not_list_exits_1() {
         let tmp = TempDir::new("unlisted");
         write_m(&tmp);

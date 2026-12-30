@@ -15,7 +15,7 @@ use crate::robot::{duration_seconds, int_attr, parse, Attrs, Scan};
 pub const TYPE: [(&str, &str); 3] = [("Video", "video"), ("Audio", "audio"), ("Subtitles", "subtitles")];
 /// The duration check's symmetric tolerance in seconds, for every format. Py: DURATION_TOLERANCE_S.
 pub const DURATION_TOLERANCE_S: i64 = 2;
-/// MakeMKV's log of the call that wrote the file, looked for beside mkvmerge.json in this order. Py: RIP_LOG_NAMES.
+/// MakeMKV's log of the call that wrote the file, looked for beside the rip's header in this order. Py: RIP_LOG_NAMES.
 pub const RIP_LOG_NAMES: [&str; 2] = ["rip.txt", "extract.txt"];
 
 /// A stream the scan predicts in the file. Field names and value types are the Python row's (reconcile.json).

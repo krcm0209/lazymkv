@@ -697,7 +697,10 @@ mod runs {
     fn a_rip_with_ffprobes_header_is_judged_as_one_with_mkvmerges() {
         let (evidence, text) = trees(&[
             disc_b(vec![("eng-only", 1, "regular", "read", true), ("eng-only", 2, "sdh", "watched", true)], true),
-            disc_d(vec![("all-tracks", 2, "closed-captions", "read", true), ("all-tracks", 3, "regular", "read", true)]),
+            disc_d(vec![
+                ("all-tracks", 2, "closed-captions", "read", true),
+                ("all-tracks", 3, "regular", "read", true),
+            ]),
         ]);
         let old = judge(&evidence, Some(&text), &spec_row14(), &Settings::default());
         let new = judge(&with_new_headers(&evidence), Some(&text), &spec_row14(), &Settings::default());

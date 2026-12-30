@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -3430,27 +3430,16 @@ impl Step<'_> {
     /// file and the read or parse error. Def: FM-9. Use: FM-9.
     fn staged_header(&self, key: &str) -> Result<MkvmergeIdent, String> {
         let folder = self.job.job_dir.join(key);
-        let unread = RefCell::new(None);
-        let header = header_in(&|name| {
-            let path = folder.join(name);
-            match fs::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    unread.replace(Some(format!("{}: {error}", path.display())));
-                    Some(Vec::new())
-                }
-            }
-        });
-        if let Some(error) = unread.into_inner() {
-            return Err(error);
-        }
-        let Some(header) = header else {
-            let (new, old) = (folder.join(HEADER), folder.join(OLD_HEADER));
-            return Err(format!("neither {} nor {} is there", new.display(), old.display()));
+        let shown = |name: &str| folder.join(name).display().to_string();
+        let read = |name: &str| match fs::read(folder.join(name)) {
+            Ok(bytes) => Some(Ok(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => Some(Err(format!("{}: {error}", shown(name)))),
         };
-        // The error begins with the file's name.
-        header.map_err(|error| format!("{}{MAIN_SEPARATOR}{error}", folder.display()))
+        match header_in(&read, &shown) {
+            Some((_, header)) => header,
+            None => Err(format!("neither {} nor {} is there", shown(HEADER), shown(OLD_HEADER))),
+        }
     }
 
     /// The staged file's verification report, the call VerifyFile in Ripping made (design part 5.6 step 7):

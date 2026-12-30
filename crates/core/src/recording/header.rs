@@ -3,11 +3,10 @@
 //! stream:stream_tags:stream_disposition:format:chapter -of json <file>`.
 
 use super::files::{MkvChapters, MkvContainer, MkvContainerProperties, MkvTrack, MkvmergeIdent};
-use super::{decode_text, Encoding, Errors, Missing, Ordered, PathKey, ReadError, Tree};
+use super::{decode_text, py_repr_str, Encoding, Errors, Ordered, PathKey, Tree};
 use crate::lang::bibliographic;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// The name of the file that holds a rip's header in its title's folder, as `ffprobe` wrote it (FM-R4). Def: FM-2.
@@ -70,18 +69,27 @@ pub fn file_header(header: &[u8]) -> Result<MkvmergeIdent, String> {
     })
 }
 
-/// The rip's header in a title's folder: `HEADER` when it is there, else `OLD_HEADER` (FM-R4). `read` gives a file of
-/// that folder by its name, None when it is not there; None when neither is. A byte-order mark is allowed, as in
-/// `read_json`. The error of a file that cannot be understood begins with its name. Def: FM-2. Use: FM-2, FM-9.
-pub fn header_in(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Result<MkvmergeIdent, String>> {
-    let text = |bytes: Vec<u8>| decode_text(&bytes, Encoding::Utf8Sig, Errors::Strict);
-    if let Some(bytes) = read(HEADER) {
-        let header = text(bytes).and_then(|text| file_header(text.as_bytes()));
-        return Some(header.map_err(|error| format!("{HEADER}: {error}")));
-    }
-    let header = text(read(OLD_HEADER)?);
-    let header = header.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()));
-    Some(header.map_err(|error| format!("{OLD_HEADER}: {error}")))
+/// The rip's header in a title's folder: `HEADER` when it is there, else `OLD_HEADER` (FM-R4), with the name of the
+/// file that was taken; None when neither is there. `read` gives a file of that folder by its name, None when it is not
+/// there; its error, for a file that is there and cannot be read, holds the file's path and comes back as it is. The
+/// error of a file that cannot be understood begins with the file as `shown` names it. A byte-order mark is allowed, as
+/// in `read_json`. Def: FM-2. Use: FM-2, FM-9.
+pub fn header_in(
+    read: &dyn Fn(&str) -> Option<Result<Vec<u8>, String>>,
+    shown: &dyn Fn(&str) -> String,
+) -> Option<(&'static str, Result<MkvmergeIdent, String>)> {
+    let (name, bytes) = match read(HEADER) {
+        Some(bytes) => (HEADER, bytes),
+        None => (OLD_HEADER, read(OLD_HEADER)?),
+    };
+    let header = bytes.and_then(|bytes| {
+        let header = decode_text(&bytes, Encoding::Utf8Sig, Errors::Strict).and_then(|text| match name {
+            HEADER => file_header(text.as_bytes()),
+            _ => serde_json::from_str(&text).map_err(|error| error.to_string()),
+        });
+        header.map_err(|error| format!("{}: {error}", shown(name)))
+    });
+    Some((name, header))
 }
 
 /// Whether the title's folder `dir` holds a header, of either name. Def: FM-9. Use: FM-9.
@@ -89,42 +97,26 @@ pub fn holds_header(tree: &dyn Tree, dir: &PathKey) -> bool {
     [HEADER, OLD_HEADER].iter().any(|name| tree.is_file(&dir.join(name)))
 }
 
-/// `header_in` over the title's folder `dir` of a recording; None when neither file is there. One that is there and
-/// cannot be read is the error. An error begins with the file's path as the tree shows it. Def: FM-9. Use: FM-9.
-pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<Result<MkvmergeIdent, String>> {
-    let shown = |name: &str| tree.display(&dir.join(name));
-    let unread = RefCell::new(None);
-    let header = header_in(&|name| {
-        let path = dir.join(name);
-        tree.exists(&path).then(|| match tree.read(&path) {
-            Ok(bytes) => bytes.to_vec(),
-            Err(error) => {
-                unread.replace(Some(format!("{}: {error}", shown(name))));
-                Vec::new()
-            }
-        })
-    })?;
-    if let Some(error) = unread.into_inner() {
-        return Some(Err(error));
-    }
-    Some(header.map_err(|error| match error.split_once(": ") {
-        Some((name, cause)) => format!("{}: {cause}", shown(name)),
-        None => error,
-    }))
+/// `header_in` over the title's folder `dir` of a recording, its files shown as the tree shows them. Def: FM-9.
+/// Use: FM-9.
+pub fn header_of(tree: &dyn Tree, dir: &PathKey) -> Option<(&'static str, Result<MkvmergeIdent, String>)> {
+    header_in(
+        &|name| {
+            let path = dir.join(name);
+            tree.exists(&path).then(|| {
+                tree.read(&path).map(|bytes| bytes.to_vec()).map_err(|error| error.to_string())
+            })
+        },
+        &|name| tree.display(&dir.join(name)),
+    )
 }
 
 /// `header_of` where a folder without a header is an error: the one of a missing file, with both names. Def: FM-9.
 /// Use: FM-9.
 pub fn read_header(tree: &dyn Tree, dir: &PathKey) -> Result<MkvmergeIdent, String> {
-    header_of(tree, dir).unwrap_or_else(|| {
-        let missing = |name: &str| {
-            let path = dir.join(name);
-            let shown = tree.display(&path);
-            ReadError::Missing(Missing { path, shown }).to_string()
-        };
-        let old = missing(OLD_HEADER);
-        let old = old.rsplit_once(": ").map_or(old.as_str(), |(_, path)| path);
-        Err(format!("{} or {old}", missing(HEADER)))
+    header_of(tree, dir).map(|(_, header)| header).unwrap_or_else(|| {
+        let [new, old] = [HEADER, OLD_HEADER].map(|name| py_repr_str(&tree.display(&dir.join(name))));
+        Err(format!("[Errno 2] No such file or directory: {new} or {old}"))
     })
 }
 
@@ -217,8 +209,10 @@ fn codec_name<'a>(name: &'a str, profile: &str) -> &'a str {
 mod tests {
     use super::*;
     use crate::codec::{mkvmerge_names, Codec, Family};
+    use crate::recording::MemTree;
     use crate::subtitle::align::is_text;
     use serde_json::{json, Value};
+    use std::sync::Arc;
 
     /// A made-up answer of `ffprobe` for a film with a picture, a sound track in French and a forced subtitle track,
     /// in the form the program writes it: some numbers are texts, and each mark is 0 or 1.
@@ -421,8 +415,8 @@ mod tests {
         let new = answer(json!({"index": 0, "codec_type": "video", "codec_name": "vc1"}));
         let old = br#"{"tracks": [{"id": 0, "type": "video", "codec": "MPEG-1/2"}], "chapters": []}"#.to_vec();
         let codec_in = |files: &[(&str, &[u8])]| {
-            header_in(&|name| files.iter().find(|(own, _)| *own == name).map(|(_, bytes)| bytes.to_vec()))
-                .map(|header| header.map(|header| header.tracks[0].codec.clone()))
+            let read = |name: &str| files.iter().find(|(own, _)| *own == name).map(|(_, bytes)| Ok(bytes.to_vec()));
+            header_in(&read, &str::to_string).map(|(_, header)| header.map(|header| header.tracks[0].codec.clone()))
         };
         assert_eq!(codec_in(&[(OLD_HEADER, &old), (HEADER, &new)]), Some(Ok("VC-1".to_string())));
         assert_eq!(codec_in(&[(HEADER, &new)]), Some(Ok("VC-1".to_string())));
@@ -438,12 +432,34 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_without_a_header_is_the_error_of_a_missing_file_with_both_names() {
+        // A path that holds ": " is shown whole.
+        let tree = MemTree::new("made up: recordings", "recordings");
+        let dir = PathKey::new("disc-a/t00");
+        assert_eq!(header_of(&tree, &dir), None);
+        let why = "[Errno 2] No such file or directory: 'made up: recordings/disc-a/t00/header.json' or \
+                   'made up: recordings/disc-a/t00/mkvmerge.json'";
+        assert_eq!(read_header(&tree, &dir), Err(why.to_string()));
+    }
+
+    #[test]
+    fn a_new_header_that_cannot_be_opened_is_the_error_alone() {
+        let mut tree = MemTree::new("corpus/owner", "owner");
+        // The reader's text holds the path, as the one of a folder on disk does.
+        let denied = "[Errno 13] Permission denied: 'corpus/owner/disc-a/t00/header.json'";
+        tree.insert_lazy("disc-a/t00/header.json", Arc::new(move || Err(denied.to_string())));
+        tree.insert_file("disc-a/t00/mkvmerge.json", r#"{"tracks": []}"#);
+        assert_eq!(read_header(&tree, &PathKey::new("disc-a/t00")), Err(denied.to_string()));
+    }
+
+    #[test]
     fn a_byte_order_mark_before_either_header_is_dropped() {
         let new = answer(json!({"index": 0, "codec_type": "video", "codec_name": "vc1"}));
         let old = br#"{"tracks": [{"id": 0, "type": "video", "codec": "MPEG-1/2"}]}"#.to_vec();
         for (file, bytes, codec) in [(HEADER, new, "VC-1"), (OLD_HEADER, old, "MPEG-1/2")] {
             let marked = [b"\xef\xbb\xbf".to_vec(), bytes].concat();
-            let header = header_in(&|name| (name == file).then(|| marked.clone())).unwrap();
+            let read = |name: &str| (name == file).then(|| Ok(marked.clone()));
+            let (_, header) = header_in(&read, &str::to_string).unwrap();
             assert_eq!(header.map(|header| header.tracks[0].codec.clone()), Ok(codec.to_string()), "{file}");
         }
     }
