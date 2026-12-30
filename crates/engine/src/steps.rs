@@ -923,6 +923,9 @@ enum CopyFault {
     Differs(String),
     /// The rip could not be read, so the staging root is the one to ask.
     RipUnread(Unlisted),
+    /// FFmpeg passed over a hole in the rip, and nothing shows what is missing: a failed read of the rip too, but one
+    /// that no other try mends.
+    RipHasHole(String),
     /// The finished file could not be read, so its library root is the one to ask.
     FileUnread(String),
     Cancelled,
@@ -944,11 +947,19 @@ fn read_failed(message: &str, file: &Path, side: Side) -> String {
     if said == message { format!("{}: {message}", side.name()) } else { said }
 }
 
+/// The size of the rip `raw`. Err calls it `the rip`, since the file's name may hold the disc's. Def: FM-13. Use:
+/// `remux_extra`.
+fn rip_size(raw: &Path) -> Result<u64, String> {
+    fs::metadata(raw).map(|meta| meta.len()).map_err(|error| format!("{}: {error}", Side::Rip.name()))
+}
+
 impl CopyFault {
     /// Its sentence; None for a cancel.
     fn sentence(&self) -> Option<&str> {
         match self {
-            CopyFault::Differs(message) | CopyFault::FileUnread(message) => Some(message),
+            CopyFault::Differs(message) | CopyFault::RipHasHole(message) | CopyFault::FileUnread(message) => {
+                Some(message)
+            }
             CopyFault::RipUnread(error) => Some(&error.message),
             CopyFault::Cancelled => None,
         }
@@ -4800,10 +4811,9 @@ impl Step<'_> {
             if met_a_hole(&report) {
                 let message = format!(
                     "ffmpeg could not read a part of the rip ({HOLE}), and the rip's header lacks MakeMKV's numbers, \
-                     which would show what is missing. Retry copies the same rip and fails the same way: the disc has \
-                     to be ripped again"
+                     which would show what is missing. The disc has to be ripped again"
                 );
-                return Err(CopyFault::RipUnread(message.into()));
+                return Err(CopyFault::RipHasHole(message));
             }
         }
 
@@ -4953,7 +4963,11 @@ impl Step<'_> {
                 return Ok(unknown(failed, message));
             }
             let header = self.staged_header(key).map_err(|error| unknown(failed, error))?;
-            if let Err(fault) = self.check_copy(key, &decision.layout, &staged, &header, &ffprobe, &partial) {
+            if let Err(mut fault) = self.check_copy(key, &decision.layout, &staged, &header, &ffprobe, &partial) {
+                // For a film alone: its job has failed and offers Retry, and an extra is only left out.
+                if let CopyFault::RipHasHole(message) = &mut fault {
+                    message.push_str(": Retry copies the same rip and fails the same way");
+                }
                 if let Some(said) = fault.sentence() {
                     self.log(&format!("{key}: {said}"));
                 }
@@ -4963,6 +4977,7 @@ impl Step<'_> {
                         Ok(self.share_or_unknown(failed, &[staging, library[0]], message))
                     }
                     CopyFault::RipUnread(error) => Ok(self.unlisted(failed, &[staging], error)),
+                    CopyFault::RipHasHole(message) => Ok(self.share_or_unknown(failed, &[staging], message)),
                     CopyFault::FileUnread(message) => Ok(self.share_or_unknown(failed, &library, message)),
                 };
             }
@@ -5941,7 +5956,7 @@ impl Step<'_> {
         let key = extra.key.as_str();
         let failed = |message: String| self.extra_failed(key, roots, message);
         let raw = self.staged_file(key).map_err(|error| self.extra_unlisted(key, roots, error))?;
-        let bytes = fs::metadata(&raw).map_err(|error| failed(shown(&raw, error)))?.len();
+        let bytes = rip_size(&raw).map_err(failed)?;
         // The partial file of an earlier run goes first: its room is the new one's.
         match fs::remove_file(partial) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(shown(partial, error))),
@@ -5975,7 +5990,9 @@ impl Step<'_> {
         checked.map_err(|fault| match fault {
             CopyFault::Cancelled => NotFiled::Stopped,
             CopyFault::RipUnread(error) => self.extra_unlisted(key, roots, error),
-            CopyFault::Differs(message) | CopyFault::FileUnread(message) => failed(message),
+            CopyFault::Differs(message) | CopyFault::RipHasHole(message) | CopyFault::FileUnread(message) => {
+                failed(message)
+            }
         })?;
         fs::metadata(partial).map(|meta| meta.len()).map_err(|error| failed(shown(partial, error)))
     }
@@ -6775,6 +6792,17 @@ mod tests {
             assert_eq!(read_failed(message, &raw, side), said);
         }
         assert_eq!(renamed("ffmpeg exited with code 1", &raw, Side::Rip), "ffmpeg exited with code 1");
+    }
+
+    /// What it says goes into the extra's note and job.log.
+    #[test]
+    fn a_rip_whose_size_cannot_be_read_is_not_named() {
+        let folders = Scratch::new("steps-rip-size");
+        let raw = folders.write_path("t01-00901/Made_Up_Film_t01.mkv", "12345");
+        assert_eq!(rip_size(&raw), Ok(5));
+        fs::remove_file(&raw).unwrap();
+        let error = fs::metadata(&raw).unwrap_err();
+        assert_eq!(rip_size(&raw), Err(format!("the rip: {error}")));
     }
 
     /// A staging share's health for these tests: answering, or not answering with sentence 13 for `S` (gone).

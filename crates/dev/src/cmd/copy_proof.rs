@@ -32,9 +32,9 @@ use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 use lazymkv_platform::{native_guard, Host, ProcessGuard};
 use lazymkv_tools::{
-    copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, picture_seconds,
-    piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits, MakeMkvCount, Piece,
-    PieceListing, Side, ToolCtx, TrackCount, TrackPair,
+    copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, miscounted,
+    picture_seconds, piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits,
+    MakeMkvCount, Piece, PieceListing, Side, ToolCtx, TrackCount, TrackPair,
 };
 use serde_json::{Map, Value};
 
@@ -324,6 +324,13 @@ impl Proof<'_> {
             let place = place(*piece);
             let of_rip = self.piece(&format!("{place}, rip"), &asked.rip, *piece, seconds, &in_rip)?;
             let of_copy = self.piece(&format!("{place}, copy"), &copy, *piece, seconds, &in_copy)?;
+            // FM-R34, as in the engine.
+            for (side, listing) in [(Side::Rip, &of_rip), (Side::Finished, &of_copy)] {
+                let whole = listing.as_ref().filter(|_| *piece == Piece::Whole);
+                if let Some(why) = whole.and_then(|listing| miscounted(&pairs, side, listing, &counts)) {
+                    self.fault(&format!("{place}: {why}"));
+                }
+            }
             if let (Some(of_rip), Some(of_copy)) = (of_rip, of_copy) {
                 self.compared(place, piece_differences(&pairs, *piece, seconds, &of_rip, &of_copy));
             }
@@ -1358,6 +1365,7 @@ not marked
             "counts: track 1 (video): 3 packets in the rip, 2 in the file",
             "whole, rip: T s, packets by track 3 4 2 1 1",
             "whole, copy: T s, packets by track 3 4 2 1 1",
+            "whole: ffprobe listed 3 packets of track 1 (video) in the finished file, and ffmpeg wrote 2",
             "whole: track 1 (video): the times differ from 0:00:02 on",
             "RESULT FAILED: header: track 2 (audio): language eng in the layout, fre in the copy",
         ]));
@@ -1453,6 +1461,30 @@ not marked
             "whole, rip: <rip> holds no picture",
             "whole, copy: T s, packets by track 3 4 2 1 1",
             "RESULT FAILED: whole, rip: <rip> holds no picture",
+        ]));
+    }
+
+    /// FM-R34, as in the engine: `ffprobe` can stop at one place in both files without a word, and the lists are equal
+    /// then.
+    #[test]
+    fn a_whole_file_is_held_against_ffmpegs_counts() {
+        let trial = Trial::new();
+        let ended = trial.run(&|args| {
+            let mut good = play(args);
+            if args.contains(&"-show_data_hash".to_string()) {
+                let kept = good.stdout.lines().filter(|line| !line.starts_with("0,2000,"));
+                good.stdout = kept.map(|line| format!("{line}\n")).collect();
+            }
+            good
+        });
+        let said: Vec<&str> = ended.lines.iter().rev().take(6).rev().map(String::as_str).collect();
+        assert_eq!((ended.code, said), (1, vec![
+            "whole, rip: T s, packets by track 2 4 2 1 1",
+            "whole, copy: T s, packets by track 2 4 2 1 1",
+            "whole: ffprobe listed 2 packets of track 1 (video) in the rip, and ffmpeg read 3",
+            "whole: ffprobe listed 2 packets of track 1 (video) in the finished file, and ffmpeg wrote 3",
+            "whole: no difference",
+            "RESULT FAILED: whole: ffprobe listed 2 packets of track 1 (video) in the rip, and ffmpeg read 3",
         ]));
     }
 

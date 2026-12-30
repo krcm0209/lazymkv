@@ -5031,8 +5031,8 @@ mod copy_check {
         report(&h, |report| format!("{HOLE}{report}"));
         let (id, message) = not_filed(&h);
         let said = "ffmpeg could not read a part of the rip (invalid as first byte of an EBML number), and the rip's \
-                    header lacks MakeMKV's numbers, which would show what is missing. Retry copies the same rip and \
-                    fails the same way: the disc has to be ripped again";
+                    header lacks MakeMKV's numbers, which would show what is missing. The disc has to be ripped \
+                    again: Retry copies the same rip and fails the same way";
         assert_eq!(message, said);
         assert!(job_log(&h, &id).contains(&format!("{KEY}: {said}")), "{}", job_log(&h, &id));
         assert!(!h.job_dir(&id).join(KEY).join("copy-check.json").exists(), "nothing was compared");

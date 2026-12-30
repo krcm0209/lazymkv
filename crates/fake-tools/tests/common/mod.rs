@@ -1268,14 +1268,20 @@ pub fn header_answer(h: &Harness, file: &str, change: impl FnOnce(&mut Value)) {
     change_answer(h, "ffprobe-files.json", &["stream_disposition", file], change);
 }
 
-/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
-/// its position in the file.
+/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`
+/// (`answer_place`).
 pub fn answer_number(h: &Harness, needles: &[&str]) -> String {
-    let path = h.tools().join("makemkvcon64.json");
+    answer_place(h, "makemkvcon64", needles)
+}
+
+/// The number by which `wait_answered` knows the answer of the file `<name>.json` whose needles are `needles`: the
+/// position in the file of the first one that has them.
+pub fn answer_place(h: &Harness, name: &str, needles: &[&str]) -> String {
+    let path = h.tools().join(format!("{name}.json"));
     let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let mut answers = scenario["responses"].as_array().unwrap().iter();
     let position = answers.position(|answer| answer["args_contain"] == json!(needles));
-    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
+    position.unwrap_or_else(|| panic!("no answer for {needles:?} in {name}.json")).to_string()
 }
 
 /// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that

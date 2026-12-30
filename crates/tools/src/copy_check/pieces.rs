@@ -777,7 +777,6 @@ mod tests {
         assert_eq!([0, 1, 2, 9].map(|stream| list.packets(stream)), [2, 1, 0, 0]);
     }
 
-    /// The first sentence: another hash, size or mark, a packet that is not there, and one too many.
     /// FM-R34: in both files `ffprobe` may stop at one place without a word, and the lists are equal then.
     #[test]
     fn a_whole_file_is_held_against_ffmpegs_counts() {
@@ -813,6 +812,7 @@ mod tests {
         assert_eq!(miscounted(&PAIRS, Side::Rip, &whole, &more), None);
     }
 
+    /// The first sentence: another hash, size or mark, a packet that is not there, and one too many.
     #[test]
     fn packets_that_differ_are_named_by_their_time() {
         for (piece, time, clock) in [

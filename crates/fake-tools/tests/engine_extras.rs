@@ -1131,6 +1131,25 @@ fn an_extra_whose_check_cannot_read_a_file_is_left_out() {
     }
 }
 
+/// FM-R16: nothing but FFmpeg's line shows a hole in a rip whose header lacks MakeMKV's numbers. The film's sentence
+/// speaks of Retry too, which is not for an extra: the job is filed, and only the extra is missing.
+#[test]
+fn a_hole_in_an_extra_s_rip_without_makemkvs_numbers_leaves_it_out() {
+    let h = keeping_extras();
+    let hole = "invalid as first byte of an EBML number";
+    let report = fs::read_to_string(h.tools().join("copy-report-short.txt")).unwrap();
+    let report = format!("[matroska,webm @ 0x1] [error] 0x00 at pos 123456 (0x1e240) {hole}\n{report}");
+    fs::write(h.tools().join("hole.txt"), report).unwrap();
+    first_remux(&h, EXTRAS[1], |remux| remux["stderr"] = json!("hole.txt"));
+    let id = run_job(&h, "tok0", DISC);
+    let said = format!(
+        "ffmpeg could not read a part of the rip ({hole}), and the rip's header lacks MakeMKV's numbers, which would \
+         show what is missing. The disc has to be ripped again"
+    );
+    assert_eq!(second_is_left_out(&h, &id), said);
+    assert!(!h.job_dir(&id).join(EXTRAS[1]).join("copy-check.json").exists(), "nothing was compared");
+}
+
 /// The files that the check of the second extra reads, each with the needles of its run: the new file's header, a piece
 /// of the rip and one of the new file.
 const CHECK_RUNS: [[&str; 2]; 3] = [
@@ -1147,15 +1166,14 @@ fn check_goes_as(h: &Harness, run: [&str; 2], change: impl FnOnce(&mut Value)) {
     }
 }
 
-/// A job whose second extra is being checked, in the run with the needles `run`, which hangs: the job's ID.
+/// A job whose second extra is being checked, in the run with the needles `run`, which hangs: the job's ID, once that
+/// run has taken the answer that makes it hang. A restart before that would leave the answer to the next engine's run.
 fn hanging_in_the_second_extra_s_check(h: &Harness, run: [&str; 2]) -> String {
     hold_without_watchdogs(h);
     check_goes_as(h, run, |answer| answer["hang_after_line"] = json!(0));
     h.insert("tok0", DISC);
-    let id = job_of(h, DISC);
-    let is_run = |spawn: Spawn| run.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
-    h.wait("the second extra's check", |h| h.spawns().into_iter().any(is_run));
-    id
+    common::wait_answered(h, "ffprobe-files", &common::answer_place(h, "ffprobe-files", &run));
+    job_of(h, DISC)
 }
 
 /// FM-R31, KP6-R7: the cancel ends the run, and what the run says then is not why the extra is left out.
@@ -2004,12 +2022,8 @@ fn an_old_extra_is_read_again_after_a_lost_share_or_a_stop() {
             false => header["exit_code"] = json!(1),
         });
         if stopped {
-            let scenario: Value =
-                serde_json::from_slice(&fs::read(h.tools().join("ffprobe-files.json")).unwrap()).unwrap();
-            let mut answers = scenario["responses"].as_array().unwrap().iter();
-            let at = answers.position(|answer| answer["args_contain"] == json!(needles)).unwrap();
             h.restart();
-            common::wait_answered(&h, "ffprobe-files", &at.to_string());
+            common::wait_answered(&h, "ffprobe-files", &common::answer_place(&h, "ffprobe-files", &needles));
             h.restart();
         } else {
             let staging = h.staging().to_str().unwrap().to_string();
