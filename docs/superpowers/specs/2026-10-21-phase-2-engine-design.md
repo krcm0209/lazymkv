@@ -550,6 +550,7 @@ Spec 5's table gains one row, `<staging>\<job id>\tuning\<title key>\`, a title'
 | `%ProgramData%\lazymkv\settings.json` | Named by spec 4.5 |
 | `%ProgramData%\lazymkv\drives.json` | Named by spec 10.2; its format is in part 7.4 |
 | `%ProgramData%\lazymkv\kept-answers.json` | Answers that waited for their turn at a stop, read and deleted at the next start (part 3.8) (added 2026-12-29, `docs/phase5/stopping-and-coming-back.md`) |
+| `%ProgramData%\lazymkv\version-check.json` | When GitHub was asked for a new version last, the newest one and the one that was told (added 2026-12-29, `docs/phase5/version-notice.md`) |
 | `%ProgramData%\lazymkv\engine.log` | New in phase 2 (part 3.5) |
 | `%ProgramData%\lazymkv\engine.previous.log` | The earlier part of `engine.log`, once that has reached 10 MB (part 3.5) (added 2026-12-29, `docs/phase5/small-protections.md`) |
 | `%ProgramData%\lazymkv\last-version.txt` | The version that used the data folder last (part 3.5) (added 2026-12-29, the same notes) |

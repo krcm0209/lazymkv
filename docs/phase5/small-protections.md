@@ -184,7 +184,7 @@ when a test writes another one.
 | Pull request | What it takes from here |
 |---|---|
 | 2, stopping and coming back | A failed backup is a refused start with exit code 1, which the watcher does not try again. `backup::before_start` has to stay the first thing in `start_until` |
-| 3, the version notice | `version-check.json` is new in the data folder. It decides whether the backup needs it |
+| 3, the version notice | `version-check.json` is new in the data folder. The backup does not take it, so an older version that is put back still knows what was told ([notes](version-notice.md)) |
 | 4, the set-up commands | `last-version.txt` for `setup check`, so that it refuses an older Setup (IC-5). lazymkv's own folders, as `Store::own` has them, for Setup's check. `backups\`, `last-version.txt` and `engine.previous.log` for the list of what the engine writes |
 | 5, the installer | CI's update writes an older number into `last-version.txt` and then looks for one backup (design, 9.1) |
 | 6, the proof on one PC | First a look at that PC's settings: everything beside and below `bin` is lazymkv's own now, so a staging folder there stops each new disc. A `subst` drive and a mapped drive are tried there, which CI can't do |

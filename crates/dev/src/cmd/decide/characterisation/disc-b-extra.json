@@ -138,7 +138,8 @@
     "windows": true,
     "home_assistant": true,
     "webhook": true
-   }
+   },
+   "version_check": true
   },
   "settings_problems": [],
   "plan": {
