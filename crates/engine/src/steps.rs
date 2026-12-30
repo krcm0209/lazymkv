@@ -76,9 +76,10 @@ use lazymkv_platform::{
 };
 use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
 use lazymkv_tools::{
-    backup_args, copy, drive_list_args, find_tool, ident, ident_args, list_drives, pass_ceiling, probe, probe_args,
-    remux, remux_args, rip, rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken, CopyOutcome,
-    Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle, ToolCtx,
+    backup_args, copy, drive_list_args, ffprobe, find_tool, ident, ident_args, list_drives, pass_ceiling, probe,
+    probe_args, remux, remux_args, rip, rip_args, save_debug_log, scan, scan_args, snapshot, with_suffix, CancelToken,
+    CopyOutcome, Limits, MakemkvFlags, RipOutcome, RipWatch, RunResult, ScanOutcome, Source, StagingHealth, Struggle,
+    ToolCtx,
 };
 use serde_json::{json, Value};
 
@@ -1992,9 +1993,9 @@ impl Step<'_> {
         }
     }
 
-    /// RunScan (design parts 5.2, 5.4 steps 1, 3 and 4). No makemkvcon, then no mkvmerge, gives ToolMissing for that
-    /// tool before the drives are listed, the lookups start or the job profile is written: without mkvmerge no disc is
-    /// started (spec 10.2; review round 1, V8), since the disc phase's first mkvmerge run is VerifyFile's, after a rip.
+    /// RunScan (design parts 5.2, 5.4 steps 1, 3 and 4). No makemkvcon, then no ffprobe, gives ToolMissing for that
+    /// tool before the drives are listed, the lookups start or the job profile is written: without ffprobe no disc is
+    /// started (spec 10.2; review round 1, V8; FM-11), since VerifyFile is the first to run it, after a rip.
     /// A scan killed past `scan_timeout_min` or for printing no line for `stall_timeout_s` takes one retry after a
     /// fresh listing; a second kill fails the job as `Unknown`, its sentence followed by ` twice` when both kills were
     /// the same and by `, after one retry` otherwise (RP-5, T35-R9, sentence 9).
@@ -2005,7 +2006,7 @@ impl Step<'_> {
         let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
-        self.usable(Tool::Mkvmerge)?;
+        self.usable(Tool::Ffprobe)?;
         let noted = record.notes.iter().any(|noted| noted.note == Note::LabelRuleUnavailable);
         if self.tool(Tool::Java).is_none() && !noted {
             self.check_cancel()?;
@@ -2374,8 +2375,8 @@ impl Step<'_> {
     /// staging folder emptied, then the listing and the rip, with the index guard's rescan and remap up to the third
     /// mismatch; each stopped run but the last keeps its output under its own name (`keep_stopped`). With no title left
     /// to try, before any tool is looked for: DiscUnfinished while a title is not done (PU5-R1), else no event. No
-    /// makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched, so no title is ripped
-    /// that VerifyFile could not check (spec 10.2; review round 1, V8). Then an extra gets its own space check
+    /// makemkvcon, then no ffprobe, gives ToolMissing for that tool before any file is touched, so no title is ripped
+    /// that VerifyFile could not check (spec 10.2; review round 1, V8; FM-11). Then an extra gets its own space check
     /// (`extra_space`). A staging folder that cannot be emptied or made gives TitleRipFailed classed by the share
     /// check, `staging_write_failure` (review round 1, V5 and RR1-8), with `<folder>: <error>`. A rip that ended on
     /// read errors is `title_unread`'s, so the job goes on; a rip that failed with another class, and any failure of
@@ -2393,7 +2394,7 @@ impl Step<'_> {
         let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
-        self.usable(Tool::Mkvmerge)?;
+        self.usable(Tool::Ffprobe)?;
         let rip_dir = self.rip_dir(key).ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
@@ -2628,19 +2629,19 @@ impl Step<'_> {
     }
 
     /// VerifyFile in Ripping (design part 5.6 step 7, spec 6.2 step 7), of the title RipTitle just ripped, which is
-    /// still the one `next_title` gives: the title folder listed once, rip-summary.json written from it, `mkvmerge -J`
-    /// of the title's one file, then `verify_rip` with `Selection::All`. `last` is true when every other title is done,
-    /// whatever its place, since an unread title before this one may still be missing (PU5-R3).
+    /// still the one `next_title` gives: the title folder listed once, rip-summary.json written from it, the header of
+    /// the title's one file read with `ffprobe`, then `verify_rip` with `Selection::All`. `last` is true when every
+    /// other title is done, whatever its place, since an unread title before this one may still be missing (PU5-R3).
     /// - A pass gives TitleVerified { last }.
     /// - A mismatch, or a folder without exactly one `.mkv`, gives TitleVerifyFailed { second, last }, counted in the
     ///   title's `verify_failures`; the title's earlier count makes it the second (review round 1, V12 and RR1-13). The
     ///   record handed to the step already holds the earlier failure's posted edit (R22.3).
-    /// - A header read that fails (its time limit, an exit code other than 0 or 1, JSON that does not parse, a spawn
-    ///   error), a planned scan that cannot be read and a scan title whose streams cannot be selected give
-    ///   TitleRipFailed { Unknown } with their sentence, as `cancel` counts the step (design parts 5.3, 9.4; review
-    ///   round 1, V9): no comparison was made, so nothing is counted and no re-rip is silent. A header read that fails
-    ///   is classed by `reach` of the staging root first (`share_or_unknown`, T35-R14): while it does not answer, the
-    ///   failure is Output with ShareUnreachable and its sentence is followed by `; ` and sentence 13.
+    /// - A header read that fails (its time limit, an exit code other than 0, a file not read to its end, JSON that
+    ///   does not parse, a spawn error), a planned scan that cannot be read and a scan title whose streams cannot be
+    ///   selected give TitleRipFailed { Unknown } with their sentence, as `cancel` counts the step (design parts 5.3,
+    ///   9.4; review round 1, V9): no comparison was made, so nothing is counted and no re-rip is silent. A header read
+    ///   that fails is classed by `reach` of the staging root first (`share_or_unknown`, T35-R14): while it does not
+    ///   answer, the failure is Output with ShareUnreachable and its sentence is followed by `; ` and sentence 13.
     /// - A folder that cannot be listed writes no rip-summary.json and gives TitleRipFailed classed by the share check
     ///   (`unlisted_title_failure`) with `<folder>: <error>`: Output while staging does not answer or is full, else
     ///   Unknown (RR1-7). A listing that does not answer within the share limit is Output with ShareUnreachable at
@@ -2670,8 +2671,9 @@ impl Step<'_> {
     /// The verification of `title`'s staged file, VerifyFile's work in Ripping and in Extracting, `last` saying whether
     /// it is the last title to verify. A title that had `copy_hash_errors` keeps it among its reasons (T36-R13). Each
     /// compared rip has the sentences of its report's `unchecked` written to job.log, and a pass makes the title done
-    /// (`post_done`). Its failures are `unverified_event` of the job's state. Def: `verify_rip`'s body, made its own in
-    /// T36-10. Changed: PU5-T5, FM-8.
+    /// (`post_done`). Its failures are `unverified_event` of the job's state. The header's file, `<key>/header.json`,
+    /// is `ffprobe`'s answer; a job from before FM-11 has `mkvmerge.json` there, which `staged_header` still reads.
+    /// Def: `verify_rip`'s body, made its own in T36-10. Changed: PU5-T5, FM-8, FM-11.
     fn verify_staged(&self, title: &TitleRecord, last: bool) -> Outcome {
         let failed = unverified_event(&self.job.record.state);
         let key = title.key.as_str();
@@ -2692,17 +2694,17 @@ impl Step<'_> {
             }
         };
         self.write_rip_summary(title, &rip_dir, &files);
-        let mkvmerge = self.usable(Tool::Mkvmerge)?;
+        let ffprobe = self.usable(Tool::Ffprobe)?;
         let [file] = files.as_slice() else {
             let message = format!("the title folder holds {} .mkv files, not one", files.len());
             return self.verify_failed(key, second, last, None, message);
         };
         let staging = self.job.settings.staging_root.as_deref();
-        let out = self.job.job_dir.join(key).join("mkvmerge.json");
-        let name = format!("{key}/mkvmerge.json");
+        let out = self.job.job_dir.join(key).join(HEADER);
+        let name = format!("{key}/{HEADER}");
         let _ = fs::remove_file(with_suffix(&out, ".exit.json"));
-        self.started(&name, &mkvmerge, &ident_args(file));
-        let read = self.ctx(&no_progress, |ctx| ident(ctx, &mkvmerge, file, &out));
+        self.started(&name, &ffprobe, &ffprobe::header_args(file));
+        let read = self.ctx(&no_progress, |ctx| ffprobe::header(ctx, &ffprobe, file, &out));
         match &read {
             Ok(_) => self.ended_from_file(&name, &out),
             Err(error) => self.not_run(&name, error),
@@ -2712,7 +2714,7 @@ impl Step<'_> {
             Ok(Ok(header)) => header,
             Ok(Err(message)) => return Ok(self.unverified(key, "the rip's header read failed", &[staging], message)),
             Err(error) => {
-                let message = format!("mkvmerge -J could not run: {error}");
+                let message = format!("ffprobe could not run: {error}");
                 return Ok(self.unverified(key, "the rip's header read failed", &[staging], message));
             }
         };
@@ -2903,7 +2905,7 @@ impl Step<'_> {
 
     /// ExtractTitle (spec 6.3 step 9, T36-R17): the title of `extraction_target` of the plan made again
     /// (`extraction_plan`), extracted from the copy with `mkv file:<copy> <copy_index> <folder>`:
-    /// - No makemkvcon, then no mkvmerge, gives ToolMissing for that tool before any file is touched.
+    /// - No makemkvcon, then no ffprobe, gives ToolMissing for that tool before any file is touched.
     /// - An extra gets its own space check (`extra_space`).
     /// - Its earlier `<key>/extract.txt` is moved aside, then its folder `staged_dir`, `<staging>/<id>/extract/<key>`,
     ///   is emptied or made; one that cannot be is ExtractFailed classed by the share check. No other folder is
@@ -2932,7 +2934,7 @@ impl Step<'_> {
         let Some(makemkvcon) = self.tool(Tool::Makemkvcon) else {
             return Ok(event(Event::ToolMissing { tool: Tool::Makemkvcon }));
         };
-        self.usable(Tool::Mkvmerge)?;
+        self.usable(Tool::Ffprobe)?;
         let unset = || unknown(failed, "staging_root is unset");
         let staging = self.job.settings.staging_root.as_deref().ok_or_else(unset)?;
         let Some(mut index) = title.copy_index else {

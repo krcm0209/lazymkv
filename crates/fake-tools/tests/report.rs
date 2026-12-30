@@ -1223,6 +1223,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /*/titles/*/comment /*/titles/*/chapters/*/title /*/titles/*/tracks/*/name /*/titles/*/tracks/*/audio_type \
          /*/titles/*/tracks/*/language /*/titles/*/tracks/*/description /*/titles/*/file_name /*/titles/*/item/title",
     ),
+    ("header.json", Pass::Disc, "/streams/*/tags/title"),
     ("mkvmerge.json", Pass::Disc, "/tracks/*/properties/track_name"),
     ("ffprobe-streams.json", Pass::Disc, "/streams/*/tags/title"),
     ("subs/index.json", Pass::Disc, "/*/track_name"),
@@ -1381,6 +1382,13 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /*/titles/*/item/type /*/titles/*/item/season /*/titles/*/item/episode",
     ),
     ("rip-summary.json", Pass::Word, "/ok /result /slug /label /profile"),
+    (
+        "header.json",
+        Pass::Word,
+        "/streams/*/codec_type /streams/*/codec_name /streams/*/profile /streams/*/channel_layout \
+         /streams/*/tags/language /streams/*/tags/NUMBER_OF_BYTES /streams/*/tags/NUMBER_OF_BYTES-eng \
+         /streams/*/tags/NUMBER_OF_FRAMES /streams/*/tags/NUMBER_OF_FRAMES-eng",
+    ),
     (
         "mkvmerge.json",
         Pass::Word,
@@ -1550,6 +1558,23 @@ fn no_recorded_job_has_an_attribute_that_no_list_names() {
 /// a plan, a decision or a check reads it. Then it needs a row of its own, or a replay goes by another file than the
 /// engine did. Each line is a file, a place in it, and the fields there.
 const UNREAD: &[(&str, &str, &str)] = &[
+    ("header.json", "/", "programs stream_groups"),
+    (
+        "header.json", "/format/",
+        "bit_rate filename format_long_name format_name nb_programs nb_stream_groups nb_streams probe_score size \
+         start_time",
+    ),
+    // The title is the film's name, as `ffprobe` gives it.
+    ("header.json", "/format/tags/", "creation_time encoder title"),
+    ("header.json", "/chapters/*/", "end end_time start start_time time_base"),
+    ("header.json", "/chapters/*/tags/", "title"),
+    ("header.json", "/streams/*/", FFPROBE_STREAM),
+    (
+        "header.json", "/streams/*/disposition/",
+        "captions clean_effects dependent descriptions dub karaoke lyrics metadata multilayer non_diegetic \
+         still_image timed_thumbnails",
+    ),
+    ("header.json", "/streams/*/side_data_list/*/", FFPROBE_SIDE_DATA),
     (
         "mkvmerge.json", "/",
         "attachments errors file_name global_tags identification_format_version track_tags warnings",
@@ -1572,29 +1597,29 @@ const UNREAD: &[(&str, &str, &str)] = &[
          probe_score size start_time",
     ),
     ("ffprobe-streams.json", "/format/tags/", "creation_time encoder title"),
-    (
-        "ffprobe-streams.json", "/streams/*/",
-        "avg_frame_rate bit_rate bits_per_raw_sample bits_per_sample codec_long_name codec_tag codec_tag_string \
-         display_aspect_ratio dmix_mode duration duration_ts extradata_size has_b_frames height initial_padding \
-         level loro_cmixlev loro_surmixlev ltrt_cmixlev ltrt_surmixlev mime_codec_string r_frame_rate \
-         sample_aspect_ratio sample_fmt sample_rate start_pts start_time time_base width",
-    ),
+    ("ffprobe-streams.json", "/streams/*/", FFPROBE_STREAM),
     (
         "ffprobe-streams.json", "/streams/*/disposition/",
         "attached_pic captions clean_effects comment default dependent descriptions dub forced hearing_impaired \
          karaoke lyrics metadata multilayer non_diegetic original still_image timed_thumbnails visual_impaired",
     ),
-    (
-        "ffprobe-streams.json", "/streams/*/side_data_list/*/",
-        "bl_present_flag dv_bl_signal_compatibility_id dv_level dv_md_compression dv_profile dv_version_major \
-         dv_version_minor el_present_flag rpu_present_flag side_data_type",
-    ),
+    ("ffprobe-streams.json", "/streams/*/side_data_list/*/", FFPROBE_SIDE_DATA),
     (
         "ffprobe-streams.json", "/streams/*/tags/",
         "BPS-eng DURATION-eng NUMBER_OF_BYTES-eng NUMBER_OF_FRAMES-eng SOURCE_ID-eng _STATISTICS_TAGS-eng \
          _STATISTICS_WRITING_APP-eng _STATISTICS_WRITING_DATE_UTC-eng",
     ),
 ];
+
+/// The fields of a stream in `ffprobe`'s answers that `UNREAD` has, and those of the data beside a stream.
+const FFPROBE_STREAM: &str = "\
+    avg_frame_rate bit_rate bits_per_raw_sample bits_per_sample codec_long_name codec_tag codec_tag_string \
+    display_aspect_ratio dmix_mode duration duration_ts extradata_size has_b_frames height initial_padding \
+    level loro_cmixlev loro_surmixlev ltrt_cmixlev ltrt_surmixlev mime_codec_string r_frame_rate \
+    sample_aspect_ratio sample_fmt sample_rate start_pts start_time time_base width";
+const FFPROBE_SIDE_DATA: &str = "\
+    bl_present_flag dv_bl_signal_compatibility_id dv_level dv_md_compression dv_profile dv_version_major \
+    dv_version_minor el_present_flag rpu_present_flag side_data_type";
 
 /// Whether `UNREAD` has the field; `path` begins with the name of its file.
 fn is_known_unread(path: &str) -> bool {
@@ -1805,9 +1830,8 @@ fn counted() -> Job {
     raw["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1900000000");
     let short = json!({"track_name": "German (Forced)", "forced_track": true});
     let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
-    for (file, ident) in [("ident-raw.json", raw), ("partial-ident.json", made)] {
-        fs::write(h.tools().join(file), ident.to_string()).unwrap();
-    }
+    common::write_header(&h, common::RAW_HEADERS, &raw);
+    common::write_header(&h, common::PARTIAL_HEADERS, &made);
     let mut scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
     for stream in [3, 4] {
         for (field, text) in [
@@ -2095,10 +2119,24 @@ fn what_a_replay_gives_for_each_stand_in_job() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// FM-11: a job whose rip `mkvmerge` still checked has that header in its report, and it is decided again from it.
+#[test]
+fn a_job_from_before_ffprobe_checked_the_rip_replays_the_same() {
+    let job = job("two-subs");
+    let old = common::mkvmerges_header(job.json("t00-00800/header.json").to_string().as_bytes());
+    let mut files = job.files.files.clone();
+    files.retain(|(name, _)| !name.starts_with("t00-00800/header.json"));
+    files.push(("t00-00800/mkvmerge.json".to_string(), old.into_bytes()));
+    let made = full_report(&JobFiles { files, unreadable: Vec::new() }, &job.pc, VERSION).unwrap();
+    assert_eq!(made.left_out, Vec::<String>::new());
+    let ran = replay(&write(&made.report), &tmdb_for(job));
+    assert_eq!((ran.code, ran.out.lines().last()), (0, Some(SAME)), "{}{}", ran.out, ran.err);
+}
+
 /// The replay's line for a title whose `part` is not in the report.
 fn cannot_be_decided(t: &str, part: &str) -> String {
     let lacking = match part {
-        "mkvmerge.json" => format!("neither {t}/header.json nor {t}/mkvmerge.json is here"),
+        "header.json" => format!("neither {t}/header.json nor {t}/mkvmerge.json is here"),
         _ => format!("{t}/{part} is not here"),
     };
     format!("{t} cannot be decided again: {lacking}.\n")
@@ -2111,7 +2149,7 @@ fn a_title_that_cannot_be_decided_again_is_never_the_same() {
     let film = "The plan is the same as in the report. 1 title could not be decided again.";
     let last = |ran: &Ran| ran.out.lines().last().unwrap_or_default().to_string();
     let (t, text) = ("t00-00800", report_of(job("two-subs")));
-    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
+    for part in ["header.json", "rip-summary.json", "decide.json"] {
         let ran = replay(&without_parts(&text, |name| name == format!("{t}/{part}")), &tmdb(film_record()));
         assert_eq!((ran.code, last(&ran).as_str()), (1, film), "{part}: {}{}", ran.out, ran.err);
         assert!(ran.out.contains(&cannot_be_decided(t, part)), "{}", ran.out);
@@ -2307,7 +2345,7 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says(&format!("{t}/ffprobe-streams.json"), 1, &used("ffprobe-streams.json"));
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.
-    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
+    for part in ["header.json", "rip-summary.json", "decide.json"] {
         says(&format!("{t}/{part}"), 1, cannot_be_decided(t, part).trim_end());
     }
     // A list of packets with a line that a hand has changed is no list any more, and the report still opens.

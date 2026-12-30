@@ -7,7 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{copy_only, end_hangs_after_10_s, hanging, hold_without_watchdogs, wait_taken, Client};
+use common::{
+    copy_only, end_hangs_after_10_s, hanging, header_answer, hold_without_watchdogs, wait_taken, write_header, Client,
+    PARTIAL_HEADERS, RAW_HEADERS,
+};
 use lazymkv_clients::record_url;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
@@ -19,7 +22,7 @@ use lazymkv_core::plan::Mode;
 use lazymkv_core::review::{Note, ReviewReason};
 use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness};
 use lazymkv_engine::SHARE_CHECK_MINUTES;
-use lazymkv_platform::{Host, Reach};
+use lazymkv_platform::{Host, Reach, Spawn};
 use serde_json::{json, Value};
 
 const KEY: &str = "t00-00800";
@@ -69,11 +72,11 @@ fn a_movie_disc_reaches_ejected_with_its_recording() {
     for file in ["meta.json", "files.json", "nav/BDMV/index.bdmv", "nav/BDMV/PLAYLIST/00800.mpls", "nav/BDMV/META/DL/bdmt_eng.xml",
         "drive-list.txt", "scan.txt", "job.mmcp.xml", "settings.json", "thediscdb-hash.json", "thediscdb-discid.json",
         "tmdb.json", "tmdb-search.json", "tmdb-record.json", "lookup-status.txt", "t00-00800/rip.txt",
-        "t00-00800/mkvmerge.json", "t00-00800/rip-summary.json"] {
+        "t00-00800/header.json", "t00-00800/rip-summary.json"] {
         assert!(dir.join(file).is_file(), "{file}");
     }
     assert!(!dir.join("nav/AACS").exists());
-    for run in ["drive-list.txt", "scan.txt", "t00-00800/rip.txt", "t00-00800/mkvmerge.json"] {
+    for run in ["drive-list.txt", "scan.txt", "t00-00800/rip.txt", "t00-00800/header.json"] {
         for suffix in [".stderr", ".timing.jsonl", ".exit.json"] {
             assert!(dir.join(format!("{run}{suffix}")).is_file(), "{run}{suffix}");
         }
@@ -90,6 +93,29 @@ fn a_movie_disc_reaches_ejected_with_its_recording() {
     let title = &record.titles[0];
     assert_eq!((title.key.as_str(), title.scan_title, title.attempts, title.verified), (KEY, 0, 1, true));
     assert!(title.rip_reviews.is_empty());
+}
+
+/// FM-11: the rip is checked with `ffprobe` alone, whose answer stays in the title's folder as `header.json`. The first
+/// run of `mkvmerge` is for the finished file.
+#[test]
+fn a_rip_is_checked_with_ffprobe() {
+    let h = harness(&[], json!({}));
+    let id = run_to(&h, "Filed");
+    h.settle();
+    let title = h.job_dir(&id).join(KEY);
+    assert_eq!(json_of(&title.join("header.json")), json_of(&h.tools().join("header-raw.json")));
+    assert!(!title.join("mkvmerge.json").exists());
+    let spawns = h.spawns();
+    let has = |spawn: &Spawn, needle: &str| spawn.args.iter().any(|arg| arg.contains(needle));
+    let at = |what: &str, found: &dyn Fn(&Spawn) -> bool| {
+        spawns.iter().position(found).unwrap_or_else(|| panic!("no {what}: {spawns:?}"))
+    };
+    let check = at("check of the rip", &|spawn| has(spawn, "stream_disposition") && has(spawn, "title_t00.mkv"));
+    let look = at("look at the streams", &|spawn| has(spawn, "-show_streams"));
+    let mkvmerge = at("run of mkvmerge", &|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge"));
+    let remux = at("remux", &|spawn| has(spawn, "--gui-mode"));
+    assert!(check < look && look < mkvmerge && mkvmerge <= remux, "{check} {look} {mkvmerge} {remux}: {spawns:?}");
+    assert!(!spawns.iter().any(|spawn| has(spawn, "-J") && has(spawn, "title_t00.mkv")), "{spawns:?}");
 }
 
 /// R23.7 with Ruling W16 (design parts 4.6, 7.1): `started` is the rip's recorded start in phase 0's local-time form,
@@ -844,7 +870,7 @@ fn a_first_verify_failure_moves_the_attempt_aside_and_rips_again() {
     let id = run_to(&h, "Ejected");
     let title = h.job_dir(&id).join(KEY);
     assert!(title.join("attempt-1/rip.txt").is_file());
-    assert!(title.join("attempt-1/mkvmerge.json").is_file());
+    assert!(title.join("attempt-1/header.json").is_file());
     assert!(title.join("rip.txt").is_file() && !title.join("attempt-2").exists());
     let record = h.record(&id);
     assert_eq!((record.titles[0].attempts, record.titles[0].verified), (2, true));
@@ -864,19 +890,23 @@ fn a_second_verify_failure_goes_on_and_records_verify_failed() {
     assert_eq!(found, vec![Event::TitleVerifyFailed { second: false, last: true }, Event::TitleVerifyFailed { second: true, last: true }]);
 }
 
+/// The stand-ins' `headers` of `movie-direct`, made to list 11 chapters in place of 12.
+fn one_chapter_fewer(h: &Harness, headers: [&str; 2]) {
+    let mut header = json_of(&h.tools().join(headers[0]));
+    let chapters = &mut header["chapters"][0]["num_entries"];
+    assert_eq!(*chapters, json!(12), "{headers:?}");
+    *chapters = json!(11);
+    write_header(h, headers, &header);
+}
+
 /// FM-R5: a rip whose header lists one chapter fewer than the scan's 12, as ffprobe does after a repeated mark, is not
 /// ripped again. job.log says so once, though later steps make the rip's report again. The finished file holds as many
 /// as the rip.
 #[test]
 fn a_repeated_chapter_mark_is_ripped_once() {
     let h = harness(&[], json!({}));
-    for name in ["ident-raw.json", "partial-ident.json"] {
-        let path = h.tools().join(name);
-        let header = fs::read_to_string(&path).unwrap();
-        let fewer = header.replace(r#""num_entries":12"#, r#""num_entries":11"#);
-        assert_ne!(fewer, header, "{name}");
-        fs::write(path, fewer).unwrap();
-    }
+    one_chapter_fewer(&h, RAW_HEADERS);
+    one_chapter_fewer(&h, PARTIAL_HEADERS);
     let id = run_to(&h, "Filed");
     h.settle();
     let title = &h.record(&id).titles[0];
@@ -894,11 +924,7 @@ fn a_repeated_chapter_mark_is_ripped_once() {
 #[test]
 fn a_failed_rip_gets_its_chapter_note_too() {
     let h = harness(&["movie-direct-verify-twice"], json!({}));
-    let path = h.tools().join("ident-raw.json");
-    let header = fs::read_to_string(&path).unwrap();
-    let fewer = header.replace(r#""num_entries":12"#, r#""num_entries":11"#);
-    assert_ne!(fewer, header);
-    fs::write(path, fewer).unwrap();
+    one_chapter_fewer(&h, RAW_HEADERS);
     let id = run_to(&h, "Ejected");
     assert_eq!(h.record(&id).titles[0].verify_failures, 2);
     let log = job_log_of(&h, &id);
@@ -912,13 +938,13 @@ fn a_failed_rip_gets_its_chapter_note_too() {
 /// Review round 1, V9 (design part 5.3, spec 6.2 step 7): a header read that fails in Ripping is the rip's failure,
 /// classed Unknown with its sentence, never a verification failure: no silent re-rip and no eject.
 #[test]
-fn an_ident_exit_2_in_ripping_fails_the_rip_as_unknown_without_a_rerip() {
+fn a_header_read_that_fails_in_ripping_fails_the_rip_as_unknown_without_a_rerip() {
     let h = harness(&["movie-direct-ident-error"], json!({}));
     let id = run_to(&h, "Failed");
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Ripping) });
-    assert_eq!(record.message.as_deref(), Some("mkvmerge -J exited with code 2"));
+    assert_eq!(record.message.as_deref(), Some("ffprobe exited with code 1"));
     let found = events(&h, &id);
     let unknown = Failure { class: FailureClass::Unknown, output: None };
     assert!(found.contains(&Event::TitleRipFailed { failure: unknown }), "{found:?}");
@@ -930,7 +956,7 @@ fn an_ident_exit_2_in_ripping_fails_the_rip_as_unknown_without_a_rerip() {
     assert!(h.ejector().calls().is_empty());
     let last = h.notifications().into_iter().last().unwrap();
     assert_eq!(last.event, NotifyEvent::Failed { class: FailureClass::Unknown });
-    assert!(last.message.contains("exited with code 2"), "{}", last.message);
+    assert!(last.message.contains("ffprobe exited with code 1"), "{}", last.message);
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(!log.contains("verification failed"), "{log}");
 }
@@ -938,15 +964,10 @@ fn an_ident_exit_2_in_ripping_fails_the_rip_as_unknown_without_a_rerip() {
 /// Review round 1, V9: a header read past its time limit is the rip's failure too. The header limit is 10 s, so this
 /// test takes more than 10 s.
 #[test]
-fn an_ident_past_the_header_limit_in_ripping_fails_the_rip_as_unknown() {
+fn a_header_read_past_its_limit_in_ripping_fails_the_rip_as_unknown() {
     let h = harness(&[], json!({}));
     end_hangs_after_10_s(&h);
-    let scenario = r#"{"responses":[
- {"args_contain":["-J","title_t00.mkv"],"stdout":"ident-raw.json","hang_after_line":0},
- {"args_contain":["--gui-mode","-o"],"stdout":"remux-mkvmerge.txt","creates":[{"arg_after":"-o","copy_from":"placeholder.mkv"}]},
- {"args_contain":["-J",".partial"],"stdout":"partial-ident.json"},
- {"args_contain":["--version"],"stdout":"mkvmerge-version.txt"}]}"#;
-    fs::write(h.tools().join("mkvmerge.json"), scenario).unwrap();
+    header_answer(&h, "title_t00.mkv", |header| header["hang_after_line"] = json!(0));
     h.insert("tok0", "movie-direct");
     let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
     let (started, cap) = (Instant::now(), Duration::from_secs(40) * ci_factor());
@@ -958,7 +979,7 @@ fn an_ident_past_the_header_limit_in_ripping_fails_the_rip_as_unknown() {
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Ripping) });
     let message = record.message.unwrap_or_default();
-    assert!(message.starts_with("mkvmerge -J did not finish within 10 s and was killed"), "{message}");
+    assert!(message.starts_with("ffprobe did not finish within 10 s and was killed"), "{message}");
     assert!(!events(&h, &id).iter().any(|e| matches!(e, Event::TitleVerifyFailed { .. })));
     assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one rip");
     assert!(h.ejector().calls().is_empty());
@@ -1341,15 +1362,15 @@ fn no_makemkvcon_waits_in_awaiting_tool() {
     assert!(!h.job_dir(&id).join("scan.txt").exists());
 }
 
-/// Review round 1, V8 (spec 10.2: "Without mkvmerge no disc is started"): RunScan waits for mkvmerge before it lists
-/// the drives, so nothing is listed, profiled, scanned or ripped.
+/// Review round 1, V8, and FM-11 (spec 10.2: "Without ffprobe no disc is started"): RunScan waits for ffprobe before it
+/// lists the drives, so nothing is listed, profiled, scanned or ripped.
 #[test]
-fn no_mkvmerge_waits_in_awaiting_tool_before_the_scan() {
-    let h = harness(&[], json!({"tool_paths": {"mkvmerge": null}}));
+fn no_ffprobe_starts_no_disc() {
+    let h = harness(&[], json!({"tool_paths": {"ffprobe": null}}));
     let id = run_to(&h, "AwaitingTool");
     h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
-    assert!(events(&h, &id).contains(&Event::ToolMissing { tool: Tool::Mkvmerge }));
+    assert!(events(&h, &id).contains(&Event::ToolMissing { tool: Tool::Ffprobe }));
     assert!(h.notifications().iter().any(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Tool }));
     let dir = h.job_dir(&id);
     for file in ["drive-list.txt", "scan.txt", "job.mmcp.xml"] {
@@ -1358,15 +1379,29 @@ fn no_mkvmerge_waits_in_awaiting_tool_before_the_scan() {
     assert!(!h.staging().join(&id).join("rip").exists());
 }
 
-/// Review round 1, V8: mkvmerge lost after the scan stops the job before RipTitle runs makemkvcon, so no rip is made
-/// that VerifyFile could not check and a return would delete.
+/// FM-11: the disc phase runs no mkvmerge, so without it the disc is ripped, checked and ejected. The job waits at the
+/// remux.
 #[test]
-fn mkvmerge_lost_before_the_rip_waits_without_ripping() {
+fn no_mkvmerge_lets_the_disc_phase_finish_and_waits_at_the_remux() {
+    let h = harness(&[], json!({"tool_paths": {"mkvmerge": null}}));
+    let id = run_to(&h, "AwaitingTool");
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
+    assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"));
+    assert!(h.job_dir(&id).join(KEY).join("header.json").is_file());
+    let missing = events(&h, &id).into_iter().filter(|event| matches!(event, Event::ToolMissing { .. }));
+    assert_eq!(missing.collect::<Vec<_>>(), [Event::ToolMissing { tool: Tool::Mkvmerge }]);
+}
+
+/// Review round 1, V8, and FM-11: ffprobe lost after the scan stops the job before RipTitle runs makemkvcon, so no rip
+/// is made that VerifyFile could not check and a return would delete.
+#[test]
+fn ffprobe_lost_before_the_rip_waits_without_ripping() {
     let h = harness(&[], json!({}));
     let stored = json_of(&h.data().join("settings.json"));
-    let tool = std::path::PathBuf::from(stored["tool_paths"]["mkvmerge"].as_str().unwrap());
+    let tool = std::path::PathBuf::from(stored["tool_paths"]["ffprobe"].as_str().unwrap());
     let aside = tool.with_extension("aside");
-    // `--profile=` leaves out the drive listings: the hook runs at the scan, after RunScan found mkvmerge.
+    // `--profile=` leaves out the drive listings: the hook runs at the scan, after RunScan found ffprobe.
     h.on_spawn(&["--profile=", "info"], move || {
         let _ = fs::rename(&tool, &aside);
     });

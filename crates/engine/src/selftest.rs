@@ -1469,7 +1469,7 @@ impl CheckEnv {
         Some(worker.join())
     }
 
-    /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `mkvmerge`
+    /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `ffprobe`
     /// found and `makemkv`'s check showing a usable `makemkvcon` (found, and a version of at least
     /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, the tools
     /// its steps use found give ToolFound { Mkvmerge }: `mkvmerge`, `ffprobe` and `ffmpeg` for Inspecting (Probe, then
@@ -1480,7 +1480,7 @@ impl CheckEnv {
     /// check's cancel token ended gives None; without, on the owner thread after a self-test, the memory alone is
     /// read, so no tool runs there and a file not judged since it changed holds nothing. `makemkv` runs only once
     /// every needed tool is found and none is below its minimum.
-    /// Def: T26, T35-12. Use: T26, T35-12.
+    /// Def: T26, T35-12. Changed: FM-11. Use: T26, T35-12.
     pub(crate) fn tool_found(
         &self,
         settings: &Settings,
@@ -1558,14 +1558,14 @@ fn names_its_own(settings: &Settings, tool: Tool) -> bool {
 }
 
 /// The tools a job returning to `return_to` from AwaitingTool needs, those its steps use (Ruling S81, T35-R20): a
-/// disc-phase return (RunScan, RipTitle, VerifyFile in Ripping) and an extraction need `makemkvcon` and `mkvmerge`;
+/// disc-phase return (RunScan, RipTitle, VerifyFile in Ripping) and an extraction need `makemkvcon` and `ffprobe`;
 /// Inspecting (Probe, ExtractSubtitleEvidence) and Ejected, whose next steps are Inspecting's, need `mkvmerge`,
 /// `ffprobe` and `ffmpeg`; Verified (File) needs none; any other file-phase return (Remux and VerifyFile in Remuxing,
 /// and Decided, which goes on to Remuxing) needs `mkvmerge`.
 fn needed_tools(return_to: &State) -> &'static [Tool] {
     match return_to {
-        _ if return_to.is_disc_phase() => &[Tool::Makemkvcon, Tool::Mkvmerge],
-        State::Extracting => &[Tool::Makemkvcon, Tool::Mkvmerge],
+        _ if return_to.is_disc_phase() => &[Tool::Makemkvcon, Tool::Ffprobe],
+        State::Extracting => &[Tool::Makemkvcon, Tool::Ffprobe],
         State::Inspecting | State::Ejected { .. } => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
         State::Verified => &[],
         _ => &[Tool::Mkvmerge],
@@ -3234,7 +3234,7 @@ pub(crate) mod tests {
         let s = Scratch::new("makemkv-busy");
         let mut settings = Settings::default();
         for (name, path) in [("makemkvcon", &mut settings.tool_paths.makemkvcon),
-            ("mkvmerge", &mut settings.tool_paths.mkvmerge)] {
+            ("ffprobe", &mut settings.tool_paths.ffprobe)] {
             fs::write(s.0.join(name), "a made-up tool\n").unwrap();
             *path = Some(s.0.join(name).display().to_string());
         }
@@ -3483,7 +3483,7 @@ pub(crate) mod tests {
     /// The tools of each return state (fix round 1): those its steps use.
     #[test]
     fn each_return_state_needs_the_tools_its_steps_use() {
-        let disc = [Tool::Makemkvcon, Tool::Mkvmerge];
+        let disc = [Tool::Makemkvcon, Tool::Ffprobe];
         for state in [State::Fingerprinted, State::Ripping, State::Extracting] {
             assert_eq!(needed_tools(&state), disc, "{state:?}");
         }

@@ -2062,10 +2062,10 @@ fn a_missing_makemkvcon_is_rejected_by_the_file_phase_states_that_do_not_run_it(
 }
 
 #[test]
-fn a_missing_mkvmerge_holds_every_disc_and_file_phase_state() {
+fn a_missing_ffprobe_holds_every_disc_and_file_phase_state() {
     for state in working_states() {
         assert_eq!(
-            step(&state, &Event::ToolMissing { tool: Tool::Mkvmerge }),
+            step(&state, &Event::ToolMissing { tool: Tool::Ffprobe }),
             (
                 State::AwaitingTool { return_to: boxed(state.clone()) },
                 vec![notify(NotifyEvent::Waiting { reason: WaitReason::Tool })]
@@ -2075,8 +2075,8 @@ fn a_missing_mkvmerge_holds_every_disc_and_file_phase_state() {
 }
 
 #[test]
-fn a_missing_ffprobe_or_ffmpeg_holds_the_file_phase() {
-    for tool in [Tool::Ffprobe, Tool::Ffmpeg] {
+fn a_missing_mkvmerge_or_ffmpeg_holds_the_file_phase() {
+    for tool in [Tool::Mkvmerge, Tool::Ffmpeg] {
         for state in file_phase_states() {
             assert_eq!(
                 step(&state, &Event::ToolMissing { tool }),
@@ -2090,8 +2090,8 @@ fn a_missing_ffprobe_or_ffmpeg_holds_the_file_phase() {
 }
 
 #[test]
-fn a_missing_ffprobe_or_ffmpeg_lets_the_disc_phase_run_on() {
-    for tool in [Tool::Ffprobe, Tool::Ffmpeg] {
+fn a_missing_mkvmerge_or_ffmpeg_lets_the_disc_phase_run_on() {
+    for tool in [Tool::Mkvmerge, Tool::Ffmpeg] {
         for state in disc_phase_states() {
             assert_eq!(step(&state, &Event::ToolMissing { tool }), (state.clone(), Vec::new()), "{tool:?} {state:?}");
         }

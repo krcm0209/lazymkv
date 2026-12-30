@@ -376,6 +376,7 @@ fn tool(output: &str) -> &'static str {
         "scan.txt" | "copy-scan.txt" => "makemkv scan",
         "rip.txt" | "extract.txt" => "makemkv rip",
         "backup.txt" => "makemkv copy",
+        "header.json" => "ffprobe header",
         "mkvmerge.json" | "partial-mkvmerge.json" | "found-mkvmerge.json" => "mkvmerge identify",
         "remux-mkvmerge.txt" => "mkvmerge remux",
         "ffprobe-streams.json" => "ffprobe",
@@ -630,6 +631,7 @@ mod tests {
         all.files.extend(
             files(&[
                 (&format!("{folder}/rip.txt.exit.json"), &exit(0)),
+                (&format!("{folder}/header.json.exit.json"), &exit(1)),
                 (&format!("{folder}/mkvmerge.json.exit.json"), &exit(1)),
                 (&format!("{folder}/partial-mkvmerge.json.exit.json"), &exit(1)),
                 (&format!("{folder}/remux-mkvmerge.txt.exit.json"), &exit(2)),
@@ -691,8 +693,8 @@ mod tests {
                 "read_errors": "10 or more",
                 "makemkv_messages": { "1005": "1", "3025": "2 to 9", "5011": "1" },
                 "failed_calls": [
-                    { "tool": "ffprobe", "exit_code": 1 }, { "tool": "mkvmerge identify", "exit_code": 1 },
-                    { "tool": "mkvmerge remux", "exit_code": 2 }
+                    { "tool": "ffprobe", "exit_code": 1 }, { "tool": "ffprobe header", "exit_code": 1 },
+                    { "tool": "mkvmerge identify", "exit_code": 1 }, { "tool": "mkvmerge remux", "exit_code": 2 }
                 ],
                 "settings_changed": [
                     "staging_root", "movies_root", "auto_threshold", "menu_agent_command", "tool_paths.mkvmerge"
@@ -896,7 +898,8 @@ mod tests {
             "makemkv_messages", "failed_calls", "settings_changed", "agent_mode", "tool", "exit_code",
             "0", "1", "2 to 9", "10 or more", "yes", "no", "on", "off", "bluray", "dvd", "unknown",
             "makemkv scan", "makemkv rip", "makemkv copy", "makemkv drive list", "mkvmerge identify",
-            "mkvmerge remux", "mkvmerge evidence", "mkvmerge version", "ffprobe version", "ffmpeg version", "other",
+            "mkvmerge remux", "mkvmerge evidence", "mkvmerge version", "ffprobe header", "ffprobe version",
+            "ffmpeg version", "other",
         ]
         .map(str::to_string)
         .into();
@@ -1134,6 +1137,7 @@ mod tests {
             ("backup.txt", "makemkv copy"),
             ("drive-list.txt", "makemkv drive list"),
             ("drive-list-12.txt", "makemkv drive list"),
+            ("t00-00800/header.json", "ffprobe header"),
             ("t00-00800/mkvmerge.json", "mkvmerge identify"),
             ("t00-00800/partial-mkvmerge.json", "mkvmerge identify"),
             ("t01-00901/found-mkvmerge.json", "mkvmerge identify"),

@@ -412,18 +412,32 @@ pub fn approve_titles(c: &mut Client, id: &str, film: u32) {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
 }
 
-/// Puts `ffprobe`'s header.json, saying the same, in place of the mkvmerge.json of the title `key` in the job `id`'s
-/// folder (FM-9).
+/// Makes the title `key` in the job `id`'s folder one from before `ffprobe` read the rips: `mkvmerge.json`, the same
+/// header from `mkvmerge`, in place of header.json (FM-9, FM-11).
 pub fn swap_header(h: &Harness, id: &str, key: &str) {
     swap_header_in(&h.job_dir(id).join(key));
 }
 
 /// `swap_header` over the title's folder itself, for a hook that runs while the harness is busy.
 pub fn swap_header_in(folder: &Path) {
-    let old = fs::read_to_string(folder.join("mkvmerge.json")).expect("the title's mkvmerge.json");
-    let new = lazymkv_core::testsupport::header_json(&old);
-    fs::write(folder.join("header.json"), new).expect("header.json written");
-    fs::remove_file(folder.join("mkvmerge.json")).expect("mkvmerge.json removed");
+    let new = fs::read(folder.join("header.json")).expect("the title's header.json");
+    fs::write(folder.join("mkvmerge.json"), mkvmerges_header(&new)).expect("mkvmerge.json written");
+    fs::remove_file(folder.join("header.json")).expect("header.json removed");
+}
+
+/// What `ffprobe` says in `header`, as `mkvmerge -J` says it.
+pub fn mkvmerges_header(header: &[u8]) -> String {
+    let header = lazymkv_core::recording::header::file_header(header).expect("a header of ffprobe's");
+    let tracks = header.tracks.iter().map(|track| {
+        json!({"id": track.id, "type": track.r#type, "codec": track.codec, "properties": track.properties})
+    });
+    let chapters = header.chapters.iter().map(|chapters| json!({"num_entries": chapters.num_entries}));
+    let duration = header.container.properties.duration;
+    json!({
+        "tracks": tracks.collect::<Vec<_>>(), "chapters": chapters.collect::<Vec<_>>(),
+        "container": {"properties": {"duration": duration}},
+    })
+    .to_string()
 }
 
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
@@ -1137,6 +1151,11 @@ pub fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnO
     let answer = answers.find(|answer| answer["args_contain"] == json!(needles));
     change(answer.unwrap_or_else(|| panic!("no answer for {needles:?} in {file}")));
     put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// `change_answer` for the header that `ffprobe` gives of a file whose path has `file` in it.
+pub fn header_answer(h: &Harness, file: &str, change: impl FnOnce(&mut Value)) {
+    change_answer(h, "ffprobe-files.json", &["stream_disposition", file], change);
 }
 
 /// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:

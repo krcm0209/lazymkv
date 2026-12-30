@@ -1671,10 +1671,10 @@ fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film
     assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
 }
 
-/// FM-9: the review sheet's subtitle lines are read for a title whose header `ffprobe` wrote. The files are swapped
-/// while the engine is stopped.
+/// FM-9, FM-11: the review sheet's subtitle lines are read for a title whose header `mkvmerge` wrote, as in a job from
+/// before `ffprobe` read the rips. The files are swapped while the job waits.
 #[test]
-fn the_sheet_has_the_subtitle_lines_of_a_title_with_ffprobes_header() {
+fn the_sheet_has_the_subtitle_lines_of_a_title_with_mkvmerges_header() {
     let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
     let scenarios = ["movie-direct", "movie-direct-two-subs"];
     let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);

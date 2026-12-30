@@ -131,6 +131,8 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("sessions.json", In(Values("sessions.json"))),
     ("review.json", In(Values("review.json"))),
     ("<t>/rip-summary.json", In(Values("rip-summary.json"))),
+    ("<t>/header.json", In(Values("header.json"))),
+    // The rip's header in a job from before `ffprobe` read it.
     ("<t>/mkvmerge.json", In(Values("mkvmerge.json"))),
     ("<t>/partial-mkvmerge.json", In(Values("mkvmerge.json"))),
     ("<t>/ffprobe-streams.json", In(Values("ffprobe-streams.json"))),
@@ -958,6 +960,8 @@ mod tests {
             ("sessions.json", values("sessions.json")),
             ("review.json", values("review.json")),
             ("t00-00800/rip-summary.json", values("rip-summary.json")),
+            ("t00-00800/header.json", values("header.json")),
+            ("t00-00800/header.json.exit.json", values("*.exit.json")),
             ("t00-00800/mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/partial-mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/ffprobe-streams.json", values("ffprobe-streams.json")),
@@ -1468,6 +1472,7 @@ mod tests {
         let record = r#"[{ "disc": { "name": "Zq 4K" }, "titles": [{ "item": { "title": "Zq extra" } }] }]"#;
         let mkvmerge = r#"{ "tracks": [{ "id": 0, "properties": { "track_name": "Surround 5.1" } },
             { "id": 1, "properties": { "track_name": "Zqperson's commentary" } }] }"#;
+        let header = r#"{ "streams": [{ "index": 0, "tags": { "title": "Zq track" } }], "chapters": [] }"#;
         let ffprobe = r#"{ "streams": [{ "index": 0, "tags": { "title": "Zq stream" } }] }"#;
         let index = r#"[{ "n": 0, "track_id": 2, "track_name": "zqmia" }]"#;
         let files = job(&[
@@ -1475,6 +1480,7 @@ mod tests {
             ("state.json", state),
             ("thediscdb-discid.json", record),
             ("t00-00800/mkvmerge.json", mkvmerge),
+            ("t01-00801/header.json", header),
             ("t00-00800/ffprobe-streams.json", ffprobe),
             ("t00-00800/subs/index.json", index),
         ]);
@@ -1491,6 +1497,7 @@ mod tests {
             "Zqperson and Zqmia, birthday - 3 chapter(s) , 1.2 GB (Zqpart)",
             "DTS-HD MA Zq sings Dutch",
             "Zq extra",
+            "Zq track",
             "Zqperson's commentary",
             "Zq stream",
             "zqmia",
@@ -1845,7 +1852,7 @@ mod tests {
             if tables_cut_it {
                 assert_eq!(made.left_out, Vec::<String>::new(), "{text}");
             } else {
-                assert!((1..=13).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
+                assert!((1..=14).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
             }
         }
     }

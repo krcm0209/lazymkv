@@ -1429,10 +1429,11 @@ fn step_10_writes_the_evidence_file_the_subtitle_index_and_one_packet_list_per_s
         assert!(dir.join("subs").join(format!("sub-{n}.packets.json.exit.json")).is_file());
     }
     let index = dir.join("subs").join("index.json");
-    assert_eq!(json_of(&index), json!([
-        {"n": 0, "track_id": 2, "language": "eng", "codec": "HDMV PGS", "track_name": null, "forced": null, "default": null},
-        {"n": 1, "track_id": 3, "language": "eng", "codec": "HDMV PGS", "track_name": null, "forced": null, "default": null}
-    ]));
+    let track = |n: u32| {
+        json!({"n": n, "track_id": n + 2, "language": "eng", "codec": "HDMV PGS", "track_name": null, "forced": false,
+               "default": false})
+    };
+    assert_eq!(json_of(&index), json!([track(0), track(1)]));
     assert!(fs::read_to_string(&index).unwrap().ends_with("}\n]\n"), "pretty JSON and a final newline");
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(log.contains(&format!("run {KEY}/evidence-mkvmerge.txt: ")), "{log}");
@@ -2130,14 +2131,16 @@ fn a_partial_whose_duration_differs_fails_file_verify_failed() {
     assert!(!final_path(&h).exists());
 }
 
+/// Spec 10.2: "Without `ffmpeg` the disc phase runs and the file phase waits". The film has two sound tracks to
+/// measure.
 #[test]
-fn no_ffprobe_lets_the_disc_phase_finish_and_waits_in_awaiting_tool() {
-    let h = harness(&[], json!({"tool_paths": {"ffprobe": null}}));
+fn no_ffmpeg_lets_the_disc_phase_finish_and_waits_in_awaiting_tool() {
+    let h = harness(&["movie-direct-two-audio"], json!({"tool_paths": {"ffmpeg": null}}));
     let id = run_to(&h, "AwaitingTool");
     h.settle();
     assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
     let found = events(&h, &id);
-    assert!(found.contains(&Event::Ejected) && found.contains(&Event::ToolMissing { tool: Tool::Ffprobe }), "{found:?}");
+    assert!(found.contains(&Event::Ejected) && found.contains(&Event::ToolMissing { tool: Tool::Ffmpeg }), "{found:?}");
     assert!(h.notifications().iter().any(|n| n.event == NotifyEvent::Waiting { reason: WaitReason::Tool }));
 }
 
@@ -3847,23 +3850,24 @@ fn two_titles_are_extracted_one_after_the_other() {
     assert!(Path::new(&film).is_file() && Path::new(&cut).is_file());
 }
 
-/// Spec 6.2 step 7 for an extraction: a first `mkvmerge -J` answer that does not agree with the disc's scan fails the
+/// Spec 6.2 step 7 for an extraction: a first header that does not agree with the disc's scan fails the
 /// verification once; the title's folder is emptied and the title extracted again, and the job files.
 #[test]
 fn a_title_whose_extraction_does_not_verify_is_extracted_again() {
     let h = copy_harness(None);
     let mut short = json_of(&h.tools().join("ident-raw.json"));
     short["container"]["properties"]["duration"] = json!(60_000_000_000u64);
-    fs::write(h.tools().join("ident-short.json"), short.to_string()).unwrap();
-    let path = h.tools().join("mkvmerge.json");
+    let short = lazymkv_core::testsupport::header_json(&short.to_string());
+    fs::write(h.tools().join("header-short.json"), short).unwrap();
+    let path = h.tools().join("ffprobe-files.json");
     let mut answers = json_of(&path);
-    let first = json!({"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-short.json"});
+    let first = json!({"args_contain": ["stream_disposition", "title_t00.mkv"], "stdout": "header-short.json"});
     answers["responses"].as_array_mut().unwrap().insert(0, first);
     fs::write(&path, answers.to_string()).unwrap();
     let id = common::held_after_copy(&h, "movie-direct");
     let left = extract_dir(&h, &id, KEY).join("left-by-the-first.bin");
     let marker = left.clone();
-    h.on_spawn(&["-J", "title_t00.mkv"], move || fs::write(&marker, b"first").unwrap());
+    h.on_spawn(&["stream_disposition", "title_t00.mkv"], move || fs::write(&marker, b"first").unwrap());
     let mut c = copy_client(&h);
     common::approve_titles(&mut c, &id, 0);
     wait_filed(&h, &id);
@@ -4306,7 +4310,8 @@ mod due_passes {
     fn a_sound_track_that_makemkv_removed_is_not_measured() {
         let h = harness(&[TWO], json!({"keep": {"sound_tracks": "first"}}));
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct");
-        for file in ["ident-raw.json", "ffprobe-streams.json", "partial-ident.json"] {
+        let headers = [common::RAW_HEADERS, common::PARTIAL_HEADERS].concat();
+        for file in headers.into_iter().chain(["ffprobe-streams.json"]) {
             fs::copy(base.join(file), h.tools().join(file)).unwrap();
         }
         let said = "Audio track #2 turned out to be empty and was removed from output file";
@@ -4336,7 +4341,7 @@ mod due_passes {
             let roles = json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]);
             let answers = json!({"format": "lazymkv review v1", "overrides": {"titles": roles}, "reviews": []});
             fs::write(h.job_dir(&id).join("review.json"), answers.to_string()).unwrap();
-            let header = h.job_dir(&id).join(OTHER).join("mkvmerge.json");
+            let header = h.job_dir(&id).join(OTHER).join("header.json");
             h.on_spawn(&["-show_streams", OTHER], move || fs::write(&header, "x").unwrap());
             h.restart();
             h.wait("Filed", |h| ["Filed", "Failed"].contains(&common::logged_state(h, &id).as_str()));
@@ -4346,7 +4351,7 @@ mod due_passes {
             assert!(!other.join("passes.json").exists() && !other.join("decide.json").exists());
             let log = job_log(&h, &id);
             assert!(!log.contains(&format!("{OTHER}: sound levels: ")), "{log}");
-            assert_eq!(fs::read_to_string(other.join("mkvmerge.json")).unwrap(), "x");
+            assert_eq!(fs::read_to_string(other.join("header.json")).unwrap(), "x");
             assert_eq!(decodes(&h).len(), if evidence { 2 } else { 0 });
             assert_eq!(h.staging().join(&id).join("tuning").join(OTHER).exists(), evidence);
             assert!(!other.join("streamhash.txt").exists());
@@ -4569,10 +4574,9 @@ mod due_passes {
     #[test]
     fn a_new_measure_leaves_nothing_of_the_earlier_one() {
         let (h, id) = waits_measured(ALIKE, |h| {
-            let header = h.tools().join("ident-raw.json");
-            let mut file = json_of(&header);
+            let mut file = json_of(&h.tools().join("ident-raw.json"));
             file["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1");
-            fs::write(&header, file.to_string()).unwrap();
+            common::write_header(h, common::RAW_HEADERS, &file);
         });
         let first = passes(&h, &id);
         assert_eq!((first.levels.due, first.checksums.due), (true, false));
@@ -4580,9 +4584,9 @@ mod due_passes {
         let mut own = json_of(&settings);
         own["keep"]["commentaries"] = json!("keep");
         fs::write(&settings, own.to_string()).unwrap();
-        let header = label(&h, &id).join("mkvmerge.json");
+        let header = label(&h, &id).join("header.json");
         let mut file = json_of(&header);
-        file["tracks"][2]["properties"] = file["tracks"][1]["properties"].clone();
+        file["streams"][2]["tags"] = file["streams"][1]["tags"].clone();
         fs::write(&header, file.to_string()).unwrap();
         h.restart();
         h.fire_timers();

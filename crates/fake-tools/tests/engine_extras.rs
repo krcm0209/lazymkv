@@ -13,10 +13,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_number, approve_titles, change_answer, collision_item, ctl_as, episodes, extracted_keys, files_under, held,
-    held_after_copy, hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, put,
-    refiling_end, remuxes_of, rips, run_job, samples, seen, times, title, wait_filed, wait_taken, with_pace, Client,
-    ProbeHold, FINAL, WAIT,
+    answer_number, approve_titles, change_answer, collision_item, ctl_as, episodes, extracted_keys, files_under,
+    header_answer, held, held_after_copy, hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn,
+    not_wanted, put, refiling_end, remuxes_of, rips, run_job, samples, seen, times, title, wait_filed, wait_taken,
+    with_pace, Client, ProbeHold, FINAL, WAIT,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport, TransportError};
 use lazymkv_core::ipc::{Notification, CANCELLED};
@@ -151,7 +151,7 @@ fn the_passes_and_decide_see_the_film_alone() {
     assert_eq!(left_out(&h, &id), []);
     let spawns = h.spawns();
     let names = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
-    let is_check = |args: &[String]| names(args, "-J") && names(args, "title_t03.mkv");
+    let is_check = |args: &[String]| names(args, "stream_disposition") && names(args, "title_t03.mkv");
     let checked = spawns.iter().rposition(|spawn| is_check(&spawn.args)).expect("the last rip's check");
     let after = &spawns[checked + 1..];
     let of_an_extra = |args: &[String]| EXTRAS.iter().any(|key| names(args, key));
@@ -220,7 +220,7 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 
     // Title 2's file is four times as long as the title.
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t02.mkv"], |ident| ident["stdout"] = json!("ident-01.json"));
+    header_answer(&h, "title_t02.mkv", |header| header["stdout"] = json!("header-01.json"));
     let id = run_job(&h, "tok0", DISC);
     film_is_filed(&h, &id);
     assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[1], EXTRAS[2]]);
@@ -233,7 +233,7 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 
     // The header of title 2's file cannot be read. job.log says so once.
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t02.mkv"], |ident| ident["exit_code"] = json!(2));
+    header_answer(&h, "title_t02.mkv", |header| header["exit_code"] = json!(1));
     let id = run_job(&h, "tok0", DISC);
     film_is_filed(&h, &id);
     assert_eq!(left_out(&h, &id), because(&[EXTRAS[1]], "reading it failed"));
@@ -249,8 +249,8 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 #[test]
 fn an_extra_s_failed_file_does_not_count_against_its_second_rip() {
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t01.mkv"], |ident| ident["stdout"] = json!("ident-02.json"));
-    let check = ProbeHold::on(&h, &["-J", "title_t01.mkv"]);
+    header_answer(&h, "title_t01.mkv", |header| header["stdout"] = json!("header-02.json"));
+    let check = ProbeHold::on(&h, &["stream_disposition", "title_t01.mkv"]);
     h.stop_at_event(|event| *event == Event::TitleVerified { last: true });
     h.insert("tok0", DISC);
     h.deliver();
@@ -334,7 +334,7 @@ fn a_share_lost_on_an_extra_waits_as_today() {
     // Lost before the extra's rip starts, when its room is asked for.
     let h = keeping_extras();
     let staging = h.staging().to_str().unwrap().to_string();
-    let check = ProbeHold::on(&h, &["-J", "title_t00.mkv"]);
+    let check = ProbeHold::on(&h, &["stream_disposition", "title_t00.mkv"]);
     h.insert("tok0", DISC);
     h.deliver();
     assert!(check.wait_reached(), "the film was never checked");
@@ -621,11 +621,16 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
         ident["chapters"][0]["num_entries"] = json!(12);
         put(&tool(to), ident.to_string().as_bytes());
     }
+    // The rips are read with ffprobe, the new files with mkvmerge.
+    put(&tool("header-04.json"), lazymkv_core::testsupport::header_json(&read("ident-04.json")).as_bytes());
+    let mut ffprobe = of_the_disc("ffprobe-files.json");
+    let of_title_4 = json!({"args_contain": ["stream_disposition", "title_t04.mkv"], "stdout": "header-04.json"});
+    ffprobe["responses"].as_array_mut().unwrap().insert(0, of_title_4);
+    put(&tool("ffprobe-files.json"), &serde_json::to_vec(&ffprobe).unwrap());
     let mut mkvmerge = of_the_disc("mkvmerge.json");
     let answers = mkvmerge["responses"].as_array_mut().unwrap();
     let remux = answers.iter().find(|answer| answer["args_contain"][2] == "-00800").unwrap().clone();
     let of_title_4 = [
-        json!({"args_contain": ["-J", "title_t04.mkv"], "stdout": "ident-04.json"}),
         json!({"args_contain": ["--gui-mode", "-o", "-00801"], "stdout": remux["stdout"], "creates": remux["creates"]}),
         json!({"args_contain": ["-J", "-00801.mkv.partial"], "stdout": "partial-ident-04.json"}),
     ];

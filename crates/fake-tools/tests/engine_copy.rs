@@ -263,7 +263,7 @@ fn a_title_extracted_and_then_not_wanted_keeps_its_tuning_data() {
 
 /// The copy scenarios with two English subtitle streams on the film: movie-direct-two-subs under the copy plan, for its
 /// answers to the subtitle evidence, and movie-direct-copy-two-subs over the copy, whose disc scan, copy scan and
-/// mkvmerge answers carry the two streams.
+/// headers carry the two streams.
 fn two_subs_harness() -> Harness {
     harness_with(&["movie-direct-two-subs"], Some("movie-direct-copy-two-subs"), copy_only())
 }

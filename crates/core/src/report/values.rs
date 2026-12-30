@@ -559,6 +559,7 @@ pub(super) mod tests {
     use crate::reconcile;
     use crate::record::{JobRecord, Transition};
     use crate::recording::files::{FfprobeStreams, Meta, MkvmergeIdent, OcrSummary, SubsIndexEntry, Summary};
+    use crate::recording::header::file_header;
     use crate::remembered::{Overrides, Remembered, TitleRole};
     use crate::settings::is_absolute_root;
     use crate::subtitle::text::SubsJson;
@@ -1112,7 +1113,7 @@ pub(super) mod tests {
             }
             assert_eq!(TABLES.iter().filter(|other| other.file == table.file).count(), 1, "{}", table.file);
         }
-        assert_eq!(TABLES.len(), 18);
+        assert_eq!(TABLES.len(), 19);
     }
 
     // ------------------------------------------------------------------ the made-up files, each with every field
@@ -1519,6 +1520,49 @@ pub(super) mod tests {
         })
     }
 
+    /// The rip's header as `ffprobe` writes it, with the film's name wherever a file can hold one.
+    fn header() -> Value {
+        json!({
+            "programs": [{ "program_id": 1, "tags": { "service_name": "Zqtmdb Title" } }],
+            "stream_groups": [{ "index": 0, "tags": { "title": "Zqtmdb Title" } }],
+            "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "hevc", "profile": "Main 10",
+                  "codec_long_name": "H.265 / HEVC", "disposition": disposition(true, false), "tags": {
+                    "language": "und", "BPS": "Zq", "BPS-eng": "Zq", "DURATION": "Zq", "DURATION-eng": "Zq",
+                    "NUMBER_OF_BYTES": "7", "NUMBER_OF_FRAMES": "8", "SOURCE_ID": "Zq", "SOURCE_ID-eng": "Zq",
+                    "_STATISTICS_TAGS": "Zq", "_STATISTICS_TAGS-eng": "Zq",
+                    "_STATISTICS_WRITING_APP": "Zqprogram 1", "_STATISTICS_WRITING_APP-eng": "Zqprogram 1",
+                    "_STATISTICS_WRITING_DATE_UTC": "2026-12-27 10:00:00",
+                    "_STATISTICS_WRITING_DATE_UTC-eng": "2026-12-27 10:00:00", "zqperson": "Zqpers",
+                } },
+                { "index": 1, "codec_type": "audio", "codec_name": "truehd", "profile": "Dolby TrueHD + Dolby Atmos",
+                  "channels": 8, "channel_layout": "7.1", "disposition": disposition(true, false), "tags": {
+                    "language": "eng", "title": "Zq's Surround 7.1", "NUMBER_OF_BYTES-eng": "2100000000",
+                    "NUMBER_OF_FRAMES-eng": "223437",
+                } },
+                { "index": 2, "codec_type": "video", "codec_name": "mjpeg", "disposition": disposition(false, true),
+                  "tags": { "filename": "Zqtmdb Title.jpg" } },
+            ],
+            "chapters": [
+                { "id": 1, "time_base": "1/1000000000", "start": 0, "end": 60_000_000_000_i64,
+                  "tags": { "title": "Zqtmdb Title" } },
+                { "id": 1_234_567_890_123_456_789_i64, "tags": { "title": "Zqtmdb Title" } },
+            ],
+            "format": {
+                "filename": "C:\\Users\\Zqpers\\Zqtmdb Title.mkv", "duration": "7200.500000", "size": "41000000000",
+                "tags": { "title": "Zqtmdb Title", "encoder": "Zqprogram 1", "creation_time": "2026-12-27T10:00:00Z" },
+            },
+        })
+    }
+
+    /// All marks that lazymkv reads of a stream, and one that it does not.
+    fn disposition(default: bool, attached_pic: bool) -> Value {
+        json!({
+            "default": u8::from(default), "original": 0, "comment": 0, "forced": 0, "hearing_impaired": 0,
+            "visual_impaired": 0, "attached_pic": u8::from(attached_pic), "karaoke": 0,
+        })
+    }
+
     fn ffprobe() -> Value {
         json!({
             "streams": [{
@@ -1596,6 +1640,7 @@ pub(super) mod tests {
             })),
             ("rip-summary.json", rip_summary()),
             ("mkvmerge.json", mkvmerge()),
+            ("header.json", header()),
             ("ffprobe-streams.json", ffprobe()),
             ("passes.json", passes_file()),
             ("decide.json", decide()),
@@ -1659,6 +1704,22 @@ pub(super) mod tests {
         let _: Vec<SubsIndexEntry> = serde_json::from_value(cleaned("subs/index.json", &subs_index()).0).unwrap();
         let ident: MkvmergeIdent = serde_json::from_value(cleaned("mkvmerge.json", &mkvmerge()).0).unwrap();
         assert_eq!((ident.tracks.len(), ident.chapters[0].num_entries), (2, 20));
+        // A replay reads the same header from the report as the engine read: the tags' values that go hold nothing it
+        // decides by.
+        let read = |header: &Value| file_header(header.to_string().as_bytes()).unwrap();
+        let (own, theirs) = (read(&header()), read(&cleaned("header.json", &header()).0));
+        assert_eq!((theirs.tracks.len(), theirs.chapters[0].num_entries), (2, 2));
+        assert_eq!((&theirs.chapters, &theirs.container), (&own.chapters, &own.container));
+        assert_eq!(theirs.container.properties.duration, 7_200_500_000_000);
+        for (theirs, own) in theirs.tracks.iter().zip(&own.tracks) {
+            assert_eq!((theirs.id, &theirs.r#type, &theirs.codec), (own.id, &own.r#type, &own.codec));
+            assert_eq!(theirs.counts(), own.counts());
+            for (name, value) in own.properties.iter().filter(|(name, _)| *name != "tag_zqperson") {
+                let blank = name.starts_with("tag_") && !name.starts_with("tag_number_of_");
+                let kept = if blank { json!("") } else { value.clone() };
+                assert_eq!(theirs.properties.get(name), Some(&kept), "{name}");
+            }
+        }
         let streams: FfprobeStreams = serde_json::from_value(cleaned("ffprobe-streams.json", &ffprobe()).0).unwrap();
         assert_eq!(streams.streams[0].profile.as_deref(), Some("Dolby TrueHD + Dolby Atmos"));
     }
@@ -2128,6 +2189,33 @@ pub(super) mod tests {
         assert_eq!(out["subtitles"]["text_sha1"], json!({}));
         assert_eq!(out["decision"]["facts"], decide()["decision"]["facts"]);
         assert_eq!(kept["notes"][0]["detail"], json!("kept beside [cut]"));
+    }
+
+    /// `ffprobe` gives the name of the film in the title of a chapter, in the file's own tags and in the file's name.
+    /// None of them goes in, and nobody is told that something was cut: a row says that they stay out.
+    #[test]
+    fn a_header_loses_the_films_name_and_keeps_what_a_replay_reads() {
+        let (out, cuts) = cleaned("header.json", &header());
+        assert_eq!(out["chapters"], json!([{ "id": 1 }, { "id": 1_234_567_890_123_456_789_i64 }]));
+        assert_eq!(out["format"], json!({ "duration": "7200.500000" }));
+        assert_eq!((out.get("programs"), out.get("stream_groups"), cuts), (None, None, Cuts::default()));
+        let marks = json!({
+            "default": 1, "original": 0, "comment": 0, "forced": 0, "hearing_impaired": 0, "visual_impaired": 0,
+            "attached_pic": 0,
+        });
+        let sound = json!({
+            "index": 1, "codec_type": "audio", "codec_name": "truehd", "profile": "Dolby TrueHD + Dolby Atmos",
+            "channels": 8, "channel_layout": "7.1", "disposition": marks, "tags": {
+                "language": "eng", "title": "Zq's Surround 7.1", "NUMBER_OF_BYTES-eng": "2100000000",
+                "NUMBER_OF_FRAMES-eng": "223437",
+            },
+        });
+        assert_eq!(out["streams"][1], sound);
+        assert_eq!(out["streams"][2]["tags"], json!({}));
+        assert_eq!(without_ruling(rows_of("header.json"), &header()), Vec::<String>::new());
+        // A name in the place of the length is no length, and a field that is not known yet stays out as well.
+        let odd = json!({ "format": { "duration": "Zqtmdb" }, "zq": "Zqtmdb", "chapters": [{ "zq": "Zqtmdb" }] });
+        assert_eq!(cleaned("header.json", &odd).0, json!({ "format": {}, "chapters": [{}] }));
     }
 
     #[test]

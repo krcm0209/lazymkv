@@ -753,13 +753,13 @@ fn retry_with_the_library_still_unreachable_feeds_nothing() {
     assert!(h.transitions(&id).iter().any(|t| t.event == Some(Event::ShareBack)));
 }
 
-/// Review round 1, V8 (spec 10.2, S81): a job that waits for mkvmerge before its scan stays while a retry still finds
-/// none, and scans once a retry finds it.
+/// Review round 1, V8, and FM-11 (spec 10.2, S81): a job that waits for ffprobe before its scan stays while a retry
+/// still finds none, and scans once a retry finds it.
 #[test]
-fn a_job_waiting_for_mkvmerge_scans_once_a_retry_finds_it() {
+fn a_job_waiting_for_ffprobe_scans_once_a_retry_finds_it() {
     let h = stand_in(&["movie-direct"], settings());
     let stored: Value = serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
-    let tool = std::path::PathBuf::from(stored["tool_paths"]["mkvmerge"].as_str().unwrap());
+    let tool = std::path::PathBuf::from(stored["tool_paths"]["ffprobe"].as_str().unwrap());
     let aside = tool.with_extension("aside");
     let mut c = Client::open(&h);
     c.snapshot();
@@ -776,6 +776,33 @@ fn a_job_waiting_for_mkvmerge_scans_once_a_retry_finds_it() {
     c.until_state(Some(&id), "Scanned");
     assert!(h.transitions(&id).iter().any(|t| matches!(t.event, Some(Event::ToolFound { .. }))));
     assert!(h.job_dir(&id).join("drive-list.txt").is_file());
+}
+
+/// FM-11: AwaitingTool does not name the tool, so a job that an older version left waiting for mkvmerge before its scan
+/// is in the same state as one that waits for ffprobe. A retry asks for ffprobe alone: the disc is ripped and ejected
+/// without mkvmerge, and the job then waits for it at the remux.
+#[test]
+fn a_job_that_waits_before_its_scan_goes_on_without_mkvmerge() {
+    let h = stand_in(&["movie-direct"], settings());
+    let tool = |name: &str| h.tools().join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let (ffprobe, mkvmerge) = (tool("ffprobe"), tool("mkvmerge"));
+    for tool in [&ffprobe, &mkvmerge] {
+        fs::rename(tool, tool.with_extension("aside")).unwrap();
+    }
+    let mut c = Client::open(&h);
+    c.snapshot();
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let id = c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    fs::rename(ffprobe.with_extension("aside"), &ffprobe).unwrap();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Ejected");
+    c.until_state(Some(&id), "AwaitingTool");
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
+    fs::rename(mkvmerge.with_extension("aside"), &mkvmerge).unwrap();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Filed");
 }
 
 /// Review round 1, V5 (RR1-8, S81): a rip waiting for the share because its title folder could not be made rips again
@@ -3215,10 +3242,12 @@ fn a_selftest_looks_for_the_drive_and_for_the_start_at_sign_in() {
 }
 
 /// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): mkvmerge 64.0 and ffmpeg
-/// 6.1.1 fail their checks, and ffprobe's git build, which has no release number, passes with a note.
+/// 6.1.1 fail their checks, and a git build of ffprobe, which has no release number, passes with a note.
 #[test]
 fn a_tool_below_its_minimum_fails_its_check_and_an_unreadable_version_passes_with_a_note() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
+    let version = "ffprobe version N-121000-g0a1b2c3d4e Copyright (c) the FFmpeg developers\n";
+    fs::write(h.tools().join("ffprobe-version.txt"), version).unwrap();
     let mut c = Client::open(&h);
     c.snapshot();
     let result = c.ok("run_selftest", Value::Null);
@@ -3266,22 +3295,23 @@ fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     assert!(detail.starts_with("java could not run: ") && detail.ends_with("; no scan yet"), "{detail}");
 }
 
-/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, mkvmerge 64.0
-/// holds the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
+/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, ffprobe 6.1 holds
+/// the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
 #[test]
 fn a_job_is_held_for_a_tool_below_its_minimum() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
     let mut c = Client::open(&h);
     c.snapshot();
     let result = c.ok("run_selftest", Value::Null);
-    assert_eq!((&check(&result, "mkvmerge")["ok"], &check(&result, "ffmpeg")["ok"]), (&json!(false), &json!(false)));
+    let ok = ["mkvmerge", "ffprobe", "ffmpeg"].map(|tool| check(&result, tool)["ok"].clone());
+    assert_eq!(ok, [json!(false), json!(false), json!(false)]);
     h.insert("tok0", DISC_A);
     h.deliver();
     let id = c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string();
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
-    assert_eq!(record.message.as_deref(), Some("mkvmerge is version 64.0, below the minimum 65.0"));
+    assert_eq!(record.message.as_deref(), Some("ffprobe is version 6.1, below the minimum 7.0"));
     assert!(!h.job_dir(&id).join("scan.txt").exists(), "a scan ran");
     let scans = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--messages=-stdout"));
     assert_eq!(scans.count(), 0, "a scan ran");
@@ -3304,11 +3334,11 @@ fn the_selftest_java_check_reports_the_last_scans_java_use() {
 
 /// Ruling R26.c1 (design part 3.7): the MakeMKV check holds the disc-phase token while its listing runs, so a disc
 /// that arrives then waits in the token's queue, and its job's RunScan lists the drives only after the check's
-/// listing ended. mkvmerge stays set because RunScan needs it (spec 10.2; review round 1, V8), so the self-test's one
-/// stand-in beside the job's is `mkvmerge --version`; the other tools are unset.
+/// listing ended. ffprobe stays set because RunScan needs it (spec 10.2; review round 1, V8; FM-11), so the self-test's
+/// one stand-in beside the job's is `ffprobe -version`; the other tools are unset.
 #[test]
 fn a_makemkv_check_holds_the_disc_phase_token_until_its_listing_ends() {
-    let unset = json!({"ffprobe": null, "ffmpeg": null, "java": null});
+    let unset = json!({"mkvmerge": null, "ffmpeg": null, "java": null});
     let h = stand_in(&["movie-direct"], json!({"keep_tuning_evidence": false, "drive_settle_s": 0,
                                               "drive_ready_timeout_s": 1, "tool_paths": unset}));
     let mut c = Client::open(&h);
@@ -3417,7 +3447,7 @@ fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
 /// as in `a_makemkv_check_holds_the_disc_phase_token_until_its_listing_ends`. This test takes more than 10 s.
 #[test]
 fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
-    let unset = json!({"ffprobe": null, "ffmpeg": null, "java": null});
+    let unset = json!({"mkvmerge": null, "ffmpeg": null, "java": null});
     let h = stand_in(&[DISC_A], json!({"keep_tuning_evidence": false, "drive_settle_s": 0,
                                        "drive_ready_timeout_s": 1, "tool_paths": unset}));
     end_hangs_after_10_s(&h);

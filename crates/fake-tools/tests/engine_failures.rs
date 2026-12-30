@@ -540,13 +540,13 @@ fn a_remux_error_with_the_shares_healthy_still_fails_as_unknown() {
 /// T35-R14 (ruling T35-E10): the title's own header read in Ripping fails while the staging share stops answering, so
 /// the rip waits in AwaitingShare to return to Ripping; no verification failure is counted and no disc is ejected.
 #[test]
-fn an_ident_that_fails_in_ripping_with_staging_lost_waits_in_awaiting_share() {
+fn a_header_read_that_fails_in_ripping_with_staging_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-ident-error", limits(|_| {}));
     let staging = root(h.staging());
-    let loss = lose_at_spawn(&h, &["-J", "title_t00.mkv"]);
+    let loss = lose_at_spawn(&h, &["stream_disposition", "title_t00.mkv"]);
     insert(&h);
     loss.lose(&h, &staging);
-    let message = format!("mkvmerge -J exited with code 2; {}", unanswered(&staging));
+    let message = format!("ffprobe exited with code 1; {}", unanswered(&staging));
     let failed = Event::TitleRipFailed { failure: SHARE_LOST };
     let id = waits_for_the_share(&h, &mut c, State::Ripping, failed, &message);
     assert_eq!(h.record(&id).titles[0].verify_failures, 0);
@@ -1035,19 +1035,19 @@ fn a_timed_check_that_panics_still_arms_the_next_check() {
     assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
 }
 
-/// T35-R20: an ffprobe below its minimum lets the disc phase finish: the title is ripped, the disc is ejected, and the
-/// job waits in AwaitingTool to return to Inspecting with sentence 16 for ffprobe.
+/// T35-R20: an ffmpeg below its minimum lets the disc phase finish: the title is ripped, the disc is ejected, and the
+/// job waits in AwaitingTool to return to Inspecting with sentence 16 for ffmpeg.
 #[test]
-fn an_old_ffprobe_lets_the_disc_phase_finish_and_holds_the_file_phase() {
-    let (h, mut c) = watched("movie-direct-old-ffprobe", limits(|_| {}));
+fn an_old_ffmpeg_lets_the_disc_phase_finish_and_holds_the_file_phase() {
+    let (h, mut c) = watched_over(&["movie-direct-two-audio", "movie-direct-old-ffmpeg"], limits(|_| {}));
     insert(&h);
     let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
-    assert_eq!(record.message.as_deref(), Some("ffprobe is version 6.1, below the minimum 7.0"));
+    assert_eq!(record.message.as_deref(), Some("ffmpeg is version 6.1, below the minimum 7.0"));
     assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"), "the disc was not ejected");
-    assert!(h.job_dir(&id).join("ffprobe-version.txt").is_file(), "the version run was not recorded");
+    assert!(h.job_dir(&id).join("ffmpeg-version.txt").is_file(), "the version run was not recorded");
 }
 
 /// T35-R20: a tool whose version cannot be read is not below its minimum, so it holds no job.

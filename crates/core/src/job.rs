@@ -138,9 +138,9 @@ pub struct Failure {
 pub enum Tool {
     /// MakeMKV's command-line program: scan, rip, whole-disc copy (4.4).
     Makemkvcon,
-    /// MKVToolNix's mkvmerge: header checks, subtitle extraction, remux (4.4).
+    /// MKVToolNix's mkvmerge: the finished file's header check, subtitle extraction, remux (4.4).
     Mkvmerge,
-    /// FFmpeg's ffprobe: audio profiles and subtitle packet timings (4.4).
+    /// FFmpeg's ffprobe: the rip's header check, audio profiles and subtitle packet timings (4.4).
     Ffprobe,
     /// FFmpeg itself: the decode of 6.4 step 10a.
     Ffmpeg,
@@ -1123,13 +1123,14 @@ fn back_to(return_to: &State) -> (State, Vec<Action>) {
 }
 
 /// 10.2's ToolMissing row for every tool but Java (which `any_state` holds): without makemkvcon the disc phase and an
-/// extraction wait; without mkvmerge every disc- and file-phase state waits ("no disc is started"); without ffprobe or
-/// ffmpeg the file phase waits and the disc phase runs on, unchanged ("the disc phase runs and the file phase waits").
+/// extraction wait; without ffprobe, which checks each rip, every disc- and file-phase state waits ("no disc is
+/// started"); without mkvmerge or ffmpeg the file phase waits and the disc phase runs on, unchanged ("the disc phase
+/// runs and the file phase waits").
 fn tool_missing(state: &State, tool: Tool) -> Option<(State, Vec<Action>)> {
     let waits = match tool {
         Tool::Makemkvcon => state.is_disc_phase() || matches!(state, State::Extracting),
-        Tool::Mkvmerge => state.is_disc_phase() || state.is_file_phase(),
-        Tool::Ffprobe | Tool::Ffmpeg => {
+        Tool::Ffprobe => state.is_disc_phase() || state.is_file_phase(),
+        Tool::Mkvmerge | Tool::Ffmpeg => {
             if state.is_disc_phase() {
                 return Some((state.clone(), Vec::new()));
             }

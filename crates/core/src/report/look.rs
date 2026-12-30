@@ -141,7 +141,7 @@ pub(super) const OWN_WORDS: &[&str] = &[
     "aspectratio", "assigned", "assuming", "atmos", "attempt", "attempting", "attempts", "audio", "audiotype",
     "automatic", "available", "avc", "awaitinglookup", "awaitingmakemkv", "awaitingnetwork", "awaitingshare",
     "awaitingspace", "awaitingtool", "away", "backing", "backup", "based", "bda", "bdmt", "bdmv", "because", "been",
-    "before", "began", "beginning", "beside", "blocks", "bluray", "both", "bug", "bup", "bus", "but", "bytes",
+    "before", "began", "beginning", "beside", "blocks", "bluray", "both", "bps", "bug", "bup", "bus", "but", "bytes",
     "calculated", "called", "calls", "can", "candidate", "candidates", "cannot", "caption", "captions", "case", "cell",
     "cells", "centre", "change", "changed", "channel", "channels", "chapters", "characters", "check", "checked",
     "checking", "checkspace", "checksum", "checksums", "chev", "choice", "choices", "choose", "cinema", "cinfo",
@@ -1020,7 +1020,7 @@ fn own_names(files: &JobFiles) -> BTreeSet<String> {
             take(&mut evidence["labels"].as_array().into_iter().flatten().map(|label| &label[1]));
         } else if matches!(file, "mkvmerge.json" | "partial-mkvmerge.json") {
             take(&mut part("/tracks").as_array().into_iter().flatten().map(|track| &track["properties"]["track_name"]));
-        } else if file == "ffprobe-streams.json" {
+        } else if matches!(file, "header.json" | "ffprobe-streams.json") {
             take(&mut part("/streams").as_array().into_iter().flatten().map(|stream| &stream["tags"]["title"]));
         } else if name.ends_with("subs/index.json") {
             take(&mut part("").as_array().into_iter().flatten().map(|sub| &sub["track_name"]));
@@ -1623,6 +1623,23 @@ mod tests {
         for text in ["Zqshow Name", "Zqsecond Part", "Zqthird: Part?", &sanitise("Zqthird: Part?", true)] {
             assert!(sentences.contains(&text.to_string()), "{text}");
         }
+    }
+
+    /// The rip's header names the disc's tracks, whichever program wrote it. The name of a chapter and the name in the
+    /// file's own tags are no names of the disc: they stay out of the report, and what stays out clears no other part.
+    #[test]
+    fn a_track_name_in_ffprobes_header_is_the_discs_own_and_a_chapters_name_is_not() {
+        let tmdb = json!({ "name": "Zqshow Name", "seasons": [{ "episodes": [{ "name": "Zqfirst Part" }] }] });
+        let header = json!({
+            "streams": [{ "tags": { "title": "zqshow name" } }],
+            "chapters": [{ "id": 1, "tags": { "title": "Zqfirst Part" } }],
+            "format": { "tags": { "title": "Zqfirst Part" } },
+        });
+        let files = [("tmdb.json", tmdb.to_string()), ("t00-00800/header.json", header.to_string())];
+        let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let private = private_values(&job(&files), &ThisPc::default());
+        assert_eq!(look("\"Zqshow Name\"", &private), None);
+        assert_eq!(look("\"Zqfirst Part\"", &private), Some(Found::TmdbText));
     }
 
     /// Such a title stands in the fixed texts of every report. A show has hundreds of names of episodes.

@@ -640,10 +640,10 @@ fn a_decide_after_restart_reads_its_inputs_back_with_devs_readers() {
     assert_eq!(fs::read(key.join("decide.json")).unwrap(), first);
 }
 
-/// FM-9: a title whose header `ffprobe` wrote is read back after a restart as one with `mkvmerge`'s is, and filed.
-/// The engine is stopped when the files are swapped.
+/// FM-9, FM-11: a job that was ripped while `mkvmerge` still read the rips goes on after the update: its title's header
+/// is read back and it is filed. The engine is stopped when the files are swapped.
 #[test]
-fn a_restart_reads_ffprobes_header_in_place_of_mkvmerges() {
+fn a_restart_reads_mkvmerges_header_in_place_of_ffprobes() {
     let h = harness(&["movie-direct"], settings());
     h.insert("tok0", DISC);
     h.run_until("Decided");
@@ -656,21 +656,21 @@ fn a_restart_reads_ffprobes_header_in_place_of_mkvmerges() {
     let log = fs::read_to_string(dir.join("job.log")).unwrap();
     assert!(log.contains("decide inputs read back from the job folder with lazymkv-dev's readers (design part 5.10)"));
     assert_eq!(fs::read(dir.join("t00-00800/decide.json")).unwrap(), first);
-    assert!(!dir.join("t00-00800/mkvmerge.json").exists(), "nothing wrote the old header again");
+    assert!(!dir.join("t00-00800/header.json").exists(), "nothing read the rip's header again");
 }
 
-/// FM-9: the first Decide, which holds its probes, reads either header too. The files are swapped when `ffprobe` is
-/// started, after the header was recorded.
+/// FM-9, FM-11: the first Decide, which holds its probes, reads either header too. The files are swapped when `ffprobe`
+/// is started for the streams, after the header was recorded.
 #[test]
-fn a_first_decide_reads_ffprobes_header_in_place_of_mkvmerges() {
+fn a_first_decide_reads_mkvmerges_header_in_place_of_ffprobes() {
     let h = harness(&["movie-direct"], settings());
     h.insert("tok0", DISC);
     let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
     let folder = h.job_dir(&id).join("t00-00800");
     h.on_spawn(&["-show_streams", "t00-00800"], move || common::swap_header_in(&folder));
     h.run_until("Filed");
-    assert!(h.job_dir(&id).join("t00-00800/header.json").is_file(), "the hook ran");
-    assert!(!h.job_dir(&id).join("t00-00800/mkvmerge.json").exists());
+    assert!(h.job_dir(&id).join("t00-00800/mkvmerge.json").is_file(), "the hook ran");
+    assert!(!h.job_dir(&id).join("t00-00800/header.json").exists());
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(!log.contains("decide inputs read back"), "{log}");
 }
@@ -683,7 +683,7 @@ fn a_title_folder_without_a_header_fails_naming_both_files() {
     h.insert("tok0", DISC);
     let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
     let folder = h.job_dir(&id).join("t00-00800");
-    let header = folder.join("mkvmerge.json");
+    let header = folder.join("header.json");
     h.on_spawn(&["--track-order"], move || fs::remove_file(&header).unwrap());
     h.run_until("Failed");
     let message = h.record(&id).message.expect("a failed job says why");

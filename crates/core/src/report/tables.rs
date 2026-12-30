@@ -808,6 +808,53 @@ const MKVMERGE: &[Row] = &[
     ("/container/properties/duration", Number),
 ];
 
+/// The rip's header by `ffprobe`: what `recording::header::file_header` reads, and what a replay needs so that it gives
+/// the same header again. The table of `mkvmerge.json` rules what stands in both.
+const HEADER: &[Row] = &[
+    // All else that ffprobe says. The film's name is among it, in the file's name, in the file's own tags and in the
+    // titles of the chapters, and so is the date on which the file was made. `UNREAD` in
+    // `crates/fake-tools/tests/report.rs` lists those fields.
+    ("/**", Out),
+    ("/streams/*/index", Number),
+    ("/streams/*/codec_type", Word),
+    ("/streams/*/codec_name", Word),
+    ("/streams/*/profile", Word),
+    ("/streams/*/channels", Number),
+    ("/streams/*/channel_layout", Word),
+    // Each mark is 0 or 1. A picture that is attached to the file is no track.
+    ("/streams/*/disposition/default", Number),
+    ("/streams/*/disposition/forced", Number),
+    ("/streams/*/disposition/hearing_impaired", Number),
+    ("/streams/*/disposition/original", Number),
+    ("/streams/*/disposition/comment", Number),
+    ("/streams/*/disposition/visual_impaired", Number),
+    ("/streams/*/disposition/attached_pic", Number),
+    ("/streams/*/tags/title", Disc),
+    ("/streams/*/tags/language", Word),
+    // MakeMKV's statistics tags, with the language that ffprobe puts behind their names and without one: `decide.json`
+    // holds the names, and a replay compares them. Two have a value that lazymkv reads, a text of digits.
+    ("/streams/*/tags/BPS", Blank),
+    ("/streams/*/tags/BPS-eng", Blank),
+    ("/streams/*/tags/DURATION", Blank),
+    ("/streams/*/tags/DURATION-eng", Blank),
+    ("/streams/*/tags/NUMBER_OF_BYTES", Word),
+    ("/streams/*/tags/NUMBER_OF_BYTES-eng", Word),
+    ("/streams/*/tags/NUMBER_OF_FRAMES", Word),
+    ("/streams/*/tags/NUMBER_OF_FRAMES-eng", Word),
+    ("/streams/*/tags/SOURCE_ID", Blank),
+    ("/streams/*/tags/SOURCE_ID-eng", Blank),
+    ("/streams/*/tags/_STATISTICS_TAGS", Blank),
+    ("/streams/*/tags/_STATISTICS_TAGS-eng", Blank),
+    ("/streams/*/tags/_STATISTICS_WRITING_APP", Blank),
+    ("/streams/*/tags/_STATISTICS_WRITING_APP-eng", Blank),
+    ("/streams/*/tags/_STATISTICS_WRITING_DATE_UTC", Blank),
+    ("/streams/*/tags/_STATISTICS_WRITING_DATE_UTC-eng", Blank),
+    // Only the number of chapters is read, and an empty chapter would count as well.
+    ("/chapters/*/id", Number),
+    // The length in seconds, which ffprobe writes as a text.
+    ("/format/duration", Segments),
+];
+
 /// The tables of all JSON files that a report holds (PU-11).
 pub const TABLES: &[Table] = &[
     Table {
@@ -880,6 +927,7 @@ pub const TABLES: &[Table] = &[
             ("/rip_index", Number),
         ],
     },
+    Table { file: "header.json", rows: HEADER },
     // Also for `partial-mkvmerge.json`.
     Table { file: "mkvmerge.json", rows: MKVMERGE },
     // `recording::files::FfprobeStreams`: only what lazymkv reads.
