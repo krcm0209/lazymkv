@@ -1,0 +1,151 @@
+//! What is still missing, why an answer is not taken, and why a finished job can't be changed any more (the review
+//! page's design, parts 6 to 8, and its table of codes).
+
+use crate::refusal::RefusalCode;
+use crate::review_doc::{day_month, DocTitle, ReviewDoc};
+use crate::review_facts::NotChangeable;
+use crate::review_flow::{Flow, Missing};
+
+use super::reasons::no_library_folder;
+use super::{kind_word, number, title_of, videos};
+
+/// The sentences that a refusal and something missing share.
+const PICK_A_FOLDER: &str = "Pick a folder from the list, or make a new one.";
+const PICK_A_NAME: &str = "Pick a movie or show from the list, or search for it.";
+const CHOOSE_THE_MOVIE: &str = "Choose the video that is the movie.";
+const KEEP_AN_EPISODE: &str = "Keep at least one video as an episode.";
+const TYPE_A_SEASON: &str = "Type the season first.";
+const TYPE_A_NUMBER: &str = "Type an episode number, or leave this video out.";
+const TYPE_IT_AGAIN: &str = "This video has a number of another season. Type its number again.";
+const SAME_NAME: &str = "Two videos have the same name. Give each version its own.";
+const SAME_EPISODE: &str = "Two videos have the same episode.";
+const COPY_GONE: &str =
+    "The copy of this disc is gone, so this can't be changed any more. Put the disc in to copy it again.";
+const FOLDER_SILENT: &str = "The folder for unfinished copies does not answer.";
+
+/// What has to be answered first. It can stand on the last page too, so a video is named where the sheet has several.
+pub fn missing(flow: &Flow, missing: &Missing) -> String {
+    let doc = flow.doc();
+    match missing {
+        Missing::Identity => PICK_A_NAME.to_string(),
+        Missing::Folder => PICK_A_FOLDER.to_string(),
+        Missing::NoLibraryFolder(kind) => no_library_folder(*kind),
+        Missing::Season => TYPE_A_SEASON.to_string(),
+        Missing::Episodes(titles) => numbers_missing(doc, titles),
+        Missing::Video => if doc.tv { KEEP_AN_EPISODE } else { CHOOSE_THE_MOVIE }.to_string(),
+        Missing::SameName(_) => if doc.tv { SAME_EPISODE } else { SAME_NAME }.to_string(),
+        Missing::FileInTheWay(title) => match which(doc, title) {
+            Some(video) => format!("There is already a file with the name of {video}. Choose which one you want."),
+            None => "There is already a file with this name. Choose which one you want.".to_string(),
+        },
+        Missing::OwnSound(title) => match which(doc, title) {
+            Some(video) => {
+                format!("Keep at least one sound track with the {}'s own sound for {video}.", kind_word(doc))
+            }
+            None => own_sound(doc),
+        },
+    }
+}
+
+/// `title` as "video 2", where the sheet has other videos.
+fn which(doc: &ReviewDoc, title: &str) -> Option<String> {
+    let number = number(doc, title).filter(|_| doc.titles.len() > 1)?;
+    Some(format!("video {number}"))
+}
+
+/// The videos without a number, and those whose number is of another season than the one that was answered.
+fn numbers_missing(doc: &ReviewDoc, titles: &[String]) -> String {
+    let stands = |title: &&DocTitle| {
+        title.episode.as_ref().is_some_and(|line| !line.suggested && !line.episodes.is_empty() && line.season.is_some())
+    };
+    let stands = |key: &&String| title_of(doc, key).filter(stands).is_some();
+    let (moved, unnumbered): (Vec<&String>, Vec<&String>) = titles.iter().partition(stands);
+    let named = |keys: Vec<&String>| {
+        let keys: Vec<String> = keys.into_iter().cloned().collect();
+        let which = videos(doc, &keys).filter(|_| doc.titles.len() > 1);
+        (keys.len(), which)
+    };
+    let number = match named(unnumbered) {
+        (0, _) => None,
+        (1, Some(which)) => Some(format!("Type an episode number for {which}, or leave it out.")),
+        (_, Some(which)) => Some(format!("Type an episode number for {which}, or leave them out.")),
+        (_, None) => Some(TYPE_A_NUMBER.to_string()),
+    };
+    let again = match named(moved) {
+        (0, _) => None,
+        (1, Some(which)) => Some(format!("The number of {which} is of another season. Type it again.")),
+        (_, Some(which)) => Some(format!("The numbers of {which} are of another season. Type them again.")),
+        (_, None) => Some(TYPE_IT_AGAIN.to_string()),
+    };
+    number.into_iter().chain(again).collect::<Vec<String>>().join(" ")
+}
+
+fn own_sound(doc: &ReviewDoc) -> String {
+    format!("Keep at least one sound track with the {}'s own sound.", kind_word(doc))
+}
+
+/// Why an answer or a request was refused; None for a code of a newer engine, where the engine's own text is shown. The
+/// place it is about can be one that the sheet does not show, so each sentence stands without it.
+pub fn refusal(doc: &ReviewDoc, code: RefusalCode) -> Option<String> {
+    let said = match code {
+        RefusalCode::AnsweredAlready => "This disc was answered already.",
+        RefusalCode::OutOfDate => "This disc changed. Here are its questions as they are now.",
+        RefusalCode::Busy => "One moment",
+        RefusalCode::NoJob => "lazymkv does not know this disc any more.",
+        RefusalCode::NotWaiting => "There is nothing to answer for this disc now.",
+        RefusalCode::StepRunning => "lazymkv is working on this disc. Wait until it is done, or stop it first.",
+        RefusalCode::NotSaved => "lazymkv could not save that. Please try again.",
+        RefusalCode::NothingChanged => "You have not changed anything.",
+        RefusalCode::CopyGone => COPY_GONE,
+        RefusalCode::FolderSilent => FOLDER_SILENT,
+        RefusalCode::LibraryFolder => "The library folder can't be used. Please check it in the set-up.",
+        RefusalCode::TmdbSilent => "TMDb did not answer. Please try again in a moment.",
+        RefusalCode::TmdbUnknown => "TMDb does not have that one.",
+        RefusalCode::NeedsAName => "Type a name to search for.",
+        RefusalCode::NothingToRemember => "lazymkv can't remember this disc.",
+        RefusalCode::NotAnIdentity => PICK_A_NAME,
+        RefusalCode::NotOnSheet => "This question is gone.",
+        RefusalCode::NotAChoice => "This can't be chosen here.",
+        RefusalCode::Twice => "This was answered twice.",
+        RefusalCode::FolderNotInList => PICK_A_FOLDER,
+        RefusalCode::VersionNeedsName => "Give this version a name.",
+        RefusalCode::SameName => SAME_NAME,
+        RefusalCode::NothingKept if doc.tv => KEEP_AN_EPISODE,
+        RefusalCode::NothingKept => CHOOSE_THE_MOVIE,
+        RefusalCode::NeedsAnAnswer => "Say what this video is.",
+        RefusalCode::NotCopied => "This video was not copied, so it can't be chosen.",
+        RefusalCode::NoSound => return Some(own_sound(doc)),
+        RefusalCode::TwoFirst => "Only one sound track can play first.",
+        RefusalCode::NoMovieYet => "Choose the movie first.",
+        RefusalCode::TracksLater => {
+            "lazymkv asks about sound and subtitles after it took the videos from the copy."
+        }
+        RefusalCode::OtherKind if doc.tv => "These answers do not fit a show.",
+        RefusalCode::OtherKind => "These answers do not fit a movie.",
+        RefusalCode::NotAnEpisode => "Type a number, such as 3, 12-13 or s2e5.",
+        RefusalCode::NotASeason => "Type a season number. 0 stands for the specials.",
+        RefusalCode::NotAFirst => "Type the number of the first episode on this disc.",
+        RefusalCode::NeedsAnEpisode => TYPE_A_NUMBER,
+        RefusalCode::NeedsASeason => TYPE_A_SEASON,
+        RefusalCode::SameEpisode => SAME_EPISODE,
+        RefusalCode::OtherSeason => TYPE_IT_AGAIN,
+        RefusalCode::Other => return None,
+    };
+    Some(said.to_string())
+}
+
+/// Why nothing of a finished job can be changed any more.
+pub fn not_changeable(why: &NotChangeable) -> String {
+    let again = "so this can't be changed any more. Put the disc in to copy it again.";
+    match why {
+        NotChangeable::Kept { until_unix } => {
+            format!("The copy of this disc was kept until {}, {again}", day_month(*until_unix))
+        }
+        NotChangeable::MadeRoom { on_unix } => {
+            format!("The copy of this disc was deleted on {} to make room, {again}", day_month(*on_unix))
+        }
+        NotChangeable::Gone => COPY_GONE.to_string(),
+        NotChangeable::NoAnswer => FOLDER_SILENT.to_string(),
+        NotChangeable::Other => "This can't be changed any more.".to_string(),
+    }
+}

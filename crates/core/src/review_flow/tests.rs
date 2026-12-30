@@ -299,7 +299,7 @@ fn disc_with_the_film(disc: &Disc) -> Disc {
 }
 
 /// Every kind of document that the rules here know, each with a name for a failing test.
-fn documents() -> Vec<(&'static str, ReviewDoc)> {
+pub(crate) fn documents() -> Vec<(&'static str, ReviewDoc)> {
     let film = movie::film_disc();
     let rivals = movie::rival_disc();
     let copied = movie::copy_disc();

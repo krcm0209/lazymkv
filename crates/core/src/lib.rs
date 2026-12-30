@@ -36,6 +36,7 @@ pub mod review_facts;
 pub mod review_flow;
 pub mod review_stamp;
 pub mod review_tv;
+pub mod review_words;
 pub mod score;
 pub mod settings;
 pub mod snapshot;

@@ -1020,16 +1020,23 @@ pub(crate) fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
     (!is_out).then(|| not_copied(title.scan_title, &title.key, why))
 }
 
-/// How many extras are filed that have no row of their own on the sheet; None for none. Those are the ones that the
-/// document only counts and each title that stands as an extra while no point shows it, but for one that was left out.
-/// With a row for another extra the line says "more".
-fn extras_line(doc: &ReviewDoc) -> Option<String> {
+/// How many extras are filed that have no row of their own on the sheet, and whether another extra has one. Those are
+/// the ones that the document only counts and each title that stands as an extra while no point shows it, but for one
+/// that was left out. Use: `extras_line`, `review_words::also`.
+pub(crate) fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
     let rows: BTreeSet<&String> = doc.points.iter().flat_map(|point| &point.items).collect();
     let filed = doc.titles.iter().filter(|title| title.left_out.is_none()).flat_map(|title| &title.items);
     let (shown, not_shown): (Vec<&Item>, Vec<&Item>) =
         filed.filter(|item| item.stands == review_tv::EXTRA).partition(|item| rows.contains(&item.id));
-    let more = if shown.is_empty() { "" } else { "more " };
-    match (doc.extras.len() + not_shown.len(), doc.show.is_some()) {
+    (doc.extras.len() + not_shown.len(), !shown.is_empty())
+}
+
+/// The line about the extras without a row (`extras_without_a_row`); None for none. With a row for another extra it
+/// says "more".
+fn extras_line(doc: &ReviewDoc) -> Option<String> {
+    let (count, beside_others) = extras_without_a_row(doc);
+    let more = if beside_others { "more " } else { "" };
+    match (count, doc.show.is_some()) {
         (0, _) => None,
         (1, false) => Some(format!("1 {more}extra goes beside the movie. It needs no answer.")),
         (n, false) => Some(format!("{n} {more}extras go beside the movie. They need no answer.")),
@@ -1225,7 +1232,7 @@ fn lower_first(text: &str) -> String {
     }
 }
 
-fn capitalised(text: &str) -> String {
+pub(crate) fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -1233,8 +1240,8 @@ fn capitalised(text: &str) -> String {
     }
 }
 
-/// `n` with a comma between each group of three digits ("1,224").
-fn thousands(n: usize) -> String {
+/// `n` with a comma between each group of three digits ("1,224"). Use: the sheet, `review_words`.
+pub(crate) fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (at, digit) in digits.chars().enumerate() {
