@@ -537,6 +537,16 @@ fn episode_code(season: u32, episodes: &[u32]) -> String {
     }
 }
 
+/// Whether the file name of `path` says that it holds `episodes` of `season`, as `tv_path_in` writes it. Def: the
+/// review page's answers, task 7. Use: `review_flow`, for a file that is in the way.
+pub(crate) fn names_episodes(path: &str, season: u32, episodes: &[u32]) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let code = format!(" - {}", episode_code(season, episodes));
+    // `S01E01` does not name the first of `S01E01-E02`, nor `S01E10` a hundredth episode.
+    let ends = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-');
+    name.match_indices(&code).any(|(at, _)| ends(&name[at + code.len()..]))
+}
+
 /// What stands before an extra's name in a show's folder. `disc` is "Disc 2", or "Disc " and eight signs. Def:
 /// what-to-keep plan 6, T4.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1291,6 +1301,16 @@ mod tests {
         let (path, _) = tv_path(SHOWS, &example_show(), 3, episodes, Some(name), None, &Settings::default());
         let (_, title) = path.components[2].rsplit_once(" - ").expect("a title after the episode code");
         title.strip_suffix(".mkv").expect("a Matroska file").to_string()
+    }
+
+    /// The path says which episodes it is for, also one whose number begins another one's.
+    #[test]
+    fn a_path_names_its_season_and_all_of_its_episodes() {
+        let one = "T:/Shows/Made Up (2005) {tmdb-900401}/Season 03/Made Up (2005) - S03E02 - A Made Up Name.mkv";
+        assert!(names_episodes(one, 3, &[2]) && !names_episodes(one, 3, &[2, 3]) && !names_episodes(one, 2, &[2]));
+        let two = "T:\\Shows\\Made Up (2005)\\Season 03\\Made Up (2005) - S03E10-E11.mkv";
+        assert!(names_episodes(two, 3, &[10, 11]) && !names_episodes(two, 3, &[10]) && !names_episodes(two, 3, &[1]));
+        assert!(!names_episodes("T:/Shows/Made Up - S03E02 - A/Extras/Bonus.mkv", 3, &[2]));
     }
 
     #[test]

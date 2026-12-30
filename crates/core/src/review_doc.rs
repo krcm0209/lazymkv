@@ -59,7 +59,7 @@ pub const IDENTITY_ID: &str = "identity";
 pub const FOLDER_ID: &str = "folder";
 
 /// The answer that takes the namer's own folder.
-const FOLDER_NEW: &str = "new";
+pub(crate) const FOLDER_NEW: &str = "new";
 
 /// The most results of the saved search the identity's list shows when none of them is plausible (T34-R12), or when
 /// only the disc's name without its marks finds one.
@@ -979,7 +979,7 @@ pub fn counted_extra_of<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a CountedE
 }
 
 /// The refusal of an answer for the item `id`, which `doc` does not have.
-fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
+pub(crate) fn no_item(doc: &ReviewDoc, id: &str) -> Refusal {
     match counted_extra_of(doc, id) {
         Some(extra) => extra_takes_no_answer(extra.scan_title, id),
         None => Refusal::new(RefusalCode::NotOnSheet, format!("no item \"{id}\" on this sheet")).about(id),
@@ -1011,7 +1011,7 @@ pub(crate) fn has_no_file(doc: &ReviewDoc, title: &DocTitle, role: &TitleRole) -
 }
 
 /// `not_copied` when `title` was left out and `word` calls it anything but an extra or not wanted.
-fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
+pub(crate) fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
     let why = title.left_out.as_ref()?;
     let said = review_tv::episode_answer(&title.key, word, None, true);
     let is_out = matches!(said, Ok(TitleRole::Ignored | TitleRole::Extra));
@@ -2985,7 +2985,7 @@ fn items_of(doc: &ReviewDoc) -> impl Iterator<Item = &Item> {
 
 /// The name a title item's `cut <name>` word gives: what follows `cut `, or nothing for the bare word `cut`; None for
 /// any other word.
-fn cut_word(word: &str) -> Option<&str> {
+pub(crate) fn cut_word(word: &str) -> Option<&str> {
     if word == "cut" {
         Some("")
     } else {
@@ -2994,7 +2994,7 @@ fn cut_word(word: &str) -> Option<&str> {
 }
 
 /// The item `id` of `doc` offering `word`, or the refusal. A title item that offers `cut` offers `cut <name>` with it.
-fn offered<'a>(doc: &'a ReviewDoc, id: &str, word: &str) -> Result<&'a Item, Refusal> {
+pub(crate) fn offered<'a>(doc: &'a ReviewDoc, id: &str, word: &str) -> Result<&'a Item, Refusal> {
     let item = items_of(doc).find(|item| item.id == id).ok_or_else(|| no_item(doc, id))?;
     let given = if item.kind == ItemKind::Title && cut_word(word).is_some() { "cut" } else { word };
     if item.answers.iter().any(|answer| answer == given) {
@@ -3012,7 +3012,7 @@ fn stream_of(item: &Item) -> Result<u32, Refusal> {
 
 /// The refusal of a cut with no usable name (sentence 16, first half), naming the scan title `title`, whose item is
 /// `id`.
-fn cut_needs_name(title: u32, id: &str) -> Refusal {
+pub(crate) fn cut_needs_name(title: u32, id: &str) -> Refusal {
     let message = format!("title {title}'s cut needs a name of 1 to {EDITION_MAX_CHARS} characters");
     Refusal::new(RefusalCode::VersionNeedsName, message).about(id)
 }
@@ -3039,7 +3039,7 @@ fn unsaid(number: u32, key: &str) -> Refusal {
 /// The identity a word for the ID `IDENTITY_ID` gives (T34-R11, question 1; T43-R7): `movie <id>`, `tv <id>`, or a
 /// number of the sheet's list counted from 1, a film or a show. Whether its kind is the sheet's is `check`'s. Err is
 /// the refusal.
-fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, Refusal> {
+pub(crate) fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, Refusal> {
     let refused = |message: String| Refusal::new(RefusalCode::NotAnIdentity, message).about(IDENTITY_ID);
     let not_an_answer = || {
         refused(format!(
@@ -3070,7 +3070,7 @@ fn identity_of(doc: &ReviewDoc, word: &str) -> Result<TmdbIdentity, Refusal> {
 
 /// The role a title item stands as, for a title the owner did not name: its `stands` word turned back into a role. A
 /// title of a film's sheet that stands as an episode has no film role to keep, so it must be named.
-fn standing_role(item: &Item) -> Result<TitleRole, Refusal> {
+pub(crate) fn standing_role(item: &Item) -> Result<TitleRole, Refusal> {
     match item.stands.as_str() {
         "feature" => Ok(TitleRole::Feature),
         "not_wanted" => Ok(TitleRole::Ignored),
@@ -3241,7 +3241,7 @@ pub fn answers_given(
 /// already on a filed job, whose question is closed: the folder that is used, or the namer's own. On a held job that is
 /// an answer too: it may have been approved with another folder and still wait to be filed. So it is on a sheet built
 /// for another film or show, as which the job is not filed.
-fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, Refusal> {
+pub(crate) fn folder_answer(doc: &ReviewDoc, folder: &DocFolder, word: &str) -> Result<Option<FolderAnswer>, Refusal> {
     let answer = if word == FOLDER_NEW {
         FolderAnswer::New
     } else if is_number(word) {
@@ -3587,7 +3587,7 @@ fn sound_with<'a>(
 /// What becomes of a sound track is its answer, else what it stands as. It counts when it is kept and not special, or
 /// when the answer is "keep" or "default": then the user says that it is the movie's own sound. Use: `check_sound`,
 /// and what the sheet says of approving a short film (KP3-E36).
-fn without_own_sound(title: &DocTitle, entries: &[AudioTrackOverride]) -> bool {
+pub(crate) fn without_own_sound(title: &DocTitle, entries: &[AudioTrackOverride]) -> bool {
     let own = |(item, answer): (&Item, Option<&AudioOverride>)| match answer {
         Some(action) => matches!(action, AudioOverride::Keep { .. }),
         None => item.stands != "drop" && !item.special,
@@ -4014,6 +4014,20 @@ fn named_first(body: &str) -> (&str, &str) {
     cut("Nothing is at ", " now.").or_else(|| cut("Folder: the folder ", FOLDER_GONE)).unwrap_or(("", body))
 }
 
+/// Whether the job waits for the point `point` of `doc`: a reason raises it. The titles point of a hold after the copy
+/// is open whatever its reasons, since nothing is extracted until it is answered. So is a held titles point with a
+/// title that waits for an answer nothing stands for, or when nothing can be filed for want of a library folder (phase
+/// 4 design, part 8.6), and the identity point of a sheet whose film is too long for the disc (PU-1). Def: the review
+/// page's answers, task 7. Use: `render`, `review_flow`.
+pub(crate) fn is_open(doc: &ReviewDoc, point: &Point) -> bool {
+    let waits_for = |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
+    let waiting = || doc.held != HeldAs::Filed && point.items.iter().any(waits_for);
+    !point.reasons.is_empty()
+        || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
+        || (point.kind == PointKind::Titles && (waiting() || doc.no_library_folder))
+        || (point.kind == PointKind::Identity && doc.identity.short.is_some())
+}
+
 /// The sheet of a review document (phase 3 design, part 6.3), without the questions: the head line, each point with
 /// its sentence, its rows and what stands, and the path each title files as. Every point is shown in the document's
 /// order, numbered from 1. An identity point's rows are the identity's list (sentence 3), a titles point's are its
@@ -4034,20 +4048,7 @@ pub fn render(doc: &ReviewDoc) -> String {
     // on this sheet (T35-R2).
     let open = |later: bool| {
         let waits = |point: &Point| matches!(point.kind, PointKind::Titles | PointKind::Identity) && !point.answerable;
-        // A hold after the copy's titles point is open whatever its reasons: nothing is extracted until it is answered.
-        // So is a held titles point with a title that waits for an answer nothing stands for, or when nothing can be
-        // filed for want of a library folder (design part 8.6), and the identity point of a sheet whose film is too
-        // long for the disc (PU-1).
-        let is_open = |point: &Point| {
-            let waits_for =
-                |id: &String| items_of(doc).any(|item| &item.id == id && review_tv::waits_for_an_answer(item));
-            let waiting = || doc.held != HeldAs::Filed && point.items.iter().any(waits_for);
-            !point.reasons.is_empty()
-                || (doc.held == HeldAs::AfterCopy && point.kind == PointKind::Titles)
-                || (point.kind == PointKind::Titles && (waiting() || doc.no_library_folder))
-                || (point.kind == PointKind::Identity && doc.identity.short.is_some())
-        };
-        doc.points.iter().filter(|point| is_open(point) && waits(point) == later).count()
+        doc.points.iter().filter(|point| is_open(doc, point) && waits(point) == later).count()
     };
     let mut out = match &doc.show {
         Some(_) => format!("{since} {}\n", review_tv::head(doc, open(false), open(true))),
@@ -4265,11 +4266,11 @@ fn title_rows(out: &mut String, indent: &str, items: &[&Item], doc: &ReviewDoc) 
 }
 
 #[cfg(test)]
-mod tests {
-    mod choices;
-    mod extras;
+pub(crate) mod tests {
+    pub(crate) mod choices;
+    pub(crate) mod extras;
     mod facts;
-    mod folders;
+    pub(crate) mod folders;
 
     use super::*;
 
@@ -4304,28 +4305,29 @@ mod tests {
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision, SubtitleDrop, SubtitleFacts, SubtitleTrack};
     use crate::tracks::{subtitle_name, SubtitleRole};
 
-    const KEY: &str = "t00-00801";
+    pub(crate) const KEY: &str = "t00-00801";
     /// The scan title the fixture's planned title is (not 0, so a test cannot mistake the plan position for it).
     const SCAN_TITLE: u32 = 2;
-    const FINAL: &str = "M:/Movies/F (2000)/F (2000) - 2160p.mkv";
+    pub(crate) const FINAL: &str = "M:/Movies/F (2000)/F (2000) - 2160p.mkv";
 
     const UHD_VIDEO: &[(u32, &str)] =
         &[(1, "Video"), (5, "V_MPEGH/ISO/HEVC"), (6, "MpegH"), (7, "MpegH HEVC Main10@L5.1"), (19, "3840x2160")];
-    const ENG_TRUEHD_ATMOS: &[(u32, &str)] =
+    pub(crate) const ENG_TRUEHD_ATMOS: &[(u32, &str)] =
         &[(1, "Audio"), (3, "eng"), (5, "A_TRUEHD"), (6, "TrueHD"), (7, "TrueHD Atmos"), (14, "8")];
-    const ENG_AC3_2CH: &[(u32, &str)] =
+    pub(crate) const ENG_AC3_2CH: &[(u32, &str)] =
         &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "2")];
-    const ENG_PGS: &[(u32, &str)] = &[(1, "Subtitles"), (3, "eng"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
+    pub(crate) const ENG_PGS: &[(u32, &str)] =
+        &[(1, "Subtitles"), (3, "eng"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
     const FRA_PGS: &[(u32, &str)] = &[(1, "Subtitles"), (3, "fra"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
 
     /// A synthetic UHD Blu-ray whose scan title 2 (playlist 00801) has video 0, English TrueHD Atmos 7.1 at 1, English
     /// stereo Dolby Digital at 8, English PGS at 9, 10 and 33, and French PGS at 11.
-    fn film_disc() -> Disc {
+    pub(crate) fn film_disc() -> Disc {
         disc_of_length("1:58:42")
     }
 
     /// `film_disc` with its title running `length`.
-    fn disc_of_length(length: &str) -> Disc {
+    pub(crate) fn disc_of_length(length: &str) -> Disc {
         let streams: &[(u32, &[(u32, &str)])] = &[
             (0, UHD_VIDEO),
             (1, ENG_TRUEHD_ATMOS),
@@ -4500,7 +4502,7 @@ mod tests {
     }
 
     /// A job held at the disposition gate with the fixture's one title decided.
-    fn record(disc: &Disc) -> JobRecord {
+    pub(crate) fn record(disc: &Disc) -> JobRecord {
         JobRecord {
             format: JOB_FORMAT.to_string(),
             id: "job-1".to_string(),
@@ -4543,7 +4545,7 @@ mod tests {
     }
 
     /// The fixture's title decision, to change a test's reasons.
-    fn decided(record: &mut JobRecord) -> &mut FileDecision {
+    pub(crate) fn decided(record: &mut JobRecord) -> &mut FileDecision {
         record.titles[0].decision.as_mut().unwrap()
     }
 
@@ -4590,7 +4592,7 @@ mod tests {
     }
 
     /// The document of `record` as `doc_with` builds it, with what the engine found of its rip.
-    fn doc_with_rip(record: &JobRecord, disc: &Disc, rip: RipCheck<'_>) -> ReviewDoc {
+    pub(crate) fn doc_with_rip(record: &JobRecord, disc: &Disc, rip: RipCheck<'_>) -> ReviewDoc {
         let none = BTreeMap::new();
         build(&DocInputs {
             record,
@@ -4614,7 +4616,7 @@ mod tests {
         .unwrap()
     }
 
-    fn sheet(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
+    pub(crate) fn sheet(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
         doc_with(record, disc, all, &BTreeMap::new()).unwrap()
     }
 
@@ -5384,7 +5386,7 @@ mod tests {
                             change it, rip the disc again (rip-again).";
     const SHARE_SILENT: &str = "The staging share does not answer (timed out), so the job cannot be filed again now.";
 
-    fn filed_record(disc: &Disc) -> JobRecord {
+    pub(crate) fn filed_record(disc: &Disc) -> JobRecord {
         let mut filed = record(disc);
         filed.state = State::Filed;
         filed.filed_unix = Some(1_800_001_000);
@@ -5584,7 +5586,11 @@ mod tests {
 
     /// The fixture's held job with a path collision, and the document of it when the engine looked at its final path
     /// and found nothing there (or, with `collisions`, a file).
-    fn nothing_at_the_path(disc: &Disc, collisions: &BTreeMap<String, String>, nothing_at: &BTreeSet<String>) -> ReviewDoc {
+    pub(crate) fn nothing_at_the_path(
+        disc: &Disc,
+        collisions: &BTreeMap<String, String>,
+        nothing_at: &BTreeSet<String>,
+    ) -> ReviewDoc {
         let mut held = record(disc);
         decided(&mut held).reviews = vec![ReviewReason::PathCollision];
         let staged = BTreeMap::new();
@@ -5748,7 +5754,7 @@ mod tests {
     }
 
     /// The document of `record` with no Movies folder in the job's settings.
-    fn doc_without_a_folder(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
+    pub(crate) fn doc_without_a_folder(record: &JobRecord, disc: &Disc, all: bool) -> ReviewDoc {
         let none = BTreeMap::new();
         build(&DocInputs {
             record,
@@ -5773,7 +5779,7 @@ mod tests {
     }
 
     /// The film of `record` held for `reviews` with no path, as it is with no Movies folder.
-    fn unfiled(disc: &Disc, reviews: &[ReviewReason]) -> JobRecord {
+    pub(crate) fn unfiled(disc: &Disc, reviews: &[ReviewReason]) -> JobRecord {
         let mut held = record(disc);
         let decision = decided(&mut held);
         (decision.reviews, decision.path) = (reviews.to_vec(), None);
@@ -6763,11 +6769,11 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
         held
     }
 
-    const RIVAL: &str = "t01-00805";
+    pub(crate) const RIVAL: &str = "t01-00805";
 
     /// The fixture's disc with a second scan title, 5 (playlist 00805): video, English TrueHD Atmos 7.1 at 1, English
     /// stereo Dolby Digital at 8 and English PGS at 9; 1:40:00, 20 chapters, 30 GB.
-    fn rival_disc() -> Disc {
+    pub(crate) fn rival_disc() -> Disc {
         let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
         let first: &[(u32, &[(u32, &str)])] = &[
             (0, UHD_VIDEO),
@@ -6787,7 +6793,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
     /// Two rival titles of one film (T34-R2): the fixture's and scan title 5 as `RIVAL`, both planned as the film with
     /// no edition, both decided onto the fixture's final path, so each decision holds path_collision (T34-R9); the plan
     /// holds title_ambiguous.
-    fn rivals(disc: &Disc) -> JobRecord {
+    pub(crate) fn rivals(disc: &Disc) -> JobRecord {
         let mut two = record(disc);
         let plan = two.plan.as_mut().unwrap();
         plan.reviews = vec![ReviewReason::TitleAmbiguous];
@@ -6809,7 +6815,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
 
     /// The document of `record` with each title's staged file at `S:/staging/job-1/rip/<key>/title.mkv`, the given
     /// colliding files and the job's saved search.
-    fn built(
+    pub(crate) fn built(
         record: &JobRecord,
         disc: &Disc,
         all: bool,
@@ -6864,7 +6870,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
     }
 
     /// Six made-up results, the second a TV show.
-    fn six_results() -> TmdbSearch {
+    pub(crate) fn six_results() -> TmdbSearch {
         search_of(&[
             (TmdbKind::Movie, 900001, "Made Up One", "2001-01-01"),
             (TmdbKind::Tv, 900002, "Made Up Two", "2002-02-02"),
@@ -6876,7 +6882,7 @@ Held since 15 Jan. A TV disc that TheDiscDB does not know. One point needs your 
     }
 
     /// The fixture's job held with identity_unknown: no identity, so no path.
-    fn unknown(disc: &Disc) -> JobRecord {
+    pub(crate) fn unknown(disc: &Disc) -> JobRecord {
         let mut held = record(disc);
         let plan = held.plan.as_mut().unwrap();
         plan.identity = Identity {
@@ -7288,18 +7294,18 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
 
     // ---- Answers for titles and the identity (phase 3 pull request 4, Task 6; T34-R8, T34-R11, question 1) ----
 
-    const FIRST_ID: &str = "t00-00801 title";
-    const SECOND_ID: &str = "t01-00805 title";
+    pub(crate) const FIRST_ID: &str = "t00-00801 title";
+    pub(crate) const SECOND_ID: &str = "t01-00805 title";
     /// The scan title of `RIVAL`.
     const SECOND: u32 = 5;
 
     /// The sheet of `rivals`: two titles, both standing as the film.
-    fn rival_sheet(disc: &Disc) -> ReviewDoc {
+    pub(crate) fn rival_sheet(disc: &Disc) -> ReviewDoc {
         built(&rivals(disc), disc, false, &BTreeMap::new(), None)
     }
 
     /// The sheet of two titles that stand as the cut "Made Up Cut" (the first) and not wanted (the second).
-    fn cut_and_not_wanted(disc: &Disc) -> ReviewDoc {
+    pub(crate) fn cut_and_not_wanted(disc: &Disc) -> ReviewDoc {
         let mut two = rivals(disc);
         decided(&mut two).reviews = vec![];
         let plan = two.plan.as_mut().unwrap();
@@ -7323,7 +7329,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
         Overrides { titles: entries, ..Overrides::default() }
     }
 
-    fn tv_sheet(disc: &Disc) -> ReviewDoc {
+    pub(crate) fn tv_sheet(disc: &Disc) -> ReviewDoc {
         let mut unmapped = tv_record(disc);
         decided(&mut unmapped).reviews = vec![ReviewReason::TvUnmapped];
         built(&unmapped, disc, false, &BTreeMap::new(), None)
@@ -7331,7 +7337,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
 
     /// The sheet of a job with no identity and the six made-up results: the first five are listed, the second a TV
     /// show.
-    fn identity_sheet(disc: &Disc) -> ReviewDoc {
+    pub(crate) fn identity_sheet(disc: &Disc) -> ReviewDoc {
         built(&unknown(disc), disc, false, &BTreeMap::new(), Some(&six_results()))
     }
 
@@ -7704,7 +7710,7 @@ Held since 15 Jan. Identified by no database (0.00). One point needs your answer
 
     /// The fixture's job as a mapped TV disc whose title, key `t02-00803`, is season 1's episode 4 with its path, held
     /// for `episode_unlisted` with `unlisted`.
-    fn unlisted_tv(disc: &Disc, unlisted: UnlistedEpisode) -> JobRecord {
+    pub(crate) fn unlisted_tv(disc: &Disc, unlisted: UnlistedEpisode) -> JobRecord {
         const UNLISTED_KEY: &str = "t02-00803";
         let mut held = mapped_tv_with_a_path(disc);
         let planned = &mut held.plan.as_mut().unwrap().titles[0];
@@ -7812,7 +7818,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
 
     /// The fixture's job as a mapped TV disc whose title is season 1's episode 1 with its path, held for
     /// `episode_length_off`: it runs 12 min, and TMDb gives the episode 47.
-    fn length_off_tv(disc: &Disc) -> JobRecord {
+    pub(crate) fn length_off_tv(disc: &Disc) -> JobRecord {
         let mut held = mapped_tv_with_a_path(disc);
         let mapped = crate::plan::tv::Episode { season: Some(1), episodes: vec![1], name: None };
         held.plan.as_mut().unwrap().titles[0].role = PlannedRole::Episode(mapped);
@@ -8013,7 +8019,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     const PROPOSAL_GOLDEN: &str = include_str!("../tests/fixtures/review-doc-proposal.json");
 
     /// A made-up TMDb record of `kind` and `id` with `runtime` minutes.
-    fn tmdb_of(kind: TmdbKind, id: i64, runtime: Option<u32>) -> TmdbRecord {
+    pub(crate) fn tmdb_of(kind: TmdbKind, id: i64, runtime: Option<u32>) -> TmdbRecord {
         TmdbRecord {
             identity: TmdbIdentity { kind, id },
             title: "F".to_string(),
@@ -8033,7 +8039,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     }
 
     /// `built`'s document of `record` with no collision and no search, for `with` and with `tmdb` in hand.
-    fn built_for(record: &JobRecord, disc: &Disc, with: ReviewWith, tmdb: Option<&TmdbRecord>) -> ReviewDoc {
+    pub(crate) fn built_for(record: &JobRecord, disc: &Disc, with: ReviewWith, tmdb: Option<&TmdbRecord>) -> ReviewDoc {
         let staged: BTreeMap<String, String> = record
             .titles
             .iter()
@@ -8063,7 +8069,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     }
 
     /// The document of `rivals` over `rival_disc` with TMDb's `minutes` for the film.
-    fn rivals_with(minutes: u32) -> ReviewDoc {
+    pub(crate) fn rivals_with(minutes: u32) -> ReviewDoc {
         let disc = rival_disc();
         built_for(&rivals(&disc), &disc, ReviewWith::default(), Some(&film_of(minutes)))
     }
@@ -8126,7 +8132,7 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
     }
 
     /// `rival_disc` with scan title 5 of `length`, or of no length.
-    fn rival_disc_of(length: Option<&str>) -> Disc {
+    pub(crate) fn rival_disc_of(length: Option<&str>) -> Disc {
         let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
         let first: &[(u32, &[(u32, &str)])] = &[
             (0, UHD_VIDEO),
@@ -8351,13 +8357,13 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     /// The fixture's job held only as too short.
-    fn only_short(disc: &Disc) -> JobRecord {
+    pub(crate) fn only_short(disc: &Disc) -> JobRecord {
         let mut held = record(disc);
         decided(&mut held).reviews = vec![];
         held_as_short(held)
     }
 
-    fn named(id: i64) -> ReviewWith {
+    pub(crate) fn named(id: i64) -> ReviewWith {
         ReviewWith { identity: Some(TmdbIdentity { kind: TmdbKind::Movie, id }), ..ReviewWith::default() }
     }
 
@@ -8503,7 +8509,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 
     /// `rivals` of `disc` held only as too short: the owner made the first title the film and marked the second one
     /// not wanted.
-    fn short_beside_a_title_not_wanted(disc: &Disc) -> JobRecord {
+    pub(crate) fn short_beside_a_title_not_wanted(disc: &Disc) -> JobRecord {
         let mut held = rivals(disc);
         let plan = held.plan.as_mut().unwrap();
         plan.reviews = vec![];
@@ -8727,7 +8733,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 
     /// `rival_disc` with a third scan title, 7 (playlist 00807): video and English TrueHD Atmos 7.1 at 1; 0:45:00, 12
     /// chapters, 9 GB, segments 5,6.
-    fn copy_disc() -> Disc {
+    pub(crate) fn copy_disc() -> Disc {
         let other: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS), (8, ENG_AC3_2CH), (9, ENG_PGS)];
         let short: &[(u32, &[(u32, &str)])] = &[(0, UHD_VIDEO), (1, ENG_TRUEHD_ATMOS)];
         let attrs: &[(u32, &str)] =
@@ -8740,7 +8746,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 
     /// A job held after its copy (T36-R7, T36-R28): a copy plan whose three candidates all carry the film's role, with
     /// title_ambiguous; three title records with no rip and no decision, each with its index in the copy's scan.
-    fn copy_hold(disc: &Disc) -> JobRecord {
+    pub(crate) fn copy_hold(disc: &Disc) -> JobRecord {
         let mut held = record(disc);
         held.state = State::NeedsReview { held: Held::AfterCopy };
         let plan = held.plan.as_mut().unwrap();
@@ -8785,7 +8791,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     /// The document of `record` with a path to play in the copy for each title but the last.
-    fn copy_doc(record: &JobRecord, disc: &Disc) -> ReviewDoc {
+    pub(crate) fn copy_doc(record: &JobRecord, disc: &Disc) -> ReviewDoc {
         let staged: BTreeMap<String, String> = [("t00-00801", "00003"), ("t01-00805", "00004")]
             .into_iter()
             .map(|(key, clip)| (key.to_string(), format!("S:/staging/job-1/backup/BDMV/STREAM/{clip}.m2ts")))
@@ -8842,12 +8848,12 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
     }
 
     /// A job filed from a copy that extracted only the first title.
-    fn filed_copy(disc: &Disc, mode: Mode) -> JobRecord {
+    pub(crate) fn filed_copy(disc: &Disc, mode: Mode) -> JobRecord {
         after_extraction(disc, mode, State::Filed, &[0])
     }
 
     /// A copy job held again at the disposition gate after its extraction of the first title.
-    fn gate_copy(disc: &Disc) -> JobRecord {
+    pub(crate) fn gate_copy(disc: &Disc) -> JobRecord {
         after_extraction(disc, Mode::Copy, State::NeedsReview { held: Held::DispositionGate }, &[0])
     }
 

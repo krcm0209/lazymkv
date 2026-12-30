@@ -18,7 +18,7 @@ use crate::tracks::subtitle::SubtitleFacts;
 use crate::tracks::SoundKind;
 
 /// The key of `Movie`'s one title.
-pub(super) const MOVIE: &str = "t00-00800";
+pub(crate) const MOVIE: &str = "t00-00800";
 const NO_SOUND: &str = "title t00-00800 would have no sound. Keep at least one of its sound tracks.";
 /// The same while another title of the sheet would be filed.
 const NO_SOUND_OF_TWO: &str = "title t00-00800 would have no sound. Keep at least one of its sound tracks, or say that \
@@ -38,17 +38,17 @@ pub(super) const FRA_AC3_6CH: &[(u32, &str)] =
 pub(super) const NAMELESS_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
 /// The disc's flags of a commentary and of a description for blind viewers, and MakeMKV's of a simpler copy.
-pub(super) const COMMENTARY: &str = "1";
-pub(super) const DESCRIPTION: &str = "4";
+pub(crate) const COMMENTARY: &str = "1";
+pub(crate) const DESCRIPTION: &str = "4";
 pub(super) const SIMPLER_COPY: &str = "2048";
 
 /// `stream` with these flags.
-pub(super) fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
+pub(crate) fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
     stream.iter().copied().chain([(22, flags)]).collect()
 }
 
 /// Today's rules as a group, with these changes.
-pub(super) fn group(changes: &[(Key, &str)]) -> Keep {
+pub(crate) fn group(changes: &[(Key, &str)]) -> Keep {
     let mut keep = todays_answers();
     for (key, value) in changes {
         keep.set(*key, Some(value)).unwrap();
@@ -56,7 +56,7 @@ pub(super) fn group(changes: &[(Key, &str)]) -> Keep {
     keep
 }
 
-pub(super) fn sound_id(stream: u32) -> String {
+pub(crate) fn sound_id(stream: u32) -> String {
     format!("{MOVIE} audio {stream}")
 }
 
@@ -88,8 +88,8 @@ pub(super) fn other_lines() -> Vec<f64> {
 }
 
 /// A movie of one title, `MOVIE`, with what a rip measured of it.
-pub(super) struct Movie {
-    pub(super) disc: Disc,
+pub(crate) struct Movie {
+    pub(crate) disc: Disc,
     plan: Plan,
     /// The event times of its subtitle streams.
     pub(super) events: BTreeMap<u32, Vec<f64>>,
@@ -109,7 +109,7 @@ pub(super) struct Movie {
 
 impl Movie {
     /// The movie on a Blu-ray with these streams after the picture (stream 0), and a TMDb original language.
-    pub(super) fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+    pub(crate) fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
         Movie::on("Blu-ray disc", (16, "00800.mpls"), original, streams)
     }
 
@@ -204,7 +204,7 @@ impl Movie {
     }
 
     /// The held job of a first rip without an answer.
-    pub(super) fn first(&self, keep: &Keep) -> JobRecord {
+    pub(crate) fn first(&self, keep: &Keep) -> JobRecord {
         self.held(keep, None, &Overrides::default())
     }
 
@@ -274,7 +274,7 @@ fn made(
 }
 
 /// The whole sheet of `record` for a job with these answers.
-pub(super) fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+pub(crate) fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
     made(build, true, record, disc, keep)
 }
 

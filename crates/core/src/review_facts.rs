@@ -103,6 +103,34 @@ impl Fact {
         let fact = |reason: &ReviewReason| Fact::Reason { reason: *reason, title: title.map(str::to_string) };
         reasons.iter().map(fact).collect()
     }
+
+    /// The key of the one title that this is about; None for a fact of several titles or of the job. Use:
+    /// `review_flow`.
+    pub(crate) fn title(&self) -> Option<&str> {
+        match self {
+            Fact::Reason { title, .. } => title.as_deref(),
+            Fact::Unlisted { title, .. }
+            | Fact::Misnumbered { title, .. }
+            | Fact::LengthOff { title, .. }
+            | Fact::NothingThere { title }
+            | Fact::NotMeasured { title, .. }
+            | Fact::MenuOnMain { title, .. }
+            | Fact::NoOwnSound { title, .. } => Some(title),
+            _ => None,
+        }
+    }
+
+    /// Whether this says of its title what `other` says of its own. Only for what the points about tracks say, which
+    /// one question asks of several episodes. Use: `review_flow`.
+    pub(crate) fn says_the_same(&self, other: &Fact) -> bool {
+        match (self, other) {
+            (Fact::Reason { reason: a, .. }, Fact::Reason { reason: b, .. }) => a == b,
+            (Fact::NotMeasured { pass: a, .. }, Fact::NotMeasured { pass: b, .. }) => a == b,
+            (Fact::MenuOnMain { role: a, .. }, Fact::MenuOnMain { role: b, .. }) => a == b,
+            (Fact::NoOwnSound { why: a, .. }, Fact::NoOwnSound { why: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
 }
 
 /// Why a title would have no sound of its own, one for each text of no_wanted_audio. Def: the review page's answers,

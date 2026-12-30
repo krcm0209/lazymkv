@@ -9,7 +9,7 @@ fn answered(extras: KeepOrLeave) -> Settings {
     Settings { keep: Some(Keep { extras: Some(extras), ..todays_answers() }), ..library_folders() }
 }
 
-pub(super) fn keeping() -> Settings {
+pub(crate) fn keeping() -> Settings {
     answered(KeepOrLeave::Keep)
 }
 
@@ -19,7 +19,7 @@ fn key_of(number: u32) -> String {
 }
 
 /// `film_disc`'s film, title 2, and after it one title for each of `lengths`, from title 3 on.
-pub(super) fn disc_with(lengths: &[&str]) -> Disc {
+pub(crate) fn disc_with(lengths: &[&str]) -> Disc {
     let film: &[(u32, &[(u32, &str)])] = &[
         (0, UHD_VIDEO),
         (1, ENG_TRUEHD_ATMOS),
@@ -48,7 +48,7 @@ pub(super) fn disc_with(lengths: &[&str]) -> Disc {
 
 /// `record`'s job of `disc_with`'s disc, nothing in doubt, with every title but the film planned and ripped as an
 /// extra.
-fn job(disc: &Disc) -> JobRecord {
+pub(crate) fn job(disc: &Disc) -> JobRecord {
     let mut held = record(disc);
     decided(&mut held).reviews = vec![];
     for number in disc.titles.keys().copied().filter(|number| *number != SCAN_TITLE) {
@@ -70,7 +70,7 @@ fn job(disc: &Disc) -> JobRecord {
 }
 
 /// The whole sheet of `record` for a job with these settings, each title staged.
-pub(super) fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc {
+pub(crate) fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -> ReviewDoc {
     sheet_beside(record, disc, settings, None)
 }
 
@@ -370,7 +370,7 @@ fn the_count_holds_every_extra_that_has_no_row_on_the_sheet() {
 }
 
 /// `disc`'s job copied whole and held after its copy, with every title in the copy.
-pub(super) fn held_after_its_copy(disc: &Disc) -> JobRecord {
+pub(crate) fn held_after_its_copy(disc: &Disc) -> JobRecord {
     let mut held = job(disc);
     held.state = State::NeedsReview { held: Held::AfterCopy };
     held.plan.as_mut().unwrap().mode = Mode::Copy;
