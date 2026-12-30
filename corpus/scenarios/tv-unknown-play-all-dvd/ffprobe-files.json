@@ -1,0 +1,11 @@
+{"responses":[
+ {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-88.json"},
+ {"args_contain":["stream_disposition","title_t01.mkv"],"stdout":"header-22.json"},
+ {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-22.json"},
+ {"args_contain":["stream_disposition","title_t03.mkv"],"stdout":"header-22.json"},
+ {"args_contain":["stream_disposition","title_t04.mkv"],"stdout":"header-22.json"},
+ {"args_contain":["stream_disposition","t00-title01.mkv.partial"],"stdout":"header-partial-88.json"},
+ {"args_contain":["stream_disposition","t01-title02.mkv.partial"],"stdout":"header-partial-22.json"},
+ {"args_contain":["stream_disposition","t02-title03.mkv.partial"],"stdout":"header-partial-22.json"},
+ {"args_contain":["stream_disposition","t03-title04.mkv.partial"],"stdout":"header-partial-22.json"},
+ {"args_contain":["stream_disposition","t04-title05.mkv.partial"],"stdout":"header-partial-22.json"}]}

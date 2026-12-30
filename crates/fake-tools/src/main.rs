@@ -1,6 +1,6 @@
 mod scenario;
 
-use scenario::{parse_timing, schedule, select, Create, Scenario, Stream};
+use scenario::{parse_timing, schedule, select_in, Create, Scenario, Stream};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -27,6 +27,26 @@ fn read_timing(dir: &Path, file: &Option<String>) -> Result<Vec<u64>, String> {
     let Some(file) = file else { return Ok(Vec::new()) };
     let text = fs::read_to_string(dir.join(file)).map_err(|error| format!("{file}: {error}"))?;
     Ok(parse_timing(&text))
+}
+
+/// The answer file at `path`, or None when there is none.
+fn read_scenario(path: &Path) -> Result<Option<Scenario>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    serde_json::from_str(&text).map(Some).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The counts of runs in the file at `path`: none before the first run.
+fn read_calls(path: &Path) -> Result<BTreeMap<String, u64>, String> {
+    match fs::read(path) {
+        Ok(bytes) if bytes.is_empty() => Ok(BTreeMap::new()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 /// Creates each of `creates` for a run with `args`, copying its bytes from the scenario folder `dir`.
@@ -66,16 +86,24 @@ fn run() -> Result<i32, String> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0.0);
 
-    let scenario_path = dir.join(format!("{tool}.json"));
-    let scenario_text = fs::read_to_string(&scenario_path)
-        .map_err(|error| format!("{}: {error}", scenario_path.display()))?;
-    let scenario: Scenario = serde_json::from_str(&scenario_text)
-        .map_err(|error| format!("{}: {error}", scenario_path.display()))?;
+    // `<tool>-files.json` is asked before `<tool>.json` (FM-R29). A folder may hold either or both; with neither, the
+    // error names `<tool>.json`.
+    let mut scenarios = Vec::new();
+    for name in [format!("{tool}-files"), tool.clone()] {
+        if let Some(scenario) = read_scenario(&dir.join(format!("{name}.json")))? {
+            scenarios.push((name, scenario));
+        }
+    }
+    if scenarios.is_empty() {
+        let path = dir.join(format!("{tool}.json"));
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        return Err(format!("{}: {missing}", path.display()));
+    }
 
-    // The counter file says how many runs each group of matching responses has had. A run killed between making the
-    // file and writing it leaves it empty, and has counted nothing. One run at a time reads and writes it, under a lock
-    // on a file of its own, because on Windows a lock on the counter would keep a test from reading it.
-    let calls_path = dir.join(format!("{tool}.calls.json"));
+    // Each answer file has a counter file, which says how many runs each group of matching responses has had. A run
+    // killed between making the file and writing it leaves it empty, and has counted nothing. One run at a time reads
+    // and writes them, under a lock on a file of its own, because on Windows a lock on a counter would keep a test from
+    // reading it.
     let lock_path = dir.join(format!("{tool}.calls.lock"));
     let one_at_a_time = OpenOptions::new()
         .write(true)
@@ -84,18 +112,17 @@ fn run() -> Result<i32, String> {
         .open(&lock_path)
         .and_then(|file| file.lock().map(|()| file))
         .map_err(|error| format!("{}: {error}", lock_path.display()))?;
-    let mut calls: BTreeMap<String, u64> = match fs::read(&calls_path) {
-        Ok(bytes) if bytes.is_empty() => BTreeMap::new(),
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|error| format!("{}: {error}", calls_path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(error) => return Err(format!("{}: {error}", calls_path.display())),
-    };
+    let mut files = Vec::new();
+    for (name, scenario) in &scenarios {
+        files.push((scenario, read_calls(&dir.join(format!("{name}.calls.json")))?));
+    }
 
     let args: Vec<String> = env::args().skip(1).collect();
-    let response = select(&scenario, &args, &mut calls)
-        .ok_or_else(|| format!("{tool}: no response matches {args:?}"))?;
-    let mut counted = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
+    let (answered, response) =
+        select_in(&mut files, &args).ok_or_else(|| format!("{tool}: no response matches {args:?}"))?;
+    let calls_path = dir.join(format!("{}.calls.json", scenarios[answered].0));
+    let calls = &files[answered].1;
+    let mut counted = serde_json::to_vec(calls).map_err(|error| error.to_string())?;
     counted.resize(counted.len().max(COUNTER_BYTES), b' ');
     // Written over the old counts in one call, never emptied first: a run killed here must not leave the next run a
     // counter it cannot read. The counts only grow, so no old byte is left behind the new ones.

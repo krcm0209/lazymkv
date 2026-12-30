@@ -1,0 +1,7 @@
+{"responses":[
+ {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-44.json"},
+ {"args_contain":["stream_disposition","title_t01.mkv"],"stdout":"header-88.json"},
+ {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-44.json"},
+ {"args_contain":["stream_disposition","t00-00801.mkv.partial"],"stdout":"header-partial-44.json"},
+ {"args_contain":["stream_disposition","t01-00802.mkv.partial"],"stdout":"header-partial-88.json"},
+ {"args_contain":["stream_disposition","t02-00803.mkv.partial"],"stdout":"header-partial-44.json"}]}

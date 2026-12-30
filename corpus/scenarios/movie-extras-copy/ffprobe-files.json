@@ -1,0 +1,11 @@
+{"responses":[
+ {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-raw.json"},
+ {"args_contain":["stream_disposition","title_t01.mkv"],"stdout":"header-01.json"},
+ {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-03.json"},
+ {"args_contain":["stream_disposition","t00-00800.mkv.partial"],"stdout":"header-partial.json"},
+ {"args_contain":["stream_disposition","t01-00901.mkv.partial"],"stdout":"header-partial-01.json"},
+ {"args_contain":["stream_disposition","t02-00902.mkv.partial"],"stdout":"header-partial-02.json"},
+ {"args_contain":["stream_disposition","t03-00903.mkv.partial"],"stdout":"header-partial-03.json"},
+ {"args_contain":["stream_disposition","Making the Movie.mkv"],"stdout":"header-partial-01.json"},
+ {"args_contain":["stream_disposition","Teaser.mkv"],"stdout":"header-partial-02.json"},
+ {"args_contain":["stream_disposition","Extra 01 (5 min).mkv"],"stdout":"header-partial-03.json"}]}

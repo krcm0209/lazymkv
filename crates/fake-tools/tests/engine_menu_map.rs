@@ -600,13 +600,18 @@ fn one_and_two_tracks(a: &Agent, overrides: Value) -> (Harness, String) {
         .map(|line| line.replacen("SINFO:0,", "SINFO:1,", 1))
         .collect();
     edited("scan.txt", &|scan| format!("{}\n{}\n", scan.trim_end(), track.join("\n")));
-    for name in ["ident-raw.json", "ffprobe-streams.json"] {
+    for name in ["ident-raw.json", "header-raw.json", "ffprobe-streams.json"] {
         fs::write(h.tools().join(format!("one-{name}")), recorded(DISC[0], name)).unwrap();
     }
     // What is filed is title 0 alone.
-    fs::write(h.tools().join("partial-ident.json"), recorded(DISC[0], "partial-ident.json")).unwrap();
+    for name in ["partial-ident.json", "header-partial.json"] {
+        fs::write(h.tools().join(name), recorded(DISC[0], name)).unwrap();
+    }
     let ident = r#"{"args_contain":["-J","title_t00.mkv"],"stdout":""#;
     edited("mkvmerge.json", &|text| text.replacen(&format!("{ident}ident"), &format!("{ident}one-ident"), 1));
+    let header = r#"{"args_contain":["stream_disposition","title_t00.mkv"],"stdout":""#;
+    let one = |text: String| text.replacen(&format!("{header}header"), &format!("{header}one-header"), 1);
+    edited("ffprobe-files.json", &one);
     let probe = r#"{"args_contain":["-show_streams","title_t00.mkv"],"stdout":"one-ffprobe-streams.json"},"#;
     edited("ffprobe.json", &|text| text.replacen(r#"{"responses":["#, &format!(r#"{{"responses":[{probe}"#), 1));
 

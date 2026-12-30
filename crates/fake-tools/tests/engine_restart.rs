@@ -1567,7 +1567,7 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     // The second remux hangs without a progress line and must last until the restart.
     common::hold_without_watchdogs(&h);
     let id = common::held(&h, DISC);
-    common::rivals_mkvmerge(&h, Some("t01-00801"));
+    common::rivals(&h, Some("t01-00801"));
     let mut c = Client::open(&h);
     c.snapshot();
     let answers = json!({"titles": [{"title": 0, "role": "feature"},
@@ -1580,7 +1580,7 @@ fn a_restart_in_the_second_titles_remux_files_both_editions() {
     assert_eq!(h.state_of(&id), "Remuxing");
     assert_eq!((common::remuxes_of(&h, "t00-00800"), common::remuxes_of(&h, "t01-00801")), (1, 1));
     let plan = state_json(&h.job_dir(&id)).plan.unwrap();
-    common::rivals_mkvmerge(&h, None);
+    common::rivals(&h, None);
     drop(c);
     h.restart();
     let record = wait_for_file_end(&h, &id);

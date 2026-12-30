@@ -3,6 +3,8 @@
 //! T36-R17, T36-E9, T36-E10). The stand-in `makemkvcon` is run with the arguments the drivers build. Every run of the
 //! freshly copied stand-in goes through `retry_busy` (Rulings R29.c3, R29.c4).
 
+use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::header::file_header;
 use lazymkv_core::testsupport::Scratch;
 use lazymkv_engine::testkit::retry_busy;
 use lazymkv_tools::{backup_args, rip_args, scan_args, MakemkvFlags, Source};
@@ -313,4 +315,52 @@ fn the_two_subs_copy_lists_two_english_subtitle_streams_in_both_scans() {
     let ident: serde_json::Value = serde_json::from_str(&ran.lines.join("\n")).unwrap();
     let tracks = ident["tracks"].as_array().unwrap().iter().filter(|track| track["type"] == "subtitles").count();
     assert_eq!(tracks, 2, "{ident}");
+}
+
+/// The marks that `mkvmerge -J` may leave out, which a header of `ffprobe` always gives.
+const MARKS: [&str; 6] = [
+    "default_track",
+    "forced_track",
+    "flag_hearing_impaired",
+    "flag_original",
+    "flag_commentary",
+    "flag_visual_impaired",
+];
+
+/// The stand-ins give each header in both forms until mkvmerge leaves the engine (FM-R29): beside `ident…` stands
+/// `header…`, beside `partial-ident…` stands `header-partial…`, and `file_header` reads from the new file what the old
+/// one says. A scenario that is laid over another replaces the two together, by their names. A mark that the old file
+/// leaves out is off, and a track without a language is `und`, as `mkvmerge` itself writes it.
+#[test]
+fn both_answers_say_the_same() {
+    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
+    let (mut pairs, mut new_files) = (0, 0);
+    for scenario in fs::read_dir(&scenarios).unwrap() {
+        let folder = scenario.unwrap().path();
+        for entry in fs::read_dir(&folder).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if !name.ends_with(".json") {
+                continue;
+            }
+            new_files += usize::from(name.starts_with("header"));
+            let twin = match (name.strip_prefix("partial-ident"), name.strip_prefix("ident")) {
+                (Some(rest), _) => format!("header-partial{rest}"),
+                (None, Some(rest)) => format!("header{rest}"),
+                (None, None) => continue,
+            };
+            let shown = format!("{}/{name}", folder.file_name().unwrap().to_string_lossy());
+            let mut old: MkvmergeIdent = serde_json::from_slice(&fs::read(folder.join(&name)).unwrap())
+                .unwrap_or_else(|error| panic!("{shown}: {error}"));
+            for track in &mut old.tracks {
+                for mark in MARKS {
+                    track.properties.entry(mark.to_string()).or_insert(false.into());
+                }
+                track.properties.entry("language".to_string()).or_insert("und".into());
+            }
+            let new = fs::read(folder.join(&twin)).unwrap_or_else(|error| panic!("{shown}: {twin}: {error}"));
+            assert_eq!(file_header(&new), Ok(old), "{shown} and {twin}");
+            pairs += 1;
+        }
+    }
+    assert_eq!((pairs, new_files), (56, 56), "pairs, and headers in ffprobe's form");
 }

@@ -362,7 +362,7 @@ fn harness_with_two_sounds(first: Option<&str>) -> Harness {
     (second["id"], second["properties"]["language"]) = (json!(2), json!("ger"));
     ident["tracks"][1]["properties"]["language"] = json!(first.unwrap_or("und"));
     ident["tracks"].as_array_mut().unwrap().push(second);
-    fs::write(h.tools().join("ident-raw.json"), ident.to_string()).unwrap();
+    common::write_header(&h, common::RAW_HEADERS, &ident);
     let hashes = "0,a,MD5=0f343b0931126a20f133d67c2b018a3b\n1,a,MD5=1f343b0931126a20f133d67c2b018a3b\n";
     fs::write(h.tools().join("streamhash-1.txt"), hashes).unwrap();
     h

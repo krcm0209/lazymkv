@@ -439,12 +439,30 @@ pub fn hold_two_subs(h: &Harness) -> (String, PathBuf) {
     (id, target)
 }
 
+/// The names of a header that the stand-ins give, in `mkvmerge`'s form and in `ffprobe`'s (FM-R29): the finished
+/// file's, and the rip's.
+pub const PARTIAL_HEADERS: [&str; 2] = ["partial-ident.json", "header-partial.json"];
+pub const RAW_HEADERS: [&str; 2] = ["ident-raw.json", "header-raw.json"];
+
+/// Writes `ident`, a header in `mkvmerge`'s form, under both of the stand-ins' names `headers`, the second file in
+/// `ffprobe`'s form.
+pub fn write_header(h: &Harness, headers: [&str; 2], ident: &Value) {
+    write_header_in(&h.tools(), headers, ident);
+}
+
+/// `write_header` over the tools' folder itself, for a hook that runs while the harness is busy.
+fn write_header_in(tools: &Path, [old, new]: [&str; 2], ident: &Value) {
+    let ident = ident.to_string();
+    fs::write(tools.join(new), lazymkv_core::testsupport::header_json(&ident)).unwrap();
+    fs::write(tools.join(old), ident).unwrap();
+}
+
 /// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and the second kept
 /// subtitle track of the held job's decision, as the file is once the first is dropped (the scenario's own lists none).
 pub fn file_with_one_subtitle(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
     let other = &decision.subtitles.kept[1..2];
-    fs::write(h.tools().join("partial-ident.json"), ident_with(other).to_string()).unwrap();
+    write_header(h, PARTIAL_HEADERS, &ident_with(other));
 }
 
 /// The stand-in mkvmerge's identification of a remuxed file holding the video and the audio of `movie-direct` and the
@@ -465,19 +483,19 @@ fn ident_with(kept: &[SubtitleTrack]) -> Value {
 /// tracks of the held job's decision, as the file is when it is filed with no answer (the scenario's own lists none).
 pub fn file_with_both_subtitles(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
-    fs::write(h.tools().join("partial-ident.json"), ident_with(&decision.subtitles.kept).to_string()).unwrap();
+    write_header(h, PARTIAL_HEADERS, &ident_with(&decision.subtitles.kept));
 }
 
 /// Makes the stand-in mkvmerge's identification of the next remux's file from the job's decision as it is persisted
 /// when that remux starts (`Harness::on_spawn`, once): the video, the audio and every kept subtitle track. A test whose
 /// answer changes a track's role or name uses it, since the new decision is made only after the answer is sent.
 pub fn ident_follows_the_next_remux(h: &Harness, id: &str) {
-    let (state, ident) = (h.job_dir(id).join("state.json"), h.tools().join("partial-ident.json"));
+    let (state, tools) = (h.job_dir(id).join("state.json"), h.tools().to_path_buf());
     h.on_spawn(&["--track-order"], move || {
         let record: JobRecord = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         let decision = record.titles[0].decision.as_ref();
         let kept = decision.map(|decision| decision.subtitles.kept.clone()).unwrap_or_default();
-        fs::write(&ident, ident_with(&kept).to_string()).unwrap();
+        write_header_in(&tools, PARTIAL_HEADERS, &ident_with(&kept));
     });
 }
 
@@ -636,11 +654,11 @@ pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
     (hold, second)
 }
 
-/// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
-/// that title writes its partial file and then hangs until it is killed. A second call leaves a title's file alone
-/// when it already holds those bytes: a hanging remux may still have it open for its copy, and Windows refuses a
-/// write to a file another process has open.
-pub fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
+/// The stand-ins of the rivals: both titles' headers, from `mkvmerge` and from `ffprobe`, and `mkvmerge`'s remuxes,
+/// each title's writing `lazymkv-remux <key>`; with `hang`, the remux of that title writes its partial file and then
+/// hangs until it is killed. A second call leaves a title's file alone when it already holds those bytes: a hanging
+/// remux may still have it open for its copy, and Windows refuses a write to a file another process has open.
+pub fn rivals(h: &Harness, hang: Option<&str>) {
     let remux = |key: &str| {
         let file = format!("remux-{key}.mkv");
         let (path, bytes) = (h.tools().join(&file), format!("lazymkv-remux {key}"));
@@ -663,6 +681,16 @@ pub fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
         {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
         {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
     fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
+    // The same headers from `ffprobe`; the other answers of its file stay.
+    let path = h.tools().join("ffprobe-files.json");
+    let mut files: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let answers = files["responses"].as_array_mut().unwrap();
+    answers.retain(|answer| answer["args_contain"][0] != "stream_disposition");
+    let [raw, partial] = [RAW_HEADERS[1], PARTIAL_HEADERS[1]];
+    for (file, header) in [("title_t00.mkv", raw), ("title_t01.mkv", raw), (".partial", partial)] {
+        answers.push(json!({"args_contain": ["stream_disposition", file], "stdout": header}));
+    }
+    fs::write(&path, files.to_string()).unwrap();
 }
 
 /// How many remuxes of the title `key` were spawned.

@@ -152,6 +152,20 @@ pub fn select<'a>(
     Some(chosen)
 }
 
+/// The response for a run with `args` from a stand-in's answer files, asked in the order of `files`, each with its own
+/// count of runs: the first file with a fitting response answers, by `select`. With that file's place in `files`. So
+/// `<tool>-files.json`, put first, holds answers that a scenario laying its own `<tool>.json` over another one keeps
+/// (FM-R29). Def: FM-10. Use: FM-10.
+pub fn select_in<'a>(
+    files: &mut [(&'a Scenario, BTreeMap<String, u64>)],
+    args: &[String],
+) -> Option<(usize, &'a Response)> {
+    files
+        .iter_mut()
+        .enumerate()
+        .find_map(|(at, (scenario, calls))| select(scenario, args, calls).map(|response| (at, response)))
+}
+
 /// The output stream a scheduled line belongs to (design part 12.2).
 /// Def: T10. Use: T11, T13, T14, T23.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +274,28 @@ mod tests {
         assert!(rip.stdout.is_none());
 
         assert!(select(&scenario, &args(&["backup"]), &mut calls).is_none());
+    }
+
+    /// FM-R29: `<tool>-files.json`, the second file, is asked before `<tool>.json`.
+    #[test]
+    fn an_answer_in_the_second_answer_file_wins_and_each_file_counts_its_own_runs() {
+        let parse = |text: &str| serde_json::from_str::<Scenario>(text).unwrap();
+        let first = parse(
+            r#"{"responses":[{"args_contain":["header"],"exit_code":1},{"args_contain":["probe"],"exit_code":2}]}"#,
+        );
+        let second = parse(r#"{"responses":[{"args_contain":["header"],"exit_code":3}]}"#);
+        let code = |found: Option<(usize, &Response)>| found.map(|(file, response)| (file, response.exit_code));
+
+        let mut both = [(&second, BTreeMap::new()), (&first, BTreeMap::new())];
+        assert_eq!(code(select_in(&mut both, &args(&["header"]))), Some((0, 3)), "the second file's answer wins");
+        assert_eq!(code(select_in(&mut both, &args(&["probe"]))), Some((1, 2)), "one that is only in the first");
+        assert_eq!(code(select_in(&mut both, &args(&["copy"]))), None);
+        assert_eq!(both[0].1, BTreeMap::from([("0".to_string(), 1)]));
+        assert_eq!(both[1].1, BTreeMap::from([("1".to_string(), 1)]));
+
+        let mut alone = [(&first, BTreeMap::new())];
+        assert_eq!(code(select_in(&mut alone, &args(&["header"]))), Some((0, 1)), "without a second file");
+        assert_eq!(code(select_in(&mut alone, &args(&["probe"]))), Some((0, 2)));
     }
 
     #[test]
