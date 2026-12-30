@@ -113,8 +113,8 @@ mod tests {
 
     use super::*;
     use crate::samples::{
-        all_well, answered_before_the_extras, at, check, failed, filed, job, lighthouse, SampleClock, Story, Times, E,
-        HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW,
+        all_well, answered_before_the_extras, at, check, failed, filed, first_try, in_the_other_drive, job, lighthouse,
+        second_try, SampleClock, Story, Times, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW,
     };
     use crate::status::{Body, Status};
 
@@ -341,6 +341,23 @@ mod tests {
         }
         // The answer could not be saved.
         assert_eq!(told(view(&story.job(held()))), shows(TrayIcon::NeedsYou, "Needs you: Seven Quiet Kettles"));
+    }
+
+    /// SP-E103: the disc is in the other drive, or in the library already. The entry of the first try stays.
+    #[test]
+    fn an_earlier_try_of_a_disc_needs_nobody() {
+        let needs_you = shows(TrayIcon::NeedsYou, "Needs you: The Paper Lighthouse");
+        assert_eq!(told(view(&first_try())), needs_you);
+        let copied = in_the_other_drive().copied(NOW, "second", 0.62);
+        assert_eq!(told(view(&copied)), shows(TrayIcon::Working, "The Paper Lighthouse: 62%"));
+        let filed = copied.clone().job(second_try(at(20, 14), State::Filed)).drive(at(20, 14), F, Empty, None);
+        assert_eq!(told(view(&filed)), shows(TrayIcon::Ready, "Ready for a disc"));
+        assert_eq!(entries(&filed.page()), [LIGHTHOUSE]);
+        // Also a few minutes after the first drive gave the disc back.
+        let soon = copied.job(second_try(at(19, 9), State::Filed)).drive(at(19, 9), F, Empty, None);
+        let soon = tray_view(&Link::Live, &soon.picture, &SampleClock, at(19, 10));
+        assert_eq!(told(soon), shows(TrayIcon::Ready, "Ready for a disc"));
+        assert_eq!(told(view(&filed.job(second_try(at(20, 15), State::Discarded)))), needs_you);
     }
 
     /// It has come out, and its movie is in the library. "Copy it again" is an offer, which the page has for as long as

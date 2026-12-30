@@ -15,8 +15,9 @@ use crate::asks::{Asks, Do};
 use crate::focus::{item, places, Place};
 use crate::pipe::Ids;
 use crate::samples::{
-    all_well, answered_before_the_extras, at, check, drive, failed, filed, job, lighthouse, samples, with_disc,
-    SampleClock, Story, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW, STATION, Times,
+    all_well, answered_before_the_extras, at, check, drive, failed, filed, first_try, in_the_other_drive, job,
+    lighthouse, samples, second_try, with_disc, SampleClock, Story, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE, NOW,
+    STATION, Times,
 };
 
 const F: &str = "F:";
@@ -1586,7 +1587,7 @@ fn an_answered_disc_says_so_until_it_goes_on() {
     assert_eq!((question.said.as_str(), question.details.as_deref()), ("One question.", Some("A detail.")));
     assert_eq!(labels(&question), ["Answer"]);
     let answer = "Answered. It goes on in a moment.";
-    let expected = Entry { said: answer.into(), details: None, buttons: Vec::new(), answered: true, ..question };
+    let expected = Entry { said: answer.into(), details: None, buttons: Vec::new(), calls: false, ..question };
     assert_eq!(shown(&answered), expected);
     let press = Press::Answer("kettles".into());
     assert!(asks.page().offers(&press) && !answered.page().offers(&press));
@@ -1610,7 +1611,6 @@ fn an_answered_disc_says_so_until_it_goes_on() {
 /// SP-E102: pink is the frame of what needs the user. Anything else in the card keeps it, as before.
 #[test]
 fn a_card_with_answered_discs_alone_does_not_call() {
-    let calls = |story: &Story| card(&story.page(), "Waiting for you").calls;
     let held = |id: &str, answered: bool| JobSummary {
         answered,
         ..job(id, Some(KETTLES), at(19, 40), State::NeedsReview { held: Held::DispositionGate })
@@ -1623,6 +1623,102 @@ fn a_card_with_answered_discs_alone_does_not_call() {
     let share = job("harbour", Some(HARBOUR), at(19, 50), State::AwaitingShare { return_to: boxed(State::Remuxing) });
     assert!(calls(&answered.job(share.clone())));
     assert!(calls(&quiet().job(share)));
+}
+
+/// What the card says of the job `id`: the entry's sentence, its details and its buttons.
+fn told_of(story: &Story, id: &str) -> (String, Option<String>, Vec<&'static str>) {
+    let page = story.page();
+    let entry = entries(&page).iter().find(|entry| entry.key == id).expect("the entry of the job");
+    (entry.said.clone(), entry.details.clone(), entry.buttons.iter().map(|button| button.label).collect())
+}
+
+fn calls(story: &Story) -> bool {
+    card(&story.page(), "Waiting for you").calls
+}
+
+const EARLIER_TRY: &str = "This is an earlier try. The disc was put in again after it.";
+
+/// SP-E103: the engine makes a new job for such a disc and leaves the old one as it is. The page itself says that the
+/// other drive may help.
+#[test]
+fn an_earlier_try_of_a_disc_asks_for_nothing() {
+    let earlier = (EARLIER_TRY.to_string(), None, vec!["Delete this copy"]);
+    // The old words stay while nobody knows whether the disc comes again.
+    let first = told_of(&first_try(), "lighthouse");
+    assert_eq!(first.0, "This drive cannot read this kind of disc. Try the other drive.");
+    assert!(first.1.is_some() && calls(&first_try()));
+    let out = first_try().drive(at(19, 5), E, Empty, None);
+    assert_eq!((told_of(&out, "lighthouse"), calls(&out)), (first.clone(), true));
+
+    let copied = in_the_other_drive();
+    let filed = copied.clone().job(second_try(at(20, 14), State::Filed)).drive(at(20, 14), F, Empty, None);
+    for story in [&copied, &filed] {
+        assert_eq!((told_of(story, "lighthouse"), calls(story)), (earlier.clone(), false));
+    }
+    // The younger one can need the user, and then the card calls.
+    let held = copied.clone().job(second_try(at(20, 1), State::NeedsReview { held: Held::DispositionGate }));
+    assert_eq!((told_of(&held, "lighthouse"), calls(&held)), (earlier.clone(), true));
+    assert_eq!(told_of(&held, "second").2, ["Answer"]);
+    let unread = failed(FailureClass::MediaReadError, State::Ripping);
+    let both = copied.job(second_try(at(20, 1), unread));
+    assert_eq!((told_of(&both, "lighthouse"), calls(&both)), (earlier.clone(), true));
+    assert_eq!(told_of(&both, "second").2, ["Try again", "Delete this copy"]);
+
+    // Without the younger one it is no earlier try, and a screen reader hears of it like of a new one.
+    let deleted = filed.clone().job(second_try(at(20, 15), State::Discarded));
+    assert_eq!((told_of(&deleted, "lighthouse"), calls(&deleted)), (first, true));
+    assert_eq!(heard_of(&[&out, &filed, &deleted]), [None, said("The Paper Lighthouse: Waiting for you")]);
+}
+
+/// The same for a copy that the user stopped, whose disc comes into the same drive again.
+#[test]
+fn a_stopped_copy_is_an_earlier_try_once_the_disc_comes_again() {
+    let stopped = |job: &mut JobSummary| job.message = Some(CANCELLED.into());
+    let story = in_state(failed(FailureClass::Unknown, State::Ripping), true, stopped);
+    let first = told_of(&story, "lighthouse");
+    assert_eq!(first.2, ["Try again", "Delete this copy"]);
+    let again = |state: State| {
+        JobSummary { drive: E.into(), created_unix: at(20, 12), ..second_try(at(20, 12), state) }
+    };
+    let story = story.drive(at(20, 10), E, Empty, None).drive(at(20, 11), E, Reading, None);
+    let story = story.job(with_disc(again(State::Detected))).drive(at(20, 12), E, Disc, Some(LABEL));
+    let earlier = (EARLIER_TRY.to_string(), None, vec!["Delete this copy"]);
+    assert_eq!((told_of(&story, "lighthouse"), calls(&story)), (earlier, false));
+    // It was put into the line of the work before. That changes nothing here.
+    let mut waits = story.clone();
+    waits.picture.tries_again("lighthouse");
+    assert_eq!(told_of(&waits, "lighthouse"), told_of(&story, "lighthouse"));
+    let deleted = story.job(again(State::Discarded));
+    assert_eq!((told_of(&deleted, "lighthouse").0, calls(&deleted)), (first.0, true));
+}
+
+/// Two discs of which nobody knows that they are one are two, also when they have one title.
+#[test]
+fn a_younger_job_of_another_disc_makes_no_earlier_try() {
+    let first = told_of(&first_try(), "lighthouse");
+    for fingerprint in ["another", ""] {
+        let other = JobSummary { fingerprint: fingerprint.into(), ..second_try(at(20, 14), State::Filed) };
+        let story = first_try().job(other);
+        assert_eq!((told_of(&story, "lighthouse"), calls(&story)), (first.clone(), true), "{fingerprint:?}");
+    }
+    // Nor does an older one of the same disc.
+    let older = JobSummary { created_unix: at(18, 0), ..second_try(at(18, 30), State::Filed) };
+    assert_eq!(told_of(&first_try().job(older), "lighthouse"), first);
+}
+
+/// SP-E103: else the sign would say for some minutes that a disc could not be copied that is in the library.
+#[test]
+fn the_sign_tells_of_the_younger_try() {
+    let at_once = |state: State| {
+        let story = in_the_other_drive().job(second_try(at(19, 9), state)).drive(at(19, 9), F, Empty, None);
+        story.page_at(at(19, 10))
+    };
+    let ready = ["Next show", "Put a disc in", "lazymkv does the rest", "Ready"];
+    assert_eq!(sign(&at_once(State::Filed)), ready);
+    let space = State::AwaitingSpace { return_to: boxed(State::Remuxing) };
+    assert_eq!(sign(&at_once(space)), ["Intermission", LIGHTHOUSE, "Waiting for free space", "Waits"]);
+    let gone = sign(&first_try().drive(at(19, 5), E, Empty, None).page_at(at(19, 10))).map(str::to_string);
+    assert_eq!(gone, ["No show", LIGHTHOUSE, "Could not be copied", "Stopped"]);
 }
 
 /// A new answer to a filed disc waits for its turn like any other. It has a ticket and no entry.

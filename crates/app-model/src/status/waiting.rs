@@ -13,8 +13,8 @@ use lazymkv_core::settings::SettingsProblem;
 use super::cards::{text, with_a_large_letter};
 use super::sign::waiting_for;
 use super::{
-    copied_before, job_of, title_with_episodes, visible, was_stopped, waits_for, Body, Card, Entry, NoTime, Now,
-    PageButton, Pending, Press, View,
+    copied_before, is_earlier_try, job_of, title_with_episodes, visible, was_stopped, waits_for, Body, Card, Entry,
+    NoTime, Now, PageButton, Pending, Press, View,
 };
 use crate::checks::title_of_problem;
 use crate::picture::{asks, needs_disc, Aside, AsideKind, KnownJob, Picture};
@@ -34,8 +34,8 @@ pub(super) fn card(view: &View) -> Card {
     // "This one" has to be a disc, and the new question is the last entry above the line (SP-E89).
     let below_a_disc = entries.last().is_none_or(|entry| entry.key != KEEP_NEWS);
     let below = (is_asked && !all_stopped && below_a_disc).then(|| words::WAITING_BELOW.into());
-    // Nothing in it needs the user while each entry is an answered disc (SP-E102).
-    let calls = entries.iter().any(|entry| !entry.answered);
+    // Nothing in it needs the user while each entry is an answered disc or an earlier try (SP-E102, SP-E103).
+    let calls = entries.iter().any(|entry| entry.calls);
     Card { id: "waiting", heading: words::CARD_WAITING.into(), calls, body: Body::Entries { entries, below } }
 }
 
@@ -118,7 +118,13 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<(Entry, bool)> {
         // The engine has the answer, and goes on by itself when the work before it is done (SP-E85).
         State::NeedsReview { .. } if !asks(&job.summary) => {
             let entry = entry(id.clone(), view.title(job), words::ANSWERED.into(), Vec::new());
-            return Some((Entry { answered: true, ..entry }, false));
+            return Some((Entry { calls: false, ..entry }, false));
+        }
+        // The younger job tells of the disc. Only what this one copied is left to do away with (SP-E103).
+        State::Failed { .. } if is_earlier_try(job, view.picture) => {
+            let delete = button(words::BUTTON_DELETE_COPY, Press::DeleteCopy(id.clone()), false);
+            let entry = entry(id.clone(), view.title(job), words::EARLIER_TRY.into(), vec![delete]);
+            return Some((Entry { calls: false, ..entry }, false));
         }
         State::NeedsReview { .. } => {
             let answer = button(words::BUTTON_ANSWER, Press::Answer(id.clone()), true);
@@ -181,7 +187,7 @@ pub(crate) fn followed_by(first: &str, second: &str) -> String {
 }
 
 fn entry(key: String, title: &str, said: String, buttons: Vec<PageButton>) -> Entry {
-    Entry { key, title: title.into(), said, details: None, buttons, answered: false }
+    Entry { key, title: title.into(), said, details: None, buttons, calls: true }
 }
 
 /// The entry of a disc that no job's state tells of, and whether it needs somebody. It stays until the next disc comes

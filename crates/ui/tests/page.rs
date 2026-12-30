@@ -1155,7 +1155,7 @@ fn with_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
             main: true,
             waits: false,
         }],
-        answered: false,
+        calls: true,
     };
     card.body = Body::Entries { entries: entries.into_iter().map(entry).collect(), below: None };
     status

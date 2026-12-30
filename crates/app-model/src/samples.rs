@@ -406,6 +406,39 @@ fn unreadable() -> Story {
     )
 }
 
+/// The job that the disc of the lighthouse gets in the drive F:, where the user puts it after the first drive failed.
+pub(crate) fn second_try(updated: u64, state: State) -> JobSummary {
+    let second = JobSummary { created_unix: at(19, 7), drive: "F:".into(), ..job("second", None, updated, state) };
+    let filed_unix = matches!(second.state, State::Filed).then_some(updated);
+    JobSummary { title: Some(LIGHTHOUSE.into()), fingerprint: "lighthouse".into(), filed_unix, ..second }
+}
+
+/// The drive E: cannot read the disc of the lighthouse.
+pub(crate) fn first_try() -> Story {
+    let state = failed(FailureClass::DriveIncapable, State::Fingerprinted);
+    let message = "the drive cannot read this kind of disc";
+    let first = JobSummary { created_unix: at(19, 3), ..lighthouse(at(19, 4), state) };
+    let first = JobSummary { class: Some(FailureClass::DriveIncapable), message: Some(message.into()), ..first };
+    let said = "This drive cannot read this kind of disc. Try the other drive.";
+    let first = says(said, Some(message), first);
+    evening().disc(at(19, 2), Some(LABEL), first.clone()).job(first)
+}
+
+/// Then the user puts it into the other drive, and it is copied there.
+pub(crate) fn in_the_other_drive() -> Story {
+    let story = first_try().drive(at(19, 5), E, DriveState::Empty, None);
+    let story = story.drive(at(19, 6), "F:", DriveState::Reading, None);
+    let story = story.job(with_disc(second_try(at(19, 7), State::Detected)));
+    story.drive(at(19, 7), "F:", DriveState::Disc, Some(LABEL)).job(second_try(at(19, 8), State::Ripping))
+}
+
+/// And there it is copied and filed, while the first try is still there.
+fn an_earlier_try() -> Story {
+    let story = in_the_other_drive().job(second_try(at(19, 50), State::Ejected { after_copy: false }));
+    let story = story.drive(at(19, 50), "F:", DriveState::Empty, None);
+    story.job(second_try(at(19, 51), State::Inspecting)).job(second_try(at(20, 14), State::Filed))
+}
+
 fn not_running(reason: Option<&str>, task: TaskState) -> Link {
     Link::NotRunning { stopped: Some(NOW), task, reason: reason.map(str::to_string) }
 }
@@ -582,6 +615,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
     vec![
         ("waiting", evening().job(waits).page()),
         ("answered_and_waits", answered().page()),
+        ("an_earlier_try", an_earlier_try().page()),
         ("waits_for_its_disc", copied_to(0.31, Times::default()).drive(NOW - 60, E, DriveState::Empty, None).page()),
         (
             "waits_for_answers",

@@ -6,7 +6,8 @@ use lazymkv_core::job::{wait_reason, State, WaitReason};
 
 use super::waiting::{key_of_aside, key_of_waiting};
 use super::{
-    copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, Told, View, Work,
+    copied_before, is_earlier_try, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, Told,
+    View, Work,
 };
 use crate::checks::free_space;
 use crate::link::Link;
@@ -233,8 +234,9 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     let just_left = |left: Option<u64>| left.is_some_and(|left| view.clock.unix <= left + SHOWN_AFTER_IT_LEFT_S);
     let in_drive = |id: &str| view.drive(id).is_some_and(|drive| drive.state != DriveState::Empty);
     let still = |aside: &&Aside| in_drive(&aside.drive) || just_left(picture.drive_empty_since(&aside.drive));
-    // One that failed after its copy was done is in the card only: nothing is wrong with its disc (SP-E72).
-    let failed = picture.jobs().filter(|job| failed_in_its_copy(job));
+    // One that failed after its copy was done is in the card only: nothing is wrong with its disc (SP-E72). So is an
+    // earlier try, since the younger job tells of the disc (SP-E103).
+    let failed = picture.jobs().filter(|job| failed_in_its_copy(job) && !is_earlier_try(job, picture));
     let failed = failed.filter(|job| picture.disc_in(job) || just_left(job.disc_left) && !job.next_disc_came);
     // A failed job whose disc has to be taken out by hand has both. Of equals the last one wins, the more useful here.
     let asides = picture.aside().iter().filter(still).map(|aside| (aside.at, Scene::Aside(aside)));

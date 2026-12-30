@@ -89,12 +89,12 @@ pub fn news(before: &Status, now: &Status, last: &str) -> Option<String> {
     Some(if said == last { said + " " } else { said })
 }
 
-/// The entries of "Waiting for you" that the user is told of. One that was answered is not among them: it waits for
-/// nobody, and is news again when the answer could not be saved (SP-E85).
+/// The entries of "Waiting for you" that the user is told of. One that calls for nobody is not among them. It is news
+/// again when it does: when an answer could not be saved (SP-E85), or the younger copy of a disc is deleted (SP-E103).
 fn waiting(status: &Status) -> impl Iterator<Item = &Entry> {
     let entries = status.cards.iter().find_map(|card| match &card.body {
         Body::Entries { entries, .. } => Some(entries.as_slice()),
         _ => None,
     });
-    entries.unwrap_or_default().iter().filter(|entry| !entry.answered)
+    entries.unwrap_or_default().iter().filter(|entry| entry.calls)
 }

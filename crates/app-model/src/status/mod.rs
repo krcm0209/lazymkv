@@ -148,7 +148,7 @@ pub struct Card {
     pub id: &'static str,
     /// The heading.
     pub heading: String,
-    /// The card has the pink frame: something in it waits, and nobody has answered it yet (SP-E102).
+    /// The card has the pink frame: one of its entries [calls](Entry::calls) (SP-E102).
     pub calls: bool,
     /// What is in it.
     pub body: Body,
@@ -239,8 +239,9 @@ pub struct Entry {
     pub details: Option<String>,
     /// What the user can do.
     pub buttons: Vec<PageButton>,
-    /// The engine has the user's answer, so nobody is called to it (SP-E85). `said` tells of it.
-    pub answered: bool,
+    /// The user is called to it. Not to a disc that was answered (SP-E85), and not to an earlier try of a disc that was
+    /// put in again (SP-E103). `said` tells of either.
+    pub calls: bool,
 }
 
 /// A movie or a show's episodes that lazymkv filed.
@@ -530,6 +531,14 @@ fn was_filed(job: &KnownJob) -> bool {
 fn of_one_disc(job: &KnownJob, other: &KnownJob) -> bool {
     let (job, other) = (&job.summary, &other.summary);
     job.id == other.id || !job.fingerprint.is_empty() && job.fingerprint == other.fingerprint
+}
+
+/// Whether the disc of `job`, which failed or was stopped, was put in again after it: the engine made a younger job for
+/// it then, and leaves this one as it is (SP-E103).
+fn is_earlier_try(job: &KnownJob, picture: &Picture) -> bool {
+    let failed = matches!(job.summary.state, State::Failed { .. });
+    let mut younger = picture.jobs().skip_while(|other| other.summary.id != job.summary.id).skip(1);
+    failed && younger.any(|other| of_one_disc(job, other))
 }
 
 /// The name of the disc in the drive `id`.
