@@ -35,7 +35,8 @@ pub enum Missing {
     /// No library folder is set for movies, or for shows; that is no answer of a review.
     NoLibraryFolder(Kind),
     Season,
-    /// These titles have no episode number and are not left out.
+    /// These titles have no episode number and are not left out; or, where only the season is answered, they stand in
+    /// another one.
     Episodes(Vec<String>),
     /// No title is kept, or one that was planned as an episode is not said to be the movie or not.
     Video,
@@ -124,7 +125,7 @@ impl Flow {
     /// Whether the answers delete the copy: by a word, or since the only title that is kept gives way to the file that
     /// is there (RF-R18). Then `discard` is the request, after the program has asked, and there is no approval.
     pub fn deletes(&self) -> bool {
-        let gives_way = self.doc.titles.iter().any(|title| self.keeps_the_old(&title.key));
+        let gives_way = self.keeps_an_old_one();
         let kept = || self.doc.titles.iter().any(|title| row_of(title).is_some() && !self.is_left(&title.key));
         let damaged = self.says(DAMAGE_ID, DELETE) && !self.damaged().is_empty();
         damaged || self.remembers().is_some() || (gives_way && !kept())
@@ -133,6 +134,11 @@ impl Flow {
     /// The payload of `review_action`: `approve`, or `refinalise` for a filed job. Refused as the engine would refuse
     /// it, and for a filed job that nothing changes. Not refused for all that `missing` names: the engine takes some of
     /// it and holds the job again.
+    ///
+    /// It is made for the sheet in hand and is not refused while another one is wanted, so the program gets that one
+    /// first (`wants`, `renew`). After a copy of the whole disc it names the movie or show only once that is answered
+    /// or accepted (RF-R16). `missing` asks for it only where the sheet does, so where the sheet does not, the program
+    /// calls `accept("identity")` before this.
     pub fn approval(&self) -> Result<Value, Refusal> {
         if self.doc.held == HeldAs::Filed {
             if let Some(why) = &self.doc.cannot_refile {
@@ -365,8 +371,19 @@ impl Flow {
         if self.season().is_none() && !waiting.is_empty() {
             missing.push(Missing::Season);
         }
-        let numberless = waiting.iter().filter(|(title, row)| has_no_number(title, row));
-        let numberless: Vec<String> = numberless.map(|(title, _)| title.key.clone()).collect();
+        // A season alone does not move a number that stands in another one (T43-E56), and is refused beside it.
+        let is_named = |(_, row, _): &(&DocTitle, &Item, Option<TitleRole>)| {
+            self.given.get(&row.id).is_some_and(|given| !self.is_unwritten(row, given))
+        };
+        let alone = !roles.iter().any(is_named) && !self.keeps_an_old_one();
+        let answered = self.number(SEASON_ID).filter(|_| alone);
+        let in_another = |(title, row, _): &&(&DocTitle, &Item, Option<TitleRole>)| {
+            let stands = review_tv::standing_episodes(title, row);
+            matches!(stands, Some(TitleRole::Episodes { season, .. }) if answered.is_some_and(|given| given != season))
+        };
+        let numberless = waiting.iter().filter(|(title, row)| has_no_number(title, row)).map(|(title, _)| *title);
+        let numberless = numberless.chain(roles.iter().filter(in_another).map(|(title, _, _)| *title));
+        let numberless: Vec<String> = numberless.map(|title| title.key.clone()).collect();
         if !numberless.is_empty() {
             missing.push(Missing::Episodes(numberless));
         }
@@ -411,6 +428,7 @@ impl Flow {
     }
 
     /// The titles that the answers leave without sound of the movie's own (KC-9), as `review_doc::check_after` judges.
+    /// None where the answers about sound cannot be read, which `approval` refuses by itself.
     fn without_sound(&self) -> Vec<String> {
         if !self.doc.with_choices || self.doc.held == HeldAs::AfterCopy {
             return Vec::new();
@@ -419,8 +437,8 @@ impl Flow {
         self.doc.titles.iter().for_each(|title| self.words_of_a_title(title, &mut words));
         let is_sound = |id: &str| self.item(id).is_some_and(|(_, item)| item.kind == ItemKind::Audio);
         words.given.retain(|(id, _)| is_sound(id));
-        let audio = answers_given(&self.doc, &words.given, &words.by_enter);
-        let audio = audio.map(|answers| answers.overrides.audio).unwrap_or_default();
+        let Ok(answers) = answers_given(&self.doc, &words.given, &words.by_enter) else { return Vec::new() };
+        let audio = answers.overrides.audio;
         let silent = |title: &&DocTitle| {
             let answered = audio.iter().any(|entry| entry.title == title.scan_title);
             let judged = answered || self.doc.held != HeldAs::Filed;

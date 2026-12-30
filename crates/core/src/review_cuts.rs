@@ -33,6 +33,19 @@ pub(crate) fn film_runtime(record: Option<&TmdbRecord>, film: Option<TmdbIdentit
     record.filter(|record| record.identity == film).and_then(|record| record.runtime).filter(|minutes| *minutes > 0)
 }
 
+/// Whether a title of `seconds` is as long as TMDb's `runtime_min`. Use: `propose`, and which title of a disc that was
+/// copied whole is likely the movie (`review_flow`).
+pub(crate) fn fits(seconds: u32, runtime_min: u32) -> bool {
+    within(f64::from(seconds), f64::from(runtime_min) * 60.0, MOVIE_RUNTIME_TOLERANCE)
+}
+
+/// How far a title of `seconds` is from TMDb's `runtime_min`. Use: `propose`, and the sheet of a disc that was copied
+/// whole, which proposes nothing (RF-E28).
+pub(crate) fn diff_of(seconds: u32, runtime_min: u32) -> TmdbDiff {
+    let minutes = ((i64::from(seconds) - i64::from(runtime_min) * 60) as f64 / 60.0).round() as i64;
+    TmdbDiff { minutes, tmdb_minutes: runtime_min }
+}
+
 /// The title item of `title` when it is a ripped title whose role is not settled (T44-R2): it stands as the film or as
 /// an episode. So is an extra on the sheet that is as long as the film (`fits`), since the film may be among them
 /// (KP6-R12); any other extra is settled. A title never extracted is no ripped title.
@@ -63,8 +76,7 @@ pub(crate) fn propose<'a>(
     runtime_min: u32,
     extras: &[SettledExtra],
 ) -> Option<String> {
-    let target = i64::from(runtime_min) * 60;
-    let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
+    let fits = |seconds: u32| fits(seconds, runtime_min);
     let mut open: Vec<(String, Option<u32>, &mut Item)> = titles
         .into_iter()
         .filter_map(|title| {
@@ -83,8 +95,7 @@ pub(crate) fn propose<'a>(
     };
     for (at, (_, seconds, item)) in open.iter_mut().enumerate() {
         let Some(seconds) = seconds else { continue };
-        let minutes = ((i64::from(*seconds) - target) as f64 / 60.0).round() as i64;
-        item.tmdb_diff = Some(TmdbDiff { minutes, tmdb_minutes: runtime_min });
+        item.tmdb_diff = Some(diff_of(*seconds, runtime_min));
         if let Some(chosen) = chosen {
             item.proposed = Some(if at == chosen { PROPOSED_FILM } else { PROPOSED_CUT }.to_string());
         }

@@ -9,6 +9,7 @@ use super::*;
 use crate::disc::Disc;
 use crate::folders::{FolderAnswer, WorkFolder};
 use crate::keep::Key;
+use crate::lookup::tmdb::TmdbRecord;
 use crate::lookup::Kind;
 use crate::naming::NamedPath;
 use crate::plan::PlannedRole;
@@ -91,16 +92,33 @@ fn damaged() -> ReviewDoc {
 
 /// Two titles of one movie, planned as two versions with a path of their own each; a file is at the first one's.
 fn two_versions() -> ReviewDoc {
+    versions(&[], &there(FINAL), [&[], &[]])
+}
+
+/// The two versions with nothing in the way, and what is wrong with the copy of each.
+fn two_damaged(first: &[ReviewReason], second: &[ReviewReason]) -> ReviewDoc {
+    versions(&[], &BTreeMap::new(), [first, second])
+}
+
+/// The two versions held for `reasons`, with files in the way at `collisions` and the damage of each copy.
+fn versions(
+    reasons: &[ReviewReason],
+    collisions: &BTreeMap<String, String>,
+    damage: [&[ReviewReason]; 2],
+) -> ReviewDoc {
     let disc = movie::rival_disc();
     let mut held = movie::rivals(&disc);
     let plan = held.plan.as_mut().unwrap();
-    plan.reviews = vec![];
+    plan.reviews = reasons.to_vec();
     plan.titles[1].role = PlannedRole::Feature { edition: Some("Made Up".to_string()), theatrical: false };
     let second = held.titles[1].decision.as_mut().unwrap();
     second.edition = Some("Made Up Cut".to_string());
     second.reviews = vec![];
     second.path = Some(NamedPath { root: "M:/Movies".to_string(), components: vec![], path: SECOND_PATH.to_string() });
-    movie::built(&held, &disc, false, &there(FINAL), None)
+    for (title, reasons) in held.titles.iter_mut().zip(damage) {
+        title.rip_reviews = reasons.to_vec();
+    }
+    movie::built(&held, &disc, false, collisions, None)
 }
 
 const SECOND_PATH: &str = "M:/Movies/F (2000)/F (2000) - 2160p Made Up Cut.mkv";
@@ -178,12 +196,32 @@ fn too_short_and_not_copied() -> ReviewDoc {
     movie::built_for(&held, &disc, ReviewWith::default(), None)
 }
 
+/// The movie that is too short, where the longer title was not copied and remembering the movie gets at it.
+fn too_short_and_left_behind() -> ReviewDoc {
+    let disc = movie::rival_disc_of(Some("2:59:00"));
+    let mut held = movie::only_short(&disc);
+    held.plan.as_mut().unwrap().evidence.runtime.feature_seconds = vec![7122, 10_740];
+    movie::built_for(&held, &disc, ReviewWith::default(), None)
+}
+
 /// A disc that was copied whole, with three titles that could be the movie; `reasons` hold it.
 fn whole_movie(reasons: &[ReviewReason]) -> ReviewDoc {
     let disc = movie::copy_disc();
     let mut held = movie::copy_hold(&disc);
     held.plan.as_mut().unwrap().reviews = reasons.to_vec();
     movie::copy_doc(&held, &disc)
+}
+
+/// The same with only `titles` of the three, in that order, and TMDb's length of the movie in minutes.
+fn whole_movie_of(titles: &[u32], minutes: Option<u32>) -> ReviewDoc {
+    let disc = movie::copy_disc();
+    let mut held = movie::copy_hold(&disc);
+    let plan = held.plan.as_mut().unwrap();
+    let planned = |number: &u32| plan.titles.iter().find(|planned| planned.title == *number).unwrap().clone();
+    plan.titles = titles.iter().map(planned).collect();
+    held.titles.retain(|title| titles.contains(&title.scan_title));
+    let tmdb = minutes.map(|minutes| movie::tmdb_of(TmdbKind::Movie, 1, Some(minutes)));
+    build(&DocInputs { tmdb: tmdb.as_ref(), ..folders::inputs_of(&held, &disc) }).unwrap()
 }
 
 /// A disc of a show that was copied whole; `known`: the job has the show already, and is not sure of it.
@@ -270,12 +308,15 @@ fn documents() -> Vec<(&'static str, ReviewDoc)> {
         ("a filed copy", movie::sheet(&movie::filed_copy(&copied, crate::plan::Mode::Copy), &copied, false)),
         ("after the extraction", movie::sheet(&movie::gate_copy(&copied), &copied, true)),
         ("a damaged copy", damaged()),
+        ("two damaged copies", two_damaged(&[ReviewReason::VerifyFailed], &[ReviewReason::ReadErrors])),
         ("too short", too_short(false)),
         ("too short, all", too_short(true)),
         ("too short beside another", too_short_beside_another()),
         ("too short, another not copied", too_short_and_not_copied()),
+        ("too short, another left behind", too_short_and_left_behind()),
         ("no library folder", movie::doc_without_a_folder(&movie::unfiled(&film, &[]), &film, true)),
         ("whole movie", whole_movie(&[ReviewReason::TitleAmbiguous])),
+        ("whole movie, one fits", whole_movie_of(&[2, 5, 7], Some(119))),
         ("whole movie, not sure", whole_movie(&[ReviewReason::IdentityAmbiguous, ReviewReason::TitleAmbiguous])),
         (
             "whole movie, extras kept",
@@ -437,9 +478,14 @@ fn only_open_ones_without_all() {
     assert_eq!(asked(&Flow::new(subtitles_asked(false))), [subtitles.clone()]);
     let flow = Flow::new(subtitles_asked(true));
     let sound = QuestionId::Sound(KEY.to_string());
-    assert_eq!(asked(&flow), [QuestionId::Identity, QuestionId::Titles, sound, subtitles]);
+    assert_eq!(asked(&flow), [QuestionId::Identity, QuestionId::Titles, sound, subtitles.clone()]);
     let open: Vec<bool> = flow.questions().iter().map(|question| question.open).collect();
     assert_eq!(open, [false, false, false, true]);
+    // Nor does the job wait for a movie that is only among the questions since it was answered.
+    let mut flow = Flow::new(subtitles_asked(false));
+    click(&mut flow, IDENTITY_ID, "movie 1");
+    let open: Vec<(QuestionId, bool)> = flow.questions().into_iter().map(|each| (each.id, each.open)).collect();
+    assert_eq!(open, [(QuestionId::Identity, false), (subtitles, true)]);
     // A question gives each fact once, also where the same is said of each of three episodes.
     let flow = Flow::new(a_group());
     let group = flow.questions().pop().unwrap();
@@ -627,6 +673,32 @@ fn next_counts_as_the_proposal_and_a_click_as_the_user_s_word() {
         }
     }
     assert!(proposals > 60, "{proposals}");
+}
+
+/// Next gives what is proposed and nothing else: another word would be kept as an answer, and what stands be sent.
+#[test]
+fn only_the_proposal_counts_as_passed() {
+    let doc = || subtitles_asked(true);
+    let proposal = |id: &str| proposed(&Flow::new(doc()), id).unwrap();
+    for (id, word) in [(SUB_9, "sdh"), (AUDIO_8, "drop"), (IDENTITY_ID, "movie 2"), (FIRST_TITLE, NOT_WANTED)] {
+        let mut flow = Flow::new(doc());
+        assert_eq!(refused(flow.answer(id, word, By::Proposal)), (RefusalCode::NotAChoice, at(id)), "{id}={word}");
+        assert!(flow.given.is_empty(), "{id}");
+        // The proposal itself is taken as `accept` takes it.
+        let mut passed = Flow::new(doc());
+        passed.accept(id).unwrap();
+        flow.answer(id, &proposal(id), By::Proposal).unwrap();
+        assert_eq!(flow.given, passed.given, "{id}");
+    }
+    // So is a track that stands first while another one plays first: it is first again without that answer.
+    let mut flow = Flow::new(doc());
+    click(&mut flow, AUDIO_8, DEFAULT);
+    flow.answer(AUDIO_1, KEEP, By::Proposal).unwrap();
+    flow.take_back(AUDIO_8);
+    assert_eq!(field(&flow, AUDIO_1).given.unwrap().word, DEFAULT);
+    // Where nothing is proposed there is nothing to pass.
+    let mut flow = Flow::new(file_in_the_way());
+    assert_eq!(refused(flow.answer(FILE, "replace", By::Proposal)), (RefusalCode::NotAChoice, at(FILE)));
 }
 
 #[test]
@@ -891,9 +963,21 @@ fn a_copy_is_deleted_and_the_show_remembered() {
     assert_eq!(flow.remembers(), Some(show::show_identity()));
     let wanted = json!({"job": "job-1", "remember": {"kind": "tv", "id": show::SHOW}});
     assert_eq!(flow.discard(), wanted);
-    // A movie has the same two answers where a title that is long enough for it was not copied.
-    let mut flow = Flow::new(too_short_and_not_copied());
+    // It was said of this show: with another one it is asked again.
+    click(&mut flow, IDENTITY_ID, "tv 7");
+    assert_eq!((flow.given(COPIED_ID), flow.remembers(), flow.deletes()), (None, None, false));
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    click(&mut flow, IDENTITY_ID, "tv 7");
+    assert_eq!(flow.remembers().map(|identity| identity.id), Some(7), "the same show again is no other one");
+    flow.take_back(IDENTITY_ID);
+    assert_eq!((flow.given(COPIED_ID), flow.deletes()), (None, false));
+    // A movie has the same two answers where a longer title was not copied, and remembering the movie gets at it.
+    let doc = too_short_and_left_behind();
+    assert_eq!(doc.not_ripped, 1);
+    let mut flow = Flow::new(doc);
     assert_eq!(asked(&flow)[0], QuestionId::Identity);
+    let facts = question(&flow, &QuestionId::Identity).facts;
+    assert!(facts.iter().any(|fact| matches!(fact, Fact::NotCopied { count: 1, .. })), "{facts:?}");
     click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
     assert_eq!(flow.remembers(), Some(TmdbIdentity { kind: TmdbKind::Movie, id: 1 }));
     // A damaged copy is deleted without anything to remember.
@@ -905,6 +989,87 @@ fn a_copy_is_deleted_and_the_show_remembered() {
     assert_eq!((flow.deletes(), flow.approval().unwrap()), (false, json!({"job": "job-1", "action": "approve"})));
 }
 
+/// lazymkv would take the same short title again (`review_cuts::remembering_helps`), so the copy is not deleted for it
+/// (RF-E27). That a longer one was not copied is said all the same, and the short one has to be chosen.
+#[test]
+fn a_longer_video_that_would_not_be_copied_again_is_only_said() {
+    let doc = too_short_and_not_copied();
+    assert_eq!(doc.not_ripped, 0);
+    let mut flow = Flow::new(doc);
+    assert_eq!(asked(&flow), [QuestionId::Titles]);
+    let refusal = refused(flow.answer(COPIED_ID, DELETE_AND_REMEMBER, By::User));
+    assert_eq!(refusal, (RefusalCode::NotOnSheet, at(COPIED_ID)));
+    assert!(field(&flow, FIRST_TITLE).must_choose);
+    let longer = |fact: &Fact| matches!(fact, Fact::ShortMovie { long_enough, .. } if !long_enough.is_empty());
+    let facts = question(&flow, &QuestionId::Titles).facts;
+    assert!(facts.iter().any(longer), "{facts:?}");
+}
+
+/// The question about damage is one for all the videos that are kept, and its answer counts for those that it was given
+/// for.
+#[test]
+fn a_yes_to_damage_counts_for_the_videos_it_was_given_for() {
+    let (failed, errors) = ([ReviewReason::VerifyFailed], [ReviewReason::ReadErrors]);
+    let doc = || two_damaged(&failed, &errors);
+    let said = |flow: &Flow| flow.given(DAMAGE_ID).map(|given| given.word.clone());
+    let word = |word: &str| Some(word.to_string());
+    let about = |flow: &Flow| question(flow, &QuestionId::Damage).titles;
+    for answer in [USE, DELETE] {
+        let mut flow = Flow::new(doc());
+        click(&mut flow, SECOND_ID, NOT_WANTED);
+        assert_eq!(about(&flow), [KEY]);
+        click(&mut flow, DAMAGE_ID, answer);
+        // The other video is taken again: nobody was asked about its damage.
+        flow.take_back(SECOND_ID);
+        assert_eq!((about(&flow), said(&flow)), (vec![KEY.to_string(), RIVAL.to_string()], None), "{answer}");
+        assert!(!flow.deletes());
+        // One that goes away does not take the answer back, nor when it comes again.
+        click(&mut flow, DAMAGE_ID, answer);
+        click(&mut flow, SECOND_ID, NOT_WANTED);
+        assert_eq!((about(&flow), said(&flow)), (vec![KEY.to_string()], word(answer)));
+        flow.take_back(SECOND_ID);
+        assert_eq!((about(&flow).len(), said(&flow)), (2, word(answer)));
+    }
+    // The answer does not move from one video to the other either.
+    let mut flow = Flow::new(doc());
+    click(&mut flow, SECOND_ID, NOT_WANTED);
+    click(&mut flow, DAMAGE_ID, USE);
+    click(&mut flow, FIRST_TITLE, NOT_WANTED);
+    flow.take_back(SECOND_ID);
+    assert_eq!((about(&flow), said(&flow)), (vec![RIVAL.to_string()], None));
+
+    // A video can come back by itself, when it no longer goes to the path of the old file.
+    let mut flow = Flow::new(versions(&[], &there(FINAL), [&failed, &errors]));
+    click(&mut flow, FILE, KEEP_OLD);
+    assert_eq!(about(&flow), [RIVAL]);
+    click(&mut flow, DAMAGE_ID, USE);
+    click(&mut flow, FIRST_TITLE, "cut Extended Cut");
+    assert_eq!((about(&flow).len(), said(&flow)), (2, None));
+
+    // The same with another sheet: less damage takes nothing back, more or other damage does.
+    let renewed = |given: &ReviewDoc, next: ReviewDoc| {
+        let mut flow = Flow::new(given.clone());
+        click(&mut flow, DAMAGE_ID, USE);
+        let renewed = flow.renew(next);
+        (said(&flow), renewed.dropped, renewed.new)
+    };
+    let kept = (word(USE), vec![], vec![]);
+    let gone = (None, vec![DAMAGE_ID.to_string()], vec![QuestionId::Damage]);
+    assert_eq!(renewed(&doc(), doc()), kept);
+    assert_eq!(renewed(&doc(), two_damaged(&failed, &[])), kept);
+    assert_eq!(renewed(&two_damaged(&failed, &[]), doc()), gone);
+    assert_eq!(renewed(&doc(), two_damaged(&errors, &errors)), gone);
+    // Without any damage there is no question left to answer.
+    assert_eq!(renewed(&doc(), two_damaged(&[], &[])), (None, gone.1, vec![]));
+    // A video that is left out when the sheet comes keeps its answer.
+    let mut flow = Flow::new(damaged());
+    click(&mut flow, DAMAGE_ID, USE);
+    click(&mut flow, FIRST_TITLE, NOT_WANTED);
+    assert_eq!(flow.renew(damaged()).dropped, Vec::<String>::new());
+    flow.take_back(FIRST_TITLE);
+    assert_eq!(said(&flow), word(USE));
+}
+
 #[test]
 fn a_short_movie_can_be_another_one() {
     let mut flow = Flow::new(too_short(false));
@@ -913,6 +1078,7 @@ fn a_short_movie_can_be_another_one() {
     click(&mut flow, WHOLE_ID, ANOTHER_MOVIE);
     // The question which movie it is comes with it, and nothing goes on without its answer.
     assert_eq!(asked(&flow), [QuestionId::Identity, QuestionId::Titles]);
+    assert!(question(&flow, &QuestionId::Identity).open);
     assert_eq!(proposed(&flow, IDENTITY_ID), None);
     assert_eq!(flow.missing(), [Missing::Identity]);
     assert_eq!(refused(flow.approval()), (RefusalCode::NeedsAnAnswer, at(IDENTITY_ID)));
@@ -929,6 +1095,7 @@ fn a_short_movie_can_be_another_one() {
     let renewed = flow.renew(movie::built_for(&movie::only_short(&disc), &disc, movie_id(2), None));
     assert_eq!(renewed.dropped, Vec::<String>::new());
     assert!(!has(&flow, WHOLE_ID));
+    assert!(!question(&flow, &QuestionId::Identity).open, "which movie it is is said");
     assert_eq!(overrides(&flow).identity, Some(TmdbIdentity { kind: TmdbKind::Movie, id: 2 }));
 }
 
@@ -997,9 +1164,9 @@ fn a_first_episode_too() {
     assert_eq!((with.season, with.first), (None, Some(5)));
     flow.renew(show::sheet(&record, &disc, &show::Given { with, ..show::Given::default() }));
     assert_eq!((flow.wants(), proposed(&flow, FIRST_ID).as_deref()), (None, Some("5")));
-    // An engine that cannot build what was asked for is not asked for the same again.
-    click(&mut flow, FIRST_ID, "9");
-    assert!(flow.wants().is_some());
+    // Taken back, the job's own sheet is wanted, and once.
+    flow.take_back(FIRST_ID);
+    assert_eq!(flow.wants().map(|with| with.first), Some(None));
     flow.renew(own);
     assert_eq!(flow.wants(), None);
     // Where the first episode is not known, nothing is proposed, and it can stay open.
@@ -1010,6 +1177,47 @@ fn a_first_episode_too() {
     assert_eq!(proposed(&flow, FIRST_ID), None);
     flow.accept(FIRST_ID).unwrap();
     assert_eq!((flow.given(FIRST_ID), flow.wants()), (None, None));
+}
+
+/// The job's present sheet can come while another one is wanted, or one that was wanted before.
+#[test]
+fn a_sheet_of_something_else_is_asked_for_again() {
+    let film = movie::film_disc();
+    let other = |id: i64| movie::built_for(&movie::record(&film), &film, movie_id(id), None);
+    let mut flow = Flow::new(subtitles_asked(true));
+    click(&mut flow, IDENTITY_ID, "movie 2");
+    for wrong in [subtitles_asked(true), other(3), subtitles_asked(true)] {
+        flow.renew(wrong);
+        assert_eq!(flow.wants(), Some(movie_id(2)));
+    }
+    flow.renew(other(2));
+    assert_eq!((flow.wants(), flow.asked()), (None, &movie_id(2)));
+
+    let (disc, record) = show::three();
+    let sheet = |season: Option<u32>, first: Option<u32>| {
+        let with = ReviewWith { identity: Some(show::show_identity()), season, first };
+        let tmdb = Some(show::show_record(season.unwrap_or(3)));
+        show::sheet(&record, &disc, &show::Given { with, tmdb, ..show::Given::default() })
+    };
+    let mut flow = Flow::new(sheet(None, None));
+    click(&mut flow, SEASON_ID, "4");
+    click(&mut flow, FIRST_ID, "9");
+    let with = flow.wants().unwrap();
+    for (season, first) in [(None, None), (Some(4), None), (None, Some(9)), (Some(5), Some(9))] {
+        flow.renew(sheet(season, first));
+        assert_eq!(flow.wants().as_ref(), Some(&with), "{season:?}, {first:?}");
+    }
+    flow.renew(sheet(Some(4), Some(9)));
+    assert_eq!((flow.wants(), flow.asked()), (None, &with));
+    // The same is asked for again when the job changed, and fits again.
+    flow.renew(sheet(Some(4), Some(9)));
+    assert_eq!((flow.wants(), flow.asked()), (None, &with));
+    // A sheet that does not say what it was made for is taken as the one that was asked for.
+    let mut silent = sheet(None, None);
+    silent.built_for = None;
+    click(&mut flow, SEASON_ID, "5");
+    flow.renew(silent);
+    assert_eq!(flow.asked().season, Some(5));
 }
 
 #[test]
@@ -1059,6 +1267,18 @@ fn answers_that_still_fit_stay_after_a_new_document() {
     movie::decided(&mut settled).reviews = vec![ReviewReason::PathCollision];
     let renewed = flow.renew(movie::built(&settled, &film, false, &there(FINAL), None));
     assert_eq!((renewed.dropped, renewed.new), (vec![SUB_9.to_string()], vec![]));
+    // So does the one about the titles, though the title's row is still on the sheet.
+    let versions = |reasons: &[ReviewReason]| versions(reasons, &BTreeMap::new(), [&[], &[]]);
+    let mut flow = Flow::new(versions(&[ReviewReason::TitleAmbiguous]));
+    assert!(has(&flow, SECOND_ID));
+    click(&mut flow, SECOND_ID, NOT_WANTED);
+    let next = versions(&[]);
+    assert!(!has(&Flow::new(next.clone()), SECOND_ID) && next.titles.len() == 2);
+    assert_eq!(flow.renew(next.clone()).dropped, [SECOND_ID]);
+    // One that was given though nothing asked for it stays, as `lazymkvctl` can give it.
+    let mut flow = Flow::new(next.clone());
+    click(&mut flow, SECOND_ID, NOT_WANTED);
+    assert_eq!(flow.renew(next), Renewed { kept: 1, new: vec![], dropped: vec![] });
 
     // Another proposal: TMDb's length of the other movie fits the other title.
     let disc = movie::rival_disc();
@@ -1116,6 +1336,46 @@ fn typed_numbers_stay_when_the_first_episode_changes() {
     let words: Vec<Option<String>> = rows.iter().map(|id| field(&flow, id).given.map(|given| given.word)).collect();
     assert_eq!(words, [Some("12-13".to_string()), None, Some(NOT_WANTED.to_string())]);
     assert_eq!(proposed(&flow, &rows[1]).as_deref(), Some("6"));
+}
+
+/// What the user typed stays for another show too, as the season does (RF-E25, RF-E29). The numbers are then about
+/// other episodes, so the question is a new one, also when nothing in it is open.
+#[test]
+fn typed_numbers_stay_for_another_show_and_are_shown_again() {
+    let (disc, record) = show::three();
+    let rows: Vec<String> = (0..3).map(|number| format!("{} episode", show::key(&disc, number))).collect();
+    let other = TmdbIdentity { kind: TmdbKind::Tv, id: 7 };
+    let sheet = |with: ReviewWith| {
+        let tmdb = TmdbRecord { identity: other, ..show::show_record(with.season.unwrap_or(3)) };
+        show::sheet(&record, &disc, &show::Given { with, tmdb: Some(tmdb), ..show::Given::default() })
+    };
+    let words = |flow: &Flow| -> Vec<Option<String>> {
+        rows.iter().map(|id| flow.given(id).map(|given| given.word.clone())).collect()
+    };
+    let typed = |rows: &[&str]| rows.iter().map(|word| Some(word.to_string())).collect::<Vec<_>>();
+    let mut flow = Flow::new(show::sheet(&record, &disc, &show::Given::default()));
+    for (row, word) in rows.iter().zip(["1", "12-13", NOT_WANTED]) {
+        click(&mut flow, row, word);
+    }
+    click(&mut flow, SEASON_ID, "3");
+    click(&mut flow, FIRST_ID, "1");
+    click(&mut flow, IDENTITY_ID, "tv 7");
+    let with = flow.wants().unwrap();
+    let renewed = flow.renew(sheet(with.clone()));
+    assert_eq!(words(&flow), typed(&["1", "12-13", NOT_WANTED]));
+    assert_eq!(renewed, Renewed { kept: 6, new: vec![QuestionId::Episodes], dropped: vec![] });
+    // The same show again asks nothing new.
+    assert_eq!(flow.renew(sheet(with)), Renewed { kept: 6, new: vec![], dropped: vec![] });
+    // What was only accepted was about the first show's numbers.
+    let mut flow = Flow::new(show::sheet(&record, &disc, &show::Given::default()));
+    click(&mut flow, &rows[0], "4");
+    flow.accept(&rows[1]).unwrap();
+    click(&mut flow, IDENTITY_ID, "tv 7");
+    click(&mut flow, FIRST_ID, "8");
+    let with = flow.wants().unwrap();
+    let renewed = flow.renew(sheet(with));
+    assert_eq!((renewed.dropped, renewed.new), (vec![rows[1].clone()], vec![QuestionId::Episodes]));
+    assert_eq!(words(&flow), [Some("4".to_string()), None, None]);
 }
 
 /// A yes to a number does not count for what is said against that number only now; another number is no such yes.
@@ -1227,7 +1487,8 @@ fn every_video_starts_left_out_but_the_likeliest() {
         rows.map(|field| field.proposed).collect()
     };
     let word = |word: &str| Some(word.to_string());
-    let doc = whole_movie(&[ReviewReason::TitleAmbiguous]);
+    // Only the first one is as long as TMDb says.
+    let doc = whole_movie_of(&[2, 5, 7], Some(119));
     assert_eq!(starts(&doc), [word("feature"), word(NOT_WANTED), word(NOT_WANTED)]);
     let mut flow = Flow::new(doc);
     // Nothing is kept until it is said so, or passed.
@@ -1236,12 +1497,15 @@ fn every_video_starts_left_out_but_the_likeliest() {
     assert_eq!(flow.missing(), []);
     let left_out = |title| role(title, TitleRole::Ignored);
     assert_eq!(overrides(&flow).titles, [role(2, TitleRole::Feature), left_out(5), left_out(7)]);
-    // One that the copy does not hold has no choices, and is not the likeliest.
-    let disc = movie::copy_disc();
-    let mut held = movie::copy_hold(&disc);
-    held.titles[0].copy_index = None;
-    let doc = movie::copy_doc(&held, &disc);
+    // One that lazymkv proposes comes before the lengths, and the only one there is needs none.
+    let mut doc = whole_movie_of(&[2, 5, 7], Some(119));
+    doc.titles[1].items[0].proposed = word("feature");
     assert_eq!(starts(&doc), [word(NOT_WANTED), word("feature"), word(NOT_WANTED)]);
+    assert_eq!(starts(&whole_movie_of(&[5], None)), [word("feature")]);
+    // One that the copy does not hold has no choices, and is not the likeliest. It may be the movie, so none is.
+    let mut doc = whole_movie_of(&[2, 5, 7], Some(119));
+    doc.titles[0].missing_from_copy = true;
+    assert_eq!(starts(&doc), [word(NOT_WANTED), word(NOT_WANTED), word(NOT_WANTED)]);
     let flow = Flow::new(doc);
     assert_eq!((field(&flow, FIRST_TITLE).choices, field(&flow, SECOND_ID).choices.len()), (vec![], 3));
     // While extras are kept lazymkv decides on the others, so that nothing is proposed for them, and Next passes.
@@ -1249,13 +1513,49 @@ fn every_video_starts_left_out_but_the_likeliest() {
     let mut held = extras::held_after_its_copy(&disc);
     held.plan.as_mut().unwrap().titles[1].role = PlannedRole::Feature { edition: None, theatrical: false };
     let doc = extras::sheet_with(&held, &disc, &extras::keeping());
+    assert_eq!(starts(&doc), [None, None]);
+    // The first title runs 118 min 42 s and the second 117 min, so only the first one fits.
+    let tmdb = movie::tmdb_of(TmdbKind::Movie, 1, Some(121));
+    let doc = extras::sheet_beside(&held, &disc, &extras::keeping(), Some(&tmdb));
     assert_eq!(starts(&doc), [word("feature"), None]);
     let mut flow = Flow::new(doc);
     let last = fields(&flow).pop().unwrap().id;
     flow.accept(&last).unwrap();
     assert_eq!(flow.given(&last), None);
-    // Of a disc that was planned as a show none is likeliest.
-    assert_eq!(starts(&whole_movie(&[ReviewReason::TvUnmapped]))[0], word(NOT_WANTED));
+}
+
+/// The order of the titles on the sheet is that of their numbers and says nothing of which one is the movie (RF-E28).
+#[test]
+fn rivals_have_no_favourite_in_any_order() {
+    let starts = |doc: &ReviewDoc| -> BTreeMap<String, Option<String>> {
+        let rows = fields(&Flow::new(doc.clone())).into_iter().filter(|field| field.id.ends_with(" title"));
+        rows.map(|field| (field.id, field.proposed)).collect()
+    };
+    let rows = |first: &str, second: &str| {
+        let row = |id: &str, word: &str| (id.to_string(), Some(word.to_string()));
+        BTreeMap::from([row(FIRST_TITLE, first), row(SECOND_ID, second)])
+    };
+    for order in [[2, 5], [5, 2]] {
+        // TMDb is silent, or no title fits it.
+        for minutes in [None, Some(200)] {
+            let doc = whole_movie_of(&order, minutes);
+            assert_eq!(starts(&doc), rows(NOT_WANTED, NOT_WANTED), "{order:?}, {minutes:?}");
+            let mut flow = Flow::new(doc);
+            next(&mut flow);
+            assert_eq!(flow.missing(), [Missing::Video]);
+            assert_eq!(refused(flow.approval()).0, RefusalCode::NothingKept);
+        }
+        assert_eq!(starts(&whole_movie_of(&order, Some(119))), rows("feature", NOT_WANTED), "{order:?}");
+        assert_eq!(starts(&whole_movie_of(&order, Some(100))), rows(NOT_WANTED, "feature"), "{order:?}");
+        // Two that fit are rivals again, and so are two of which one has no length.
+        let mut both = whole_movie_of(&order, Some(119));
+        both.titles.iter_mut().for_each(|title| title.seconds = Some(119 * 60));
+        assert_eq!(starts(&both), rows(NOT_WANTED, NOT_WANTED), "{order:?}");
+        let mut unmeasured = whole_movie_of(&order, Some(119));
+        let second = unmeasured.titles.iter_mut().find(|title| title.scan_title == 5).unwrap();
+        second.seconds = None;
+        assert_eq!(starts(&unmeasured), rows(NOT_WANTED, NOT_WANTED), "{order:?}");
+    }
 }
 
 #[test]
@@ -1317,6 +1617,12 @@ fn what_is_missing_is_named() {
     let one_twice = [(ids[0].as_str(), "4-5"), (ids[1].as_str(), "5"), (ids[2].as_str(), "s2e5")];
     assert_eq!(missing(three(), &one_twice), [Missing::SameName(keys[..2].to_vec())]);
 
+    // A season alone does not move numbers that stand in another one.
+    let mapped = || show::mapped().1;
+    assert_eq!(missing(mapped(), &[(SEASON_ID, "3")]), []);
+    assert_eq!(missing(mapped(), &[(SEASON_ID, "5")]), [Missing::Episodes(keys.clone())]);
+    assert_eq!(missing(mapped(), &[(SEASON_ID, "5"), (ids[0].as_str(), "1")]), []);
+
     // Two titles that stand as the movie have one path, and two versions of one name would.
     let both = || vec![KEY.to_string(), RIVAL.to_string()];
     let rivals = || movie::rival_sheet(&movie::rival_disc());
@@ -1331,6 +1637,15 @@ fn what_is_missing_is_named() {
     let silent = [(first.as_str(), "drop"), (second.as_str(), "drop")];
     assert_eq!(missing(two_sounds(), &silent), [Missing::OwnSound(choices::MOVIE.to_string())]);
     assert_eq!(missing(two_sounds(), &silent[..1]), []);
+    // Where the answers about sound cannot be read, nothing is said of it that may not be so; the approval says why.
+    let mut unread = two_sounds();
+    let sound = unread.titles[0].items.iter_mut().filter(|item| item.kind == ItemKind::Audio);
+    sound.for_each(|item| (item.stands, item.order_if_kept) = ("drop".to_string(), None));
+    assert_eq!(missing(unread.clone(), &[]), [Missing::OwnSound(choices::MOVIE.to_string())]);
+    assert_eq!(missing(unread.clone(), &[(first.as_str(), KEEP)]), []);
+    let mut flow = Flow::new(unread);
+    click(&mut flow, &first, KEEP);
+    assert!(flow.approval().is_err());
     // Nothing is missing of a copy that is deleted.
     assert_eq!(missing(everything(true), &[(DAMAGE_ID, DELETE)]), []);
 }
@@ -1447,31 +1762,107 @@ fn typed(field: &Field) -> Vec<String> {
     words
 }
 
-/// What `approval` gives is the engine's to take: it passes its check, and every word that the user named can be read
-/// again. What it refuses, `missing`, `deletes`, `wants` or `changes` says too. Returns whether it was not refused.
+/// Whether `missing` says what the engine refuses with `code`. A folder that is not picked, a library folder that is
+/// not set and a file in the way are no refusal: the engine takes the answers and holds the job again.
+fn explains(missing: &Missing, code: RefusalCode) -> bool {
+    let codes: &[RefusalCode] = match missing {
+        Missing::Identity => &[RefusalCode::NeedsAnAnswer],
+        Missing::Folder | Missing::NoLibraryFolder(_) | Missing::FileInTheWay(_) => &[],
+        Missing::Season => &[RefusalCode::NeedsASeason, RefusalCode::NotAnEpisode],
+        Missing::Episodes(_) => &[RefusalCode::NeedsAnEpisode, RefusalCode::OtherSeason],
+        Missing::Video => &[RefusalCode::NothingKept, RefusalCode::NoMovieYet],
+        Missing::SameName(_) => &[RefusalCode::SameName, RefusalCode::SameEpisode],
+        Missing::OwnSound(_) => &[RefusalCode::NoSound],
+    };
+    codes.contains(&code)
+}
+
+/// What `approval` gives is the engine's to take: it passes its check, every word that the user named can be read
+/// again, and every word that the user clicked is among them (`every_click_is_sent`). What it refuses, `missing`,
+/// `deletes`, `wants` or `changes` says too, and for the same thing. Returns whether it was not refused.
 fn passes(name: &str, flow: &Flow) -> bool {
     let doc = flow.doc();
     assert!(doc.cannot_refile.is_none(), "{name}");
     let payload = match flow.approval() {
         Ok(payload) => payload,
         Err(refusal) => {
-            assert!(refusal.code.is_some(), "{name}: {refusal:?}");
+            let code = refusal.code.unwrap_or_else(|| panic!("{name}: {refusal:?}"));
             // Nothing is refused without a reason that a program can ask for before it sends the request.
-            let unchanged = doc.held == HeldAs::Filed && !flow.changes();
-            let said = !flow.missing().is_empty() || flow.deletes() || flow.wants().is_some() || unchanged;
-            assert!(said, "{name}: {refusal:?} and nothing is missing\n{:?}", flow.given);
+            let missing = flow.missing();
+            let said = match code {
+                RefusalCode::NothingChanged => doc.held == HeldAs::Filed && !flow.changes(),
+                RefusalCode::NothingKept if flow.deletes() => true,
+                // The sheet in hand is another work's, so it does not take what is said of this one.
+                RefusalCode::OtherKind => flow.wants().is_some(),
+                _ => missing.iter().any(|each| explains(each, code)),
+            };
+            assert!(said, "{name}: {refusal:?}, and missing is {missing:?}\n{:?}", flow.given);
             return false;
         }
     };
     let sent = overrides_in(&payload);
     let checked = check_after(doc, &Overrides::default(), &sent);
     assert_eq!(checked, Ok(()), "{name}: {payload}");
-    let named: Vec<(String, String)> = named_in(&payload).into_iter().collect();
-    let read = answers_of(doc, &named);
+    let named = named_in(&payload);
+    let read = answers_of(doc, &named.clone().into_iter().collect::<Vec<(String, String)>>());
     assert!(read.is_ok(), "{name}: {named:?} gives {read:?}");
-    let own = [GO_ON, DELETE_AND_REMEMBER, LOOK_AGAIN, USE, ANOTHER_MOVIE, DELETE, KEEP_OLD, AS_IT_IS];
-    assert!(named.iter().all(|(_, word)| !own.contains(&word.as_str())), "{name}: {named:?}");
+    assert!(named.values().all(|word| !OWN.contains(&word.as_str())), "{name}: {named:?}");
+    every_click_is_sent(name, flow, &sent, &named);
     true
+}
+
+/// The words that only a `Flow` has.
+const OWN: [&str; 8] = [GO_ON, DELETE_AND_REMEMBER, LOOK_AGAIN, USE, ANOTHER_MOVIE, DELETE, KEEP_OLD, AS_IT_IS];
+
+/// Each word that the user clicked is in the request as the user's, for a group in each of its titles. Not there are
+/// only the flow's own words, the first episode, which the rows' numbers say, a folder of another movie, and the
+/// answers about the sound, the subtitles and the file of a video that is left out.
+fn every_click_is_sent(name: &str, flow: &Flow, sent: &Overrides, named: &BTreeMap<String, String>) {
+    let doc = flow.doc();
+    // By the request itself: the role in it, else what the title stands or starts as.
+    let is_out = |title: &DocTitle| {
+        let given = sent.titles.iter().find(|entry| entry.title == title.scan_title);
+        let row = row_of(title).map(|row| (row.stands.clone(), flow.row(title, row).proposed));
+        match (given, row) {
+            (Some(entry), _) => matches!(entry.role, TitleRole::Ignored | TitleRole::Extra),
+            (None, Some((stands, proposed))) => {
+                let out = |word: &str| [NOT_WANTED, EXTRA].contains(&word);
+                doc.held == HeldAs::AfterCopy || out(&stands) || proposed.is_some_and(|word| out(&word))
+            }
+            (None, None) => false,
+        }
+    };
+    let clicked = flow.given.iter().filter(|(field, given)| given.by == By::User && *field != FIRST_ID);
+    for (field, given) in clicked {
+        if given.word == KEEP_OLD {
+            let row = field.replace(" collision", if doc.show.is_some() { " episode" } else { " title" });
+            assert_eq!(named.get(&row).map(String::as_str), Some(NOT_WANTED), "{name}: {field}");
+        }
+        if OWN.contains(&given.word.as_str()) {
+            continue;
+        }
+        // A folder that was found for one movie says nothing about another one.
+        if field == FOLDER_ID && flow.identity() != doc.built_for.as_ref().and_then(|built| built.identity) {
+            continue;
+        }
+        let as_one = |point: &&Point| {
+            point.group.len() > 1 && point.items.contains(field) && flow.is_asked_as_one(point)
+        };
+        let of_the_group = doc.points.iter().find(as_one).map(|point| {
+            let places = point.group.iter().flat_map(|key| positions(doc, point, key));
+            let theirs = places.filter(|(first, _)| first == field).map(|(_, id)| id);
+            // One that has its own answer has not the group's.
+            theirs.filter(|id| id == field || !flow.given.contains_key(id)).collect()
+        });
+        for id in of_the_group.unwrap_or_else(|| vec![field.clone()]) {
+            let left = flow.item(&id).is_some_and(|(title, item)| match item.kind {
+                ItemKind::Title | ItemKind::Episode => flow.keeps_the_old(&title.key),
+                _ => is_out(title),
+            });
+            let word = &given.word;
+            assert_eq!(named.get(&id) == Some(word), !left, "{name}: {id}={word} in {named:?}");
+        }
+    }
 }
 
 #[test]
@@ -1499,6 +1890,67 @@ fn every_request_passes_the_engine_s_own_check() {
         }
     }
     assert!(passed > 500, "{passed} passed, {refused} were refused");
+}
+
+/// The same for what `take_back`, `one_by_one` and `renew` leave of the answers.
+#[test]
+fn every_state_passes_it_too() {
+    let documents = documents();
+    for (name, doc) in &documents {
+        for field in fields(&Flow::new(doc.clone())) {
+            for word in typed(&field) {
+                let said = format!("{name}: {}={word}", field.id);
+                let mut flow = Flow::new(doc.clone());
+                click(&mut flow, &field.id, &word);
+                next(&mut flow);
+                let mut back = flow.clone();
+                back.take_back(&field.id);
+                passes(&format!("{said}, taken back"), &back);
+                next(&mut back);
+                passes(&format!("{said}, taken back and passed"), &back);
+                let mut again = flow.clone();
+                again.renew(doc.clone());
+                passes(&format!("{said}, the same sheet"), &again);
+                for group in flow.questions().iter().filter(|question| question.titles.len() > 1) {
+                    let mut each = flow.clone();
+                    each.one_by_one(&group.id);
+                    passes(&format!("{said}, one by one"), &each);
+                    // One of them gets another answer, or none.
+                    for track in fields(&each) {
+                        let Some(other) = typed(&track).pop() else { continue };
+                        let (id, mut differs) = (&track.id, each.clone());
+                        click(&mut differs, id, &other);
+                        passes(&format!("{said}, one by one, {id}={other}"), &differs);
+                        differs.take_back(id);
+                        passes(&format!("{said}, one by one, {id} taken back"), &differs);
+                    }
+                }
+            }
+        }
+    }
+    // Every sheet after every other one: whatever became of the job, the answers that stay can be sent.
+    let (mut passed, mut refused) = (0, 0);
+    for (name, doc) in &documents {
+        for round in 0..3 {
+            let mut flow = Flow::new(doc.clone());
+            for (at, field) in fields(&flow).iter().enumerate() {
+                let words = typed(field);
+                if let Some(word) = words.get((at + round) % words.len().max(1)) {
+                    // An answer can take the question of a later one away.
+                    let _ = flow.answer(&field.id, word, By::User);
+                }
+            }
+            for (other, next_doc) in &documents {
+                let mut renewed = flow.clone();
+                renewed.renew(next_doc.clone());
+                let said = format!("{name}, round {round}, then {other}");
+                if passes(&said, &renewed) { passed += 1 } else { refused += 1 }
+                next(&mut renewed);
+                passes(&format!("{said}, passed"), &renewed);
+            }
+        }
+    }
+    assert!(passed > 1000, "{passed} passed, {refused} were refused");
 }
 
 /// Two answers of two fields together, on the documents with the most to answer.

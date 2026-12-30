@@ -79,6 +79,8 @@ pub struct Flow {
     given: BTreeMap<String, Given>,
     /// The titles whose sound or subtitles are asked one by one and not as a group's.
     alone: BTreeSet<(PointKind, String)>,
+    /// The damaged videos that the answer about damage was given for, by their keys as the sheet's points have them.
+    damage_given_for: BTreeSet<Option<String>>,
     /// What the sheet in hand was asked for with. The job's own is asked for with nothing.
     asked: ReviewWith,
     /// The season that the job's own sheet has, which a season answered is compared with.
@@ -89,8 +91,8 @@ impl Flow {
     /// A review of `doc`, the job's own sheet, without an answer.
     pub fn new(doc: ReviewDoc) -> Flow {
         let own_season = doc.show.as_ref().and_then(|show| show.season);
-        let (given, alone) = (BTreeMap::new(), BTreeSet::new());
-        Flow { doc, given, alone, asked: ReviewWith::default(), own_season }
+        let (given, alone, damage_given_for) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        Flow { doc, given, alone, damage_given_for, asked: ReviewWith::default(), own_season }
     }
 
     pub fn doc(&self) -> &ReviewDoc {
@@ -108,14 +110,23 @@ impl Flow {
     }
 
     /// Answers `field` with `word`. A word that is no answer is refused as the engine refuses it, and nothing changes.
+    /// So is one that is given as the proposal and is not it: what is only passed is sent as what stands.
     ///
     /// A few answers change another one. Another movie or show takes back what was only proposed for the season and the
-    /// first episode, and another season what was proposed for the first episode. A second sound track that plays first
-    /// takes that from the one before it, which stays kept. An answer about a file in the way is forgotten once its
-    /// video goes to another place (RF-R17), and one that comes after that is not kept, so the question is open again
-    /// if the video comes back.
+    /// first episode, and that the copy is deleted and the movie or show remembered; another season takes back what was
+    /// proposed for the first episode. A second sound track that plays first takes that from the one before it, which
+    /// stays kept. An answer about a file in the way is forgotten once its video goes to another place (RF-R17), and
+    /// one that comes after that is not kept, so the question is open again if the video comes back. The answer about
+    /// damage is forgotten once a damaged video is kept that it was not given for.
     pub fn answer(&mut self, field: &str, word: &str, by: By) -> Result<(), Refusal> {
-        let word = self.read(field, word.trim())?;
+        let mut word = self.read(field, word.trim())?;
+        if by == By::Proposal {
+            if self.proposal(field)?.as_ref() != Some(&word) {
+                let message = format!("\"{word}\" is not what is proposed for {field}");
+                return Err(Refusal::new(RefusalCode::NotAChoice, message).about(field));
+            }
+            word = self.as_accepted(field, word)?;
+        }
         self.put(field, Given { word, by });
         Ok(())
     }
@@ -123,24 +134,35 @@ impl Flow {
     /// Next or Enter on `field`: its proposal becomes the answer. An answer that is there already stays. Refused where
     /// nothing is proposed, but where the field can stay open: the first episode, a title that lazymkv decides on, and
     /// one that takes no answer. Also for a field that must be chosen (`Field.must_choose`), as `lazymkvctl` takes
-    /// Enter there; the page asks for a choice instead. The movie or show can be accepted without its question too,
-    /// since the answers after a whole copy carry it (RF-R16).
+    /// Enter there; the page asks for a choice instead.
+    ///
+    /// The movie or show can be accepted without its question too, since the answers after a copy of the whole disc
+    /// carry it (RF-R16). Where the sheet of such a disc does not ask for it, neither does `missing`, so the program
+    /// calls `accept("identity")` by itself before the approval; else a show would not be named in it.
     pub fn accept(&mut self, field: &str) -> Result<(), Refusal> {
         if self.given.contains_key(field) {
             return Ok(());
         }
-        let proposed = match field {
-            IDENTITY_ID => self.proposed_identity(),
-            _ => {
-                let mut fields = self.questions().into_iter().flat_map(|question| question.fields);
-                fields.find(|each| each.id == field).ok_or_else(|| no_item(&self.doc, field))?.proposed
-            }
-        };
-        let item = self.item(field);
-        let Some(mut word) = proposed else {
+        let Some(word) = self.proposal(field)? else {
             return if self.can_stay_open(field) { Ok(()) } else { Err(self.not_answered(field)) };
         };
-        if let Some((title, item)) = item {
+        let word = self.as_accepted(field, word)?;
+        self.put(field, Given { word, by: By::Proposal });
+        Ok(())
+    }
+
+    /// What is proposed for `field`; refused for a field that no question has.
+    fn proposal(&self, field: &str) -> Result<Option<String>, Refusal> {
+        if field == IDENTITY_ID {
+            return Ok(self.proposed_identity());
+        }
+        let mut fields = self.questions().into_iter().flat_map(|question| question.fields);
+        Ok(fields.find(|each| each.id == field).ok_or_else(|| no_item(&self.doc, field))?.proposed)
+    }
+
+    /// The proposal `word` of `field` in the form it is kept in.
+    fn as_accepted(&self, field: &str, mut word: String) -> Result<String, Refusal> {
+        if let Some((title, item)) = self.item(field) {
             if item.kind == ItemKind::Title && cut_word(&word) == Some("") {
                 return Err(cut_needs_name(title.scan_title, field));
             }
@@ -149,15 +171,18 @@ impl Flow {
                 word.clone_from(&item.stands);
             }
         }
-        self.put(field, Given { word, by: By::Proposal });
-        Ok(())
+        Ok(word)
     }
 
     /// Takes the answer of `field` back.
     pub fn take_back(&mut self, field: &str) {
+        let before = self.identity();
         self.given.remove(field);
         if field == WHOLE_ID {
             self.forget_the_other_movie();
+        }
+        if self.identity() != before {
+            self.given.remove(COPIED_ID);
         }
         self.settle();
     }
@@ -246,6 +271,11 @@ impl Flow {
     /// The season that a number without one is of.
     fn season(&self) -> Option<u32> {
         self.number(SEASON_ID).or(self.doc.show.as_ref().and_then(|show| show.season))
+    }
+
+    /// Whether "The old one" is the answer about any file in the way.
+    fn keeps_an_old_one(&self) -> bool {
+        self.doc.titles.iter().any(|title| self.keeps_the_old(&title.key))
     }
 
     /// The movie or show, the season and the first episode that the sheet in hand was made for. A sheet from before it
@@ -405,11 +435,16 @@ impl Flow {
         if given.word == DEFAULT {
             self.take_the_first_place(field, &given);
         }
+        if field == DAMAGE_ID {
+            self.damage_given_for = self.damaged().into_iter().map(|point| point.title_key.clone()).collect();
+        }
         self.given.insert(field.to_string(), given);
         match field {
             IDENTITY_ID if self.identity() != before.0 => {
                 self.drop_proposal(SEASON_ID);
                 self.drop_proposal(FIRST_ID);
+                // It was said of the other one, which would no longer be the one that is remembered.
+                self.given.remove(COPIED_ID);
             }
             SEASON_ID if self.season() != before.1 => self.drop_proposal(FIRST_ID),
             WHOLE_ID if self.says(WHOLE_ID, USE) => self.forget_the_other_movie(),
@@ -455,7 +490,14 @@ impl Flow {
         }
     }
 
-    /// Forgets the answer about each file in the way whose video goes elsewhere (RF-R17).
+    /// Whether a damaged video is asked about that the answer about damage was not given for. One that is no longer
+    /// asked about does not count.
+    fn asks_about_other_damage(&self) -> bool {
+        self.damaged().iter().any(|point| !self.damage_given_for.contains(&point.title_key))
+    }
+
+    /// Forgets the answer about each file in the way whose video goes elsewhere (RF-R17), and the one about damage once
+    /// it would count for a video that nobody was asked about.
     fn settle(&mut self) {
         let collisions = self.doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (title, item)));
         let moved = collisions
@@ -463,6 +505,10 @@ impl Flow {
             .map(|(_, item)| item.id.clone());
         for id in moved.collect::<Vec<String>>() {
             self.given.remove(&id);
+        }
+        // After that: a video that gave way to the file that is there can be kept again.
+        if self.asks_about_other_damage() {
+            self.given.remove(DAMAGE_ID);
         }
     }
 

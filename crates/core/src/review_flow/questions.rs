@@ -2,7 +2,7 @@
 //! may be bad.
 
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
-use crate::review::ReviewReason;
+use crate::review_cuts;
 use crate::review_doc::{
     folder_by_enter, is_open, DocShow, DocTitle, FirstEpisode, HeldAs, Item, ItemKind, Point, PointKind, FOLDER_ID,
     FOLDER_NEW, IDENTITY_ID, SEASON_ID,
@@ -34,8 +34,8 @@ pub enum QuestionId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     pub id: QuestionId,
-    /// Whether the job waits for it. Of a sheet asked for with `all`, and of a filed job, a question that is not open
-    /// can still be answered.
+    /// Whether the job waits for it. Not open is what a sheet asked for with `all` has besides, all of a filed job, and
+    /// the movie or show where it is among the questions only since it was answered. It can still be answered.
     pub open: bool,
     /// What it is about, each fact once. `Fact::Reason` stands beside the exact fact for the same thing.
     pub facts: Vec<Fact>,
@@ -171,8 +171,8 @@ impl Flow {
 
     // ---- The movie or show ----
 
-    /// It is asked where the sheet has a point for it, after "It is another movie", where titles of the right length
-    /// were not copied, and where it is answered.
+    /// It is asked where the sheet has a point for it, after "It is another movie", and where a copy made again would
+    /// have titles that this one lacks. It is there, and not open, where it is answered.
     fn identity_question(&self) -> Option<Question> {
         let point = self.point(PointKind::Identity);
         let copied = self.asks_what_was_copied();
@@ -200,7 +200,7 @@ impl Flow {
                 ..self.field(COPIED_ID)
             });
         }
-        let open = point.is_none_or(|point| is_open(&self.doc, point)) || copied || another;
+        let open = point.is_some_and(|point| is_open(&self.doc, point)) || copied || another;
         Some(Question { id: QuestionId::Identity, open, facts: once(facts), titles: Vec::new(), fields })
     }
 
@@ -217,11 +217,11 @@ impl Flow {
         listed.map(|each| TmdbIdentity { kind: each.kind, id: each.id })
     }
 
-    /// Whether titles of the right length for the movie or show were not copied, which only a copy of the disc made
-    /// again can change. After a copy of the whole disc nothing was left behind.
+    /// Whether titles of the right length for the movie or show were not copied and a copy made again would have them,
+    /// now that it is known what the disc is. The sheet counts only those (`ReviewDoc.not_ripped`): a longer title that
+    /// lazymkv would leave out again stays a fact at the short movie, and the copy is not deleted for it (RF-E27).
     pub(super) fn asks_what_was_copied(&self) -> bool {
-        let left_behind = self.doc.not_ripped > 0 || self.not_copied().next().is_some();
-        self.doc.held == HeldAs::Gate && left_behind && self.identity().is_some()
+        self.doc.held == HeldAs::Gate && self.doc.not_ripped > 0 && self.identity().is_some()
     }
 
     /// The facts about titles that were not copied. One that is long enough for the movie, and was not, is not on the
@@ -325,9 +325,9 @@ impl Flow {
     }
 
     /// What the row starts as, so what Next or Enter gives: a proposal, else what stands. After a copy of the whole
-    /// disc nothing stands. There a show's rows have their suggestions, the likeliest title of a movie's disc starts as
-    /// the movie, and any other title is left out, as the engine does with one that nobody named; while extras are kept
-    /// lazymkv decides on those, and nothing is proposed.
+    /// disc nothing stands. There a show's rows have their suggestions, lazymkv's favourite of a movie's disc starts as
+    /// the movie if it has one, and any other title is left out, as the engine does with one that nobody named; while
+    /// extras are kept lazymkv decides on those, and nothing is proposed.
     pub(super) fn starts_as(&self, title: &DocTitle, item: &Item) -> Option<String> {
         let after_copy = self.doc.held == HeldAs::AfterCopy;
         let left_open = || (after_copy && !self.doc.extras_kept).then(|| NOT_WANTED.to_string());
@@ -340,7 +340,7 @@ impl Flow {
             };
         }
         if after_copy {
-            return match self.likeliest() == Some(title.key.as_str()) {
+            return match self.favourite() == Some(title.key.as_str()) {
                 true => Some("feature".to_string()),
                 false => left_open(),
             };
@@ -351,14 +351,23 @@ impl Flow {
         Some(proposed.unwrap_or(&item.stands).clone()).filter(|word| word != "episode")
     }
 
-    /// The title of a whole copy that lazymkv would take as the movie: the first one of its plan that the copy holds.
-    /// None on a disc that was planned as a show, whose plan is about episodes.
-    fn likeliest(&self) -> Option<&str> {
-        let planned_as_a_show = self.doc.reasons.contains(&ReviewReason::TvUnmapped)
-            || self.doc.identity.tmdb.is_some_and(|own| own.kind == TmdbKind::Tv);
-        let mut rows = self.point(PointKind::Titles)?.items.iter().filter_map(|id| self.item(id));
-        let found = rows.find(|(title, _)| !title.missing_from_copy && title.left_out.is_none());
-        found.map(|(title, _)| title.key.as_str()).filter(|_| !planned_as_a_show)
+    /// The title of a whole copy that lazymkv would take as the movie (RF-E28): the one that the sheet proposes, else
+    /// the only one there is, else the only one that is as long as TMDb says, when the length of each is known. None
+    /// where several could be it: their order is that of their numbers and says nothing. A title that the copy lacks
+    /// counts among them, since it may be the movie, but is never the favourite.
+    fn favourite(&self) -> Option<&str> {
+        let rows = self.point(PointKind::Titles)?.items.iter().filter_map(|id| self.item(id));
+        let rows: Vec<(&DocTitle, &Item)> = rows.filter(|(title, _)| title.left_out.is_none()).collect();
+        let proposed = |(_, item): &&(&DocTitle, &Item)| item.proposed.as_deref() == Some("feature");
+        let fits = |(title, item): &&(&DocTitle, &Item)| {
+            let lengths = title.seconds.zip(item.tmdb_diff.as_ref());
+            lengths.is_some_and(|(seconds, diff)| review_cuts::fits(seconds, diff.tmdb_minutes))
+        };
+        let measured = rows.iter().all(|(title, _)| title.seconds.is_some());
+        let found = the_only(rows.iter().filter(proposed))
+            .or_else(|| the_only(rows.iter()))
+            .or_else(|| the_only(rows.iter().filter(fits)).filter(|_| measured));
+        found.filter(|(title, _)| !title.missing_from_copy).map(|(title, _)| title.key.as_str())
     }
 
     pub(super) fn titles_facts(&self) -> &[Fact] {
@@ -564,6 +573,11 @@ fn as_shown(title: &DocTitle, item: &Item, show: &DocShow) -> Shown {
         Some(season) if Some(season) != show.season => Shown::Word(format!("s{season}e{written}")),
         _ => Shown::Word(written),
     }
+}
+
+/// The one that `found` gives; None for none and for several.
+fn the_only<T>(mut found: impl Iterator<Item = T>) -> Option<T> {
+    found.next().filter(|_| found.next().is_none())
 }
 
 /// `facts` with each one once, in their order.

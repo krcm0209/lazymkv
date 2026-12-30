@@ -622,7 +622,9 @@ pub struct Item {
     /// T44-R6): what Enter gives on its question. Left out when None; `check` never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed: Option<String>,
-    /// A held film's unsettled title's difference from TMDb's running time (T44-R4, T44-R6). Left out when None.
+    /// A held film's unsettled title's difference from TMDb's running time (T44-R4, T44-R6). After a copy of the whole
+    /// disc each title of a film's sheet has it, and the printed sheet does not show it there (RF-E28). Left out when
+    /// None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmdb_diff: Option<TmdbDiff>,
     /// Whether a reason of its point is about this item (the what-to-keep design, plan 3, KP3-R13): it was asked about
@@ -2797,8 +2799,9 @@ fn doc_identity(plan: &Plan, search: Option<&TmdbSearch>, session_order: &[i64])
 /// and whose sentence ends with sentence 16 (on a show's sheet, its show form after sentence 5, `COPIED_WHOLE_SHOW`),
 /// on a film's sheet with what becomes of a title left open while extras are kept (`LEFT_OPEN_IS_AN_EXTRA`).
 /// No track, collision or rip point: nothing is extracted yet. The titles are asked about as at the gate
-/// (`ask_about_titles`). A film's extras that the copy holds are counted as at the gate, those it lacks are not.
-/// Changed: phase 4 pull request 4, Task 7; what-to-keep plan 6, T7.
+/// (`ask_about_titles`). A film's extras that the copy holds are counted as at the gate, those it lacks are not. A
+/// film's title says how far it is from TMDb's running time, for the program that asks (`Item.tmdb_diff`, RF-E28).
+/// Changed: phase 4 pull request 4, Task 7; what-to-keep plan 6, T7; the review page's answers, task 7.
 fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Result<ReviewDoc, Refusal> {
     let record = inputs.record;
     let tv = review_tv::sheet_kind(plan, &inputs.with) == Kind::Tv;
@@ -2815,6 +2818,8 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
     let mut titles = Vec::new();
     let extras_kept = to_keep.keeps(Key::Extras);
     let mut extras = Vec::new();
+    let film = inputs.with.identity.or(plan.identity.tmdb).filter(|_| !tv);
+    let runtime = review_cuts::film_runtime(inputs.tmdb, film);
     for title in ordered {
         let missing = title.copy_index.is_none();
         let is_extra = plan.is_extra(&title.key);
@@ -2835,6 +2840,7 @@ fn after_copy(inputs: &DocInputs<'_>, plan: &Plan, to_keep: &WhatToKeep) -> Resu
             }
             _ => title_item(&title.key, scanned, staged, "", to_keep.title_answers(title, ItemKind::Title)),
         };
+        item.tmdb_diff = scanned.seconds.zip(runtime).map(|(seconds, minutes)| review_cuts::diff_of(seconds, minutes));
         if missing {
             item.evidence.push(evidence("note", NOT_IN_COPY));
         }
@@ -8238,12 +8244,14 @@ Files as: T:/Shows/Show (2001)/Season 01/Show (2001) - S01E04.mkv
         assert!(titles_point(&doc).sentence.ends_with(ONE_FITS), "{}", titles_point(&doc).sentence);
     }
 
-    /// T44-R1: nothing is proposed at a hold after the copy, where nothing is ripped, nor on a filed job.
+    /// T44-R1: nothing is proposed at a hold after the copy, where nothing is ripped, nor on a filed job. The titles of
+    /// the first have their difference from TMDb all the same (RF-E28), which
+    /// `a_whole_copy_s_titles_have_their_difference_from_tmdb_and_print_none` checks.
     #[test]
     fn a_hold_after_the_copy_and_a_filed_job_propose_nothing() {
         let disc = copy_disc();
         let doc = built_for(&copy_hold(&disc), &disc, ReviewWith::default(), Some(&film_of(119)));
-        assert!(proposals(&doc).iter().all(|each| *each == (None, None)), "{:?}", proposals(&doc));
+        assert!(proposals(&doc).iter().all(|(proposed, _)| proposed.is_none()), "{:?}", proposals(&doc));
         assert!(doc.points.iter().all(|point| !point.sentence.contains("TMDb")));
         let disc = rival_disc();
         let mut filed = rivals(&disc);
@@ -9065,6 +9073,27 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         // Not wanted is an answer it takes.
         let one = roles(vec![entry(SCAN_TITLE, TitleRole::Feature), entry(THIRD, TitleRole::Ignored)]);
         assert_eq!(check(&doc, &one), Ok(()));
+    }
+
+    /// Nothing stands after a copy of the whole disc and nothing is proposed, but each title's length can be compared
+    /// with TMDb's (RF-E28). The printed sheet says nothing of it.
+    #[test]
+    fn a_whole_copy_s_titles_have_their_difference_from_tmdb_and_print_none() {
+        let disc = copy_disc();
+        let held = copy_hold(&disc);
+        let sheet = |tmdb: Option<TmdbRecord>, with: ReviewWith| {
+            build(&DocInputs { tmdb: tmdb.as_ref(), with, ..folders::inputs_of(&held, &disc) }).unwrap()
+        };
+        let own = |minutes: Option<u32>| sheet(minutes.map(film_of), ReviewWith::default());
+        let doc = own(Some(119));
+        let wanted = [(None, tmdb_diff(0, 119)), (None, tmdb_diff(-19, 119)), (None, tmdb_diff(-74, 119))];
+        assert_eq!(proposals(&doc), wanted);
+        assert_eq!(render(&doc), render(&own(None)));
+        assert_eq!(proposals(&own(None)), vec![(None, None); 3]);
+        // The length is that of the movie the sheet is for.
+        let other = tmdb_of(TmdbKind::Movie, 2, Some(100));
+        assert_eq!(proposals(&sheet(Some(other.clone()), named(2)))[1], (None, tmdb_diff(0, 100)));
+        assert_eq!(proposals(&sheet(Some(other), ReviewWith::default())), vec![(None, None); 3]);
     }
 
     #[test]

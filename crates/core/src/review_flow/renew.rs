@@ -1,10 +1,10 @@
 //! What stays of the answers when the engine gives another sheet of the job (the review page's design, part 5.4): an
 //! answer stays where its question, the choices and what is proposed are the same.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::folders::FoundFolder;
-use crate::review_doc::{Item, ItemKind, Point, ReviewDoc, FOLDER_ID, IDENTITY_ID, SEASON_ID};
+use crate::review_doc::{Item, ItemKind, Point, PointKind, ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID, SEASON_ID};
 use crate::review_facts::Fact;
 use crate::review_tv::FIRST_ID;
 
@@ -20,7 +20,9 @@ use super::{
 pub struct Renewed {
     /// How many answers are still given.
     pub kept: usize,
-    /// The questions that were not asked like this before and are not answered.
+    /// The questions that are not answered and were not asked like this before, or whose answer is among `dropped`.
+    /// Also, answered or not, the episodes of another show, since the numbers that stay were typed for the first one's
+    /// (RF-E29).
     pub new: Vec<QuestionId>,
     /// The fields whose answers are gone, since something about their question is different. Not among them is an
     /// answer about a file in the way whose video goes elsewhere now (RF-R17).
@@ -29,12 +31,15 @@ pub struct Renewed {
 
 impl Flow {
     /// Takes `doc` in place of the sheet in hand: the one that `wants` asked for, or the job's present one after the
-    /// job changed. What the user picked or typed as the movie or show, the season and the first episode stays, and so
-    /// do the numbers that the user typed, while it is the same show. A folder is found again by its name, and the
-    /// answer about a file in the way stays while it is the same file.
+    /// job changed. A sheet that says that it was made for something else is taken too, and `wants` asks again.
+    ///
+    /// What the user picked or typed as the movie or show, the season, the first episode and a title's episodes stays,
+    /// for another show too (RF-E25, RF-E29); its episodes are then among `Renewed.new`. A folder is found again by its
+    /// name, the answer about a file in the way stays while it is the same file, and the one about damage while no
+    /// other damage is asked about.
     pub fn renew(&mut self, doc: ReviewDoc) -> Renewed {
-        let asked = self.wants().unwrap_or_else(|| self.asked.clone());
-        let mut next = Flow { doc, given: BTreeMap::new(), alone: BTreeSet::new(), asked, own_season: self.own_season };
+        let asked = made_with(&doc, self.wants().unwrap_or_else(|| self.asked.clone()));
+        let mut next = Flow { asked, own_season: self.own_season, ..Flow::new(doc) };
         let is_own = next.built().0 == next.doc.identity.tmdb;
         if is_own && next.asked.season.is_none() {
             next.own_season = next.doc.show.as_ref().and_then(|show| show.season);
@@ -43,20 +48,31 @@ impl Flow {
         let mut dropped = old.moved_to(self);
         self.group_again(&old);
         // An answer that the new sheet does not take is none, whatever stayed the same.
+        // The one about damage is not read, since all the videos it is about may be left out and come back.
         let is_unread = |(field, given): &(&String, &Given)| {
-            given.by == By::User && self.read(field, &given.word).is_err()
+            given.by == By::User && *field != DAMAGE_ID && self.read(field, &given.word).is_err()
         };
         let unread: Vec<String> = self.given.iter().filter(is_unread).map(|(field, _)| field.clone()).collect();
         for field in unread {
             self.given.remove(&field);
             dropped.push(field);
         }
+        let was_about_damage = self.given.contains_key(DAMAGE_ID);
         self.settle();
+        if was_about_damage && !self.given.contains_key(DAMAGE_ID) {
+            dropped.push(DAMAGE_ID.to_string());
+        }
         let before: Vec<Asks> = old.questions().iter().map(|question| old.asks(question)).collect();
-        let unanswered = |question: &&Question| question.fields.iter().any(|field| field.given.is_none());
+        let is_another = old.built().0 != self.built().0;
+        let is_new = |question: &&Question| {
+            let open: Vec<&Field> = question.fields.iter().filter(|field| field.given.is_none()).collect();
+            let lost = || open.iter().any(|field| dropped.contains(&field.id));
+            let of_another = is_another && question.id == QuestionId::Episodes;
+            of_another || (!open.is_empty() && (lost() || !before.contains(&self.asks(question))))
+        };
         let questions = self.questions();
-        let new = questions.iter().filter(unanswered).filter(|question| !before.contains(&self.asks(question)));
-        Renewed { kept: self.given.len(), new: new.map(|question| question.id.clone()).collect(), dropped }
+        let new = questions.iter().filter(is_new).map(|question| question.id.clone()).collect();
+        Renewed { kept: self.given.len(), new, dropped }
     }
 
     /// Gives `next` the answers that still fit, those of a group for each of its titles, and returns the fields of the
@@ -99,7 +115,7 @@ impl Flow {
 
     /// The answer `given` of `field`, which is no track's, in the words of the sheet of `next`; None when it no longer
     /// fits.
-    fn moved(&self, field: &str, given: &Given, next: &Flow) -> Option<Given> {
+    fn moved(&self, field: &str, given: &Given, next: &mut Flow) -> Option<Given> {
         let is_the_users = given.by == By::User;
         let same = |stays: bool| stays.then(|| given.clone());
         let same_work = self.built().0 == next.built().0;
@@ -119,16 +135,29 @@ impl Flow {
                 same(next.asks_the_first() && (is_the_users || start.as_ref() == Some(&given.word)))
             }
             FOLDER_ID => self.moved_folder(given, next).filter(|_| same_work),
-            COPIED_ID | WHOLE_ID | DAMAGE_ID => {
+            COPIED_ID | WHOLE_ID => {
                 let (old, new) = (self.facts_of(field), next.facts_of(field));
                 same(old.is_some() && old == new)
             }
+            // What it was given for goes with it, so that it is known which damage is another one.
+            DAMAGE_ID => {
+                let same_damage = |key: &&Option<String>| {
+                    let new = next.damage_of(key);
+                    new.is_some() && new.map(|point| &point.facts) == self.damage_of(key).map(|point| &point.facts)
+                };
+                let still: BTreeSet<Option<String>> =
+                    self.damage_given_for.iter().filter(same_damage).cloned().collect();
+                let stays = !still.is_empty();
+                next.damage_given_for = still;
+                same(stays)
+            }
             _ => {
-                let ((_, old), (title, new)) = (self.item(field)?, next.item(field)?);
+                let ((old_title, old), (title, new)) = (self.item(field)?, next.item(field)?);
                 same(match old.kind {
                     ItemKind::Collision => is_the_same_file(old, new),
+                    _ if self.asks_about(&old_title.key, old) && !next.asks_about(&title.key, new) => false,
                     // A number that the user typed stays. What the sheet doubts is its own number.
-                    ItemKind::Episode if is_the_users && same_work => {
+                    ItemKind::Episode if is_the_users => {
                         next.starts_as(title, new).as_ref() != Some(&given.word) || self.has_no_new_doubt(field, next)
                     }
                     _ => self.is_the_same_row(field, next),
@@ -151,16 +180,17 @@ impl Flow {
         (given.by == By::User || is_proposed).then_some(Given { word, by: given.by })
     }
 
-    /// What the question of one of the flow's own fields is about; None when it is not asked.
+    /// What the question of what was copied is about, or the one about the short movie; None when it is not asked.
     fn facts_of(&self, field: &str) -> Option<Vec<&Fact>> {
         match field {
             COPIED_ID => self.asks_what_was_copied().then(|| self.not_copied().collect()),
-            WHOLE_ID => self.short_alone().map(|fact| vec![fact]),
-            _ => {
-                let damaged = self.damaged();
-                (!damaged.is_empty()).then(|| damaged.into_iter().flat_map(|point| &point.facts).collect())
-            }
+            _ => self.short_alone().map(|fact| vec![fact]),
         }
+    }
+
+    /// The sheet's point about the damage of the video `key`.
+    fn damage_of(&self, key: &Option<String>) -> Option<&Point> {
+        self.doc.points.iter().find(|point| point.kind == PointKind::Rip && point.title_key == *key)
     }
 
     /// Whether the row `id` offers and proposes the same on `next`, and nothing about it became doubtful.
@@ -199,11 +229,16 @@ impl Flow {
         same && (next.asks_about(&title.key, item) || !self.asks_about(&title.key, item))
     }
 
-    /// Whether a point of the sheet asks about the track `item` of the title `key`.
+    /// Whether a point of the sheet asks about the track or the row `item` of the title `key`.
     fn asks_about(&self, key: &str, item: &Item) -> bool {
-        let is_of_it = |point: &&Point| point.answerable && members(point).iter().any(|each| each == key);
-        let mut points = self.doc.points.iter().filter(is_of_it);
-        points.any(|point| positions(&self.doc, point, key).iter().any(|(_, theirs)| *theirs == item.id))
+        let mut points = self.doc.points.iter().filter(|point| point.answerable);
+        points.any(|point| match point.kind {
+            PointKind::Titles => point.items.contains(&item.id),
+            _ => {
+                members(point).iter().any(|each| each == key)
+                    && positions(&self.doc, point, key).iter().any(|(_, theirs)| *theirs == item.id)
+            }
+        })
     }
 
     /// Puts the answers of each group of titles together again, which `moved_to` gave to each of its titles. A group
@@ -261,6 +296,19 @@ struct Asked {
     must_choose: bool,
     choices: Vec<Choice>,
     proposed: Option<String>,
+}
+
+/// What `doc` was asked for with, where `wanted` was asked for: the same, unless the sheet says that it was made for
+/// another movie or show, or with another season or first episode than those named. It cannot say what was not named,
+/// so the sheet that comes once a season is taken back is taken as the one wanted.
+fn made_with(doc: &ReviewDoc, wanted: ReviewWith) -> ReviewWith {
+    let Some(built) = &doc.built_for else { return wanted };
+    let same_work = wanted.identity.map_or(!built.another, |identity| built.identity == Some(identity));
+    let same_number = |named: Option<u32>, built: Option<u32>| named.is_none() || named == built;
+    match same_work && same_number(wanted.season, built.season) && same_number(wanted.first, built.first) {
+        true => wanted,
+        false => ReviewWith { identity: built.identity, season: built.season, first: built.first },
+    }
 }
 
 fn is_the_same_file(old: &Item, new: &Item) -> bool {

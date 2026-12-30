@@ -75,7 +75,12 @@ pub(crate) fn sheet_with(record: &JobRecord, disc: &Disc, settings: &Settings) -
 }
 
 /// `sheet_with` with TMDb's record of the film in hand, as a real job has it.
-fn sheet_beside(record: &JobRecord, disc: &Disc, settings: &Settings, tmdb: Option<&TmdbRecord>) -> ReviewDoc {
+pub(crate) fn sheet_beside(
+    record: &JobRecord,
+    disc: &Disc,
+    settings: &Settings,
+    tmdb: Option<&TmdbRecord>,
+) -> ReviewDoc {
     the_sheet(record, disc, settings, tmdb, true)
 }
 
