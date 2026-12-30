@@ -2000,7 +2000,9 @@ fn the_notice_and_the_summary_have_the_same_parts() {
         assert_eq!(shown["plain"], parts, "{disc}");
         h.remove("tok0");
     }
-    // The disc of the failed job is out now, and only then its sentence asks for it (SP-E87).
+    // The disc of the failed job is out now, and only then its sentence asks for it (SP-E87). The host lists no drives
+    // here, so one without a disc is not shown at all.
+    Peer::open(&h).until_drives(&[]);
     let id = json!(id_of(&h, "disc-b"));
     let jobs = Peer::open(&h).overview(|overview| !overview["jobs"].is_null())["jobs"].take();
     let shown = jobs.as_array().unwrap().iter().find(|job| job["id"] == id).unwrap();
