@@ -858,6 +858,21 @@ fn filing(
     }
 }
 
+/// The final path of the title of `decided`, filed under `role`, with the copy number `copy`: `filing` with the
+/// resolution and the edition that the decision found, so that a name said beforehand is the one `decide` gives. Def:
+/// the review page's answers, task 5. Use: `review_doc::path_as_copy`.
+pub(crate) fn path_with_copy(
+    decided: &FileDecision,
+    role: &PlannedRole,
+    record: Option<&TmdbRecord>,
+    folder: Option<&WorkFolder>,
+    copy: Option<u32>,
+    settings: &Settings,
+) -> Option<NamedPath> {
+    let (resolution, edition) = (decided.resolution.as_deref(), decided.edition.as_deref());
+    filing(role, record, folder, resolution, edition, copy, settings).path
+}
+
 /// The episode title of 8.9: the plan's (TheDiscDB's item title), else TMDb's name of the episode when the title holds
 /// exactly one episode; none for a multi-episode title without a name of its own.
 fn episode_name(episode: &Episode, season: u32, record: &TmdbRecord) -> Option<String> {

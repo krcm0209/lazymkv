@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(read(page.press(one)), Request::RunSelftest { names: vec!["java".into()] });
         assert_eq!(read(page.press(delete())), Request::DiscardPreview { job: job() });
         page.ok(5);
-        assert_eq!(read(page.confirmed(5, true)), Request::Discard { job: job(), remember: None });
+        assert_eq!(read(page.confirmed(5, true)), Request::Discard { job: job(), remember: None, stamp: None });
         page.press(stop());
         assert_eq!(read(page.confirmed(7, true)), Request::Cancel { job: job() });
     }

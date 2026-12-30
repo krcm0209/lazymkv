@@ -15,7 +15,7 @@ use super::{discarded, Session, NOTHING_CHANGED};
 impl Session<'_> {
     /// `x`: asks the engine what a discard deletes, asks the owner to type `discard`, and only then sends it.
     pub(super) fn discard(&mut self) -> i32 {
-        discard_job(self.connector, &self.job, None, Some(&mut self.input), &mut *self.out, &mut *self.err)
+        self.discard_this_sheet(None)
     }
 
     /// `r`, confirmed (T43-R23, T43-E46): as `x`, the engine's preview and the typed word, and only then `discard`
@@ -23,7 +23,14 @@ impl Session<'_> {
     /// nothing, as at `x`; the engine's refusal (sentence 29's second half) is printed as any refusal is.
     pub(super) fn discard_remembering(&mut self) -> i32 {
         let remember = self.remembers();
-        discard_job(self.connector, &self.job, remember, Some(&mut self.input), &mut *self.out, &mut *self.err)
+        self.discard_this_sheet(remember)
+    }
+
+    /// The discard with the stamp of the sheet it was chosen on, so that the engine refuses it when the job has
+    /// changed since (RF-R3).
+    fn discard_this_sheet(&mut self, remember: Option<TmdbIdentity>) -> i32 {
+        let given = Given { job: &self.job, remember, stamp: self.doc.stamp.as_deref() };
+        discard_job(self.connector, given, Some(&mut self.input), &mut *self.out, &mut *self.err)
     }
 
     /// The identity `r` remembers (T43-R23): the one the owner picked in this run, else the one the sheet is built
@@ -75,19 +82,30 @@ pub(crate) fn discard(argv: &[String], env: Env) -> i32 {
         }
     };
     let mut input = BufReader::new(stdin);
-    discard_job(connector, &job, remember, if yes { None } else { Some(&mut input) }, out, err)
+    // The command shows no sheet, so it has no stamp to send.
+    let given = Given { job: &job, remember, stamp: None };
+    discard_job(connector, given, if yes { None } else { Some(&mut input) }, out, err)
 }
 
-/// The discard of `job`, remembering `remember` when given: with `input`, the preview and the question
-/// first, and nothing is sent unless the owner types the word; without it (`--yes`), `discard` alone.
+/// What a discard is asked for: the job, the identity to remember for its disc, and the stamp of the sheet it was
+/// chosen on.
+#[derive(Clone, Copy)]
+struct Given<'a> {
+    job: &'a str,
+    remember: Option<TmdbIdentity>,
+    stamp: Option<&'a str>,
+}
+
+/// The discard of `given`: with `input`, the preview and the question first, and nothing is sent unless the owner types
+/// the word; without it (`--yes`), `discard` alone.
 fn discard_job(
     connector: Option<&dyn IpcConnector>,
-    job: &str,
-    remember: Option<TmdbIdentity>,
+    given: Given<'_>,
     input: Option<&mut dyn BufRead>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    let job = given.job;
     if let Some(input) = input {
         let preview = match ask(connector, "discard_preview", json!({"job": job})) {
             Ok(preview) => preview,
@@ -98,19 +116,21 @@ fn discard_job(
             return 0;
         }
     }
-    send_discard(connector, job, remember, out, err)
+    send_discard(connector, given, out, err)
 }
 
-/// Sends `discard` for `job`, with `remember` when given, and says what the engine's `ok` means: the rip is deleted,
-/// or with an identity the first half of sentence 29.
+/// Sends `discard` for `given`, with the identity and the stamp that it has, and says what the engine's `ok` means: the
+/// rip is deleted, or with an identity the first half of sentence 29.
 fn send_discard(
     connector: Option<&dyn IpcConnector>,
-    job: &str,
-    remember: Option<TmdbIdentity>,
+    Given { job, remember, stamp }: Given<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
     let mut payload = json!({"job": job});
+    if let Some(stamp) = stamp {
+        payload["stamp"] = json!(stamp);
+    }
     if let Some(identity) = remember {
         payload["remember"] = serde_json::to_value(identity).expect("an identity serialises");
     }

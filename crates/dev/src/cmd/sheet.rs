@@ -29,6 +29,7 @@ use lazymkv_core::folders::WorkFolder;
 use lazymkv_core::job::{Held, State};
 use lazymkv_core::lookup::tmdb::{parse_search, TmdbRecord, TmdbSearch};
 use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
+use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
 use lazymkv_core::recording::files::{read_jsonl, rip_label, MkvmergeIdent};
@@ -105,7 +106,7 @@ fn sheet(ctx: &Ctx, job: &str, text: Option<&str>, held: bool, all: bool) -> Res
         // In memory only: a filed job's sheet as it was when it was held.
         record.state = State::NeedsReview { held: Held::DispositionGate };
     }
-    let scanned = job_scan(&job_dir, &record)?;
+    let scanned = job_scan(&job_dir, &record).map_err(|refusal| refusal.message)?;
     let mut read = Read {
         search: job_search(&job_dir),
         tmdb: job_record(&job_dir),
@@ -116,7 +117,7 @@ fn sheet(ctx: &Ctx, job: &str, text: Option<&str>, held: bool, all: bool) -> Res
     if let Some(text) = text {
         read_lines(ctx, &job_dir, &record, &scanned, &ctx.abs(text), &mut read);
     }
-    let doc = review_doc::build(&inputs(&record, &scanned, &read, all))?;
+    let doc = review_doc::build(&inputs(&record, &scanned, &read, all)).map_err(|refusal| refusal.message)?;
     Ok(review_doc::render(&doc))
 }
 
@@ -181,13 +182,13 @@ pub fn job_search(job_dir: &Path) -> Option<TmdbSearch> {
 /// it cannot be read, `review_doc::nothing_to_review`'s refusal of `record` if there is one (a job with nothing to
 /// review may have no scan), else `<path>: <error>`. The engine's review worker and this command both read it so.
 /// Def: the final review (E-I4, C-M7). Use: P3-T9, P3-T13.
-pub fn job_scan(job_dir: &Path, record: &JobRecord) -> Result<Disc, String> {
+pub fn job_scan(job_dir: &Path, record: &JobRecord) -> Result<Disc, Refusal> {
     let path = job_dir.join("scan.txt");
     let read = fs::read(&path).map_err(|error| error.to_string()).and_then(|bytes| {
         disc(&parse(&String::from_utf8_lossy(&bytes))).map_err(|error| error.to_string())
     });
     read.map_err(|error| {
-        review_doc::nothing_to_review(record).unwrap_or_else(|| format!("{}: {error}", path.display()))
+        review_doc::nothing_to_review(record).unwrap_or_else(|| format!("{}: {error}", path.display()).into())
     })
 }
 

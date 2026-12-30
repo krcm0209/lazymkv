@@ -151,7 +151,7 @@ fn is_zero(count: &u32) -> bool {
 }
 
 /// `titles` sorted by key (RP23), so that every writer's output is in the sorted form.
-fn sorted_titles<S: Serializer>(titles: &[TitleRecord], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn sorted_titles<S: Serializer>(titles: &[TitleRecord], serializer: S) -> Result<S::Ok, S::Error> {
     let mut sorted: Vec<&TitleRecord> = titles.iter().collect();
     sorted.sort_by(|a, b| a.key.cmp(&b.key));
     serializer.collect_seq(sorted)
@@ -159,7 +159,7 @@ fn sorted_titles<S: Serializer>(titles: &[TitleRecord], serializer: S) -> Result
 
 /// `notes` sorted by `(note, stream, detail)`, `Note`'s own order first (RP23), so that every writer's output is in the
 /// sorted form.
-fn sorted_notes<S: Serializer>(notes: &[Noted], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn sorted_notes<S: Serializer>(notes: &[Noted], serializer: S) -> Result<S::Ok, S::Error> {
     let mut sorted: Vec<&Noted> = notes.iter().collect();
     sorted.sort_by(|a, b| (a.note, a.stream, &a.detail).cmp(&(b.note, b.stream, &b.detail)));
     serializer.collect_seq(sorted)

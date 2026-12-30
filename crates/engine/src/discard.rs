@@ -24,25 +24,29 @@ pub(crate) const STAGING_UNANSWERED: &str = "the staging share did not answer: "
 /// Counts `<staging_root>/<id>/` on a thread of its own and hands the answer to `reply` (phase 3 design, part 6.8;
 /// ruling T32-R7): `{"bytes": n, "files": n}`, the sum of the sizes of the regular files under the folder and their
 /// count, no link followed and a `replaced` folder the discard keeps left out (Ruling T32-E11) and counted apart as
-/// `kept_files` and `kept_bytes`, which are there only when such a folder is kept (Ruling T33-R10); zeros for a job
-/// with no staging root set (`configured_root`) or with no folder there; `{"unknown": "<reason>"}` when the share does
-/// not answer (`STAGING_UNANSWERED` and its reason) or a folder under it cannot be read (its path and the error), which
-/// a client shows as a size it does not know. A panic is answered as `unknown` with its text. The owner thread keeps
-/// the handle and does not wait for it at a stop. Def: P3-T10. Use: P3-T15, P3-T16.
+/// `kept_files` and `kept_bytes`, which are there only when such a folder is kept (Ruling T33-R10), and beside them
+/// `aside_until_unix`, the second `aside_until` until which its files are kept, when it is given (RF-R13); zeros for a
+/// job with no staging root set (`configured_root`) or with no folder there; `{"unknown": "<reason>"}` when the share
+/// does not answer (`STAGING_UNANSWERED` and its reason) or a folder under it cannot be read (its path and the error),
+/// which a client shows as a size it does not know. A panic is answered as `unknown` with its text. The owner thread
+/// keeps the handle and does not wait for it at a stop. Def: P3-T10. Use: P3-T15, P3-T16. Changed: the review page's
+/// answers, task 5.
 pub(crate) fn spawn_preview(
     id: String,
     staging_root: Option<String>,
+    aside_until: Option<u64>,
     shares: Arc<dyn ShareConnector>,
     reply: impl FnOnce(Value) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let counted = panic::catch_unwind(AssertUnwindSafe(|| preview(&id, staging_root.as_deref(), shares.as_ref())));
+        let answer = || preview(&id, staging_root.as_deref(), aside_until, shares.as_ref());
+        let counted = panic::catch_unwind(AssertUnwindSafe(answer));
         reply(counted.unwrap_or_else(|payload| json!({ "unknown": panic_text(&*payload) })));
     })
 }
 
-/// The preview's answer for job `id` under `staging_root`.
-fn preview(id: &str, staging_root: Option<&str>, shares: &dyn ShareConnector) -> Value {
+/// The preview's answer for job `id` under `staging_root`, whose files moved aside are kept until `aside_until`.
+fn preview(id: &str, staging_root: Option<&str>, aside_until: Option<u64>, shares: &dyn ShareConnector) -> Value {
     let Some(root) = configured_root(staging_root) else {
         return json!({"bytes": 0, "files": 0});
     };
@@ -55,6 +59,9 @@ fn preview(id: &str, staging_root: Option<&str>, shares: &dyn ShareConnector) ->
             if let Some((files, bytes)) = counted.kept {
                 answer["kept_files"] = json!(files);
                 answer["kept_bytes"] = json!(bytes);
+                if let Some(until) = aside_until {
+                    answer["aside_until_unix"] = json!(until);
+                }
             }
             answer
         }
@@ -129,7 +136,7 @@ mod tests {
         s.write("staging/job-1/rip/t00/title_t00.mkv", "12345");
         s.write(&format!("staging/job-1/{REPLACED_FOLDER}/Film - 1080p.mkv"), "owner's film");
         let root = s.0.join("staging").display().to_string();
-        let answer = preview("job-1", Some(&root), &FakeShares::new());
+        let answer = preview("job-1", Some(&root), None, &FakeShares::new());
         assert_eq!((&answer["bytes"], &answer["files"]), (&json!(5), &json!(1)));
     }
 
@@ -143,13 +150,30 @@ mod tests {
         s.write("staging/job-2/rip/t00/title_t00.mkv", "12345");
         let root = s.0.join("staging").display().to_string();
         assert_eq!(
-            preview("job-1", Some(&root), &FakeShares::new()),
+            preview("job-1", Some(&root), None, &FakeShares::new()),
             json!({"bytes": 5, "files": 1, "kept_bytes": 12, "kept_files": 1})
         );
-        assert_eq!(preview("job-2", Some(&root), &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+        assert_eq!(preview("job-2", Some(&root), None, &FakeShares::new()), json!({"bytes": 5, "files": 1}));
         // An empty `replaced` folder is not kept, so it has no keys either.
         s.write("staging/job-3/rip/t00/title_t00.mkv", "12345");
         fs::create_dir_all(s.0.join(format!("staging/job-3/{REPLACED_FOLDER}"))).unwrap();
-        assert_eq!(preview("job-3", Some(&root), &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+        assert_eq!(preview("job-3", Some(&root), None, &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+    }
+
+    /// RF-R13: until when the kept library files are kept stands beside their count, and nowhere else.
+    #[test]
+    fn the_preview_says_until_when_files_are_kept() {
+        let s = Scratch::new("preview-until");
+        s.write("staging/job-1/rip/t00/title_t00.mkv", "12345");
+        s.write(&format!("staging/job-1/{REPLACED_FOLDER}/Film - 1080p.mkv"), "owner's film");
+        s.write("staging/job-2/rip/t00/title_t00.mkv", "12345");
+        let root = s.0.join("staging").display().to_string();
+        let day = Some(1_800_604_800);
+        assert_eq!(
+            preview("job-1", Some(&root), day, &FakeShares::new()),
+            json!({"bytes": 5, "files": 1, "kept_bytes": 12, "kept_files": 1, "aside_until_unix": 1_800_604_800})
+        );
+        assert_eq!(preview("job-2", Some(&root), day, &FakeShares::new()), json!({"bytes": 5, "files": 1}));
+        assert_eq!(preview("job-3", Some(&root), day, &FakeShares::new()), json!({"bytes": 0, "files": 0}));
     }
 }
