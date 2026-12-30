@@ -994,6 +994,59 @@ fn real_ffmpeg_copies_vc1_by_the_stored_times() {
     assert!(copied.as_ref().is_err_and(|why| says_a_time_changed(why)), "{copied:?}");
 }
 
+/// FM-R26: an extra keeps every track of its rip, also one with two kinds of picture. MPEG-2 pictures that are not
+/// stored as they are shown need the filter, VC-1 ones must not have it, and both keep their times. A full FFmpeg finds
+/// the order of decoding by itself, so its decoders are shut out here, as in `the_check_sees_what_changed`.
+#[test]
+fn real_ffmpeg_copies_two_kinds_of_picture() {
+    let Some(copying) = Copying::new("layer2-two-pictures") else { return };
+    copying.film(3, 25, &[]);
+    copying.scratch.write_path("vc1.mkv", vc1_film(&[0, 42, 83, 125, 167, 209, 250]));
+    let both = ["-v", "error", "-nostdin", "-y", "-i", "raw.mkv", "-fflags", "+noparse", "-i", "vc1.mkv", "-map", "0",
+        "-map", "1", "-c", "copy", "-copyts", "both.mkv"];
+    let output = Command::new(&copying.full).current_dir(&copying.scratch.0).args(both).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let raw = copying.path("both.mkv");
+    let vc1 = TEXT + 1;
+    let codecs: Vec<String> = copying.header(&raw).tracks.into_iter().map(|track| track.codec).collect();
+    assert_eq!((codecs[0].as_str(), codecs[vc1 as usize].as_str()), ("MPEG-1/2", "VC-1"));
+    assert!(!Copying::picture_times(&copying.listed(&raw, Piece::Whole, 3)).is_sorted());
+    for order in [[0, 1, vc1], [vc1, 1, 0]] {
+        let kind = |stream: u32| if stream == 1 { StreamKind::Audio } else { StreamKind::Video };
+        let layout = Layout { tracks: order.map(|stream| plain(stream, kind(stream))).to_vec(), chapters_kept: true };
+        let mut args = copying.args(&raw, &layout);
+        let input = args.iter().position(|arg| arg == "-i").unwrap();
+        args.splice(input..input, ["-codec_whitelist", "none"].map(String::from));
+        assert_eq!(copying.copy(&raw, &args).0, Ok(()), "{order:?}");
+        assert_eq!(copying.counted(&raw, &pairs(&layout)), NONE, "{order:?}");
+        assert_eq!(copying.compared(&raw, &pairs(&layout), 3), NONE, "{order:?}");
+    }
+}
+
+/// FM-R26: an extra of sound alone, with a text beside it. The quick check asks for pictures, so the packets of the
+/// whole files are compared here.
+#[test]
+fn real_ffmpeg_copies_a_title_without_pictures() {
+    let Some(copying) = Copying::new("layer2-sound-alone") else { return };
+    let raw = copying.film(3, 25, &["-vn".to_string()]);
+    let kinds: Vec<String> = copying.header(&raw).tracks.into_iter().map(|track| track.r#type).collect();
+    assert_eq!(kinds, ["audio", "audio", "audio", "subtitles"]);
+    let tracks = vec![plain(1, StreamKind::Audio), plain(0, StreamKind::Audio), plain(3, StreamKind::Subtitles)];
+    let layout = Layout { tracks, chapters_kept: true };
+    assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
+    assert_eq!(copying.counted(&raw, &pairs(&layout)), NONE);
+    let finished = copying.path("film.mkv.partial");
+    let packets = |file: &Path, track: u32| {
+        let of_the_track = copying.listed(file, Piece::Whole, 3).into_iter().filter(|p| p.track == track);
+        of_the_track.map(|p| (p.time, p.size, p.starts)).collect::<Vec<_>>()
+    };
+    for pair in pairs(&layout) {
+        let wanted = packets(&raw, pair.rip);
+        assert!(!wanted.is_empty(), "track {} of the rip has no packets", pair.rip);
+        assert_eq!(packets(&finished, pair.finished), wanted, "track {} of the rip", pair.rip);
+    }
+}
+
 /// Whether the sentence of a failed copy names one of FFmpeg's two texts about times (FM-R17). The exit code before it
 /// is another one on Windows.
 fn says_a_time_changed(why: &str) -> bool {
@@ -1038,7 +1091,7 @@ fn the_check_sees_what_changed() {
     let layout = swapped();
     let pairs = pairs(&layout);
     let good = copying.args(&raw, &layout);
-    let filter = good.iter().position(|arg| arg == "-bsf:v").unwrap();
+    let filter = good.iter().position(|arg| arg == "-bsf:v:0").unwrap();
 
     let mut short = good.clone();
     short.splice(good.len() - 1..good.len() - 1, ["-t", "2"].map(String::from));
