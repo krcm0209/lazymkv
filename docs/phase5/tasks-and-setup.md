@@ -138,7 +138,7 @@ The plan has them in full. Where the code differs, the line says how.
 | TS-E11 | `setup stop` wants two looks in a row with nothing running, since an engine that Task Scheduler is just starting is in no list yet. | Half a second more. |
 | TS-E12 | A connection that breaks after the snapshot starts the 3 minutes anew, however long the question was out. | See the limits below. |
 | TS-E13 | The app starts whatever is wrong with the close event, and `app.log` says that Setup cannot end it. | Setup can't end that app; the user has to. |
-| TS-E14 | `setup undo` holds a folder open while it looks at it and deletes in it, and keeps a file of its own, `lazymkv-removal`, in it for that time. It deletes nothing where no folder is, and refuses one that a program without administrator rights could change. Any user may make folders in `C:\ProgramData`, so a look by the path says nothing about the folder that a later deletion by the same path reaches: a junction can come in between. A held folder can't be renamed or deleted. The file is there since a program that opened the folder before, for its attributes alone, does not show in Windows' sharing and could still make a junction of it, but only while the folder is empty. | A folder that another program has open to change it, or whose rights were opened by hand, stays and is named. |
+| TS-E14 | `setup undo` holds a folder open while it looks at it and deletes in it, and keeps a file of its own, `lazymkv-removal`, in it for that time. It deletes nothing where no folder is, and refuses one that a program without administrator rights could change. Any user may make folders in `C:\ProgramData`, so a look by the path says nothing about the folder that a later deletion by the same path reaches: a junction can come in between. A held folder can't be renamed or deleted. The file is there since a program that opened the folder before, for its attributes or its access list alone, does not show in Windows' sharing and could still make a junction of it, but only while the folder is empty. | A folder that another program has open to change it, or whose rights were opened by hand, stays and is named. |
 
 ## What CI answered
 
@@ -166,9 +166,11 @@ folder (TS-E14) came after it; its answer is the last run of the pull request.
 - `undo --all` and the engine's start go by the names in the settings. A folder that the user chose once and has changed
   since, or gave as a share of this same PC, is not recognised. The engine, unlike `undo`, does not follow a link that
   leads into `work`: asking for the real place at its start could wait for a computer that is off.
-- `setup undo` does not see a program that opened one of the two folders for its attributes alone before its rights
-  were taken away. Such a program can change the folder's attributes and times, but can't lead the deletion elsewhere
-  (TS-E14).
+- `setup undo` does not see a program that opened one of the two folders before its rights were taken away, for the
+  folder's attributes, its access list or its owner alone. Such a program can change those, and so also get at what is
+  in the folder again, but can't lead the deletion elsewhere (TS-E14).
+- A folder that Administrators own, that the user can move but not change, can be moved to the place of one of the two
+  folders. `setup undo` takes it for lazymkv's own and deletes what has one of lazymkv's names in it, such as `backups`.
 - An account of a domain that Windows can't reach can count as gone (TS-R15). Another administrator's Setup then takes
   over the tasks of that account.
 - Setup that a deployment tool runs as SYSTEM in session 0 would make the tasks for SYSTEM.

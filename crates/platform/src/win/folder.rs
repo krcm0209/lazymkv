@@ -27,7 +27,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     NtCreateFile, FILE_DELETE_ON_CLOSE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
 };
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+    RtlNtStatusToDosError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -177,8 +178,9 @@ pub(crate) fn hold(path: &Path, whose: &str) -> Result<Option<HeldFolder>, Strin
 
 /// The file `HOLDS` in the open folder `folder`, made if it is not there. While it is open no other program can delete
 /// or rename it, and Windows deletes it when it is closed, also at the end of this process. It is found by its one
-/// name in the folder itself and not by a path, and a link of that name is itself opened, so this never reaches a file
-/// elsewhere.
+/// name in the folder itself and not by a path, and a link of that name is itself opened. Until the file is there the
+/// folder can still become a junction, and `OBJ_DONT_REPARSE` has Windows refuse to follow it. So this never reaches a
+/// file elsewhere.
 fn file_in(folder: &File) -> io::Result<File> {
     let mut name: Vec<u16> = HOLDS.encode_utf16().collect();
     let bytes = (name.len() * size_of::<u16>()) as u16;
@@ -187,7 +189,7 @@ fn file_in(folder: &File) -> io::Result<File> {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: folder.as_raw_handle(),
         ObjectName: &object,
-        Attributes: OBJ_CASE_INSENSITIVE,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
         SecurityDescriptor: null(),
         SecurityQualityOfService: null(),
     };
@@ -1099,6 +1101,30 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         assert!(is_gone(&path));
         assert_eq!(fs::read_to_string(target.join("settings.json")).unwrap(), "theirs");
+    }
+
+    /// The moment before that file is there: the folder that is open has just become a junction. The file would be made
+    /// and deleted where it leads, or one of its name deleted there.
+    #[test]
+    fn the_file_that_holds_is_never_made_behind_a_junction() {
+        let dir = Scratch::new("folder-held-behind");
+        let (path, target) = (dir.0.join("data"), dir.0.join("target"));
+        for there in [false, true] {
+            fs::create_dir(&target).unwrap();
+            fs::create_dir(&path).unwrap();
+            if there {
+                fs::write(target.join(HOLDS), "theirs").unwrap();
+            }
+            let folder = open_for(&path, FILE_LIST_DIRECTORY).unwrap();
+            let theirs = open_for(&path, FILE_WRITE_ATTRIBUTES).unwrap();
+            turn_into_junction(&theirs, &target).unwrap();
+            // Closed at once if it was made, as `hold` does when its second look finds the junction.
+            assert!(file_in(&folder).map(drop).is_err(), "{there}");
+            assert_eq!(names(&target), if there { vec![OsString::from(HOLDS)] } else { Vec::new() });
+            drop((folder, theirs));
+            fs::remove_dir(&path).unwrap();
+            fs::remove_dir_all(&target).unwrap();
+        }
     }
 
     /// Whole-branch review F2: the folder is the HKLM value, read here by `reg query` in a child process, with its
