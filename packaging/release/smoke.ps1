@@ -30,11 +30,14 @@
 # the process that was started must exit 0 within 30 s.
 #
 # The desktop app. An engine that runs with --no-window starts the bin\lazymkv.exe of its tree at once, unless an app
-# runs already, so the second start above starts it, and lazymkvctl stop leaves it running. How many of them run is
-# printed and not judged: app.yml tries the program itself. After the watcher and its engine are gone, also after a
-# failure, the script ends the lazymkv.exe that runs from this tree, told apart by its full path, and no other. The app
-# keeps its log in the folder lazymkv-app of Windows' ProgramData, whatever -Data says. The script removes that folder
-# when it was not there before; on a PC where it was, the app's log there stays, with this run's lines.
+# runs already, so the second start above starts it, and lazymkvctl stop leaves it running. Once the new engine answers,
+# the script waits up to 30 s for the tree's app and prints how long that took, with the lines of engine.log about the
+# desktop app. None within that time fails the run where no lazymkv.exe ran before the watcher was started, as on
+# GitHub's runner. Where one ran, from whatever folder, it is only printed (SP-E104). What the app then does is not
+# judged: app.yml tries the program itself. After the watcher and its engine are gone, also after a failure, the script
+# ends the lazymkv.exe that runs from this tree, told apart by its full path, and no other. The app keeps its log in the
+# folder lazymkv-app of Windows' ProgramData, whatever -Data says. The script removes that folder when it was not there
+# before; on a PC where it was, the app's log there stays, with this run's lines.
 #
 # The engine takes its notification addresses from the user's
 # Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
@@ -55,7 +58,9 @@
 # parameters and the names under them.
 #
 # For Windows PowerShell 5.1 (the mini PC, Task 6) and PowerShell 7 (release.yml's package job), run elevated.
-# -Root and -Data must not exist; their parent folders must.
+# -Root and -Data must not exist; their parent folders must. Give -Root a name of its own directly below %ProgramFiles%:
+# the engine starts no desktop app when an ordinary program could change a folder above it (SH-R13), as one can in the
+# user's own folders and mostly in a folder that was made by hand in a drive's root.
 # Usage: powershell -NoProfile -File packaging/release/smoke.ps1 -Zip <file> -Root <folder> -Data <folder>
 #            [-Mkvmerge <version>] [-Ffmpeg <version>]
 # Either version, when left out, is the manifest's (packaging\tools.json, one folder up from this script).
@@ -217,6 +222,17 @@ function Stop-Apps([string]$Program) {
         Write-Line "ended the desktop app $Program"
     }
     if (@(Get-Apps $Program).Count -gt 0) { throw "a desktop app $Program still runs" }
+}
+
+# Waits up to $Seconds for a desktop app that runs from the file $Program. Returns the whole seconds that took, or -1
+# when none came.
+function Wait-App([string]$Program, [int]$Seconds) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (@(Get-Apps $Program).Count -eq 0) {
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) { return -1 }
+        Start-Sleep -Milliseconds 500
+    }
+    return [int]$clock.Elapsed.TotalSeconds
 }
 
 $status = 'error'
@@ -430,6 +446,8 @@ try {
 
     # Looked at before anything can start the app, which makes the folder.
     $appDataMade = -not (Test-Path -LiteralPath $appData)
+    # While an app runs, also one of another folder, the engine starts none.
+    $appBefore = @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue).Count -gt 0
     $watcher = Start-Process -FilePath $engineExe -ArgumentList ('--no-window --data "' + $Data + '"') `
         -WindowStyle Hidden -RedirectStandardError $engineErr -PassThru
     $null = $watcher.Handle
@@ -450,7 +468,19 @@ try {
     if (-not $log.Contains('ended by itself with the code')) {
         throw 'engine.log does not say that the engine before ended by itself'
     }
-    Write-Line "desktop apps that run from the tree: $(@(Get-Apps $appExe).Count)"
+    # Either engine can have started it: the first one before it was ended, or the one that came after.
+    $appSeconds = Wait-App $appExe 30
+    $log = Get-Content -LiteralPath (Join-Path $Data 'engine.log') -Raw -Encoding UTF8
+    $appLines = @($log -split '\r?\n' | Where-Object { $_.Contains('the desktop app') })
+    Write-Line "engine.log about the desktop app, $($appLines.Count) lines:"
+    foreach ($line in $appLines) { Write-Line "  $line" }
+    if ($appSeconds -ge 0) {
+        Write-Line "the tree's desktop app ran $appSeconds s after the engine answered again"
+    } elseif ($appBefore) {
+        Write-Line "the tree's desktop app did not run within 30 s; not judged, since a lazymkv.exe ran before"
+    } else {
+        throw "the engine did not start the tree's desktop app within 30 s"
+    }
 
     $stop = Invoke-Program $ctl 'stop' 60
     if ($stop.Code -ne 0) { throw "lazymkvctl stop exited $($stop.Code): $($stop.Err.Trim())" }

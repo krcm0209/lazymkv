@@ -1109,6 +1109,57 @@ fn a_running_app_stops_the_install_before_anything_is_removed() {
     }
 }
 
+/// SP-E105: the engine starts no app that an ordinary program could change (SH-R13), and on a developer's machine it
+/// often can: `C:\lazymkv` is made by hand. The script says so when it has installed an app, in both forms, and
+/// `-AcceptWritableBuild`, which is about the build, does not silence it. Textual, on every system; on Windows the
+/// function is called on folders with lists of their own.
+#[test]
+fn the_task_script_says_when_the_engine_will_not_start_the_app() {
+    let (_, text) = script();
+    let code = code_lines(&text);
+    let said =
+        "\"the engine will not start the desktop app from here: an ordinary program could change $changeable\"";
+    let line = code.iter().position(|line| *line == said).unwrap_or_else(|| panic!("the script lacks {said}"));
+    let before = [
+        "if (Test-Path -LiteralPath (Join-Path $bin $desktop) -PathType Leaf) {",
+        "$changeable = Get-ChangeableAbove $run",
+        "if ($changeable) {",
+    ];
+    assert_eq!(code[line - 3..line], before);
+    // `$bin` is set at the end of the form without -Zip, so this comes after both forms.
+    let bin = code.iter().position(|line| *line == "$bin = $run").expect("the form without -Zip sets $bin");
+    let start = code.iter().position(|line| line.starts_with("Start-ScheduledTask ")).expect("the task is started");
+    assert!(bin < line - 3 && line < start, "the sentence is not between the install and the start");
+    // It stands in no other condition: only the try is open around it.
+    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
+    let braces = |sign: char| code[main..line - 3].iter().map(|line| line.matches(sign).count()).sum::<usize>();
+    assert_eq!(braces('{') - braces('}'), 1, "the sentence depends on something else");
+
+    #[cfg(windows)]
+    {
+        let (path, _) = script();
+        let (_scratch, root) = long_scratch("lazymkv-changeable");
+        let open = root.join("open");
+        let shut = open.join("shut");
+        fs::create_dir_all(shut.join("run")).expect("the folders are made");
+        let grants = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
+        for folder in [&open, &shut] {
+            let own = [folder.as_os_str(), "/setowner".as_ref(), "*S-1-5-32-544".as_ref()];
+            icacls(&own);
+            icacls(&[&[folder.as_os_str()][..], &grants.map(std::ffi::OsStr::new)[..]].concat());
+        }
+        icacls(&[open.as_os_str(), "/grant".as_ref(), "*S-1-5-11:(M)".as_ref()]);
+        // Of a folder directly below a drive's root nothing is above it but the root, which is left out.
+        let call = format!(
+            "'above: ' + (Get-ChangeableAbove '{}')\r\n'root: ' + (Get-ChangeableAbove 'C:\\lazymkv-run')",
+            quoted(&shut.join("run"))
+        );
+        let output = define_and_call(&path, &["Get-Writers", "Get-ChangeableAbove"], &["trusted", "writeMask"], &call);
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        assert_eq!(lines, [format!("above: {}", open.display()).as_str(), "root:"], "{}", redacted(&output));
+    }
+}
+
 /// The desktop app is one of the programs that the script puts into the run folder and removes from it, so that it is
 /// not taken for a planted file, its own access list is checked like the others', and none of an earlier deploy stays.
 #[test]
@@ -1927,6 +1978,60 @@ fn the_release_workflow_builds_the_app_in_a_job_of_its_own() {
     assert!(package.iter().any(|line| line.contains("-App (Join-Path $env:RUNNER_TEMP 'app')")), "{package:?}");
     assert!(job(&release, "publish").contains(&"needs: [package, gate-selftest, app]"));
     assert!(!code_lines(&release).iter().any(|line| line.contains("!crates/")), "a part of the crates is left out");
+}
+
+/// SP-E104: nothing else shows that a real engine starts the real app. Where no `lazymkv.exe` ran before, as on
+/// GitHub's runner, a run in which the tree's app does not come fails, and what the engine wrote about it is printed
+/// before that. The engine starts none from a folder that an ordinary program can change (SH-R13), so the workflow
+/// unpacks the zip directly below `%ProgramFiles%`, in a folder of the run's own. Textual, on every system; on Windows
+/// the wait is called beside a stand-in.
+#[test]
+fn the_smoke_run_sees_the_engine_start_the_desktop_app() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let at = |part: &str| -> usize {
+        let found = code.iter().position(|line| line.contains(part));
+        found.unwrap_or_else(|| panic!("smoke.ps1 lacks {part}"))
+    };
+    let steps = [
+        "$appBefore = @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue).Count -gt 0",
+        "$watcher = Start-Process ",
+        "an engine answered status again after",
+        "$appSeconds = Wait-App $appExe 30",
+        "Where-Object { $_.Contains('the desktop app') }",
+        "foreach ($line in $appLines) { Write-Line \"  $line\" }",
+        "} elseif ($appBefore) {",
+        "throw \"the engine did not start the tree's desktop app within 30 s\"",
+        "Write-Line 'the engine was started again, stopped, and the watcher exited 0'",
+    ];
+    for pair in steps.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{} does not come before {}", pair[0], pair[1]);
+    }
+
+    let workflow = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&workflow).unwrap_or_else(|error| panic!("{}: {error}", workflow.display()));
+    let package = job(&release, "package");
+    let root = "$root = Join-Path $env:ProgramFiles \"lazymkv-smoke-$env:GITHUB_RUN_ID\"";
+    assert!(package.contains(&root), "{package:?}");
+    assert!(package.iter().any(|line| line.contains("& $script -Zip $zips[0].FullName -Root $root")), "{package:?}");
+
+    #[cfg(windows)]
+    {
+        let (_scratch, root) = long_scratch("lazymkv-smoke-wait");
+        let _app = StandInApp::start(&root.join(r"tree\bin"));
+        let call = format!(
+            "'there: ' + (Wait-App '{}' 30)\r\n'not there: ' + (Wait-App '{}' 1)",
+            quoted(&root.join(r"tree\bin\lazymkv.exe")),
+            quoted(&root.join(r"other\bin\lazymkv.exe"))
+        );
+        let output = define_and_call(&path, &["Get-Apps", "Wait-App"], &[], &call);
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        assert_eq!(lines.len(), 2, "{}", redacted(&output));
+        let seconds = lines[0].strip_prefix("there: ").and_then(|seconds| seconds.parse::<u32>().ok());
+        assert!(seconds.is_some_and(|seconds| seconds < 30), "{}", redacted(&output));
+        assert_eq!(lines[1], "not there: -1");
+    }
 }
 
 /// The smoke run's watched engine starts the tree's `lazymkv.exe`, which `lazymkvctl stop` leaves running. The script

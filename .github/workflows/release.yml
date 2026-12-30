@@ -307,7 +307,9 @@ jobs:
             -App (Join-Path $env:RUNNER_TEMP 'app') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
 
-      # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write.
+      # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write. It is directly below Program
+      # Files, since the engine starts no desktop app from below the runner's temporary folder, which an ordinary program
+      # could change (SP-E104). The folder stays there: this machine is thrown away after the job.
       - name: Smoke-run the zip
         shell: pwsh
         run: |
@@ -316,8 +318,8 @@ jobs:
           $zips = @(Get-ChildItem -LiteralPath $out -Filter 'lazymkv-*-windows-x64.zip' -File)
           if ($zips.Count -ne 1) { throw "$out holds $($zips.Count) release zips, not one" }
           $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\release\smoke.ps1'
-          & $script -Zip $zips[0].FullName -Root (Join-Path $env:RUNNER_TEMP 'smoke-root') `
-            -Data (Join-Path $env:RUNNER_TEMP 'smoke-data')
+          $root = Join-Path $env:ProgramFiles "lazymkv-smoke-$env:GITHUB_RUN_ID"
+          & $script -Zip $zips[0].FullName -Root $root -Data (Join-Path $env:RUNNER_TEMP 'smoke-data')
           if ($LASTEXITCODE -ne 0) { throw "smoke.ps1 exited $LASTEXITCODE" }
 
       - name: Upload the release dry run

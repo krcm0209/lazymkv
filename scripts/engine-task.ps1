@@ -17,9 +17,11 @@
 # owner's yes. DIR is a full local folder path below a drive's root, such as D:\lazymkv-data, with no space, quote or
 # percent sign, outside C:\lazymkv (neither in the run folder or a build tree nor holding one) and in a folder that
 # exists; the script refuses any other before it changes anything, and it refuses too while a lazymkv.exe runs from the
-# run folder, since lazymkvctl stop leaves the app open. The last line is "ENGINE-TASK-DONE status=ok|error"
-# and the exit code 0 or 1. It writes no account name, so it never prints -Zip's own path, which may lie in the owner's
-# profile.
+# run folder, since lazymkvctl stop leaves the app open. The engine starts the desktop app only when no ordinary program
+# could change C:\lazymkv, the run folder's parent (SH-R13). Where one could, the script says so once the app is in
+# place, also with -AcceptWritableBuild (SP-E105): the icon then comes only when the user opens the app. The last line
+# is "ENGINE-TASK-DONE status=ok|error" and the exit code 0 or 1. It writes no account name, so it never prints -Zip's
+# own path, which may lie in the owner's profile.
 param(
     [string]$Data = '',
     [switch]$AcceptWritableBuild,
@@ -73,6 +75,17 @@ function Get-Writers([string]$path) {
         if ($rule.AccessControlType -eq 'Allow' -and $writes -and $trusted -notcontains $who) { $writers += $who }
     }
     $writers | Sort-Object -Unique
+}
+
+# The nearest folder above $folder that lets an account outside $trusted write, or '' when none does. The drive's root
+# is not looked at, as in the engine's own check of the desktop app (SH-R13).
+function Get-ChangeableAbove([string]$folder) {
+    $above = Split-Path $folder
+    while ($above -and (Split-Path $above)) {
+        if (@(Get-Writers $above).Count -gt 0) { return $above }
+        $above = Split-Path $above
+    }
+    ''
 }
 
 # Why -Data cannot name the task's data folder, or '' when it can (review round 1 of pull request 3, V13): the
@@ -414,6 +427,14 @@ try {
             }
         }
         $bin = $run
+    }
+    # SP-E105: -AcceptWritableBuild accepts such a folder for this script alone. The engine, which gives the app its own
+    # raised rights, never does.
+    if (Test-Path -LiteralPath (Join-Path $bin $desktop) -PathType Leaf) {
+        $changeable = Get-ChangeableAbove $run
+        if ($changeable) {
+            "the engine will not start the desktop app from here: an ordinary program could change $changeable"
+        }
     }
     # The folder the task's programs run from: the run folder, or the tree's bin with -Zip (call 10). The check below is
     # asked of those programs in both forms; with -Zip it runs while the earlier loose programs are still in place, so
