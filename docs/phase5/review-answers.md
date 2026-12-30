@@ -120,8 +120,8 @@ The plan's own rulings are RF-R1 to RF-R20.
 ## The tests
 
 GitHub's run for afbfd1d1 (2026-12-30) passed: 8,771 tests on Ubuntu and 9,012 on Windows. The commits after it add five
-tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)); on a Mac the tests of the changed crates ran while
-this was built. Nothing here was tried on the mini PC or with a real disc.
+tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)). On a Mac the tests of the changed crates ran
+while this was built. Nothing here was tried on the mini PC or with a real disc.
 
 ## What the second half has to know
 
