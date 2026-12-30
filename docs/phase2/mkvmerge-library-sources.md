@@ -173,10 +173,11 @@ None of them is the owner's beyond the five answers above. The plan gives each w
 - **LS-E8 (where from, and how often).** GMP is fetched from `ftp.gnu.org`; its recipe names `gmplib.org`. The hash is
   the recipe's, so the file is the same. Why: `gmplib.org` was said to refuse the addresses of GitHub's machines. That
   was not tested. `curl` tries each file four times. It gives a try up when it has no connection after 30 seconds, or
-  when less than 1000 bytes a second come for a minute. git tries to fetch the recipes three times, five seconds apart.
-  git's tries have no time-out of their own. Why: a server that hangs could hold the job until its 30 minutes are over,
-  and the recipes had one try only. Cost: a very slow server is given up sooner, and a git server that hangs still holds
-  the job.
+  when less than 1000 bytes a second come for a minute. git tries to fetch the recipes seven times, 15 seconds apart,
+  and gives a try up when nothing comes for two minutes. Until 2026-12-30 it was three times, five seconds apart, with
+  no time-out; that day the recipes' server refused about every second request for hours, and the job failed on it. Why:
+  a server that hangs could hold the job until its 30 minutes are over. Cost: a very slow server is given up sooner, and
+  a server that is really down is noticed some minutes later.
 - **LS-E9 (two notices of GCC's C++ library, and a credit).** Hewlett-Packard's of 1994 and Silicon Graphics' of 1996
   stand in the texts' file, after its first paragraph. Why: they ask to "appear in supporting documentation", the
   program names `stl_vector.h` and `stl_stack.h`, which carry them, and `gcc-runtime-copyright.txt` leaves them out. No
@@ -215,7 +216,7 @@ The sentences of `libraries.sh check` are in the next section, with what to do a
 | | `libraries: <file> is not a file`, `libraries: <tool> is not on PATH` and other `libraries: ...` sentences | a missing file or tool, or a tool that failed; exit 2 |
 | | `<file>: could not be fetched from <url>` | `fetch`, after four tries; exit 1 |
 | | `<file>: what <url> serves has SHA-256 <got>, the manifest <want>` | `fetch`; exit 1 |
-| | `<tar>: git could not fetch <commit> from <url>` | `fetch`, the recipes, after three tries; exit 1 |
+| | `<tar>: git could not fetch <commit> from <url>` | `fetch`, the recipes, after seven tries; exit 1 |
 | | `<tar>: git could not make the archive of <commit>` | `fetch`, the recipes; exit 1 |
 | | `<tar>: what git archive makes of <commit> has SHA-256 <got>, the manifest <want>` | `fetch`, the recipes; exit 1 |
 | | `<file>: has SHA-256 <got>, the manifest <want>` | `check` and `bundle`, before a download is used; exit 1 |

@@ -11,7 +11,7 @@
 #   libraries.sh fetch <downloads>
 #     Leaves in <downloads> every file that list names, and MKVToolNix's portable archive and source under the last part
 #     of their addresses. A file whose hash is right is kept; any other is removed and fetched again, at most four at a
-#     time. The recipes' archive is git archive's own of the one commit. curl tries four times, git three times. A try
+#     time. The recipes' archive is git archive's own of the one commit. curl tries four times, git seven times. A try
 #     of curl's also fails when it has no connection after 30 seconds, or when it brings less than 1000 bytes a second
 #     for a minute. A file that cannot be fetched, or whose hash is not the manifest's, is named on stderr and not left
 #     in <downloads>, and the exit status is 1.
@@ -244,12 +244,14 @@ start() {
 }
 
 # fetch_commit <git's folder> <url>: fetches the one commit into the folder, or returns 1. git does not try again by
-# itself, so it gets three tries, five seconds apart.
+# itself, so it gets seven tries, 15 seconds apart: on 2026-12-30 the recipes' server refused about every second
+# request for hours. A server that says nothing for two minutes counts as a failed try.
 fetch_commit() {
   local repository="$1" url="$2" try
-  for try in 1 2 3; do
-    [ "$try" -eq 1 ] || sleep 5
-    if GIT_TERMINAL_PROMPT=0 git --git-dir="$repository" fetch --quiet --depth 1 -- "$url" "$commit"; then
+  for try in 1 2 3 4 5 6 7; do
+    [ "$try" -eq 1 ] || sleep 15
+    if GIT_TERMINAL_PROMPT=0 git --git-dir="$repository" -c http.lowSpeedLimit=1 -c http.lowSpeedTime=120 \
+      fetch --quiet --depth 1 -- "$url" "$commit"; then
       return 0
     fi
   done

@@ -5,7 +5,7 @@
 # configuration of the user's or the machine's.
 # The cases: list, over fixtures/tools.json as committed, prints fixtures/SOURCES.txt byte for byte; fetch into an
 # empty folder leaves the five files, keeps what is right, replaces what is not and refuses an address that serves
-# other bytes or none; git has three tries for the recipes, and every call of curl has the time-outs; check agrees over
+# other bytes or none; git has seven tries for the recipes, and every call of curl has the time-outs; check agrees over
 # the matching set and says what differs, in exact words, when the program, a recipe or the manifest differs; a need
 # counts however its line is written, and check does not agree when it could not look (a recipe or a line of it missing,
 # another assignment to the needs, a group that is not closed); a broken manifest is exit 2; bundle leaves the archive
@@ -307,21 +307,17 @@ rm "$dl/$first_tar"
 check "$made" "$first_tar: what git archive makes of $first_commit has SHA-256 $first_tar_sha, the manifest $zeros" 1 \
   fetch "$dl"
 [ ! -e "$dl/$first_tar" ] && [ ! -e "$dl/$first_tar.part" ] || fail_case "recipes with a wrong hash were left"
-# git has three tries, with a pause between two, and the failure is said once, after the last.
+# git has seven tries, with a pause between two, and the failure is said once, after the last.
 changed ".mkvtoolnix.recipes.repository = \"file://$work/no-repository\""
 unfetched="$first_tar: git could not fetch $first_commit from file://$work/no-repository"
 with_stand_ins 0 holds "$made" "$unfetched" 1 fetch "$dl"
-called "git fetch
-sleep 5
-git fetch
-sleep 5
-git fetch"
+called "git fetch$(for _ in 1 2 3 4 5 6; do printf '\nsleep 15\ngit fetch'; done)"
 [ "$(grep -cxF -- "$unfetched" <<< "$out")" -eq 1 ] || fail_case "the failure is said more than once: $out"
 [ ! -e "$dl/$first_tar" ] && [ ! -e "$dl/$first_tar.part" ] || fail_case "recipes that were not fetched were left"
 # The first try fails and the second works.
 with_stand_ins 1 check "$manifest" "" 0 fetch "$dl"
 called "git fetch
-sleep 5
+sleep 15
 git fetch"
 five_files
 
