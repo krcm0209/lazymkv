@@ -70,9 +70,10 @@ track are one, as two titles with one segment map are today.
 - It holds for DVDs and for the extras of a show too.
 - The user's word `extra` on two titles does not stop the rule.
 - The number in the name of an extra without a name counts as today, also over those left out, so gaps stay.
-- An extra the job had filed with other tracks than it would get now is made again in its place. Otherwise a changed
-  answer, or this change itself, would do nothing for it.
-- The name that passes to the extra that stays also passes over the job's own older file of that name.
+- When a job is filed again, an extra it had filed with other tracks than it would get now is made again in its place.
+  Otherwise this change would do nothing for an extra that was filed before it.
+- When the job had filed the repeat under the name that the other extra takes over, the new file takes the place of that
+  file. Otherwise it would be called "(2)".
 
 ## Limits
 
