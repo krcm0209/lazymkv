@@ -156,6 +156,13 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
 - `missing` comes before `approval`, which refuses less. `missing` is empty for a copy that the answers delete.
 - "The old one" deletes the copy where no other video is kept, also when a later answer leaves the last other one out.
   Its `confirm` is false, so before it sends anything the page asks by `deletes()`.
+- `deletes()` comes before `wants()`. The sheet that `wants()` asks for can drop the click on "Delete this copy and
+  remember".
+- To be built with the page: `missing` counts an answer that was only passed with Next. For a movie that is too short
+  and for a doubtful number that is not enough, so there `By::Proposal` counts as no answer.
+- To be built with the page: "Delete this copy and remember" goes when the movie or show that its words name changes
+  (`shown_identity`), not only when the answer does (`identity`). Today, after a new sheet or a step back, the words can
+  name the list's one while `remembers()` and `discard()` have the job's own. The dialog names what `remembers()` has.
 - After a copy of the whole disc the movie or show has to be in the answers, also where the sheet does not ask for it.
   The page then calls `accept("identity")` itself.
 - `Renewed.new` can name a question that has an answer: something new is said there.
@@ -187,6 +194,8 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
 - "Answered. It goes on in a moment." is the app's sentence for an answered disc (RC-14 of the design). It is not
   built yet. The wait can be long while another disc is worked on, so the words go to the owner with the second half's
   list.
+- For a group of episodes, the sentence about the subtitle tracks in doubt counts those of the first episode only, since
+  episodes with other tracks in doubt still form one group.
 - A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
   Both are installed together.
 
