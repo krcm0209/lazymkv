@@ -65,6 +65,7 @@ fn snapshot_of(settings: Settings, problems: Vec<SettingsProblem>) -> Value {
         discs_waiting: Vec::new(),
         engine: EngineInfo::default(),
         drives: Vec::new(),
+        new_version: None,
     };
     let snapshot = Snapshot { jobs: Vec::new(), overview };
     let line: Value = serde_json::from_str(&push_line(&Push::Snapshot(snapshot), None)).unwrap();
