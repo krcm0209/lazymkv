@@ -122,8 +122,22 @@ crates_of() {
   printf '%s\n' "$seen"
 }
 
+# Prints the paths and the key of the first cache that the job `app` of the workflow $1 restores, one on each line.
+cache_of() {
+  awk '
+    /^  [^ #]/ { job = ($0 == "  app:") }
+    !job { next }
+    /^      - / { here = 0 } # the next step
+    /uses: actions\/cache\/restore@/ && !seen { seen = here = 1 }
+    !here { next }
+    taken && match($0, /[^ ]/) && RSTART > depth { print substr($0, RSTART); next }
+    { taken = 0 }
+    /^ +(path: [|]|key: >-)$/ { match($0, /[^ ]/); depth = RSTART; taken = 1; print substr($0, RSTART) }
+  ' "$1"
+}
+
 selftest() {
-  local failed=0 cases=0 want got path name app app_push manifest
+  local failed=0 cases=0 want got path name app app_push manifest cache
   fail() { echo "scope self-test: $1" >&2; failed=1; }
   # The test jobs of a change of the paths $2 and on must be $1.
   expect() {
@@ -178,6 +192,16 @@ selftest() {
   for name in $(crates_of ui); do
     in_paths "crates/$name/src/lib.rs" "$app" || fail "the app is built from crates/$name, which app.yml's paths lack"
   done
+  # release.yml's app job restores what app.yml saves, which GitHub finds only by the same paths and key. This is here
+  # and not in a test, since prune deletes app.yml before the tests are built.
+  cache="$(cache_of .github/workflows/app.yml)"
+  case "$cache" in
+    *crates/ui/target*"key: >-"*"app-"*) ;;
+    *) fail "app.yml's app job has no cache that this can read" ;;
+  esac
+  [ "$cache" = "$(cache_of .github/workflows/release.yml)" ] ||
+    fail "release.yml's app job does not restore app.yml's cache: its paths or its key differ"
+
   [ "$failed" -eq 0 ] || exit 1
   echo "scope self-test: $cases cases and the tree's own files passed"
 }

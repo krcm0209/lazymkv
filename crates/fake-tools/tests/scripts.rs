@@ -12,9 +12,9 @@
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
 //! `engine-task.ps1`'s list of a tree's files is held against its list.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system, and so are `packaging/ffmpeg/build.sh`'s configure line and, for the desktop app,
-//! `.github/workflows/app.yml` and `.github/scripts/app-start.ps1`. On Windows, the parts of the task's script and of
-//! the smoke run that look for a running `lazymkv.exe` are called beside stand-ins for it.
+//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the task's
+//! script and of the smoke run that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads
+//! a file that CI deletes before it builds them (`.github/scripts/scope.sh prune`).
 
 use std::fs;
 #[cfg(windows)]
@@ -1892,23 +1892,14 @@ fn job<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The value of the folded `key:` of a cache step, as one string.
-fn cache_key<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    let at = lines.iter().position(|line| *line == "key: >-").expect("a folded key");
-    lines[at + 1..at + 3].to_vec()
-}
-
 /// The release builds `lazymkv.exe` in a job of its own, in the app's workspace with its own lock file and target
-/// folder, reads the cache that `app.yml` saves and saves none, only on a pull request, checks that the program needs
-/// no Visual C++ runtime, and hands it to the package job, which the publish job waits for too. A change of the app
-/// alone runs the workflow. Textual, on every system.
+/// folder, restores the cache that `app.yml` saves (`scope.sh selftest` compares the two) and saves none, only on a
+/// pull request, checks that the program needs no Visual C++ runtime, and hands it to the package job, which the
+/// publish job waits for too. A change of the app alone runs the workflow. Textual, on every system.
 #[test]
 fn the_release_workflow_builds_the_app_in_a_job_of_its_own() {
-    let workflow = |name: &str| {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows").join(name);
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-    };
-    let (release, app_yml) = (workflow("release.yml"), workflow("app.yml"));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let app = job(&release, "app");
     for line in [
         "working-directory: crates/ui",
@@ -1926,7 +1917,6 @@ fn the_release_workflow_builds_the_app_in_a_job_of_its_own() {
     }
     assert!(!app.iter().any(|line| line.contains("cache/save") || line.contains("demo")), "{app:?}");
     assert!(!app.iter().any(|line| line.contains("kept-downloads")), "the app's job downloads no pinned file");
-    assert_eq!(cache_key(&app), cache_key(&job(&app_yml, "app")), "not app.yml's cache");
 
     let package = job(&release, "package");
     assert!(package.contains(&"needs: [ffmpeg, menu-runtime, app]"), "{package:?}");
@@ -1975,25 +1965,6 @@ fn the_smoke_run_ends_the_desktop_app_of_its_tree() {
         assert!(!own.runs(), "the tree's app runs on");
         assert!(other.runs(), "another lazymkv.exe was ended");
     }
-}
-
-/// `app.yml` starts the shipped program after the trial one, with the arguments the engine gives it. Textual, on every
-/// system: the script itself needs a desktop.
-#[test]
-fn the_shipped_app_is_started_in_ci() {
-    let file = |name: &str| {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github").join(name);
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-    };
-    let start = file("scripts/app-start.ps1");
-    assert!(start.is_ascii(), "app-start.ps1");
-    let code = code_lines(&start);
-    for line in ["[Parameter(Mandatory = $true)][string]$Shipped,", "Test-Shipped $Shipped"] {
-        assert!(code.contains(&line), "app-start.ps1 lacks the line {line}");
-    }
-    assert!(start.contains(&lazymkv_platform::QUIET_APP.join(" ")), "not started as the engine starts it");
-    let workflow = file("workflows/app.yml");
-    assert!(workflow.contains("-Shipped (Join-Path $env:RUNNER_TEMP 'app/lazymkv.exe')"), "app.yml gives no program");
 }
 
 /// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the

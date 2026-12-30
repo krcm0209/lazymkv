@@ -14,8 +14,8 @@ through, and the disc comes out by itself when it is done.
 
 > [!NOTE]
 > **lazymkv is pre-release software.** Films on UHD and Blu-ray discs work from start to finish today, driven from the
-> command line on Windows. So do TV discs, with your answers where no database maps the disc. A desktop app and a
-> ready-made download are still to come. See
+> command line on Windows. So do TV discs, with your answers where no database maps the disc. The desktop app is only
+> begun, a status page and an icon, and no ready-made download is published yet. See
 > [What works today](#what-works-today).
 
 ## Why lazymkv

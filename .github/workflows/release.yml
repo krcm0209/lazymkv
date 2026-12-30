@@ -104,8 +104,8 @@ jobs:
           rustup show active-toolchain
           cargo --version
 
-      # app.yml's cache, with its paths and key: GitHub finds it only by both. Read only, and not for a run by hand or
-      # for a tag, which build from the sources.
+      # app.yml's cache, with its paths and key: GitHub finds it only by both, and `scope.sh selftest` holds the two to
+      # each other. Read only, and not for a run by hand or for a tag, which build from the sources.
       - name: Restore cargo's downloads and what app.yml built on main
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v4
