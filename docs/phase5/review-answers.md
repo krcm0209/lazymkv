@@ -13,8 +13,8 @@ No page is built in either half. What a user of `lazymkvctl` sees changes in thr
 
 ## What changed for a user of lazymkvctl
 
-- An answer to a sheet that is no longer the disc's is refused, and nothing is saved. The refusal says whether somebody
-  answered the disc already or whether the disc changed.
+- An answer to a sheet that is no longer the disc's is refused, and nothing is saved. The refusal says whether the disc
+  was answered already or whether it changed.
 - A sheet for another movie or show than the one lazymkv had in mind no longer shows the old one's paths, nor the file
   in the way of the old one.
 - A named season moves the episodes that the sheet only suggests. An episode whose number stands keeps its season, its
@@ -33,14 +33,19 @@ If the first half differs, the refusal is "answered already"; if only the second
 that was decided again with the same result keeps its stamp, also over a restart of the engine. An approval that asks
 TMDb is compared a second time when TMDb has answered. A program that sends no stamp is treated as before.
 
-`answered` in a job's line of the status is true from the moment an answer is taken until the disc goes on. A held disc
-that waits for its turn can still be corrected in that time: the sheet is asked for anew and answered again.
+`answered` in a job's line of the status is true from the moment an answer is taken until the disc goes on, or until the
+answer turns out not to be savable. It is also true of a disc that nobody answered, once the folder that a user named
+for another disc of the same movie or show set it free. A held disc that waits for its turn can still be corrected in
+that time: the sheet is asked for anew and answered again. After a whole-disc copy that ends when the disc has its place
+and waits only for the drive.
 
 ## Refusals
 
-A refusal keeps its text. Beside it stand `code`, what is wrong in one word, and `about`, the question or the video it
-is about. The page puts the sentence at that place. An error of a program, such as a key that does not exist, and a file
-that cannot be read or written have neither. A word that a program does not know reads as `other`.
+A refusal of an answer keeps its text. Beside it stand `code`, what is wrong in one word, and `about`, the question or
+the video it is about. The page puts the sentence at that place. A word that a program does not know reads as `other`.
+These have a text alone: an error of a program, such as a key that does not exist; a file that cannot be read or
+written; an answer about a video of a whole-disc copy that was not taken out of the copy; and the refusals of `retry`
+and `cancel`.
 
 | Kind | Codes |
 |---|---|
@@ -55,7 +60,7 @@ The engine still names the first problem only. The list with a comment for each 
 ## The new fields of the document
 
 `v` of the pipe stays 1. Every field is optional and left out when it is empty, so an older program reads the document
-as before. No sentence, item, reason or order changed.
+as before. On a sheet for the job's own movie or show and season no sentence, item, reason or order changed.
 
 | Field | What it holds |
 |---|---|
@@ -104,6 +109,8 @@ The plan's own rulings are RF-R1 to RF-R20.
 | RF-E19 | No `place` for a disc that was copied whole, also not for a title that is extracted later |
 | RF-E20 | A disc that keeps both files already is offered the next free number |
 | RF-E21 | `place` asks that the tracks matched, not that the whole check passed |
+| RF-E22 | A correction that asked TMDb is refused when the first answer has its place for the drive meanwhile |
+| RF-E23 | A silent TMDb is known by its code only, no longer by its text |
 
 ## What the second half has to know
 
@@ -113,6 +120,8 @@ The plan's own rulings are RF-R1 to RF-R20.
   new sheet. RF-R17's "another number" has to cover a new first episode too.
 - To list the tracks as a player does, take the kept ones and sort them by `order`. A left-out sound track that the user
   keeps goes before the commentary with the same number. The order of two of them is the rules', and no number says it.
+- On a sheet for another movie or show, `tracks` still says what was decided for the old one: which language counts and
+  what plays first can change with the answer. The page must not show it there as what will be filed.
 - A group of episodes carries a reason once for each episode. The page says it once.
 - `short_movie` does not name the short video. It is the wanted one whose length is `held.seconds`.
 - A subtitle track that was left out has no number of lines.
@@ -126,5 +135,7 @@ The plan's own rulings are RF-R1 to RF-R20.
   sound tracks of the movie's own and simpler copies kept. Older than this work.
 - The number that a left-out sound track would get can be one too small when a commentary and its simpler copy are both
   kept.
-- After a whole-disc copy, a correction that waits for TMDb is taken even when the first answer has begun to wait for
-  the drive meanwhile, although RF-E7 refuses such a one. Older than this work.
+- "Answered. It goes on in a moment." is the app's sentence for an answered disc (RC-14 of the design). It is not
+  built yet. The wait can be long while another disc is worked on, so the words go to the owner with the second half's list.
+- A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
+  Both are installed together.
