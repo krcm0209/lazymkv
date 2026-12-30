@@ -9,7 +9,7 @@ These are the notes of the first pull request for the desktop app's review page.
 - **1b, the conversation and the words**: the questions as one piece in `core` that the page and `lazymkvctl` both use,
   and the page's sentences.
 
-No page is built in either half. What a user of `lazymkvctl` sees changes in three things, listed below.
+No page is built in either half. What a user of `lazymkvctl` sees changes in the five things listed below.
 
 ## What changed for a user of lazymkvctl
 
@@ -19,6 +19,10 @@ No page is built in either half. What a user of `lazymkvctl` sees changes in thr
   in the way of the old one.
 - A named season moves the episodes that the sheet only suggests. An episode whose number stands keeps its season, its
   path and its question.
+- A library that can't be seen for a moment, or that stops answering, no longer makes the sheet say that the file in the
+  way is gone, and no longer holds the sheet for good.
+- After a whole-disc copy, a second answer that asked TMDb is refused when the first one has its place for the drive
+  meanwhile. Before, it was reported as taken and then partly ignored.
 
 ## The stamp
 
@@ -60,7 +64,7 @@ The engine still names the first problem only. The list with a comment for each 
 ## The new fields of the document
 
 `v` of the pipe stays 1. Every field is optional and left out when it is empty, so an older program reads the document
-as before. On a sheet for the job's own movie or show and season no sentence, item, reason or order changed.
+as before. The sentences, items, reasons and their order changed only where the first part of these notes says so.
 
 | Field | What it holds |
 |---|---|
