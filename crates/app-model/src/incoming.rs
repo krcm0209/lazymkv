@@ -142,6 +142,7 @@ mod tests {
             discs_waiting: Vec::new(),
             engine: EngineInfo { version: version.into(), started_unix: 7 },
             drives: Vec::new(),
+            new_version: None,
         }
     }
 

@@ -209,6 +209,7 @@ pub(crate) fn all_well() -> Overview {
         discs_waiting: Vec::new(),
         engine: EngineInfo { version: "0.1.0".into(), started_unix: at(9, 0) },
         drives: vec![drive(E, DriveState::Empty, None)],
+        new_version: None,
     }
 }
 

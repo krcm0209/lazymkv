@@ -367,6 +367,7 @@ fn a_session_speaks_through_the_pipe() {
         discs_waiting: Vec::new(),
         engine: EngineInfo { version: VERSION.into(), started_unix: 900 },
         drives: Vec::new(),
+        new_version: None,
     };
     engine.say(Push::Snapshot(Snapshot { jobs: Vec::new(), overview }));
     assert_eq!(on(Event::Pipe(next(&told))), [Command::Log("connected")]);

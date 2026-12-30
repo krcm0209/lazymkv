@@ -351,6 +351,7 @@ impl Picture {
             | NotifyEvent::FoldersClosed { .. }
             | NotifyEvent::EngineRestarted
             | NotifyEvent::NewQuestion
+            | NotifyEvent::NewVersion { .. }
             | NotifyEvent::Test => return,
         };
         let Some(drive) = notice.drive else { return };
@@ -481,6 +482,7 @@ mod tests {
             discs_waiting: Vec::new(),
             engine: EngineInfo { version: "0.2.0".into(), started_unix: STARTED },
             drives: vec![DriveSummary { drive: E.into(), name: None, state: drive, label }],
+            new_version: None,
         }
     }
 
@@ -825,6 +827,7 @@ mod tests {
             NotifyEvent::FoldersClosed { folders: Vec::new() },
             NotifyEvent::EngineRestarted,
             NotifyEvent::NewQuestion,
+            NotifyEvent::NewVersion { version: "0.3.0".into() },
             NotifyEvent::Test,
         ] {
             picture.take(notice(event, None, 60), 60);

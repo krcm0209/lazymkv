@@ -76,9 +76,11 @@ neither clippy nor rustfmt.
 | `c9e8780a` | Every check passed. The app's tests: 86 plain and 92 with `demo` |
 | `d808139b` | The app's job passed, with the page connected to the engine: 91 tests plain and 98 with `demo` |
 | `a51b04c4` | Every check passed, with the changes after the last review and with the engine's watcher from `main`. 8315 tests on Linux; 1153 (engine) and 7406 (the rest) on Windows; the app's tests: 92 plain and 99 with `demo` |
+| `3c3dbe7d` | Every check passed, with extras from `main` (krcm0209/lazymkv#151). 8544 tests on Linux; 1235 (engine) and 7551 (the rest) on Windows; the app's tests as before |
 
-After that `main` came in once more, with extras (krcm0209/lazymkv#151). For it the app got one message and one field
-that it passes over for now. Nothing else in the code changed.
+For the extras the app got one message and one field that it passes over for now. After that `main` came in once more,
+with the notice about a new version (krcm0209/lazymkv#152), and the app got one more of each. Nothing else in the code
+changed.
 
 The pictures show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were looked
 through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the
@@ -99,8 +101,7 @@ no picture shows a window of 1280.
 |---|---|
 | 2026-12-29 | The plan with its seven recommended answers: two pull requests; "Answer" opens the text sheet until the review page exists; both times' rows say "no estimate yet" until the engine tells them; "movie" in the older messages with 3b; one line in each lock file for `serde_json`; Windows' own box for an account that is not an administrator; one draft pull request for each half |
 | 2026-12-29 | "Delete this copy" is the word for discard (given for the review page's design; SP-R33 and SP-E8) |
-
-The owner reads all new sentences before the merge (the design, TO-6).
+| 2026-12-30 | The new sentences on the page are right as they stand (the design, TO-6) |
 
 ### The plan's rulings
 
@@ -263,6 +264,9 @@ SP-R26 differs too and comes with 3b.
   passes it over, since it is about no disc; Windows' message has to say it;
 - `new_question` and `keep_news`: what an update changed about what is kept ([notes](what-to-keep.md)). The page has no
   place for it yet;
+- `new_version`, the message and the field of the `overview`: a newer lazymkv is out ([notes](version-notice.md)). The
+  page passes it over; Windows' message has to say it, and `docs/privacy.md` and `SECURITY.md` then name the app beside
+  the webhook. The line in Help comes with Help;
 - the icon's states and tooltip, Windows' messages, and a click that leads to its job. The page can do the last part
   already (`MainPage::lead_to`), and nothing calls it yet;
 - the app in the release zip, with the fonts' licences and the app's notices; `release.yml` then leaves out nothing of
