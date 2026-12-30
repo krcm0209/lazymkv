@@ -481,6 +481,16 @@ fn write_header_in(tools: &Path, header: &str, ident: &Value) {
     fs::write(tools.join(header), lazymkv_core::testsupport::header_json(&ident.to_string())).unwrap();
 }
 
+/// Gives every track of the rip whose header is `header` MakeMKV's numbers, `packets` and `bytes`.
+pub fn with_makemkvs_numbers(h: &Harness, header: &str, packets: u64, bytes: u64) {
+    let mut rip = ident_of(&h.tools().join(header));
+    for track in rip["tracks"].as_array_mut().unwrap() {
+        track["properties"]["tag_number_of_frames"] = json!(packets.to_string());
+        track["properties"]["tag_number_of_bytes"] = json!(bytes.to_string());
+    }
+    write_header(h, header, &rip);
+}
+
 /// The stand-ins' headers of the finished file, made to hold the video, the audio and the second kept subtitle track of
 /// the held job's decision, as the file is once the first is dropped (the scenario's own list none).
 pub fn file_with_one_subtitle(h: &Harness, id: &str) {

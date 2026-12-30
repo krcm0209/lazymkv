@@ -38,7 +38,8 @@ pub mod worker_limit;
 
 pub use copy_check::{
     copy_counts, count_differences, has_makemkv_numbers, makemkv_count, miscounted, picture_seconds, piece_args,
-    piece_differences, pieces, read_piece, CopyCounts, MakeMkvCount, Piece, PieceListing, Side, TrackCount, TrackPair,
+    piece_differences, pieces, read_piece, CopyCounts, CountDifferences, MakeMkvCount, Piece, PieceListing, Side,
+    TrackCount, TrackPair,
 };
 pub use ffmpeg::{ceiling_passed, layouts_args, pass_ceiling, run_ffmpeg, streamhash_args, track_hash_args};
 pub use ffprobe::{header, header_args, packets, packets_args, probe, probe_args, proxy_check_args, HeaderError};

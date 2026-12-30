@@ -926,6 +926,9 @@ enum CopyFault {
     /// FFmpeg passed over a hole in the rip, and nothing shows what is missing: a failed read of the rip too, but one
     /// that no other try mends.
     RipHasHole(String),
+    /// The finished file holds what FFmpeg could read of the rip, but MakeMKV wrote another number of packets or bytes
+    /// (FM-R35). The share can have cut the read short, so one more try is worth it.
+    RipMiscounted(String),
     /// The finished file could not be read, so its library root is the one to ask.
     FileUnread(String),
     Cancelled,
@@ -957,9 +960,10 @@ impl CopyFault {
     /// Its sentence; None for a cancel.
     fn sentence(&self) -> Option<&str> {
         match self {
-            CopyFault::Differs(message) | CopyFault::RipHasHole(message) | CopyFault::FileUnread(message) => {
-                Some(message)
-            }
+            CopyFault::Differs(message)
+            | CopyFault::RipHasHole(message)
+            | CopyFault::RipMiscounted(message)
+            | CopyFault::FileUnread(message) => Some(message),
             CopyFault::RipUnread(error) => Some(&error.message),
             CopyFault::Cancelled => None,
         }
@@ -4786,6 +4790,9 @@ impl Step<'_> {
     /// what it wrote. These two agree also when FFmpeg passed over a hole in the rip, so then its line about one
     /// (`met_a_hole`) is a failed read of the rip.
     ///
+    /// FM-R35: where FFmpeg wrote what it read and only MakeMKV's numbers are other ones, the fault is the rip's. With
+    /// a difference of the finished file beside it, that one is the fault, and all the sentences are told.
+    ///
     /// FM-R34: a file that is compared whole has to list as many packets as FFmpeg read or wrote (`miscounted`), else
     /// its read has failed. Def: FM-13. Use: FM-13.
     fn check_copy(
@@ -4818,7 +4825,9 @@ impl Step<'_> {
         }
 
         let counts = copy_counts(&report);
-        let mut differences = count_differences(&pairs, header, &counts);
+        let counted = count_differences(&pairs, header, &counts);
+        let of_the_rip_alone = counted.file.is_empty() && !counted.rip.is_empty();
+        let mut differences = counted.all();
         let mut compared = 0;
         if differences.is_empty() {
             let raw = self.staged_file(key);
@@ -4859,10 +4868,13 @@ impl Step<'_> {
             }
         }
         self.keep_check(key, &pairs, &counts, compared, &differences);
+        let said = differences.join("; ");
         if differences.is_empty() {
             Ok(())
+        } else if of_the_rip_alone {
+            Err(CopyFault::RipMiscounted(said))
         } else {
-            Err(CopyFault::Differs(format!("the finished file differs from the rip: {}", differences.join("; "))))
+            Err(CopyFault::Differs(format!("the finished file differs from the rip: {said}")))
         }
     }
 
@@ -4965,8 +4977,15 @@ impl Step<'_> {
             let header = self.staged_header(key).map_err(|error| unknown(failed, error))?;
             if let Err(mut fault) = self.check_copy(key, &decision.layout, &staged, &header, &ffprobe, &partial) {
                 // For a film alone: its job has failed and offers Retry, and an extra is only left out.
-                if let CopyFault::RipHasHole(message) = &mut fault {
-                    message.push_str(": Retry copies the same rip and fails the same way");
+                match &mut fault {
+                    CopyFault::RipHasHole(message) => {
+                        message.push_str(": Retry copies the same rip and fails the same way");
+                    }
+                    CopyFault::RipMiscounted(message) => message.push_str(
+                        ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be \
+                         ripped again",
+                    ),
+                    _ => {}
                 }
                 if let Some(said) = fault.sentence() {
                     self.log(&format!("{key}: {said}"));
@@ -4977,7 +4996,9 @@ impl Step<'_> {
                         Ok(self.share_or_unknown(failed, &[staging, library[0]], message))
                     }
                     CopyFault::RipUnread(error) => Ok(self.unlisted(failed, &[staging], error)),
-                    CopyFault::RipHasHole(message) => Ok(self.share_or_unknown(failed, &[staging], message)),
+                    CopyFault::RipHasHole(message) | CopyFault::RipMiscounted(message) => {
+                        Ok(self.share_or_unknown(failed, &[staging], message))
+                    }
                     CopyFault::FileUnread(message) => Ok(self.share_or_unknown(failed, &library, message)),
                 };
             }
@@ -5990,9 +6011,10 @@ impl Step<'_> {
         checked.map_err(|fault| match fault {
             CopyFault::Cancelled => NotFiled::Stopped,
             CopyFault::RipUnread(error) => self.extra_unlisted(key, roots, error),
-            CopyFault::Differs(message) | CopyFault::RipHasHole(message) | CopyFault::FileUnread(message) => {
-                failed(message)
-            }
+            CopyFault::Differs(message)
+            | CopyFault::RipHasHole(message)
+            | CopyFault::RipMiscounted(message)
+            | CopyFault::FileUnread(message) => failed(message),
         })?;
         fs::metadata(partial).map(|meta| meta.len()).map_err(|error| failed(shown(partial, error)))
     }

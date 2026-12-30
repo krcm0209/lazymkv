@@ -666,6 +666,29 @@ fn a_hole_in_the_rip_with_staging_lost_waits_in_awaiting_share() {
     assert!(message.ends_with(&unanswered(&staging)), "{message}");
 }
 
+/// FM-R35: a rip that lacks something by MakeMKV's numbers may have been cut short by its share, so the staging root is
+/// asked, and that one alone: the job fails while it answers, whatever the library's does.
+#[test]
+fn a_rip_that_lacks_a_part_asks_for_the_staging_share() {
+    let said = "the rip lacks a part of track 1 (video): MakeMKV wrote 1001 packets, ffmpeg could read 1000; the rip \
+                lacks a part of track 2 (audio): MakeMKV wrote 1001 packets, ffmpeg could read 1000. Retry copies the \
+                same rip once more: if the numbers stay the same, the disc has to be ripped again";
+    for of_the_rip in [true, false] {
+        let (h, mut c) = watched_over(&[], limits(|_| {}));
+        common::with_makemkvs_numbers(&h, common::RAW_HEADER, 1001, 4_000_000);
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &common::FILE_HEADER);
+        insert(&h);
+        loss.lose(&h, &lost);
+        if of_the_rip {
+            let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+            waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{said}; {}", unanswered(&lost)));
+        } else {
+            fails_as_unknown(&h, &mut c, State::Remuxing, said);
+        }
+    }
+}
+
 /// T35-R14: a probe that fails while the staging share stops answering waits in AwaitingShare to return to Inspecting.
 #[test]
 fn a_probe_that_fails_with_staging_lost_waits_in_awaiting_share() {

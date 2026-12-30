@@ -4763,6 +4763,9 @@ mod copy_check {
     use super::*;
 
     const DIFFERS: &str = "the finished file differs from the rip: ";
+    /// What stands behind the sentence of a rip that is not as MakeMKV wrote it.
+    const RETRY_ONCE: &str =
+        ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be ripped again";
     /// What `ffmpeg` says of bytes in the rip that it cannot read. It goes on behind them and ends with 0.
     const HOLE: &str =
         "[matroska,webm @ 0x1] [error] 0x00 at pos 123456 (0x1e240) invalid as first byte of an EBML number\n";
@@ -4804,12 +4807,7 @@ mod copy_check {
 
     /// Gives every track of the rip MakeMKV's numbers, the ones that `ffmpeg` says of it.
     fn with_makemkvs_numbers(h: &Harness) {
-        let mut rip = common::ident_of(&h.tools().join(common::RAW_HEADER));
-        for track in rip["tracks"].as_array_mut().unwrap() {
-            track["properties"]["tag_number_of_frames"] = json!("1000");
-            track["properties"]["tag_number_of_bytes"] = json!("4000000");
-        }
-        common::write_header(h, common::RAW_HEADER, &rip);
+        common::with_makemkvs_numbers(h, common::RAW_HEADER, 1000, 4_000_000);
     }
 
     fn retried(h: &Harness, id: &str) {
@@ -4877,22 +4875,48 @@ mod copy_check {
         assert_eq!(check(&h, &id)["differences"], json!([]));
     }
 
-    /// FM-R16: the rip lost a packet on its way through FFmpeg, whose own two numbers agree. MakeMKV's shows it.
+    /// FM-R16, FM-R35: the rip lost a packet on its way to FFmpeg, whose own two numbers agree. MakeMKV's shows it, and
+    /// the finished file is not blamed. The share may have cut the read short, so Retry can mend it.
     #[test]
     fn a_copy_with_a_packet_too_few_is_not_filed() {
         let h = harness(&["movie-direct-two-audio"], json!({}));
         with_makemkvs_numbers(&h);
+        let whole = fs::read_to_string(h.tools().join("copy-report.txt")).unwrap();
         report(&h, |report| {
             assert_eq!(report.matches("#0:1 (audio): 1000 packets").count(), 2);
             report.replace("#0:1 (audio): 1000 packets", "#0:1 (audio): 999 packets")
         });
         let (id, message) = not_filed(&h);
-        let difference = "track 2 (audio): 1000 packets in the rip, 999 in the file";
-        assert_eq!(message, format!("{DIFFERS}{difference}"));
+        let difference = "the rip lacks a part of track 2 (audio): MakeMKV wrote 1000 packets, ffmpeg could read 999";
+        assert_eq!(message, format!("{difference}{RETRY_ONCE}"));
+        assert!(job_log(&h, &id).contains(&format!("{KEY}: {message}")), "{}", job_log(&h, &id));
         assert!(common::pieces_listed(&h).is_empty(), "the counts end the check before a piece is read");
         let found = check(&h, &id);
         assert_eq!((&found["pieces"], &found["differences"]), (&json!(0), &json!([difference])));
         assert_eq!(found["tracks"][1], json!({"rip": 1, "file": 1, "packets": 999, "bytes": 4_000_000}));
+        report(&h, |_| whole);
+        retried(&h, &id);
+        assert_eq!(check(&h, &id)["differences"], json!([]));
+    }
+
+    /// FM-R35: FFmpeg wrote fewer packets of the sound than it read, which is the finished file's fault. It stays that
+    /// one's when the pictures lack something in the rip as well, and the user is told both.
+    #[test]
+    fn a_copy_that_lost_a_packet_differs_from_the_rip() {
+        let of_file = "track 2 (audio): 1000 packets in the rip, 999 in the file";
+        let of_rip = "the rip lacks a part of track 1 (video): MakeMKV wrote 1000 packets, ffmpeg could read 998";
+        for (pictures, told) in [("1000", vec![of_file]), ("998", vec![of_file, of_rip])] {
+            let h = harness(&["movie-direct-two-audio"], json!({}));
+            with_makemkvs_numbers(&h);
+            report(&h, |report| {
+                let report = report.replace("#0:0 (video): 1000 packets", &format!("#0:0 (video): {pictures} packets"));
+                report.replace("#0:1 (audio): 1000 packets muxed", "#0:1 (audio): 999 packets muxed")
+            });
+            let (id, message) = not_filed(&h);
+            assert_eq!(message, format!("{DIFFERS}{}", told.join("; ")));
+            let found = check(&h, &id);
+            assert_eq!((&found["pieces"], &found["differences"]), (&json!(0), &json!(told)));
+        }
     }
 
     #[test]

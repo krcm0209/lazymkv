@@ -535,9 +535,9 @@ impl Copying {
         (copied.unwrap(), told.into_inner().unwrap())
     }
 
-    /// What the counts of the last copy say against the finished file.
+    /// What the counts of the last copy say against the finished file and the rip.
     fn counted(&self, raw: &Path, pairs: &[TrackPair]) -> Vec<String> {
-        count_differences(pairs, &self.header(raw), &copy_counts(&read(&self.path("copy.txt.stderr"))))
+        count_differences(pairs, &self.header(raw), &copy_counts(&read(&self.path("copy.txt.stderr")))).all()
     }
 
     /// What the pieces of a film of `seconds` say against the finished file, that of the last copy. The lists of a film

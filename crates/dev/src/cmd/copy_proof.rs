@@ -313,7 +313,7 @@ impl Proof<'_> {
         }
         let counts = copy_counts(&errors.unwrap_or_default());
         self.numbers(rip, &counts);
-        self.compared("counts", count_differences(&pairs, rip, &counts));
+        self.compared("counts", count_differences(&pairs, rip, &counts).all());
         if asked.reads {
             return Ok(());
         }
@@ -1534,7 +1534,7 @@ not marked
             for (from, to, line, why) in [
                 ("(40 bytes)", "(39 bytes)",
                     "rip track 3 (audio, TrueHD, eng): packets equal (4), bytes 39 by ffmpeg, 40 by MakeMKV",
-                    "counts: track 2 (audio): 40 bytes in the rip, 39 in the file"),
+                    "counts: the rip lacks a part of track 2 (audio): MakeMKV wrote 40 bytes, ffmpeg could read 39"),
                 ("4 packets muxed", "3 packets muxed", NUMBERS[2],
                     "counts: track 2 (audio): 4 packets in the rip, 3 in the file"),
                 ("[verbose]   Input", "[info] Input", "rip track 3 (audio, TrueHD, eng): not in ffmpeg's report",

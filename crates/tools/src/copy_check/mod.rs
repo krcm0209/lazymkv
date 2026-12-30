@@ -9,7 +9,8 @@ mod pieces;
 use lazymkv_core::disc::StreamKind;
 
 pub use counts::{
-    copy_counts, count_differences, has_makemkv_numbers, makemkv_count, CopyCounts, MakeMkvCount, TrackCount,
+    copy_counts, count_differences, has_makemkv_numbers, makemkv_count, CopyCounts, CountDifferences, MakeMkvCount,
+    TrackCount,
 };
 pub use pieces::{
     miscounted, picture_seconds, piece_args, piece_differences, pieces, read_piece, Piece, PieceListing,

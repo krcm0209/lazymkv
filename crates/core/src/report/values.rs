@@ -1617,6 +1617,8 @@ pub(super) mod tests {
                 "ffmpeg's report does not name track 5 (subtitles)",
                 "track 1 (video): 171601 packets in the rip, 171600 in the file",
                 "track 1 (video): 38000000001 bytes in the rip, 38000000000 in the file",
+                "the rip lacks a part of track 1 (video): MakeMKV wrote 171601 packets, ffmpeg could read 171600",
+                "track 1 (video) of the rip: MakeMKV says 38000000000 bytes, ffmpeg read 38000000001",
                 "track 2 (audio): the packets at 0:59:12 differ",
                 "track 2 (audio): the times differ from 1:59:12 on",
                 "track 5 (subtitles): the lengths differ from 0:00:00 on",

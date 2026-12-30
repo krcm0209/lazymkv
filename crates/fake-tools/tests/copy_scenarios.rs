@@ -762,7 +762,7 @@ fn the_reports_agree_with_the_headers() {
             let pairs: Vec<TrackPair> = kept.map_or(rip, <[u32]>::to_vec).into_iter().enumerate()
                 .map(|(finished, rip)| TrackPair { rip, finished: finished as u32, kind: StreamKind::Audio })
                 .collect();
-            assert_eq!(count_differences(&pairs, &header, &counts), Vec::<String>::new(), "{name}: {file}");
+            assert_eq!(count_differences(&pairs, &header, &counts).all(), Vec::<String>::new(), "{name}: {file}");
         }
     }
     assert!(copies > 30, "{copies} scenarios copy");
@@ -783,7 +783,7 @@ fn the_reports_of_extras_with_copies_agree_with_the_headers() {
         let pairs: Vec<TrackPair> = kept.iter().zip(&written)
             .map(|(rip, finished)| TrackPair { rip: *rip, finished: *finished, kind: StreamKind::Audio }).collect();
         let (rip, new_file) = (header(rip.to_string()), header(new_file.to_string()));
-        assert_eq!(count_differences(&pairs, &rip, &counts), Vec::<String>::new(), "{report}");
+        assert_eq!(count_differences(&pairs, &rip, &counts).all(), Vec::<String>::new(), "{report}");
         let taken: Vec<_> = kept.iter().map(|id| &rip.tracks[*id as usize]).map(|track| &track.r#type).collect();
         assert_eq!(new_file.tracks.iter().map(|track| &track.r#type).collect::<Vec<_>>(), taken, "{report}");
     };

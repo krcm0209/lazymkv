@@ -1058,7 +1058,8 @@ fn second_is_left_out(h: &Harness, id: &str) -> String {
 }
 
 /// FM-R20, FM-R25: no extra is filed that differs from its rip, by the packets that FFmpeg counted or by what is in
-/// them. The film and the other extras stay, and filing the job again brings this one.
+/// them, or whose rip lacks a part (FM-R35), of which the note says nothing of Retry. The film and the other extras
+/// stay, and filing the job again brings this one.
 #[test]
 fn an_extra_that_differs_is_left_out_and_the_film_stays() {
     let differs = |h: &Harness| {
@@ -1068,23 +1069,35 @@ fn an_extra_that_differs_is_left_out_and_the_film_stays() {
         fs::write(h.tools().join("differs.csv"), listing.replacen(line, &other, 1)).unwrap();
         next_listing(h, "t02-00902.mkv.partial", |listing| listing["stdout"] = json!("differs.csv"));
     };
-    let lacks_one = |h: &Harness| {
-        let report = fs::read_to_string(h.tools().join("copy-report-short.txt")).unwrap();
-        let written = "#0:1 (audio): 2 packets muxed (8000 bytes)";
-        assert_eq!(report.matches(written).count(), 1, "{report}");
-        let report = report.replace(written, "#0:1 (audio): 1 packets muxed (4000 bytes)");
+    let lacks_one = |h: &Harness, done: &[&str]| {
+        common::with_makemkvs_numbers(h, "header-02.json", 2, 8000);
+        let mut report = fs::read_to_string(h.tools().join("copy-report-short.txt")).unwrap();
+        for done in done {
+            let whole = format!("#0:1 (audio): 2 packets {done} (8000 bytes)");
+            assert_eq!(report.matches(&whole).count(), 1, "{report}");
+            report = report.replace(&whole, &format!("#0:1 (audio): 1 packets {done} (4000 bytes)"));
+        }
         fs::write(h.tools().join("lacks-one.txt"), report).unwrap();
         first_remux(h, EXTRAS[1], |remux| remux["stderr"] = json!("lacks-one.txt"));
     };
-    let copies: [(&dyn Fn(&Harness), &str, u32); 2] = [
-        (&differs, "track 2 (audio): the packets at 0:00:00 differ", 1),
-        (&lacks_one, "track 2 (audio): 2 packets in the rip, 1 in the file", 0),
+    let file_lacks_one = |h: &Harness| lacks_one(h, &["muxed"]);
+    let rip_lacks_one = |h: &Harness| lacks_one(h, &["read", "muxed"]);
+    let of_file = "the finished file differs from the rip: ";
+    let copies: [(&dyn Fn(&Harness), &str, &str, u32); 3] = [
+        (&differs, of_file, "track 2 (audio): the packets at 0:00:00 differ", 1),
+        (&file_lacks_one, of_file, "track 2 (audio): 2 packets in the rip, 1 in the file", 0),
+        (
+            &rip_lacks_one,
+            "",
+            "the rip lacks a part of track 2 (audio): MakeMKV wrote 2 packets, ffmpeg could read 1",
+            0,
+        ),
     ];
-    for (copy, difference, pieces) in copies {
+    for (copy, fault, difference, pieces) in copies {
         let h = keeping_extras();
         copy(&h);
         let id = run_job(&h, "tok0", DISC);
-        assert_eq!(second_is_left_out(&h, &id), format!("the finished file differs from the rip: {difference}"));
+        assert_eq!(second_is_left_out(&h, &id), format!("{fault}{difference}"));
         let check = |key: &str| -> Value {
             serde_json::from_slice(&fs::read(h.job_dir(&id).join(key).join("copy-check.json")).unwrap()).unwrap()
         };
