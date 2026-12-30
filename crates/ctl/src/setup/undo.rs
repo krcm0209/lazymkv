@@ -16,7 +16,9 @@ use lazymkv_platform::shares::{host_of, CREDENTIAL_PREFIX};
 use lazymkv_platform::TEMP_SUFFIX;
 use serde_json::{Map, Value};
 
-use crate::menu_remove::{why, LOCK_LEFT, NOT_TAKEN_DOWN, RUNS_DIR, USER_LOCK, WORK_DIR};
+use crate::menu_remove::{
+    why, LAUNCHER_CHANGEABLE, LOCK_LEFT, NOT_TAKEN_DOWN, NO_LAUNCHER, NO_WORK_FOLDER, RUNS_DIR, USER_LOCK, WORK_DIR,
+};
 
 /// How long `menu-remove` may take.
 const MOST: Duration = Duration::from_secs(120);
@@ -40,8 +42,11 @@ pub(crate) fn undo(pc: &dyn SetupPc, all: bool) -> Vec<String> {
         let place = match code {
             // The work folder is gone by then.
             Some(LOCK_LEFT) => Some(shown.with_file_name(USER_LOCK)),
-            // `menu-remove` makes the work folder where there is none, and takes that one away again.
-            Some(NOT_TAKEN_DOWN) => Some(shown.join(WORK_DIR)).filter(|work| !is_gone(work)),
+            // The first three come before `menu-remove` has a work folder. At the last one it has taken away again what
+            // it made itself.
+            Some(NO_LAUNCHER | LAUNCHER_CHANGEABLE | NO_WORK_FOLDER | NOT_TAKEN_DOWN) => {
+                Some(shown.join(WORK_DIR)).filter(|work| !is_gone(work))
+            }
             _ => Some(shown.join(WORK_DIR)),
         };
         let place = place.map(|place| format!(" You find it in {}.", place.display())).unwrap_or_default();
@@ -472,12 +477,15 @@ mod tests {
     /// The container itself is in no folder.
     #[test]
     fn a_container_that_is_left_has_a_place_only_while_the_work_folder_is_there() {
-        let left = |pc: FakePc| undo(&FakePc { user_codes: vec![Ok(Some(NOT_TAKEN_DOWN))], ..pc }, false);
-        let line = "What agent mode set up is still there: Windows did not remove its container.";
-        assert_eq!(left(never_used()), [line]);
-        let pc = installed();
-        let place = pc.user_folder.clone().unwrap().join("menu-work");
-        assert_eq!(left(pc), [format!("{line} You find it in {}.", place.display())]);
+        let left = |pc: FakePc, code| undo(&FakePc { user_codes: vec![Ok(Some(code))], ..pc }, false);
+        // The first three come before `menu-remove` has a work folder.
+        for code in [NO_LAUNCHER, LAUNCHER_CHANGEABLE, NO_WORK_FOLDER, NOT_TAKEN_DOWN] {
+            let line = format!("What agent mode set up is still there: {}.", why(code));
+            assert_eq!(left(never_used(), code), [line.as_str()]);
+            let pc = installed();
+            let place = pc.user_folder.clone().unwrap().join("menu-work");
+            assert_eq!(left(pc, code), [format!("{line} You find it in {}.", place.display())]);
+        }
     }
 
     /// Where a file of the list should be there is a folder with something in it. It is not lazymkv's.

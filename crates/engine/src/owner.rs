@@ -55,7 +55,8 @@ use lazymkv_core::review_stamp;
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{
-    configured_root, own_folder, own_folder_problems, ChangeRefused, Messages, OwnFolder, Settings, SettingsProblem,
+    configured_root, is_absolute_root, own_folder, own_folder_problems, ChangeRefused, Messages, OwnFolder, Settings,
+    SettingsProblem,
 };
 use lazymkv_core::snapshot::DiscMeta;
 use lazymkv_core::subtitle::text::READING;
@@ -1618,14 +1619,14 @@ fn title_of(record: &JobRecord) -> Option<String> {
 ///
 /// A folder that the user chose is never deleted, as `lazymkvctl setup undo` promises for this one too. So the work
 /// folder stays, with a line that says why, when a folder of the settings is it or lies in it, by name, and when the
-/// settings cannot be read.
+/// settings do not say where such a folder is.
 fn remove_work_folder(store: &Store, data: &Path) {
     let work = data.join(staged::WORK);
     if fs::symlink_metadata(&work).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
         return;
     }
     let stays = match store.settings_file() {
-        Ok((settings, _)) => chosen_in(&settings, &work).map(|chosen| format!("{chosen} lies in it")),
+        Ok((settings, _)) => chosen_in(&settings, &work),
         Err(_) => Some("the settings could not be read".to_string()),
     };
     if let Some(why) = stays {
@@ -1640,9 +1641,11 @@ fn remove_work_folder(store: &Store, data: &Path) {
     }
 }
 
-/// The first folder of `settings` that is `folder` or lies in it, by name (`own_folder`): its key and its path.
+/// The first folder of `settings` that is `folder` or lies in it, by name (`own_folder`), or can be, since its path is
+/// no whole one: its key and its path, and which of the two it is.
 fn chosen_in(settings: &Settings, folder: &Path) -> Option<String> {
-    let folder = [folder.display().to_string()];
+    // The data folder of a developer's engine can be a relative path.
+    let folder = [std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf()).display().to_string()];
     let roots = [
         ("staging_root", &settings.staging_root),
         ("movies_root", &settings.movies_root),
@@ -1650,8 +1653,12 @@ fn chosen_in(settings: &Settings, folder: &Path) -> Option<String> {
         ("tuning_root", &settings.tuning_root),
     ];
     roots.into_iter().find_map(|(key, root)| {
-        let root = root.as_deref()?;
-        matches!(own_folder(root, &folder), Some(OwnFolder::Inside(_))).then(|| format!("{key} {root}"))
+        let root = configured_root(root.as_deref())?;
+        // `/films` has no drive on Windows.
+        if !is_absolute_root(root) || (cfg!(windows) && !Path::new(root).is_absolute()) {
+            return Some(format!("{key} {root} is no whole path"));
+        }
+        matches!(own_folder(root, &folder), Some(OwnFolder::Inside(_))).then(|| format!("{key} {root} lies in it"))
     })
 }
 

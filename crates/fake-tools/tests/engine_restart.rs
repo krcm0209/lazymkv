@@ -1312,6 +1312,24 @@ fn a_folder_of_the_settings_in_the_work_folder_stays_at_the_start() {
     }
 }
 
+/// Such a path does not say where the folder is, so it can be in the work folder. `setup undo` keeps everything then.
+#[test]
+fn the_work_folder_stays_while_a_folder_of_the_settings_is_no_whole_path() {
+    let roots: &[&str] = if cfg!(windows) { &["films", "/lazymkv/work/films", r"C:films"] } else { &["films"] };
+    for root in roots {
+        let h = harness(&["movie-direct"], settings());
+        let (film, lines) = started_with_films_in_the_work_folder(&h, |file| {
+            let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            settings["movies_root"] = json!(root);
+            fs::write(file, settings.to_string()).unwrap();
+        });
+        assert!(film.is_file(), "{root}");
+        let work = h.data().join("work");
+        let said = format!("the work folder {} stays, because movies_root {root} is no whole path", work.display());
+        assert_eq!(lines, [said], "{root}");
+    }
+}
+
 #[test]
 fn the_work_folder_stays_while_the_settings_cannot_be_read() {
     let h = harness(&["movie-direct"], settings());

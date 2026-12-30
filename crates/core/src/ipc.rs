@@ -36,7 +36,8 @@ pub const HISTORY_PAGE: usize = 50;
 /// Def: T7. Use: T13, T14, T22, T23, T26.
 pub const CANCELLED: &str = "cancelled by the owner";
 /// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26. Use: T26,
-/// `lazymkvctl setup stop`.
+/// `lazymkvctl setup stop`, which knows the answer by these words. A new version's Setup asks the engine that is
+/// installed, so they must stay as they are.
 pub const STOPPING: &str = "the engine is stopping (design part 3.8)";
 /// The names `secret_set` takes besides a share's (design part 9.4). Def: T7. Use: T26.
 pub const SECRET_NAMES: [&str; 3] = ["tmdb_token", "ha_webhook_url", "webhook_url"];
