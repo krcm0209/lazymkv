@@ -178,6 +178,7 @@ fn a_failed_disc_that_comes_back_behind_another_is_in_line() {
     h.deliver();
     let told = peer.updates(&id, |_| true);
     assert_eq!((places(&told), &told[0]["state"]["state"]), (vec![(Some("in_line"), "tok0")], &json!("Failed")));
+    assert_eq!(told[0]["expected"], json!("No time while it waits for the disc in the drive."));
     h.remove("tok1");
     h.deliver();
     let told = peer.updates(&id, |_| true);
@@ -275,6 +276,33 @@ fn after_an_engine_start_the_snapshot_says_whose_disc_it_is() {
     let (h, id) = failed_scan(FailureClass::Unknown, vec![]);
     h.restart();
     assert_eq!(place(&shown(&h, &id)), Some("in"));
+}
+
+/// The copy is done, and the disc went into the other drive while no engine ran. The engine gives such a disc out, but
+/// this drive does not let it go. The record keeps the drive that the disc was copied in, and the summary has the one
+/// that it is in.
+#[test]
+fn after_an_engine_start_a_copied_disc_is_in_the_drive_that_holds_it() {
+    let mut script = disc_phase();
+    script.extend([hang("Probe"), hang("Probe")]);
+    let h = Harness::new_scripted(script, json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("the work on the copy", |h| h.state_of(&id) == "Inspecting");
+    assert_eq!(places(&[shown(&h, &id)]), [(Some("in"), "tok0")]);
+    h.remove("tok0");
+    h.insert("tok1", "disc-a");
+    h.ejector().fail_next("stuck");
+    h.restart();
+    h.wait("the eject", |h| h.ejector().calls() == ["tok1"]);
+    let mut peer = Peer::open(&h);
+    assert_eq!(places(&[peer.shown(&id)]), [(Some("in"), "tok1")]);
+    assert_eq!(h.state_of(&id), "Inspecting");
+    assert_eq!(h.record(&id).drive, "tok0");
+    // Once it is in no drive, only the record's is left to name.
+    h.remove("tok1");
+    h.deliver();
+    assert_eq!(places(&peer.updates(&id, |_| true)), [(None, "tok0")]);
 }
 
 /// Every update of a job that `peer` got before the engine answers what it asks now.

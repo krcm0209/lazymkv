@@ -65,9 +65,11 @@ of the messages whose disc a drive holds.
 
 | Field | What it says |
 |---|---|
-| `disc` of a job's summary | `in`: the job has its disc in a drive. `in_line`: its disc is in a drive and waits there for the disc in work, and the job goes on by itself. Left out while its disc is in no drive |
-| `in_line` of a drive | `true` while the disc in it waits for the disc in work, with a job or without one. Left out else |
+| `disc` of a job's summary | `in`: the job has its disc in a drive. `in_line`: its disc is in a drive and waits there for its turn, and the job goes on by itself. Left out while its disc is in no drive |
+| `in_line` of a drive | `true` while the disc in it waits for its turn, with a job or without one. Left out else |
 
+- A disc waits for its turn behind the disc in work. It can also wait for a check of MakeMKV, or because lazymkv is
+  about to stop.
 - The engine works on one disc at a time. A disc that has no job yet gets one when its turn comes, so until then only
   its drive tells of it. So it is with the disc of a failed copy: it gets a new job. Only one that could not be read goes
   on with its old job.
@@ -77,7 +79,11 @@ of the messages whose disc a drive holds.
   moment before.
 - `job_update` is sent when the place changes, also when nothing else of the job does. It goes out at once, and the
   `overview` with the drive up to a second later.
-- `plain` of a failed copy asks for the disc only while `disc` is left out.
+- After an engine start a disc whose copy is done can be in another drive than the one it was copied in. `drive` then
+  names the drive that holds it, and the job's record keeps the old one.
+- `plain` of a failed copy asks for the disc only while `disc` is left out. Two sentences are exceptions. After a read
+  error it always says to clean the disc and put it in again, and for a drive of another region to put the disc in again
+  after the change.
 
 ### A message in its parts
 
@@ -94,8 +100,8 @@ more, in `plain`:
 - `message` and `sentence` keep the whole text, letter for letter, but for one word: "movie" stands where "film" stood.
 - Of `folders_closed`, `engine_restarted`, `new_version`, `new_question` and `test`, `said` is all of the text but its
   command and its details.
-- `said` of a failed copy asks for the disc only while the disc is in no drive. The whole text always has a command that
-  needs the disc.
+- `said` of a failed copy asks for the disc only while the disc is in no drive, with [two
+  exceptions](#where-a-disc-is). The whole text always has a command that needs the disc.
 - An engine from before this change sends no `plain`. A client then shows the whole text.
 - [All sentences without their command](app-status-words.md#what-lazymkv-says-about-a-disc) are listed for the app.
 

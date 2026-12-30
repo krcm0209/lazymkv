@@ -5636,11 +5636,14 @@ impl Owner {
         resumes.then_some(arrival.drive.as_str())
     }
 
-    /// Where the disc of `job` is, and its drive: that of its record, or the one in which the disc waits in line, on
-    /// which the job goes on. None while it is in no drive.
+    /// Where the disc of `job` is, and its drive: the one that holds it, or the one in which it waits in line, on which
+    /// the job goes on. After an engine start a disc whose copy is done can be in another drive than its record's. None
+    /// while it is in no drive.
     fn place_of(&self, job: &Job) -> Option<(DiscPlace, String)> {
         if self.has_disc(job) {
-            return Some((DiscPlace::In, job.record.drive.clone()));
+            // Without a drive the disc comes out of the record's right now (`has_disc`).
+            let drive = job.disc.as_ref().unwrap_or(&job.record.drive);
+            return Some((DiscPlace::In, drive.clone()));
         }
         self.disc_in_line(&job.record).map(|drive| (DiscPlace::InLine, drive.to_string()))
     }

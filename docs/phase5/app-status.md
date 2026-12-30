@@ -312,5 +312,6 @@ keep in the app, and a button for a wrong setting.
 - A failed disc that is to be tried again keeps "lazymkv tries this one again ..." until the app connects anew, if the
   engine can't write that disc's record when its turn comes.
 - A failed copy whose disc is put in again behind another one keeps its entry until its turn, since a new job begins
-  then. Only a disc that could not be read goes on with its old job, and that entry goes at once.
+  then. Until then the entry can ask for a disc that is in a drive already. Only a disc that could not be read goes on
+  with its old job, and that entry goes at once.
 - Closing the icon within a second of "Restart lazymkv" can leave the new app without the engine watching it.

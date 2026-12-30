@@ -762,7 +762,8 @@ pub struct JobSummary {
 pub enum DiscPlace {
     /// The engine has it for the job, which can go on with it.
     In,
-    /// It was put in again and waits for the disc in work. The job goes on by itself when its turn comes.
+    /// It was put in again and waits for its turn: behind the disc in work or a check of MakeMKV, or because the engine
+    /// is about to stop. The job goes on by itself when its turn comes.
     InLine,
 }
 
@@ -923,8 +924,8 @@ pub struct DriveSummary {
     pub state: DriveState,
     /// The disc's label, or None.
     pub label: Option<String>,
-    /// Its disc waits for the one in work, with a job or without one. Absent when it does not, and from an engine that
-    /// does not say. Def and use: the desktop app's status page, task 10.
+    /// Its disc waits for its turn (`DiscPlace::InLine`), with a job or without one. Absent when it does not, and from
+    /// an engine that does not say. Def and use: the desktop app's status page, task 10.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_line: bool,
 }

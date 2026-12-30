@@ -307,9 +307,9 @@ impl Picture {
             (true, false) => job.disc_left = Some(now_unix),
             (true, true) | (false, false) => {}
         }
-        // A job that has the disc of a drive tells of it from now on. But one that failed does not say that its disc
-        // has to be taken out by hand.
-        let has_it = self.disc_in(&job);
+        // A job that has the disc of a drive, or waits in line with it, tells of it from now on. But one that failed
+        // does not say that its disc has to be taken out by hand.
+        let has_it = job.has_its_disc();
         let failed = matches!(job.summary.state, State::Failed { .. });
         self.aside.retain(|aside| {
             let says_more = failed && aside.job.as_ref() == Some(&job.summary.id);
@@ -797,6 +797,10 @@ mod tests {
             picture.take(told(here(has_it.clone())), 70);
             assert_eq!((kinds(&picture), disc_in(&picture, "a")), (vec![], true), "{has_it:?}");
         }
+        // Its old job goes on with it when its turn comes. Else the page would tell of it twice, as "Next" too.
+        let mut picture = refused();
+        picture.take(told(JobSummary { disc: Some(DiscPlace::InLine), ..job("a", waits.clone(), 40) }), 70);
+        assert_eq!(kinds(&picture), [], "it waits in line for its job");
         // It waits for the user, or for the disc in work.
         let waiting = DiscWaiting { drive: E.into(), label: None, reason: "a reason".into() };
         let asks = Overview { discs_waiting: vec![waiting], ..overview(Disc) };
