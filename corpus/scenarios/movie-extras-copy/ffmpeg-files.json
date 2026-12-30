@@ -1,0 +1,9 @@
+{"responses":[
+ {"args_contain":["pipe:1",".partial","t00-00800"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".mks","t00-00800"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".partial","t01-00901"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".mks","t01-00901"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".partial","t02-00902"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".mks","t02-00902"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".partial","t03-00903"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".mks","t03-00903"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]}]}

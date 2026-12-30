@@ -9,4 +9,5 @@
  {"args_contain":["stream_disposition","t03-00903.mkv.partial"],"stdout":"header-partial-03.json"},
  {"args_contain":["stream_disposition","Making the Movie.mkv"],"stdout":"header-partial-01.json"},
  {"args_contain":["stream_disposition","Teaser.mkv"],"stdout":"header-partial-02.json"},
- {"args_contain":["stream_disposition","Extra 01 (5 min).mkv"],"stdout":"header-partial-03.json"}]}
+ {"args_contain":["stream_disposition","Extra 01 (5 min).mkv"],"stdout":"header-partial-03.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

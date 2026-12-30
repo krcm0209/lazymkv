@@ -6,4 +6,5 @@
  {"args_contain":["stream_disposition","t00-00800.mkv.partial"],"stdout":"header-partial-118.json"},
  {"args_contain":["stream_disposition","t01-00801.mkv.partial"],"stdout":"header-partial-44.json"},
  {"args_contain":["stream_disposition","t02-00802.mkv.partial"],"stdout":"header-partial-44.json"},
- {"args_contain":["stream_disposition","t03-00803.mkv.partial"],"stdout":"header-partial-44.json"}]}
+ {"args_contain":["stream_disposition","t03-00803.mkv.partial"],"stdout":"header-partial-44.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

@@ -13,4 +13,5 @@
  {"args_contain":["stream_disposition","t05-00812.mkv.partial"],"stdout":"header-partial-t06.json"},
  {"args_contain":["stream_disposition","Making the Stand-ins.mkv"],"stdout":"header-partial-t04.json"},
  {"args_contain":["stream_disposition","Gag Reel.mkv"],"stdout":"header-partial-t05.json"},
- {"args_contain":["stream_disposition","Extra 01 (4 min).mkv"],"stdout":"header-partial-t06.json"}]}
+ {"args_contain":["stream_disposition","Extra 01 (4 min).mkv"],"stdout":"header-partial-t06.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

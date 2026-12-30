@@ -4,4 +4,5 @@
  {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-episode.json"},
  {"args_contain":["stream_disposition","title_t03.mkv"],"stdout":"header-03.json"},
  {"args_contain":["stream_disposition","t03-00803.mkv.partial"],"stdout":"header-partial-03.json"},
- {"args_contain":["stream_disposition",".partial"],"stdout":"header-partial.json"}]}
+ {"args_contain":["stream_disposition",".partial"],"stdout":"header-partial.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

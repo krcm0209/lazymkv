@@ -1,4 +1,5 @@
 {"responses":[
  {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-44.json"},
  {"args_contain":["stream_disposition","title_t01.mkv"],"stdout":"header-88.json"},
- {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-44.json"}]}
+ {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-44.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

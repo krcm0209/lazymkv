@@ -2,31 +2,60 @@
 //! scan of the copy and an extraction of a title, with the folders and lines the trial showed (T36-R2 to T36-R6,
 //! T36-R17, T36-E9, T36-E10). The stand-in `makemkvcon` is run with the arguments the drivers build. Every run of the
 //! freshly copied stand-in goes through `retry_busy` (Rulings R29.c3, R29.c4).
+//!
+//! And the stand-ins' answers about FFmpeg's copies and `ffprobe`'s packet lists, in every scenario (FM-R29).
 
-use lazymkv_core::recording::files::MkvmergeIdent;
+mod common;
+
+use common::TWO_DISCS;
+use lazymkv_core::audio::pass::{ffmpeg_args, graph, parse_layouts, pass_streams};
+use lazymkv_core::disc::StreamKind;
+use lazymkv_core::ipc::OutputStream;
+use lazymkv_core::recording::files::{FfprobeStreams, MkvmergeIdent};
 use lazymkv_core::recording::header::file_header;
-use lazymkv_core::testsupport::Scratch;
-use lazymkv_engine::testkit::retry_busy;
-use lazymkv_tools::{backup_args, rip_args, scan_args, MakemkvFlags, Source};
+use lazymkv_core::testsupport::{Scratch, ScratchExt};
+use lazymkv_core::tracks::layout::{Layout, OutputTrack};
+use lazymkv_core::verify::VerifyReport;
+use lazymkv_engine::testkit::{retry_busy, BusyRetry};
+use lazymkv_platform::fakes::FakeHost;
+use lazymkv_platform::StdProcessGuard;
+use lazymkv_tools::ffmpeg::progress_args;
+use lazymkv_tools::{
+    backup_args, copy_counts, count_differences, evidence_args, final_args, header_args, layouts_args, packets_args,
+    piece_args, piece_differences, pieces, probe_args, proxy_check_args, read_piece, rip_args, scan_args,
+    streamhash_args, CancelToken, Limits, MakemkvFlags, Piece, Source, ToolCtx, TrackPair,
+};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 const BASE: [&str; 3] = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
 
-/// A stand-in `makemkvcon64` with the scenario folders `layers` laid over each other, in order (as the harness does).
-fn stand_in(scratch: &Scratch, layers: &[&str]) -> PathBuf {
+fn scenarios() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios")
+}
+
+/// The scenario folders `layers` laid over each other, in order (as the harness does), in the folder of tools.
+fn lay(scratch: &Scratch, layers: &[&str]) -> PathBuf {
     let tools = scratch.0.join("tools");
     fs::create_dir_all(&tools).unwrap();
-    let scenarios = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios");
     for layer in layers {
-        for entry in fs::read_dir(scenarios.join(layer)).unwrap_or_else(|e| panic!("scenario {layer}: {e}")) {
+        for entry in fs::read_dir(scenarios().join(layer)).unwrap_or_else(|e| panic!("scenario {layer}: {e}")) {
             let entry = entry.unwrap();
             fs::copy(entry.path(), tools.join(entry.file_name())).unwrap();
         }
     }
+    tools
+}
+
+/// A stand-in `makemkvcon64` over `lay`'s folder.
+fn stand_in(scratch: &Scratch, layers: &[&str]) -> PathBuf {
+    let tools = lay(scratch, layers);
     let program = tools.join(format!("makemkvcon64{EXE}"));
     fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &program).unwrap();
     program
@@ -363,4 +392,385 @@ fn both_answers_say_the_same() {
         }
     }
     assert_eq!((pairs, new_files), (56, 56), "pairs, and headers in ffprobe's form");
+}
+
+// ---- FFmpeg's copies and ffprobe's packet lists (FM-R29) ----
+
+fn scenario_names() -> Vec<String> {
+    let entries = fs::read_dir(scenarios()).unwrap();
+    let mut names: Vec<String> = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// The folders that the tests lay under the scenario `name`, and `name` on top. The stacks are those of `cases`,
+/// `TWO_SUBS` and `TWO_DISCS`; the rest follows the names, and lies over `movie-direct`.
+fn stack_of(name: &str) -> Vec<&str> {
+    let listed = cases().into_iter().map(|case| case.layers).chain([TWO_SUBS.to_vec(), TWO_DISCS.to_vec()]);
+    for layers in listed {
+        if let Some(at) = layers.iter().position(|layer| *layer == name) {
+            return layers[..=at].to_vec();
+        }
+    }
+    let under: &[&str] = match name {
+        "movie-direct" => return vec!["movie-direct"],
+        "movie-extras-copy" => &["movie-extras"],
+        "movie-direct-rivals-longer" => &["movie-direct-rivals"],
+        "tv-copy" | "tv-copy-dvd" => &["tv-copy-plan"],
+        "tv-direct-unmapped-extra" => &["tv-direct-unmapped"],
+        "tv-extras" => &["tv-mapped-season"],
+        "tv-unknown-feature-d2" => &["tv-mapped-season", "tv-unknown-season", "tv-unknown-feature"],
+        _ if name.starts_with("movie-direct-two-subs-") => &["movie-direct-two-subs"],
+        _ if name.starts_with("movie-direct-copy") => &BASE[1..],
+        _ if name.starts_with("tv-mapped-") => &["tv-mapped-season"],
+        _ if name.starts_with("tv-un") => &TWO_DISCS[1..4],
+        _ => &[],
+    };
+    [&["movie-direct"][..], under, &[name]].concat()
+}
+
+/// The answers of one answer file of the laid folder; none when there is no such file.
+fn answers(tools: &Path, file: &str) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(tools.join(file)) else { return Vec::new() };
+    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{file}: {error}"));
+    parsed["responses"].as_array().unwrap().clone()
+}
+
+/// The answers that a run with `args` fits, in their order, as the stand-in matches them.
+fn fitting<'a>(answers: &'a [Value], args: &[String]) -> Vec<&'a Value> {
+    let fits = |answer: &&Value| {
+        let needles = answer["args_contain"].as_array().unwrap().iter().map(|needle| needle.as_str().unwrap());
+        needles.into_iter().all(|needle| args.iter().any(|arg| arg.contains(needle)))
+    };
+    answers.iter().filter(fits).collect()
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|word| word.to_string()).collect()
+}
+
+/// The paths of a job's files, as the engine names them as far as the answers ask: by the title's key.
+struct Files {
+    root: PathBuf,
+    /// The title keys that `mkvmerge`'s answers name, or a film's two.
+    keys: Vec<String>,
+}
+
+impl Files {
+    fn new(root: &Path, old: &[Value]) -> Files {
+        let needles = old.iter().flat_map(|answer| answer["args_contain"].as_array().unwrap());
+        let key = |needle: &str| {
+            let key = needle.split('.').next().unwrap_or_default();
+            let shaped = key.len() == 9 && key.starts_with('t') && key.as_bytes()[3] == b'-';
+            shaped.then(|| key.to_string())
+        };
+        let found: BTreeSet<String> = needles.filter_map(|needle| key(needle.as_str().unwrap())).collect();
+        let mut keys: Vec<String> = found.into_iter().collect();
+        if keys.is_empty() {
+            keys = words(&["t00-00800", "t01-00801"]);
+        }
+        Files { root: root.to_path_buf(), keys }
+    }
+
+    fn raw(&self, key: &str) -> PathBuf {
+        self.root.join("staging").join(key).join(format!("title_t{}.mkv", &key[1..3]))
+    }
+
+    fn partial(&self, key: &str) -> PathBuf {
+        self.root.join("library").join(format!("j-1-{key}.mkv.partial"))
+    }
+
+    fn subtitles(&self, key: &str) -> PathBuf {
+        self.root.join("work").join(format!("j-1-{key}")).join("evidence.mks")
+    }
+
+    /// The files whose headers `mkvmerge`'s answers give: rips, finished files and files of the library.
+    fn identified(&self, old: &[Value]) -> Vec<PathBuf> {
+        let mut files = BTreeSet::new();
+        for answer in old.iter().filter(|answer| answer["args_contain"][0] == "-J") {
+            let needle = answer["args_contain"][1].as_str().unwrap();
+            match needle.strip_prefix("title_t") {
+                Some(rest) => {
+                    files.insert(self.root.join("staging").join("t").join(format!("title_t{rest}")));
+                }
+                None if needle == ".partial" => files.extend(self.keys.iter().map(|key| self.partial(key))),
+                None if needle.ends_with(".partial") => {
+                    files.insert(self.partial(needle.split('.').next().unwrap()));
+                }
+                None => {
+                    files.insert(self.root.join("library").join(needle));
+                }
+            }
+        }
+        files.into_iter().collect()
+    }
+
+    /// The final copy of `key` with `ffmpeg`: a picture alone.
+    fn copy(&self, key: &str) -> Vec<String> {
+        let video = OutputTrack {
+            stream: 0, kind: StreamKind::Video, language: None, name: None, default: true, forced: false,
+            hearing_impaired: false, original: false, commentary: false, visual_impaired: false,
+        };
+        let layout = Layout { tracks: vec![video], chapters_kept: true };
+        let staged = VerifyReport {
+            duration_ok: true, expected_seconds: 7150.0, file_seconds: 7150.0, chapters_ok: true, scan_chapters: 12,
+            file_chapters: 12, tracks_ok: true, pairs: vec![(0, Some(0))], extra_tracks: vec![],
+            unknown_removed: vec![], mismatches: vec![], unchecked: vec![], read_errors: vec![], ok: true,
+        };
+        let header = file_header(&fs::read(scenarios().join("movie-direct/header-raw.json")).unwrap()).unwrap();
+        final_args(&self.partial(key), &layout, &staged, &header, &self.raw(key)).unwrap()
+    }
+
+    /// The same run as `mkvmerge` got it, as far as its answers ask: into `to` from the rip of `key`.
+    fn remux(&self, to: &Path, key: &str) -> Vec<String> {
+        words(&["--gui-mode", "-o", &to.display().to_string(), &self.raw(key).display().to_string()])
+    }
+}
+
+/// The level pass of `movie-direct`'s film, with the arguments the engine builds for it.
+fn level_pass(raw: &Path) -> Vec<String> {
+    let film = scenarios().join("movie-direct");
+    let probed = fs::read(film.join("ffprobe-streams.json")).unwrap();
+    let probed: FfprobeStreams = serde_json::from_slice(&probed).unwrap();
+    let layouts = parse_layouts(&fs::read_to_string(film.join("ffmpeg-layouts.txt")).unwrap()).unwrap();
+    let graph = graph(&pass_streams(&probed.streams), 1, &[], &layouts, true, 0);
+    [progress_args(), ffmpeg_args(&raw.display().to_string(), &graph, true, Some("audio-proxy.mka.partial"))].concat()
+}
+
+/// FM-R29: in every scenario, laid as the tests lay it, each run of `ffmpeg` and `ffprobe` fits one answer, or as
+/// many as the old answers give in turn. What `mkvmerge` answers, the two answer too: a header as often, a remux and
+/// a subtitle extraction by one copy each. The answers of the other runs stay as they were.
+#[test]
+fn no_run_fits_two_answers() {
+    let mut rips = 0;
+    for name in scenario_names() {
+        let scratch = Scratch::new("copy-answers");
+        let tools = lay(&scratch, &stack_of(&name));
+        let old = answers(&tools, "mkvmerge.json");
+        let [ffmpeg, ffmpeg_files, ffprobe, ffprobe_files] =
+            ["ffmpeg.json", "ffmpeg-files.json", "ffprobe.json", "ffprobe-files.json"].map(|f| answers(&tools, f));
+        let files = Files::new(&scratch.0, &old);
+        // How many answers of each file a run fits.
+        let count = |all: &[Value], args: &[String]| fitting(all, args).len();
+
+        for file in files.identified(&old) {
+            let before = count(&old, &words(&["-J", &file.display().to_string()]));
+            let args = header_args(&file);
+            let now = (count(&ffprobe_files, &args), count(&ffprobe, &args));
+            assert_eq!(now, (before, 0), "{name}: header of {}", file.display());
+        }
+        for key in &files.keys {
+            for (args, before) in [
+                (files.copy(key), count(&old, &files.remux(&files.partial(key), key))),
+                (evidence_args(&files.subtitles(key), &[3], &files.raw(key)),
+                    count(&old, &files.remux(&files.subtitles(key), key))),
+            ] {
+                let now = (count(&ffmpeg_files, &args), count(&ffmpeg, &args));
+                assert_eq!(now, (before.min(1), 0), "{name}: {args:?}");
+            }
+            for file in [files.raw(key), files.partial(key)] {
+                for piece in [Piece::Whole, Piece::Start, Piece::Middle, Piece::End] {
+                    let args = piece_args(&file, piece, 7150);
+                    let now = (count(&ffprobe_files, &args), count(&ffprobe, &args));
+                    assert_eq!(now, (usize::from(!old.is_empty()), 0), "{name}: {args:?}");
+                }
+            }
+        }
+        rips += usize::from(!old.is_empty());
+
+        // The runs that are not new. A clip is measured twice, with two answers in turn.
+        let raw = files.raw("t00-00800");
+        let filter = level_pass(&raw);
+        for (args, most) in [
+            (filter, 2),
+            (streamhash_args(&raw, "streamhash.txt"), 1),
+            (layouts_args(), 1),
+            (words(&["-version"]), 1),
+        ] {
+            assert_eq!(count(&ffmpeg_files, &args), 0, "{name}: ffmpeg {args:?}");
+            assert!(count(&ffmpeg, &args) <= most, "{name}: ffmpeg {args:?}");
+        }
+        for args in [
+            probe_args(&raw),
+            packets_args(0, &files.subtitles("t00-00800")),
+            proxy_check_args("audio-proxy.mka.partial"),
+            words(&["-version"]),
+        ] {
+            assert_eq!(count(&ffprobe_files, &args), 0, "{name}: ffprobe {args:?}");
+            assert!(count(&ffprobe, &args) <= 1, "{name}: ffprobe {args:?}");
+        }
+    }
+    assert!(rips > 30, "{rips} scenarios hold a rip");
+}
+
+/// Each copy ends as `mkvmerge`'s answer for the same run did, with FFmpeg's codes (2 and 1 are both 1 but for a
+/// warned extraction, which answers 1), and makes the same file: a hanging one before it hangs.
+#[test]
+fn the_copies_answers_say_what_mkvmerge_said() {
+    for name in scenario_names() {
+        let scratch = Scratch::new("copy-said");
+        let tools = lay(&scratch, &stack_of(&name));
+        let old = answers(&tools, "mkvmerge.json");
+        let new = answers(&tools, "ffmpeg-files.json");
+        let files = Files::new(&scratch.0, &old);
+        for key in &files.keys {
+            for (args, to) in [
+                (files.copy(key), files.partial(key)),
+                (evidence_args(&files.subtitles(key), &[3], &files.raw(key)), files.subtitles(key)),
+            ] {
+                let before = fitting(&old, &files.remux(&to, key));
+                let Some(before) = before.first() else { continue };
+                let now = fitting(&new, &args);
+                let now = *now.first().unwrap_or_else(|| panic!("{name}: no answer for {args:?}"));
+                let shown = format!("{name}: {now}");
+                let code = |answer: &Value| answer["exit_code"].as_i64().unwrap_or(0);
+                assert_eq!(code(now), code(before).min(1), "{shown}");
+                assert_eq!(now["hang_after_line"], before["hang_after_line"], "{shown}");
+                let made = |answer: &Value| {
+                    let lists = ["creates_first", "creates"].map(|list| answer[list].as_array().cloned());
+                    lists.into_iter().flatten().flatten().map(|create| create["copy_from"].clone()).collect::<Vec<_>>()
+                };
+                assert_eq!(made(now), made(before), "{shown}");
+                if !now["hang_after_line"].is_null() {
+                    assert_eq!(now["creates"], Value::Null, "{shown}: the file is there before the run hangs");
+                }
+                let named = [&now["stdout"], &now["stderr"]].into_iter().cloned().chain(made(now));
+                for file in named.filter_map(|file| file.as_str().map(String::from)) {
+                    assert!(tools.join(&file).is_file(), "{shown}: {file}");
+                }
+            }
+        }
+    }
+}
+
+/// The stand-in `ffmpeg` with a copy's own arguments: it prints its progress and its report and makes the file, and a
+/// hanging one has made the file and prints no progress.
+#[test]
+fn the_stand_in_ffmpeg_makes_the_file_and_reports() {
+    for (name, hangs) in [("movie-direct", false), ("movie-direct-remux-hang", true)] {
+        let scratch = Scratch::new("copy-runs");
+        let tools = lay(&scratch, &stack_of(name));
+        let program = tools.join(format!("ffmpeg{EXE}"));
+        fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &program).unwrap();
+        let files = Files::new(&scratch.0, &[]);
+        let (key, partial) = ("t00-00800", files.partial("t00-00800"));
+        fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        let args = files.copy(key);
+        let spawned = || Command::new(&program).args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = retry_busy(spawned).unwrap();
+        if hangs {
+            let deadline = Instant::now() + common::WAIT;
+            while !partial.is_file() {
+                assert!(Instant::now() < deadline, "{name}: no partial file");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(child.try_wait().unwrap().is_none(), "{name}: the copy ended on its own");
+            child.kill().unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        if hangs {
+            assert_eq!(said, "", "{name}");
+            continue;
+        }
+        assert_eq!(output.status.code(), Some(0), "{name}");
+        assert!(said.lines().any(|line| lazymkv_tools::copied_bytes(line).is_some_and(|b| b > 0)), "{name}: {said}");
+        let counts = copy_counts(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!((counts.read.len(), counts.written.len()), (6, 6), "{name}");
+        assert!(partial.is_file(), "{name}");
+    }
+}
+
+/// The finished file's tracks by the rip's, for the four scenarios whose headers hold MakeMKV's numbers: as their
+/// `header-partial.json` lists them, or `movie-direct`'s.
+const NUMBERED: [(&str, &[u32]); 4] = [
+    ("movie-direct-marked-first", &[0, 2, 3]),
+    ("movie-direct-three-audio", &[0, 1]),
+    ("movie-direct-two-audio", &[0, 1, 2]),
+    ("movie-direct-two-audio-alike", &[0, 1, 2]),
+];
+
+/// FM-R16: the report that a copy of a scenario prints agrees with the numbers in the headers of its rips. Without
+/// such numbers its six tracks are equal, so that any tracks may be kept in any order.
+#[test]
+fn the_reports_agree_with_the_headers() {
+    let mut copies = 0;
+    for name in scenario_names() {
+        let scratch = Scratch::new("copy-reports");
+        let tools = lay(&scratch, &stack_of(&name));
+        let counts = copy_counts(&fs::read_to_string(tools.join("copy-report.txt")).unwrap_or_default());
+        if answers(&tools, "ffmpeg-files.json").is_empty() {
+            continue;
+        }
+        copies += 1;
+        assert_eq!(counts.read.keys().copied().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5], "{name}");
+        assert_eq!(counts.written.len(), 6, "{name}");
+        let kept = NUMBERED.iter().find(|(numbered, _)| *numbered == name).map(|(_, kept)| *kept);
+        if kept.is_none() {
+            let all: BTreeSet<_> = counts.read.values().chain(counts.written.values()).map(|c| (c.packets, c.bytes))
+                .collect();
+            assert_eq!(all.len(), 1, "{name}: {all:?}");
+        }
+        for answer in answers(&tools, "ffprobe-files.json") {
+            let needles = &answer["args_contain"];
+            let raw = needles[1].as_str().is_some_and(|needle| needle.starts_with("title_t"));
+            let Some(file) = answer["stdout"].as_str().filter(|_| raw) else { continue };
+            // A header that fails holds nothing.
+            let bytes = fs::read(tools.join(file)).unwrap_or_else(|error| panic!("{name}: {file}: {error}"));
+            let Ok(header) = file_header(&bytes) else { continue };
+            let rip: Vec<u32> = header.tracks.iter().map(|track| track.id as u32).collect();
+            let pairs: Vec<TrackPair> = kept.map_or(rip, <[u32]>::to_vec).into_iter().enumerate()
+                .map(|(finished, rip)| TrackPair { rip, finished: finished as u32, kind: StreamKind::Audio })
+                .collect();
+            assert_eq!(count_differences(&pairs, &header, &counts), Vec::<String>::new(), "{name}: {file}");
+        }
+    }
+    assert!(copies > 30, "{copies} scenarios copy");
+}
+
+/// The one packet list of the stand-ins passes the check of the pieces for every stand-in film and whatever is kept:
+/// the pairs are (the rip's track, the finished file's), the picture first.
+#[test]
+fn one_packet_list_passes_every_piece() {
+    let scratch = Scratch::new("copy-pieces");
+    let tools = lay(&scratch, &["movie-direct"]);
+    let program = tools.join(format!("ffprobe{EXE}"));
+    fs::copy(env!("CARGO_BIN_EXE_fake-tool"), &program).unwrap();
+    scratch.write("tools/rip.mkv", b"rip");
+    let host = FakeHost::new("2026-10-23", 1_800_000_000);
+    let limits = Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
+        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10), stall: Duration::from_secs(60),
+        no_line: Duration::from_secs(60), read_error_rate: 20, read_errors: Duration::from_secs(60) };
+    let (on_output, on_progress) = (|_: OutputStream, _: &str| {}, |_: f64| {});
+    let ctx = ToolCtx { guard: &BusyRetry(StdProcessGuard), host: &host, limits: &limits,
+        cancel: CancelToken::default(), on_output: &on_output, on_progress: &on_progress };
+    let kept: [&[(u32, u32)]; 4] = [
+        &[(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)],
+        &[(0, 0), (5, 1), (2, 2), (1, 3)],
+        &[(3, 0), (0, 1), (4, 2)],
+        &[(0, 0)],
+    ];
+    for seconds in [180, 239, 240, 600, 7680] {
+        for tracks in kept {
+            let pairs: Vec<TrackPair> = tracks.iter().enumerate().map(|(at, (rip, finished))| {
+                let kind = [StreamKind::Video, StreamKind::Audio, StreamKind::Subtitles][at.min(2)];
+                TrackPair { rip: *rip, finished: *finished, kind }
+            }).collect();
+            for &piece in pieces(seconds) {
+                let read = |streams: Vec<u32>| {
+                    let (file, out) = (tools.join("rip.mkv"), scratch.0.join("piece"));
+                    read_piece(&ctx, &program, &file, piece, seconds, &streams, &out).unwrap()
+                        .unwrap_or_else(|message| panic!("{seconds} s, {piece:?}: {message}"))
+                };
+                let rip = read(pairs.iter().map(|pair| pair.rip).collect());
+                let finished = read(pairs.iter().map(|pair| pair.finished).collect());
+                let differences = piece_differences(&pairs, piece, seconds, &rip, &finished);
+                assert_eq!(differences, Vec::<String>::new(), "{seconds} s, {piece:?}, {tracks:?}");
+                // The piece is not passed for want of packets: its ends hold one of every track.
+                if piece != Piece::Middle {
+                    assert!(pairs.iter().all(|pair| rip.packets(pair.rip) == 2), "{seconds} s, {piece:?}");
+                }
+            }
+        }
+    }
 }
