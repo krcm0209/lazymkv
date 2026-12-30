@@ -238,6 +238,16 @@ fn filed_whole(h: &Harness) -> String {
     id
 }
 
+/// Makes every remux of `key` but the first one fail.
+fn later_remux_fails(h: &Harness, key: &str) {
+    let path = h.tools().join("mkvmerge.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let needles = json!(["--gui-mode", "-o", key]);
+    let mut answers = scenario["responses"].as_array_mut().unwrap().iter_mut();
+    answers.rfind(|answer| answer["args_contain"] == needles).unwrap()["exit_code"] = json!(2);
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
 #[test]
 fn an_extra_filed_with_every_track_is_made_again() {
     let h = two_names();
@@ -265,13 +275,7 @@ fn an_extra_that_cannot_be_made_again_keeps_its_file() {
     let h = two_names();
     let id = filed_whole(&h);
     let old = title(&h.record(&id), EXTRAS[0]).in_library.clone();
-    // The first answer has been given, so this is the later one.
-    let path = h.tools().join("mkvmerge.json");
-    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let needles = json!(["--gui-mode", "-o", EXTRAS[0]]);
-    let mut answers = scenario["responses"].as_array_mut().unwrap().iter_mut();
-    answers.rfind(|answer| answer["args_contain"] == needles).unwrap()["exit_code"] = json!(2);
-    put(&path, &serde_json::to_vec(&scenario).unwrap());
+    later_remux_fails(&h, EXTRAS[0]);
     review(&h, &id, "refinalise", the_film_again());
     assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
     h.settle();
@@ -304,4 +308,216 @@ fn an_extra_filed_with_every_track_is_known_on_a_second_disc() {
     recorded(&h, &id, FOLDER, [None, Some(MAKING), Some(TEASER)]);
     let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
     assert!(note.starts_with("t01-00901: left out: ") && note.ends_with(THERE), "{note}");
+}
+
+// ---- Two extras with the same picture and sound ----
+
+/// Why title 2 is left out when title 1 is there: the note without the title's key.
+const LEFT_OUT: &str =
+    "left out: same picture and sound as Making the Movie; only its Japanese subtitles are missing there";
+
+/// Checks that the job is filed with the movie, title 1 under the name of title 2, and the trailer.
+fn filed_once(h: &Harness, id: &str) {
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+    assert_eq!(in_library(h), beside(FOLDER, &[MAKING, TEASER]), "{}", job_log(h, id));
+    recorded(h, id, FOLDER, [Some(MAKING), None, Some(TEASER)]);
+    assert_eq!(notes(h, id), [format!("t02-00902: {LEFT_OUT}")]);
+    assert_eq!(h.record(id).notes.len(), 1, "{:?}", h.record(id).notes);
+}
+
+/// Fault 2 of the first real disc with extras.
+#[test]
+fn an_extra_with_the_same_picture_and_sound_is_filed_once() {
+    let h = twice();
+    let id = run_job(&h, "tok0", DISC);
+    filed_once(&h, &id);
+    assert_eq!(remuxes(&h), [1, 1, 0, 1]);
+    assert_eq!(logged(&h, &id, &format!("t02-00902: {LEFT_OUT}")), 1);
+    assert!(filed_words(&h).contains("with 2 extras. The file is "), "{}", filed_words(&h));
+}
+
+#[test]
+fn the_extra_with_the_chosen_subtitles_stays() {
+    let h = answered(json!({"extras": "keep", "subtitle_languages": ["eng", "jpn"]}));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER]));
+    recorded(&h, &id, FOLDER, [None, Some(MAKING), Some(TEASER)]);
+    let french = "same picture and sound as Making the Movie; only its French subtitles are missing there";
+    assert_eq!(notes(&h, &id), [format!("t01-00901: left out: {french}")]);
+    assert_eq!(remuxes(&h), [1, 0, 1, 1]);
+
+    // Each has some that the other one lacks.
+    let h = answered(json!({"extras": "keep", "subtitle_languages": ["eng", "fra", "jpn"]}));
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    recorded(&h, &id, FOLDER, [Some(UNNAMED), Some(MAKING), Some(TEASER)]);
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
+}
+
+/// Review Focus 1: the counts in the headers are the same, but the sound is not.
+#[test]
+fn the_same_scenes_with_a_commentary_are_filed_too() {
+    let h = twice();
+    let commentary = |answer: &mut Value| answer["stdout"] = json!("hashes-02-commentary.txt");
+    change_answer(&h, "ffmpeg.json", &["streamhash", "title_t02.mkv"], commentary);
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    assert_eq!(in_library(&h), beside(FOLDER, &[UNNAMED, MAKING, TEASER]));
+    recorded(&h, &id, FOLDER, [Some(UNNAMED), Some(MAKING), Some(TEASER)]);
+    assert_eq!(notes(&h, &id), Vec::<String>::new());
+}
+
+/// Review Focus 3: the repeat is not lost with the extra that it repeats.
+#[test]
+fn a_repeat_is_filed_when_the_other_one_cannot_be() {
+    let h = twice();
+    change_answer(&h, "mkvmerge.json", &["--gui-mode", "-o", EXTRAS[0]], |remux| remux["exit_code"] = json!(2));
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER]));
+    recorded(&h, &id, FOLDER, [None, Some(MAKING), Some(TEASER)]);
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t01-00901: left out: ") && !note.contains("same picture"), "{note}");
+}
+
+/// Review Focus 5.
+#[test]
+fn a_stop_after_the_first_one_files_no_repeat() {
+    let h = twice();
+    hold_without_watchdogs(&h);
+    hang_the_first_remux(&h, EXTRAS[2]);
+    h.insert("tok0", DISC);
+    let id = job_of(&h, DISC);
+    h.wait("the trailer's partial file", |h| partial_of(h, &id, EXTRAS[2]).is_file());
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    filed_once(&h, &id);
+    assert_eq!(remuxes(&h), [1, 1, 0, 2]);
+}
+
+/// Review Focus 4: a job of the version before this one, which had filed both of them, is filed again.
+#[test]
+fn filing_again_takes_the_repeat_out_of_the_library() {
+    let h = twice();
+    let id = filed_whole(&h);
+    recorded(&h, &id, FOLDER, [Some(UNNAMED), Some(MAKING), Some(TEASER)]);
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    filed_once(&h, &id);
+    assert!(!h.library().join(FOLDER).join("Other").exists());
+    let bytes = |file: PathBuf| fs::read(file).unwrap();
+    let made = h.tools().join("proxy-placeholder.mka");
+    assert_eq!(bytes(h.library().join(FOLDER).join(MAKING)), bytes(made), "title 1's remux");
+    assert_eq!(remuxes(&h), [2, 2, 1, 1]);
+
+    // And once more: nothing changes. The file there is title 1's now.
+    change_answer(&h, "mkvmerge.json", &["-J", "Making the Movie.mkv"], |answer| {
+        answer["stdout"] = json!("partial-ident-01.json");
+    });
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    filed_once(&h, &id);
+    assert_eq!(remuxes(&h), [3, 2, 1, 1]);
+}
+
+#[test]
+fn a_repeat_s_file_that_the_user_has_changed_stays() {
+    let h = twice();
+    let id = filed_whole(&h);
+    let theirs = h.library().join(FOLDER).join(MAKING);
+    fs::write(&theirs, THEIRS).unwrap();
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    let second = "Featurettes/Making the Movie (2).mkv";
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, second, TEASER]));
+    assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
+    recorded(&h, &id, FOLDER, [Some(second), None, Some(TEASER)]);
+    let record = h.record(&id);
+    let kept: Vec<&str> =
+        record.notes.iter().filter(|noted| noted.note == Note::OldFileKept).map(|noted| &*noted.detail).collect();
+    let [kept] = kept[..] else { panic!("{kept:?}") };
+    assert!(kept.starts_with("t02-00902: ") && kept.contains(theirs.to_str().unwrap()), "{kept}");
+}
+
+/// Title 1 was to take the name and the place of title 2's file, but its new file cannot be made.
+#[test]
+fn both_files_stay_when_the_one_cannot_take_the_other_s_place() {
+    let h = twice();
+    let id = filed_whole(&h);
+    later_remux_fails(&h, EXTRAS[0]);
+    review(&h, &id, "refinalise", the_film_again());
+    assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[UNNAMED, MAKING, TEASER]), "{}", job_log(&h, &id));
+    recorded(&h, &id, FOLDER, [Some(UNNAMED), Some(MAKING), Some(TEASER)]);
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t01-00901: left out: ") && !note.contains("same picture"), "{note}");
+}
+
+#[test]
+fn a_second_disc_files_neither_of_the_two() {
+    let h = twice();
+    let first = run_job(&h, "tok0", DISC);
+    filed_once(&h, &first);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("rip_again", json!({"job": first}));
+    h.remove("tok0");
+    h.insert("tok0", DISC);
+    let second = first.replace("-1", "-2");
+    h.wait("the second job is held", |h| h.job_ids().contains(&second) && logged_state(h, &second) == "NeedsReview");
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": second}))).unwrap();
+    let answers = answers_of(&doc, &[(collision_item(&doc).id, "keep_both".to_string())]).unwrap();
+    let overrides = serde_json::to_value(&answers.overrides).unwrap();
+    c.ok("review_action", json!({"job": second, "action": "approve", "overrides": overrides}));
+    wait_filed(&h, &second);
+    h.settle();
+    let copy = format!("{FOLDER} - 1080p 2.mkv");
+    assert_eq!(in_library(&h), beside(FOLDER, &[&copy, MAKING, TEASER]));
+    recorded(&h, &second, FOLDER, [None, None, None]);
+    let at = |extra: &str| h.library().join(FOLDER).join(extra);
+    let [one, two, three] = &notes(&h, &second)[..] else { panic!("{:?}", notes(&h, &second)) };
+    for (note, key, extra) in [(one, EXTRAS[0], MAKING), (three, EXTRAS[2], TEASER)] {
+        let shown = note.strip_prefix(&format!("{key}: left out: ")).and_then(|rest| rest.strip_suffix(THERE));
+        assert_eq!(shown.map(Path::new), Some(at(extra).as_path()), "{note}");
+    }
+    assert_eq!(*two, format!("t02-00902: {LEFT_OUT}"));
+    assert_eq!(remuxes(&h), [2, 1, 0, 1]);
+}
+
+/// A show's extra without a name that is its Gag Reel once more.
+#[test]
+fn extras_of_a_show_repeat_too() {
+    let h = a_show_with_extras();
+    let scan = h.tools().join("scan.txt");
+    let longer = |text: String| {
+        let text = text.replace("TINFO:6,9,0,\"0:04:00\"", "TINFO:6,9,0,\"0:06:00\"");
+        text.replace("TINFO:6,8,0,\"1\"", "TINFO:6,8,0,\"2\"")
+    };
+    put(&scan, longer(fs::read_to_string(&scan).unwrap()).as_bytes());
+    for needles in [["-J", "title_t06.mkv"], ["-J", "t05-00812.mkv.partial"]] {
+        change_answer(&h, "mkvmerge.json", &needles, |answer| {
+            answer["stdout"] = json!(answer["stdout"].as_str().unwrap().replace("t06", "t05"));
+        });
+    }
+    let ffmpeg = h.tools().join("ffmpeg.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&ffmpeg).unwrap()).unwrap();
+    for file in ["title_t05.mkv", "title_t06.mkv"] {
+        let answer = json!({"args_contain": ["streamhash", file], "stdout": "hashes.txt"});
+        scenario["responses"].as_array_mut().unwrap().push(answer);
+    }
+    put(&ffmpeg, &serde_json::to_vec(&scenario).unwrap());
+    let hashes = format!("0,v,MD5={}\n1,a,MD5={}\n", "a".repeat(32), "b".repeat(32));
+    fs::write(h.tools().join("hashes.txt"), hashes).unwrap();
+    let id = run_job(&h, "tok0", DISC);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let files = [FIRST, SECOND_AND_THIRD, FOURTH, SHOWS_MAKING, GAG_REEL];
+    assert_eq!(files_under(&h.shows()), of_the_show(&files), "{}", job_log(&h, &id));
+    let why = "same picture, sound and subtitles as Season 01 - Gag Reel";
+    assert_eq!(notes(&h, &id), [format!("t05-00812: left out: {why}")]);
 }
