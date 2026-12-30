@@ -197,7 +197,9 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
         Command::Check(asked) => run_check(needs.pc, asked),
         Command::Stop { how, removal, watch, answer: None } => run_stop(needs, how, removal, watch),
         Command::Stop { how, removal, watch, answer: Some(file) } => {
-            answered_stop(needs, how, removal, watch, file, env.err)
+            // It leaves the answer empty.
+            let end = || std::process::exit(1);
+            answered_stop(needs, how, removal, watch, file, env.err, end)
         }
         Command::Start => run_start(needs),
         Command::Undo { all } => run_undo(needs.pc, all),
@@ -239,7 +241,8 @@ fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
     }
 }
 
-/// `run_stop` for a Setup that reads the answer from `file` and can ask for the end beside it.
+/// `run_stop` for a Setup that reads the answer from `file` and can ask for the end beside it. `end` ends the program,
+/// as the end of Setup does in `run_stop`.
 fn answered_stop(
     needs: SetupNeeds,
     how: How,
@@ -247,24 +250,33 @@ fn answered_stop(
     watch: Option<u32>,
     file: PathBuf,
     err: &mut dyn Write,
+    end: impl FnOnce() + Send + 'static,
 ) -> (i32, String) {
     let answer = match AnswerFile::open(&file) {
         Ok(answer) => answer,
         Err(reason) => return (1, format!("lazymkv could not write its answer for Setup: {reason}")),
     };
-    // It ends the program as the end of Setup does in `run_stop`, and leaves the answer empty.
-    let end = || std::process::exit(1);
     if end_asked(&file) {
         end();
+        return (1, "Setup asked for the end.".to_string());
     }
+    // It looks until `answered` is dropped.
+    let (answered, waiting) = channel::<()>();
     let look = move || {
-        while !end_asked(&file) {
-            thread::sleep(END_LOOK);
+        while waiting.recv_timeout(END_LOOK) == Err(RecvTimeoutError::Timeout) {
+            if end_asked(&file) {
+                return end();
+            }
         }
-        end();
     };
     let (code, sentence) = match thread::Builder::new().name("lazymkv-setup-end".into()).spawn(look) {
-        Ok(_) => run_stop(needs, how, removal, watch),
+        Ok(looker) => {
+            let stopped = run_stop(needs, how, removal, watch);
+            // Nobody looks any more when the answer says that it is done.
+            drop(answered);
+            let _ = looker.join();
+            stopped
+        }
         Err(error) => (1, format!("lazymkv could not watch Setup: {error}")),
     };
     if let Err(error) = answer.give(code, &sentence) {
@@ -364,7 +376,8 @@ fn read_undo(words: &[String]) -> Result<Command, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
+    use std::path::Path;
+    use std::sync::mpsc::{channel, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
@@ -523,6 +536,61 @@ mod tests {
         let (code, ..) = ctl(&["setup", "stop", "--watch", "7", "--answer", path], Some(&idle()));
         assert_eq!(code, 1);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\nSetup has ended.");
+    }
+
+    /// `answered_stop` with `--wait` and an end that only says that it was called.
+    fn waiting_stop(pc: &FakePc, connector: Connector, file: &Path, called: Sender<()>) -> (i32, String) {
+        let needs = SetupNeeds { pc, connector };
+        let end = move || called.send(()).unwrap();
+        answered_stop(needs, How::Wait, false, None, file.to_path_buf(), &mut Vec::new(), end)
+    }
+
+    #[test]
+    fn an_end_that_is_asked_for_at_the_start_asks_nothing() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        std::fs::write(scratch.0.join("answer.txt.end"), "").unwrap();
+        let (engine, asked) = answers(|id| reply_ok(Some(id), json!({})));
+        let (called, ended) = channel();
+        let (code, _) = waiting_stop(&runs(ENGINE), Arc::new(engine.connector.clone()), &file, called);
+        assert_eq!((code, ended.try_recv()), (1, Ok(())));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(engine.connections(), 0);
+    }
+
+    #[test]
+    fn an_end_that_is_asked_for_while_the_stop_waits_is_heard() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        let (called, ended) = channel();
+        let end_file = scratch.0.join("answer.txt.end");
+        let (tell, heard) = channel();
+        let engine = served(move |mut stream| {
+            greet(&mut stream, "0.2.0");
+            let (id, ..) = request(&mut stream);
+            std::fs::write(&end_file, "").unwrap();
+            // No panic here: without an answer the stop would not return, and the test would hang.
+            tell.send(ended.recv_timeout(SOON)).unwrap();
+            // The end of this test's program returns, so the stop needs an answer to return too.
+            say(&mut stream, &format!("{}\n", error_line(Some(id), "enough")));
+            Some(stream)
+        });
+        let said = waiting_stop(&runs(ENGINE), Arc::new(engine.connector.clone()), &file, called);
+        assert_eq!(heard.try_recv(), Ok(Ok(())), "the end was called");
+        assert_eq!(said, (1, "enough".to_string()));
+        assert_eq!(engine.connections(), 1);
+    }
+
+    /// A late `FILE.end` must not end a program whose answer says that it is done.
+    #[test]
+    fn nobody_looks_for_the_end_once_the_answer_is_given() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        let (called, ended) = channel();
+        let connector = Arc::new(MemoryConnector::failing(ConnectError::NotRunning));
+        assert_eq!(waiting_stop(&idle(), connector, &file, called).0, 0);
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Disconnected), "what would end the program is gone");
     }
 
     #[test]

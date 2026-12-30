@@ -1416,7 +1416,8 @@ impl SetupPc for FakePc {
     fn start_engine(&self) -> Result<(), String> {
         self.start.as_ref().map_err(String::clone)?;
         let earlier = self.engine_starts.replace(self.engine_starts.get() + 1);
-        if earlier >= self.ignored_starts {
+        // A start of a task that already started does nothing.
+        if earlier >= self.ignored_starts && self.engine_started.get().is_none() {
             self.engine_started.set(Some(self.now()));
         }
         Ok(())
