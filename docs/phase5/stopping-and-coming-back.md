@@ -50,8 +50,8 @@ Task Manager ends a program with 1, so an engine that a person ends there stays 
 
 **The message.** An engine that follows a crash sends `engine_restarted`, with no job and no disc: "lazymkv stopped by
 itself and was started again. A disc in work repeats the step it was at. If this happens often, please report it." The
-webhooks that are on get it at once. The desktop app gets it as a `notice` after the `ok` of its first `hello`. It is
-kept in memory only.
+webhooks that are on get it at once. The desktop app gets it as a `notice` after the `ok` of the first `hello` that an
+app of the engine's own version says ([SP-E96](app-status.md#rulings)). It is kept in memory only.
 
 **"End" in Task Scheduler** ends only the program that the task started, which is the watcher. The engine goes on
 without one, so a running rip is not lost. `lazymkvctl stop` is the way to stop lazymkv.
