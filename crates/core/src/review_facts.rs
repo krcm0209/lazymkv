@@ -14,8 +14,9 @@ use crate::lookup::Kind;
 use crate::menu::AudioRole;
 use crate::plan::guards::{OffLength, ShortFilm};
 use crate::review::ReviewReason;
-use crate::review_doc::{first_sound, RipCheck, WhatToKeep};
-use crate::tracks::audio::AudioDrop;
+use crate::review_doc::{can_be_kept, counts_as_english, first_sound, RipCheck, WhatToKeep};
+use crate::tracks::audio::{AudioDecision, AudioDrop};
+use crate::tracks::layout::language_tag;
 use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
 
@@ -134,7 +135,8 @@ pub struct DocTrack {
     /// The scan's stream number.
     pub stream: u32,
     pub kind: StreamKind,
-    /// The scan's language code; None when it has none.
+    /// The code of the language that the finished file gives the track: the scan's, "eng" for a kept subtitle track
+    /// without one that the rules take for English, which its name in the file says, and None for no language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// The name of the format that the copied file has the track in ("Dolby Digital", "PGS").
@@ -151,13 +153,22 @@ pub struct DocTrack {
     /// Whether the player starts with this track, among those of its kind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first: bool,
-    /// The track's place in the copied file among those of its kind, from 1. `document` gives None (RF-R11).
+    /// The track's place in the FINISHED file among those of its kind, from 1, which is the order a player lists them
+    /// in (RF-E16). A sound track that is left out, and that an answer can keep, has the place that "keep" gives it.
+    /// None for one that no answer keeps, and for a subtitle track that is left out, whose place depends on the word
+    /// that keeps it. `place` is another number: where the track stands in the staged file, which has the disc's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// The track's place in the copied file among those of its kind, from 1, for a player that plays that file; not
+    /// `order`. `document` gives None (RF-R11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<u32>,
 }
 
-/// What the decision made of a track. `by_rules`: the track is not out by the user's own "drop" (`Item.out_by_rules`).
-/// Written with its kind under "as". Def: the review page's answers, task 4. Use: `DocTrack.became`.
+/// What the decision made of a track. `by_rules`: the rules did, and not a word of the user's for this track. For one
+/// that is left out it is `Item.out_by_rules`, so it is true also where the user called the track a commentary and the
+/// answers leave those out. It is false for every track of a job from before the questions on what to keep, whoever
+/// decided. Written with its kind under "as". Def: the review page's answers, task 4. Use: `DocTrack.became`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "as", rename_all = "snake_case")]
 pub enum Became {
@@ -171,12 +182,14 @@ pub enum Became {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_rules: bool,
     },
-    /// `how`: `SubtitleTrack.decided_by`.
+    /// `how`: `SubtitleTrack.decided_by`. With `by_rules` a "remembered" role is what the rules said at the last rip.
     KeptSubtitles {
         role: SubtitleRole,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         commentary: bool,
         how: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_rules: bool,
     },
     LeftOutSubtitles {
         why: SubtitleDrop,
@@ -202,7 +215,7 @@ pub enum NotChangeable {
     NoAnswer,
     /// The copy was deleted then, to make room for another disc.
     MadeRoom { on_unix: u64 },
-    /// A cause of a newer engine.
+    /// A cause of a newer engine, or one whose day this version cannot read.
     #[serde(other)]
     Other,
 }
@@ -219,8 +232,8 @@ pub(crate) fn not_changeable(rip: RipCheck<'_>) -> Option<NotChangeable> {
 }
 
 /// `DocTitle.tracks` of the title `scanned` with this decision (RF-R9): every sound and subtitle stream of the scan,
-/// in its order. What became of one is what the decision says, never the words of an item, and `Other` for a stream
-/// that the decision does not name.
+/// in the scan's order. What became of one is what the decision says, never the words of an item, and `Other` for a
+/// stream that the decision does not name.
 pub(crate) fn tracks_of(scanned: &Title, decision: &FileDecision, to_keep: &WhatToKeep) -> Vec<DocTrack> {
     let made = |scan: &Stream| match scan.kind {
         StreamKind::Video => None,
@@ -235,15 +248,31 @@ fn scanned_track(scan: &Stream) -> DocTrack {
     DocTrack {
         stream: scan.number,
         kind: scan.kind,
-        language: scan.language.clone(),
+        language: language_tag(scan.language.as_deref()),
         codec: scan.file_codec.display.clone(),
         object: scan.codec.object,
         channels: scan.channels,
         lines: None,
         became: Became::Other,
         first: false,
+        order: None,
         place: None,
     }
+}
+
+/// The place of a kept track in the finished file among those of its kind, from 1.
+fn place_in_the_file(scan: &Stream, decision: &FileDecision) -> Option<u32> {
+    let mut of_kind = (1..).zip(decision.layout.tracks.iter().filter(|out| out.kind == scan.kind));
+    of_kind.find(|(_, out)| out.stream == scan.number).map(|(place, _)| place)
+}
+
+/// The place that the answer "keep" gives a sound track that is left out. It makes the track the movie's own sound,
+/// which stands behind the rest of that and its simpler copies, and before every other special track
+/// (`tracks::audio::add_special`). `Item.order_if_kept` counts those too, which serves as the answer's order but not as
+/// a place.
+fn place_if_kept(sound: &AudioDecision) -> u32 {
+    let own = sound.kept.iter().filter(|kept| matches!(kept.kind, None | Some(SoundKind::SimplerCopy)));
+    own.count() as u32 + 1
 }
 
 fn sound_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) -> DocTrack {
@@ -255,12 +284,14 @@ fn sound_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) -> 
             object: kept.object.or(track.object),
             became: Became::KeptSound { kind: kept.kind },
             first: first_sound(sound) == Some(scan.number),
+            order: place_in_the_file(scan, decision),
             ..track
         };
     }
     let Some((_, why)) = sound.dropped.iter().find(|(stream, _)| *stream == scan.number) else { return track };
     let by_rules = to_keep.sound_out_by_rules(scan.number, why, sound);
-    DocTrack { became: Became::LeftOutSound { why: why.clone(), by_rules }, ..track }
+    let order = can_be_kept(why).then(|| place_if_kept(sound));
+    DocTrack { became: Became::LeftOutSound { why: why.clone(), by_rules }, order, ..track }
 }
 
 fn subtitle_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) -> DocTrack {
@@ -269,13 +300,16 @@ fn subtitle_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) 
     if let Some(kept) = subtitles.kept.iter().find(|kept| kept.stream == scan.number) {
         let mut in_the_file = decision.layout.tracks.iter().filter(|out| out.kind == StreamKind::Subtitles);
         return DocTrack {
+            language: if counts_as_english(kept) { Some("eng".to_string()) } else { track.language },
             lines: kept.events,
             became: Became::KeptSubtitles {
                 role: kept.role,
                 commentary: kept.commentary,
                 how: kept.decided_by.clone(),
+                by_rules: to_keep.subtitles_kept_by_rules(kept, subtitles),
             },
             first: in_the_file.any(|out| out.default && out.stream == scan.number),
+            order: place_in_the_file(scan, decision),
             ..track
         };
     }
@@ -299,6 +333,12 @@ pub(crate) fn read_facts<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Fact>
 /// `DocTitle.tracks`: one that cannot be read, as of a kind that nobody knows, is left out.
 pub(crate) fn read_tracks<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<DocTrack>, D::Error> {
     Ok(pieces(from)?.into_iter().flatten().collect())
+}
+
+/// `ReviewDoc.not_changeable`: a cause that cannot be read is `Other`, since the job can still not be changed.
+pub(crate) fn read_cause<'de, D: Deserializer<'de>>(from: D) -> Result<Option<NotChangeable>, D::Error> {
+    let cause = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(cause.map(|cause| serde_json::from_value(cause).unwrap_or(NotChangeable::Other)))
 }
 
 /// One field that cannot be read is what it is without a value, and the others of its track stand.
@@ -422,6 +462,7 @@ mod tests {
             lines: None,
             became,
             first: false,
+            order: None,
             place: None,
         };
         let (eng, fra) = (Some("eng".to_string()), Some("fra".to_string()));

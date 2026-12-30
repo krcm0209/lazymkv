@@ -209,7 +209,7 @@ pub struct ReviewDoc {
     pub disc_name: Option<String>,
     /// Why nothing of a filed job can be changed any more: `cannot_refile` as a value. Left out when None. Def: the
     /// review page's answers, task 4. Use: the desktop app.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "review_facts::read_cause", skip_serializing_if = "Option::is_none")]
     pub not_changeable: Option<NotChangeable>,
 }
 
@@ -471,9 +471,10 @@ pub struct DocTitle {
     /// On a show's sheet, the title's episode line; None on a film's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode: Option<EpisodeLine>,
-    /// Every sound and subtitle track of the title in the scan's order, and what the decision made of it. Empty for a
-    /// title without a decision, so also at a hold after the copy, and then left out. Def: the review page's answers,
-    /// task 4. Use: the desktop app.
+    /// Every sound and subtitle track of the title in the scan's order, and what the decision made of it. An empty list
+    /// means that nothing was judged, not that the title has no tracks: Decide makes no decision for a title that is
+    /// not wanted or an extra, and none is made before the title is taken out of a whole copy. Left out when empty.
+    /// Def: the review page's answers, task 4. Use: the desktop app.
     #[serde(default, deserialize_with = "review_facts::read_tracks", skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<DocTrack>,
 }
@@ -1283,6 +1284,11 @@ fn audio_drop(why: &AudioDrop, other_languages: bool, by_rules: bool) -> Option<
     Some(text)
 }
 
+/// Whether an answer can keep a sound track that is left out for `why`: some sheet of its title has an item for it.
+pub(crate) fn can_be_kept(why: &AudioDrop) -> bool {
+    audio_drop(why, true, false).is_some()
+}
+
 /// Why a subtitle track was dropped, in words; None for a drop the owner cannot overrule (ruling T32-R2). `by_rules` is
 /// `audio_drop`'s.
 fn subtitle_drop(why: &SubtitleDrop, by_rules: bool) -> Option<&'static str> {
@@ -1312,11 +1318,15 @@ fn subtitle_drop(why: &SubtitleDrop, by_rules: bool) -> Option<&'static str> {
 /// The verdict on a subtitle track that the user called a commentary and that is left out for its language (KP2-R3).
 const SAID_IN_ANOTHER_LANGUAGE: &str = "dropped: you said it is a commentary, and its language is not one you want";
 
-/// The language of a kept subtitle track in words. A track that 8.7 judges counts as English, also one without a
-/// language, which its name says; any other is called by its own language, or by the disc's code for it when that has
-/// no name.
+/// Whether a kept subtitle track counts as English: 8.7 judges it, also one without a language, and its name says so.
+pub(crate) fn counts_as_english(track: &SubtitleTrack) -> bool {
+    track.name == subtitle_name(Some("eng"), track.role, track.commentary)
+}
+
+/// The language of a kept subtitle track in words: English for one that counts as that; any other is called by its own
+/// language, or by the disc's code for it when that has no name.
 fn subtitle_language<'a>(track: &SubtitleTrack, scan: &'a Stream) -> &'a str {
-    if track.name == subtitle_name(Some("eng"), track.role, track.commentary) {
+    if counts_as_english(track) {
         return "English";
     }
     match scan.language.as_deref().filter(|code| !is_no_language(Some(code))) {
@@ -1470,6 +1480,15 @@ impl WhatToKeep {
         match why {
             SubtitleDrop::Reviewed => false,
             SubtitleDrop::Remembered => self.remembered_by_rules(stream, subtitles),
+            _ => self.given(),
+        }
+    }
+
+    /// Whether the rules gave a kept subtitle track its role, now or at an earlier rip, and no answer of the user's.
+    pub(crate) fn subtitles_kept_by_rules(&self, track: &SubtitleTrack, subtitles: &SubtitleDecision) -> bool {
+        match track.decided_by.as_str() {
+            "reviewed" => false,
+            "remembered" => self.remembered_by_rules(track.stream, subtitles),
             _ => self.given(),
         }
     }
@@ -1654,7 +1673,7 @@ fn subtitle_items(
                 if !item.answers.iter().any(|answer| answer == word) {
                     item.answers.push(word.to_string());
                 }
-                let by_rules = to_keep.remembered_by_rules(stream, &decision.subtitles);
+                let by_rules = to_keep.subtitles_kept_by_rules(track, &decision.subtitles);
                 let verdict = subtitle_kept(track, subtitle_language(track, scan), by_rules);
                 item.evidence.push(evidence("verdict", verdict));
             }
@@ -4892,7 +4911,8 @@ mod tests {
     }
 
     /// A film's document is as v2 made it but for its `format`: the film goldens of this module pin its text, and its
-    /// JSON gains no key (every new field is left out when empty).
+    /// JSON gains no key but `built_for`, `facts` and `tracks`, which the review page needs of every document (every
+    /// other new field is left out when empty).
     #[test]
     fn a_film_document_is_as_before_but_for_its_format() {
         let disc = film_disc();
@@ -8472,11 +8492,13 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
 
     // ---- The hold after the copy (phase 3 pull request 6, Task 4; rulings T36-R8 to T36-R10, T36-R13, T36-R19) ----
 
-    /// The pretty JSON of a gate's document as pull request 5 wrote it (`a_gate_document_has_no_new_key`).
+    /// The pretty JSON of a gate's document as pull request 5 wrote it (`a_gate_document_has_no_key_of_a_copy`).
     const GATE_GOLDEN: &str = include_str!("../tests/fixtures/review-doc-gate.json");
 
+    /// What a hold after the copy adds to a document is not in a gate's. `as_recorded` takes out what the review page's
+    /// answers have added to both since.
     #[test]
-    fn a_gate_document_has_no_new_key() {
+    fn a_gate_document_has_no_key_of_a_copy() {
         let disc = film_disc();
         let text = serde_json::to_string_pretty(&as_recorded(sheet(&record(&disc), &disc, false))).unwrap();
         assert_eq!(text, GATE_GOLDEN.replace("\r\n", "\n").trim_end(), "\n{text}");

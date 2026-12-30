@@ -56,11 +56,11 @@ pub(super) fn group(changes: &[(Key, &str)]) -> Keep {
     keep
 }
 
-fn sound_id(stream: u32) -> String {
+pub(super) fn sound_id(stream: u32) -> String {
     format!("{MOVIE} audio {stream}")
 }
 
-fn sub_id(stream: u32) -> String {
+pub(super) fn sub_id(stream: u32) -> String {
     format!("{MOVIE} sub {stream}")
 }
 
@@ -209,7 +209,7 @@ impl Movie {
     }
 
     /// The remembered file of `held`, whose reviews asked about `asked` and named what `said` names.
-    fn file(
+    pub(super) fn file(
         &self,
         held: &JobRecord,
         keep: &Keep,
@@ -289,7 +289,7 @@ fn checked_doc_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> Revie
 }
 
 /// What `said` answers on `doc`.
-fn answered(doc: &ReviewDoc, said: &[(String, &str)]) -> Answers {
+pub(super) fn answered(doc: &ReviewDoc, said: &[(String, &str)]) -> Answers {
     let words: Vec<(String, String)> = said.iter().map(|(id, word)| (id.clone(), word.to_string())).collect();
     answers_of(doc, &words).unwrap()
 }
