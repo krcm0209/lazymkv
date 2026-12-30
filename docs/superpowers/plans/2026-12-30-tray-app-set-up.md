@@ -79,8 +79,9 @@ You read all new sentences before each half is merged (TO-6). They are in this p
 
 - A key is entered under "Help", then "Register". MakeMKV's own page says so. It is stored for the user, in `app_Key` of the registry. The engine reads that place already (`Host::makemkv_app_key`); under Administrator protection only once krcm0209/lazymkv#163 brings the key to its account.
 - The trial lasts 30 days, begins once, and MakeMKV asks before it begins. Nothing was found that starts it from the command line.
-- So the drive listing, which opens no disc, may never say that a trial or a key has run out. The first Blu-ray says it then: its scan fails with 5052, 5053 or 5055, and the disc waits for MakeMKV.
-- **Stays unknown until Task 6:** 5095 and 5020; what a fresh 2.1.0 prints when it only lists the drives; whether 5050 still comes, and in which form; what the window says after a key was pasted.
+- **Seen with 2.1.0 on 2026-12-30** (a trial for krcm0209/lazymkv#163; no key, and the free trial never begun): the drive listing prints 1005, 5074 and 5010 and nothing about a key. The Blu-ray prints 5053, then 5010 and `TCOUNT:0`. With a key it lists its titles and says nothing about the key. The exit code is 0 each time.
+- So the drive listing does not say that a key is missing, and it may never say that a trial or a key has run out. The first Blu-ray says it then: its scan fails with 5052, 5053 or 5055, and the disc waits for MakeMKV.
+- **Stays unknown until Task 6:** 5095 and 5020; what 2.1.0 prints while the trial runs and after it, at the listing and at a disc, and so whether 5050 still comes; what it prints for a key that has run out; what the window says after a key was pasted.
 
 **TMDb.** The pages behind the sign-in were not seen. The names are from guides and TMDb's forum.
 
@@ -470,7 +471,7 @@ Each is at most a screen long, in the words of the app, without a picture.
 
 - [ ] **Step 1:** Notes in `docs/phase5/app-set-up.md`: what was built, the rulings, what is not verified.
 - [ ] **Step 2:** One reviewer over the whole branch (Opus) with this plan, the design's 9.3 and 9.9, and Review Focus.
-- [ ] **Step 3: The sitting, asked for by name.** On the spare PC with MakeMKV 2.1.0, a Blu-ray drive and one Blu-ray. The trial can begin only once on a PC, so each step is written down before the next. `makemkvcon64 -r --cache=1 info disc:9999`, and the same with `disc:0`: without a key; after the trial was accepted in the window; after a key was entered. Only the codes and texts of the messages go into the notes.
+- [ ] **Step 3: The sitting, asked for by name.** On the spare PC with MakeMKV 2.1.0, a Blu-ray drive and one Blu-ray. The trial can begin only once on a PC, so each step is written down before the next. `makemkvcon64 -r --cache=1 info disc:9999`, and the same with `disc:0`: after the trial was accepted in the window, and after a key was entered. The two calls without a key were seen already. Only the codes and texts of the messages go into the notes.
 - [ ] **Step 4:** If the listing says nothing about a trial or a key that has run out, the notes say so, and the waiting disc's own entry stays the only place that tells it. Where a message says something else than the table above, Task 1's table and sentences follow the message, with the test first.
 - [ ] **Step 5:** The owner reads 4a's sentences and gives the word to merge.
 
