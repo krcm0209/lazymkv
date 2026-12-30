@@ -7,6 +7,7 @@
 //! Pull request 6's sitting scripts, `scripts/phase0/ffmpeg-check.ps1` and `scripts/phase0/worker-check.ps1`, the
 //! helper functions they share, `scripts/phase0/check-common.ps1` (the review of pull request #21 (X13)), and
 //! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
+//! `packaging/release/archive.ps1` is parsed on Windows, and its download function is called there with made-up files.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
 //! the text it writes for the archive of the library sources is held to `packaging/mkvmerge/fixtures/SOURCES.txt`, and
@@ -426,6 +427,39 @@ fn the_release_scripts_parse_without_errors() {
         let errors = parse_errors(&path);
         assert!(errors.is_empty(), "{name}: {errors}");
     }
+}
+
+/// `archive.ps1`'s `Get-Pinned` takes a kept copy with the right bytes without asking the address, which nothing
+/// answers here; it passes over a copy with other bytes; and it refuses a download with other bytes, copies or not.
+#[cfg(windows)]
+#[test]
+fn a_pinned_file_comes_from_a_good_kept_copy_or_from_its_address() {
+    let folder = std::env::temp_dir().join(unique("lazymkv-pinned"));
+    let kept = folder.join("kept");
+    fs::create_dir_all(&kept).expect("the folders are made");
+    fs::write(folder.join("good"), "the pinned file").expect("the pinned file is written");
+    fs::write(folder.join("other"), "another file").expect("the other file is written");
+    let call = format!(
+        "$folder = '{folder}'\r\n\
+         $env:LAZYMKV_DOWNLOADS = \"$folder\\kept\"\r\n\
+         $address = ([Uri]\"$folder\\good\").AbsoluteUri\r\n\
+         $other = ([Uri]\"$folder\\other\").AbsoluteUri\r\n\
+         $sha256 = Get-Sha256 \"$folder\\good\"\r\n\
+         function Show($name) {{ \"$name=$([IO.File]::ReadAllText(\"$folder\\$name\"))\" }}\r\n\
+         Copy-Item \"$folder\\good\" \"$folder\\kept\\$sha256\"\r\n\
+         Get-Pinned 'http://127.0.0.1:9/good' $sha256 \"$folder\\copied\" 6> $null; Show 'copied'\r\n\
+         Copy-Item \"$folder\\other\" \"$folder\\kept\\$sha256\" -Force\r\n\
+         Get-Pinned $address $sha256 \"$folder\\fetched\" 6> $null; Show 'fetched'\r\n\
+         try {{ Get-Pinned $other $sha256 \"$folder\\refused\" 6> $null; 'accepted' }}\r\n\
+         catch {{ \"refused=$($_.Exception.Message -like '*not the pinned*')\" }}",
+        folder = quoted(&folder),
+    );
+    let printed = define_and_call(&release_file("archive.ps1"), &["Get-Sha256", "Get-Pinned"], &[], &call);
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(
+        printed.lines().map(str::trim).collect::<Vec<_>>(),
+        ["copied=the pinned file", "fetched=the pinned file", "refused=True"]
+    );
 }
 
 /// Design part 12.4, Task T3-25: the script that runs one module's platform tests, its ignored ones included, in the

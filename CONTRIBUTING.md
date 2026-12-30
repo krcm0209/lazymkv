@@ -178,6 +178,7 @@ Every pull request runs `.github/workflows/ci.yml`. [docs/ci.md](docs/ci.md) say
 | `models` | Decides in which jobs the change is tested, and fetches the two OCR model files once and caches them for the other jobs. |
 | `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. On Windows the tests are in two jobs. |
 | `programs` | Builds the workspace on Windows as a developer does, and keeps agent mode's programs as an artifact. |
+| `downloads` | On `main` only: keeps a copy of the files that a release and its builds download, so that a server that is down stops no run. |
 | `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, if a path rule no longer fits the repository, or if `Cargo.toml` names a release version that `CHANGELOG.md` has no text for. |
 | `notices` | Regenerates the third-party licence notices with `cargo about` and fails if they differ from `crates/ctl/crate-notices.txt`, or for the desktop app's crates from `crates/ui/crate-notices.txt`. |
 

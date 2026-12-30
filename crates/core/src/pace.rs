@@ -27,10 +27,14 @@ const DAY: u64 = 86_400;
 pub enum PaceKind {
     /// A title from the disc.
     Rip,
+    /// An extra from the disc, without the time in which MakeMKV opens the disc (KP6-E26).
+    RipExtra,
     /// The whole disc.
     Copy,
     /// A title out of the disc copy.
     Extract,
+    /// An extra out of the disc copy, without the time in which MakeMKV opens the copy (KP6-E26).
+    ExtractExtra,
     /// The subtitle tracks taken out of a title's file.
     Subtitles,
     /// The text of picture subtitles.
@@ -47,8 +51,26 @@ pub enum PaceKind {
 
 impl PaceKind {
     /// Whether the speed depends on the drive and the kind of disc: the work reads the disc.
-    fn reads_the_disc(self) -> bool {
-        matches!(self, PaceKind::Rip | PaceKind::Copy)
+    pub fn reads_the_disc(self) -> bool {
+        matches!(self, PaceKind::Rip | PaceKind::RipExtra | PaceKind::Copy)
+    }
+
+    /// The kind of the same work on an extra. Only a rip and an extraction have one of their own.
+    pub fn of_extra(self) -> PaceKind {
+        match self {
+            PaceKind::Rip => PaceKind::RipExtra,
+            PaceKind::Extract => PaceKind::ExtractExtra,
+            other => other,
+        }
+    }
+
+    /// The kind of the same work on a movie.
+    pub fn of_movie(self) -> PaceKind {
+        match self {
+            PaceKind::RipExtra => PaceKind::Rip,
+            PaceKind::ExtractExtra => PaceKind::Extract,
+            other => other,
+        }
     }
 }
 
@@ -143,8 +165,8 @@ impl Pace {
     }
 
     /// The median time in milliseconds that `work` takes by the samples of its kind, each scaled to the work's size.
-    /// Without a size, the median of the plain times. A rip and a disc copy count only the samples of `origin`. None
-    /// when no sample counts.
+    /// Without a size, the median of the plain times. A rip and a disc copy count only the samples of `origin`. For an
+    /// extra's rip or extraction without a sample the movies' count. None when no sample counts.
     pub fn middle(&self, work: &Work, origin: Option<&Origin>) -> Option<u64> {
         let counts = |sample: &&Sample| {
             sample.kind == work.kind
@@ -162,6 +184,9 @@ impl Pace {
         };
         let mut times: Vec<u64> = self.samples.iter().filter(counts).map(scaled).collect();
         times.sort_unstable();
+        if times.is_empty() && work.kind != work.kind.of_movie() {
+            return self.middle(&Work { kind: work.kind.of_movie(), ..work.clone() }, origin);
+        }
         let upper = *times.get(times.len() / 2)?;
         let lower = times[(times.len() - 1) / 2];
         Some(lower + (upper - lower) / 2)
@@ -306,8 +331,10 @@ pub fn to_come(state: &State, work: &JobWork) -> Option<ToCome> {
 }
 
 impl TitleWork {
-    /// The piece of `kind` for this title. A reading has no size: its events are not counted before it runs.
+    /// The piece of `kind` for this title, of an extra by the extra's kind. A reading has no size: its events are not
+    /// counted before it runs.
     fn piece(&self, kind: PaceKind) -> Work {
+        let kind = if self.extra { kind.of_extra() } else { kind };
         let size = if kind == PaceKind::Reading { None } else { self.size };
         Work { kind, title: Some(self.key.clone()), size }
     }
@@ -345,14 +372,14 @@ pub struct Running {
     pub fraction: Option<f64>,
     /// The fraction at which the count of its time began.
     pub from: f64,
-    /// The time since the count began.
+    /// The time since the count began. Without a fraction, the time since the piece began.
     pub elapsed_ms: u64,
 }
 
 impl Running {
-    /// The time in milliseconds that is left: at the piece's own speed after a twentieth, else by the middle of the
-    /// samples. None when neither is there.
-    fn left(&self, pace: &Pace, origin: Option<&Origin>) -> Option<u64> {
+    /// The time in milliseconds that is left: at the piece's own speed after a twentieth, else by `expected_ms`, the
+    /// time that such a piece takes. None when neither is there.
+    fn left(&self, expected_ms: Option<u64>) -> Option<u64> {
         if let Some(fraction) = self.fraction {
             let done = fraction - self.from;
             // The margin is for a twentieth that a subtraction of floats gives as a little less.
@@ -360,10 +387,10 @@ impl Running {
                 return Some((self.elapsed_ms as f64 * (1.0 - fraction) / done).round() as u64);
             }
         }
-        let middle = pace.middle(&self.work, origin)?;
+        let expected_ms = expected_ms?;
         Some(match self.fraction {
-            Some(fraction) => (middle as f64 * (1.0 - fraction)).round() as u64,
-            None => middle.saturating_sub(self.elapsed_ms),
+            Some(fraction) => (expected_ms as f64 * (1.0 - fraction)).round() as u64,
+            None => expected_ms.saturating_sub(self.elapsed_ms),
         })
     }
 }
@@ -378,6 +405,9 @@ pub struct JobLine {
     pub running: Option<Running>,
     /// What it has to do after the running piece. None when that is not known.
     pub to_come: Option<ToCome>,
+    /// How long it takes before each rip or extraction of an extra begins to copy, in milliseconds: MakeMKV starts
+    /// anew for each and opens the disc or the copy again (KP6-E26).
+    pub opening_ms: u64,
 }
 
 impl JobLine {
@@ -399,10 +429,16 @@ impl JobLine {
 
     /// The time in milliseconds of `running` and `pieces` together. None when that of any one is not known.
     fn sum(&self, pace: &Pace, running: Option<&Running>, pieces: Option<&[Work]>) -> Option<u64> {
-        let origin = self.origin.as_ref();
-        let left = running.map(|running| running.left(pace, origin));
-        let later = pieces?.iter().map(|work| pace.middle(work, origin));
+        let left = running.map(|running| running.left(self.time(pace, &running.work)));
+        let later = pieces?.iter().map(|work| self.time(pace, work));
         left.into_iter().chain(later).try_fold(0u64, |sum, ms| Some(sum.saturating_add(ms?)))
+    }
+
+    /// The time in milliseconds that the whole of `work` takes by the samples, with the opening before an extra. None
+    /// when no sample counts.
+    fn time(&self, pace: &Pace, work: &Work) -> Option<u64> {
+        let opening_ms = if work.kind == work.kind.of_movie() { 0 } else { self.opening_ms };
+        Some(pace.middle(work, self.origin.as_ref())?.saturating_add(opening_ms))
     }
 
     /// Whether the user is asked before the file phase, so that the job takes no place in it now.

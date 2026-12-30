@@ -15,11 +15,12 @@ name: CI
 # FFmpeg 7.x build pinned by its URL and its SHA-256 (Secure Hash Algorithm 256) digest, which is checked before
 # anything in it runs, since apt's FFmpeg is 6.1; macOS takes both from Homebrew and checks mkvmerge's version against
 # the pin; Windows takes FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's
-# essentials build, and MKVToolNix by its installer, each pinned by URL and checked against its SHA-256. Homebrew's
-# FFmpeg is its current release, not pinned, and the layer 2 tests' version check holds K11's floor. Each job
-# hands the three programs to the tests as LAZYMKV_TEST_MKVMERGE, LAZYMKV_TEST_FFPROBE and LAZYMKV_TEST_FFMPEG; the
-# layer 2 tests (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a program is missing or
-# older than 7.0, and the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call 24).
+# essentials build, pinned by URL and SHA-256, and the mkvmerge.exe that the release ships, from the archive the
+# manifest names. Homebrew's FFmpeg is its current release, not pinned, and the layer 2 tests' version check holds
+# K11's floor. Each job hands the three programs to the tests as LAZYMKV_TEST_MKVMERGE, LAZYMKV_TEST_FFPROBE and
+# LAZYMKV_TEST_FFMPEG; the layer 2 tests (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a
+# program is missing or older than 7.0, and the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call
+# 24).
 #
 # The OCR (optical character recognition) models: the models job restores them from the cache keyed by their
 # SHA-256 pins, and on a miss downloads them once through lazymkv-ocr-models' build script; the other jobs only
@@ -170,7 +171,8 @@ jobs:
           MKVTOOLNIX_VERSION: 82.0-1build2
         run: |
           set -euo pipefail
-          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
+          curl --fail --location --silent --show-error --retry 6 --retry-delay 15 --retry-all-errors \
+            --connect-timeout 30 --speed-limit 1 --speed-time 120 --output "$RUNNER_TEMP/ffmpeg.tar.xz" "$FFMPEG_URL"
           printf '%s  %s\n' "$FFMPEG_SHA256" "$RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum --check --strict -
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
@@ -212,28 +214,28 @@ jobs:
           } >> "$GITHUB_ENV"
           "$prefix/bin/ffmpeg" -version | sed -n 1p
 
+      - name: Use main's kept downloads (Windows)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/kept-downloads
+
       # FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's essentials build, pinned
       # by URL and SHA-256 (the release asset's digest, equal to the .sha256 gyan.dev publishes) and checked before
       # anything in it runs. Chocolatey's unpinned package had moved to 9.1 by 2026-11-22, whose streamhash muxer
       # writes its format_version 2 by default; parse_streamhash reads both forms since then (the owner's ruling of
-      # 2026-11-22), and the pin keeps the runs reproducible and on the installer's release. MKVToolNix comes by its
-      # own installer, pinned by URL and SHA-256 and run silently (call 20 over design part 12.1's package managers,
-      # T5-R49).
+      # 2026-11-22), and the pin keeps the runs reproducible and on the installer's release. mkvmerge.exe comes from the
+      # manifest's MKVToolNix archive, as in ffmpeg.yml and in the release, so main's kept copy serves here too. Whoever
+      # takes mkvtoolnix out of the manifest takes it out here as well.
       - name: Install FFmpeg and MKVToolNix (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.7z
           FFMPEG_SHA256: 4705843ccaaf54257c16ad90f3e952ece33c17df964ecf7bfdbb0f49c7171077
-          MKVTOOLNIX_URL: https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0-setup.exe
-          MKVTOOLNIX_SHA256: 73d02b2f3ab8f1a7975ef7e8f4cb7837ed9f26e57b6f27a0242df00fa0378487
         run: |
           $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
+          . (Join-Path $env:GITHUB_WORKSPACE 'packaging\release\archive.ps1')
           $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.7z'
-          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $archive
-          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne $env:FFMPEG_SHA256) { throw "the FFmpeg archive has SHA-256 $hash, not $env:FFMPEG_SHA256" }
+          Get-Pinned $env:FFMPEG_URL $env:FFMPEG_SHA256 $archive
           $unpacked = Join-Path $env:RUNNER_TEMP 'ffmpeg'
           & 7z x $archive "-o$unpacked" -y | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "7z exited $LASTEXITCODE unpacking $archive" }
@@ -243,15 +245,8 @@ jobs:
           $ffmpeg = Join-Path $bin 'ffmpeg.exe'
           $ffprobe = Join-Path $bin 'ffprobe.exe'
           if (-not (Test-Path -LiteralPath $ffprobe)) { throw "$ffprobe is not there beside ffmpeg.exe" }
-          $setup = Join-Path $env:RUNNER_TEMP 'mkvtoolnix-setup.exe'
-          Invoke-WebRequest -Uri $env:MKVTOOLNIX_URL -OutFile $setup
-          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne $env:MKVTOOLNIX_SHA256) { throw "the MKVToolNix installer has SHA-256 $hash, not $env:MKVTOOLNIX_SHA256" }
-          $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "the MKVToolNix installer exited $($install.ExitCode)" }
-          $mkvmerge = Join-Path $env:ProgramFiles 'MKVToolNix\mkvmerge.exe'
-          if (-not (Test-Path -LiteralPath $mkvmerge)) { throw "$mkvmerge is not there after the install" }
-          & $mkvmerge --version
+          $manifest = [IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\packaging\tools.json") | ConvertFrom-Json
+          $mkvmerge = Get-Mkvmerge $manifest "$env:RUNNER_TEMP\mkvtoolnix-download" "$env:RUNNER_TEMP\mkvmerge"
           & $ffmpeg -version | Select-Object -First 1
           & $ffprobe -version | Select-Object -First 1
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
@@ -383,6 +378,22 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  downloads:
+    # Keeps one copy of each file that the release and its FFmpeg and menu runtime are made from, so that a server that
+    # is down stops no run (docs/ci.md). When a file cannot be had, nothing is saved, the run stays green and the next
+    # push to main tries again.
+    name: keep the release's downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.ref == 'refs/heads/main'
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/kept-downloads
+        with:
+          fill: 'true'
+
   guard:
     name: repository guards
     runs-on: ubuntu-latest
@@ -394,6 +405,9 @@ jobs:
       # crate the app is built from that app.yml's paths lack.
       - name: The path rules' self-test
         run: bash .github/scripts/scope.sh selftest
+
+      - name: The kept downloads' self-test
+        run: bash .github/actions/kept-downloads/selftest.sh
 
       - name: No evidence recording is tracked here
         run: |

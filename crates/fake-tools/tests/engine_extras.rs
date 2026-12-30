@@ -2820,7 +2820,7 @@ fn a_long_extra_of_a_copied_disc_can_be_named_a_version_later() {
     assert_eq!(record.notes, []);
 }
 
-// ---- The expected times (KP6-E24, KP6-E25) ----
+// ---- The expected times (KP6-E24 to KP6-E26) ----
 
 /// The movie of `movie-direct` with two of its extras, of 2048 and 512 bytes beside the movie's 4096: the third one of
 /// `movie-extras` is not in this scan.
@@ -2832,23 +2832,81 @@ fn with_two_extras() -> Harness {
     h
 }
 
-/// An extra is mostly the programs' start, so its speeds would say hours too much for a movie. `pace.json` keeps those
-/// of the movie alone.
-#[test]
-fn the_speed_of_an_extra_is_not_kept() {
-    let h = with_two_extras();
-    let id = run_job(&h, "tok0", DISC);
-    film_is_filed(&h, &id);
-    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1]]);
-    let kept: Vec<_> = samples(&h).into_iter().map(|sample| (sample.kind, sample.size)).collect();
-    assert_eq!(kept, [PaceKind::Rip, PaceKind::Levels, PaceKind::Remux].map(|kind| (kind, Some(4096))));
+/// Says of each run of `runs`, a recording in the folder of the job `id`, how many seconds it took.
+fn took(h: &Harness, id: &str, runs: &[(&str, u64)]) {
+    for (name, seconds) in runs {
+        let exit = json!({"exit_code": 0, "elapsed_ms": seconds * 1000, "lines": 1});
+        put(&h.job_dir(id).join(format!("{name}.exit.json")), &serde_json::to_vec(&exit).unwrap());
+    }
+}
 
-    // Of a disc that was copied whole the extras are extracted, and that says as little.
-    let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
-    filed_after_its_copy(&h);
-    assert_eq!(extracted_keys(&h).len(), 5);
-    let kinds: Vec<PaceKind> = samples(&h).into_iter().map(|sample| sample.kind).collect();
-    assert_eq!(kinds, [PaceKind::Copy, PaceKind::Extract, PaceKind::Remux]);
+/// Puts the disc in, and says before its film is ripped how long the job's runs took: `took`.
+fn insert_and_say(h: &Harness, runs: &[(&str, u64)]) -> String {
+    let film = ProbeHold::on(h, &["mkv", "disc:0", FILM]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(film.wait_reached(), "the film's rip never started");
+    let id = job_of(h, DISC);
+    took(h, &id, runs);
+    film.release();
+    id
+}
+
+/// Makes each rip and extraction take 20 ms or more. A stand-in alone can be over in less than one, and a run of 0 ms
+/// leaves no speed.
+fn no_rip_in_no_time(h: &Harness) {
+    let path = h.tools().join("makemkvcon64.json");
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for answer in scenario["responses"].as_array_mut().unwrap() {
+        if answer["args_contain"].as_array().unwrap().contains(&json!("mkv")) {
+            answer["pauses"] = json!([{"after_line": 0, "ms": 20}]);
+        }
+    }
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// The lines of job.log that say how long each run took.
+fn ended(h: &Harness, id: &str) -> String {
+    let log = fs::read_to_string(h.job_dir(id).join("job.log")).unwrap();
+    log.lines().filter(|line| line.contains("ended ")).map(|line| format!("{line}\n")).collect()
+}
+
+/// An extra is slower than a movie, so its speed would say hours too much for one. `pace.json` keeps the two apart, and
+/// an extra's without the time in which the disc is opened. An extra that was ripped faster than the disc was scanned
+/// says nothing.
+#[test]
+fn the_speed_of_an_extra_is_kept_apart() {
+    use PaceKind::{Copy, Extract, ExtractExtra, Levels, Remux, Rip, RipExtra};
+    let (film, extras) = ([Rip, Levels, Remux], [(RipExtra, Some(2048)), (RipExtra, Some(512))]);
+    let film = film.map(|kind| (kind, Some(4096)));
+    for (scan_s, extras) in [(0, &extras[..]), (3600, &[])] {
+        let h = with_two_extras();
+        no_rip_in_no_time(&h);
+        let id = insert_and_say(&h, &[("scan.txt", scan_s)]);
+        wait_filed(&h, &id);
+        h.settle();
+        film_is_filed(&h, &id);
+        assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1]]);
+        let kept: Vec<_> = samples(&h).into_iter().map(|sample| (sample.kind, sample.size)).collect();
+        assert_eq!(kept, [&film[..1], extras, &film[1..]].concat(), "{scan_s}\n{}", ended(&h, &id));
+    }
+
+    // The same of a disc that was copied whole, by the scan of its copy.
+    for (scan_s, extras) in [(0, 4), (3600, 0)] {
+        let h = copied_whole(held_after_its_copy(), "0:04:00", &[0, 1, 2, 3, 4]);
+        no_rip_in_no_time(&h);
+        let id = held_after_copy(&h, DISC);
+        took(&h, &id, &[("scan.txt", 1800), ("copy-scan.txt", scan_s)]);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        approve_titles(&mut c, &id, 0);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(extracted_keys(&h).len(), 5);
+        let kinds: Vec<PaceKind> = samples(&h).into_iter().map(|sample| sample.kind).collect();
+        let expected = [&[Copy, Extract][..], &vec![ExtractExtra; extras], &[Remux]].concat();
+        assert_eq!(kinds, expected, "{scan_s}\n{}", ended(&h, &id));
+    }
 }
 
 /// An engine that stops right after the approval goes on with the extraction itself, which then makes the plan again
@@ -2886,18 +2944,17 @@ fn expected(h: &Harness, id: &str) -> (Option<u64>, Option<u64>) {
 }
 
 /// With 3600 s for a rip, 1200 s for the levels and 1800 s for a remux of 4096 bytes, the extras take 1800 s and 450 s
-/// to rip and 900 s and 225 s to file. The clock stands still.
+/// to rip and 900 s and 225 s to file. Before each rip the drives are listed in 10 s and the disc is opened in 20 s, as
+/// this job's first listing and its scan took. The clock stands still.
 #[test]
 fn a_job_with_extras_has_its_times_until_the_last_extra_is_filed() {
     let h = with_two_extras();
     with_pace(&h);
     let rip = ProbeHold::on(&h, &["mkv", "disc:0", EXTRAS[0]]);
     let filing = ProbeHold::on(&h, &["--gui-mode", "-o", EXTRAS[0]]);
-    h.insert("tok0", DISC);
-    h.deliver();
+    let id = insert_and_say(&h, &[("drive-list.txt", 10), ("scan.txt", 20)]);
     assert!(rip.wait_reached(), "the first extra's rip never started");
-    let id = job_of(&h, DISC);
-    let disc = 1800 + 450;
+    let disc = (30 + 1800) + (30 + 450);
     assert_eq!(expected(&h, &id), (Some(disc), Some(disc + 1200 + 1800 + 900 + 225)));
     rip.release();
     assert!(filing.wait_reached(), "the first extra's remux never started");

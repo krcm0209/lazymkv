@@ -1,0 +1,64 @@
+name: Kept downloads
+description: >-
+  Restores main's copies of the files that packaging/tools.json names by address and SHA-256, so that a job does not
+  need the servers they come from.
+
+# The copies are in .kept-downloads, one file for each, named after its SHA-256, and LAZYMKV_DOWNLOADS holds the
+# folder's full path. Two programs take a file from there: Get-Pinned in packaging/release/archive.ps1, and bin/curl
+# beside this file. Each checks the file's SHA-256 and goes to the address when no copy is there or its bytes are wrong.
+# docs/ci.md says why.
+#
+# The key covers the whole manifest. When the manifest changed, the newest older set is restored, and only what it lacks
+# is fetched.
+
+inputs:
+  fill:
+    description: Fetch what the restored set lacks, and save the set. For main alone.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the kept downloads
+      id: kept
+      uses: actions/cache/restore@v4
+      with:
+        path: .kept-downloads
+        key: downloads-${{ hashFiles('packaging/tools.json') }}
+        restore-keys: downloads-
+        enableCrossOsArchive: true
+
+    - name: Name their folder
+      shell: bash
+      run: echo "LAZYMKV_DOWNLOADS=$GITHUB_WORKSPACE/.kept-downloads" >> "$GITHUB_ENV"
+
+    # Every address of the manifest but three groups. The models have a cache of their own, and so have the sources of
+    # the libraries inside mkvmerge.exe, which are too large to keep here, and their build recipes, whose address is a
+    # git repository's and gives no file (mkvmerge-libraries.yml). The new folder holds only what the manifest names
+    # now. One file that cannot be had ends the step, so an incomplete set is never saved under this key.
+    - name: Fetch what is missing
+      if: inputs.fill == 'true' && steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        new="$(mktemp -d)"
+        jq -r 'del(.models, .mkvtoolnix.library_sources, .mkvtoolnix.recipes)
+          | .. | objects | select(has("url") and has("sha256"))
+          | "\(.sha256) \(.url)"' packaging/tools.json > "$RUNNER_TEMP/downloads.txt"
+        [ -s "$RUNNER_TEMP/downloads.txt" ] || { echo "::error::the manifest names no address"; exit 1; }
+        while read -r sha256 url; do
+          "$GITHUB_ACTION_PATH/bin/curl" --fail --location --silent --show-error --output "$new/$sha256" "$url" ||
+            { echo "::warning::no copies are kept, since $url cannot be had"; exit 1; }
+          printf '%s  %s\n' "$sha256" "$new/$sha256" | sha256sum --check --strict -
+        done < "$RUNNER_TEMP/downloads.txt"
+        rm -rf .kept-downloads
+        mv "$new" .kept-downloads
+        du -sh .kept-downloads
+
+    - name: Save the kept downloads
+      if: inputs.fill == 'true' && steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: .kept-downloads
+        key: ${{ steps.kept.outputs.cache-primary-key }}
+        enableCrossOsArchive: true
