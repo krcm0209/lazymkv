@@ -87,7 +87,7 @@ use crate::extras::{
     Filing, Found, Look as FileLook, Place, FILING_FILE, NO_ROOM, STOPPED,
 };
 use crate::file_phase::{
-    engine_decide_inputs, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
+    engine_decide_inputs, is_free, is_own, job_menu, job_passes, job_work, library_facts, library_unread, lookup_word,
     move_aside, own_files, partial_path, place_with, planned_again, put_back_landing, put_back_with, read_back_inputs,
     refetch_stale, refreshed_plan, remove_emptied, replaced_dir, replay_options, settle_earlier,
     settle_unless_filed_there, settle_unwanted, staged_text, Earlier, NotPlaced, OwedCheck, Placed, Refetched, RenameFn,
@@ -6017,14 +6017,13 @@ fn plain_path_of(inputs: &mut DecideInputs) -> Option<String> {
 }
 
 /// Phase 3 design, part 6.7 ("Keep both" files under the next free copy label; P3-T11b): `doc` decides the
-/// copy-labelled path `copy` for a keep-both answer; `fs::symlink_metadata` looks at it, and while something stands
-/// there (a file, a folder, a link) `inputs.library.copy_labels_taken` grows by 1 and decide runs again, the plain
-/// path's other facts standing (no `library_facts` read of a copy path). NotFound gives the document deciding that
-/// path; with copy `COPY_LABEL_MAX` taken too it gives that last document, and the never-replacing rename then holds
-/// the job. A file there that is the job's own (`is_own` over `own`; design part 7, Z26) counts as free, so
-/// the document deciding that path is given. Any other read error, `is_own`'s too, is `library_unread`'s sentence, as
-/// `library_facts` gives it (Ruling W22); a skipped decision is its sentence. It runs in the Decide step, never on the
-/// owner thread. Def: P3-T11b. Use: `title_doc`.
+/// copy-labelled path `copy` for a keep-both answer; `is_free` looks at it, and while something stands there (a file, a
+/// folder, a link) `inputs.library.copy_labels_taken` grows by 1 and decide runs again, the plain path's other facts
+/// standing (no `library_facts` read of a copy path). A free path gives the document deciding it, also where the job's
+/// own file of `own` is; with copy `COPY_LABEL_MAX` taken too it gives that last document, and the never-replacing
+/// rename then holds the job. A read error of `is_free` is `library_unread`'s sentence, as `library_facts` gives it
+/// (Ruling W22); a skipped decision is its sentence. It runs in the Decide step, never on the owner thread. Def:
+/// P3-T11b. Use: `title_doc`.
 fn free_copy(
     inputs: &mut DecideInputs,
     mut doc: DecideDoc,
@@ -6032,20 +6031,11 @@ fn free_copy(
     own: &[FiledFile],
 ) -> Result<DecideDoc, String> {
     loop {
-        match fs::symlink_metadata(&copy.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(doc),
-            Err(error) => return Err(library_unread(&copy, &error)),
-            Ok(_) => {
-                let unread = |error: io::Error| library_unread(&copy, &error);
-                if is_own(Path::new(&copy.path), own).map_err(unread)? {
-                    return Ok(doc);
-                }
-                if KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX {
-                    return Ok(doc);
-                }
-                inputs.library.copy_labels_taken += 1;
-            }
+        let free = is_free(Path::new(&copy.path), own).map_err(|error| library_unread(&copy, &error))?;
+        if free || KEEP_BOTH_COPY + inputs.library.copy_labels_taken >= COPY_LABEL_MAX {
+            return Ok(doc);
         }
+        inputs.library.copy_labels_taken += 1;
         doc = decide_doc(inputs);
         copy = match &doc.decision {
             DecisionEntry::Results(found) => match &found.decision.path {

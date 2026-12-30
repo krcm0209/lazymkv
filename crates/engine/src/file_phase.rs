@@ -1178,6 +1178,18 @@ pub(crate) fn is_own(path: &Path, own: &[FiledFile]) -> io::Result<bool> {
     Ok(named.iter().any(|entry| entry.size == meta.len() && entry.mtime_unix == mtime_unix))
 }
 
+/// Whether a file of the job can be filed at `path` under a copy number: nothing is there, or the job's own file is
+/// (`is_own` over `own`; design part 7, Z26). Another file, a folder and a link take the path. Any read error but
+/// NotFound is the Err. Def: the review page's answers, task 5. Use: Decide's `free_copy`, and the name that the review
+/// document gives a second file.
+pub(crate) fn is_free(path: &Path, own: &[FiledFile]) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+        Ok(_) => is_own(path, own),
+    }
+}
+
 /// How `place_with` put the partial file at the final path. Def: T33-10.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Placed {

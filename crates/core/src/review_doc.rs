@@ -646,8 +646,10 @@ pub struct Item {
     pub out_by_rules: bool,
     /// A collision's second file: the final path that "keep_both" gives when the job files now, with the first copy
     /// number that is free (`path_as_copy`, RF-R12). Decide looks again when it files, so the number can still change.
-    /// The engine puts it in, and leaves it out when the library does not answer or no number is free: the page then
-    /// says "a number". Def: the review page's answers, task 5. Use: the desktop app.
+    /// The engine puts it in, and the page says "a number" where it is left out: the library does not answer (in time),
+    /// the path or a name before the free one cannot be read, no number is free, nothing is at the path any more (then
+    /// the item goes too), or the namer no longer gives the decision's own path, as for another movie or folder. Def:
+    /// the review page's answers, task 5. Use: the desktop app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_path: Option<String>,
     /// The file that is at a collision's path. The engine puts it in, and leaves it out when it could not be read or

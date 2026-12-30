@@ -1795,5 +1795,12 @@ mod tests {
         assert_eq!(until, NOW + 2 * DAY);
         assert!(!retention_due(&filed, until) && retention_due(&filed, until + 1));
         assert_eq!(aside_until(&filed.record, filed.retention_days, until + 1), None);
+        // With 0 days the day is the moment itself, and a pass deletes the files after it.
+        let mut none = job(3, held(), None);
+        none.retention_days = 0;
+        assert_eq!(aside_until(&none.record, 0, NOW), Some(NOW));
+        (none.record.state, none.record.updated_unix) = (State::Discarded, NOW);
+        assert_eq!((aside_until(&none.record, 0, NOW), aside_until(&none.record, 0, NOW + 1)), (Some(NOW), None));
+        assert_eq!((replaced_kept_for(&none, NOW), replaced_kept_for(&none, NOW + 1)), (Some(0), None));
     }
 }
