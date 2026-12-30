@@ -20,7 +20,7 @@ use lazymkv_dev::cmd::plan::PlanOptions;
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::pyjson::{dumps, Style};
 use lazymkv_engine::testkit::{ci_factor, patient_limits, Harness};
-use lazymkv_platform::Reach;
+use lazymkv_platform::{Reach, Spawn};
 use lazymkv_tools::Limits;
 use serde_json::json;
 
@@ -264,7 +264,7 @@ fn a_rebuilt_remux_promise_counts_against_another_jobs_rip_check() {
 }
 
 /// Ruling T3-17-a (PR #14 review round 1, R21): A's Remux step, resumed at the restart, replaces the rebuilt estimate
-/// 4301 with write_bytes_needed(16) = 17 before it spawns `mkvmerge --gui-mode`, so B's rip check, which starts after
+/// 4301 with write_bytes_needed(16) = 17 before it spawns the copy, so B's rip check, which starts after
 /// that spawn, needs 8602 + 17 = 8619 and passes with exactly that free; with the estimate it would need 12903 and wait.
 /// With the test above, it pins A's resumed promise at exactly 17.
 #[test]
@@ -281,7 +281,7 @@ fn a_resumed_remux_step_refines_the_rebuilt_promise_before_another_jobs_rip_chec
     let a = only_job(&h);
     h.restart();
     h.scan_waits_for_lookups(false);
-    h.wait("A's remux to start", |h| h.spawns().iter().any(|spawn| spawn.args.iter().any(|arg| arg == "--gui-mode")));
+    h.wait("A's remux to start", |h| !common::remuxes_run(h).is_empty());
     h.insert("tok0", "disc-b");
     // B's first SpaceOk or SpaceShort is its rip check's answer.
     let b_check = |h: &Harness| {
@@ -667,8 +667,9 @@ fn a_decide_after_restart_reads_its_inputs_back_with_devs_readers() {
     assert_eq!(fs::read(key.join("decide.json")).unwrap(), first);
 }
 
-/// FM-9, FM-11: a job that was ripped while `mkvmerge` still read the rips goes on after the update: its title's header
-/// is read back and it is filed. The engine is stopped when the files are swapped.
+/// FM-9, FM-R28: a job that was ripped while `mkvmerge` still read the rips goes on after the update: its title's
+/// header is read back for the decision, and `ffprobe` reads the rip before the remux. The engine is stopped when the
+/// files are swapped.
 #[test]
 fn a_restart_reads_mkvmerges_header_in_place_of_ffprobes() {
     let h = harness(&["movie-direct"], settings());
@@ -683,11 +684,141 @@ fn a_restart_reads_mkvmerges_header_in_place_of_ffprobes() {
     let log = fs::read_to_string(dir.join("job.log")).unwrap();
     assert!(log.contains("decide inputs read back from the job folder with lazymkv-dev's readers (design part 5.10)"));
     assert_eq!(fs::read(dir.join("t00-00800/decide.json")).unwrap(), first);
-    assert!(!dir.join("t00-00800/header.json").exists(), "nothing read the rip's header again");
+    assert_read_again_before_the_remux(&h, &id);
 }
 
-/// FM-9, FM-11: the first Decide, which holds its probes, reads either header too. The files are swapped when `ffprobe`
-/// is started for the streams, after the header was recorded.
+/// The rip's header was read twice: when the title was ripped, and once more right before the remux, since the job had
+/// `mkvmerge`'s alone (FM-R28).
+fn assert_read_again_before_the_remux(h: &Harness, id: &str) {
+    let folder = h.job_dir(id).join(KEY);
+    assert_eq!(fs::read(folder.join("header.json")).unwrap(), fs::read(h.tools().join("header-raw.json")).unwrap());
+    assert!(folder.join("mkvmerge.json").is_file());
+    let mut runs = h.spawns();
+    runs.retain(|spawn| !spawn.args.iter().any(|arg| arg.ends_with("-version")));
+    let reads: Vec<usize> = (0..runs.len()).filter(|&at| is_header_read(&runs[at])).collect();
+    assert_eq!(reads.len(), 2, "{runs:?}");
+    let remux = common::remuxes_run(h).swap_remove(0);
+    assert_eq!(runs.get(reads[1] + 1).map(|run| &run.args), Some(&remux.args), "{runs:?}");
+}
+
+/// Whether `ffprobe` reads the header of the title's rip.
+fn is_header_read(spawn: &Spawn) -> bool {
+    ["stream_disposition", "title_t00.mkv"].iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)))
+}
+
+/// FM-R28: a job that an older engine ripped and held is approved and filed, without a second rip. All that it has of
+/// the rip's header is `mkvmerge`'s, which counts one chapter more than `ffprobe`; the finished file has as many as
+/// `ffprobe` counts.
+#[test]
+fn a_held_job_of_an_older_engine_is_filed() {
+    let h = harness(&["movie-direct", "movie-direct-two-subs"], settings());
+    let id = common::held(&h, DISC);
+    common::swap_header(&h, &id, KEY);
+    common::file_with_both_subtitles(&h, &id);
+    for headers in [common::RAW_HEADERS, common::PARTIAL_HEADERS] {
+        let ident = fs::read(h.tools().join(headers[0])).unwrap();
+        let mut ident: serde_json::Value = serde_json::from_slice(&ident).unwrap();
+        assert_eq!(ident["chapters"][0]["num_entries"], json!(12));
+        ident["chapters"][0]["num_entries"] = json!(11);
+        common::write_header(&h, headers, &ident);
+    }
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve"}));
+    let record = wait_for_file_end(&h, &id);
+    assert_eq!(record.state, State::Filed, "{:?}", record.message);
+    assert!(final_path(&h).is_file());
+    assert_eq!(common::rips(&h), [KEY]);
+    assert_read_again_before_the_remux(&h, &id);
+}
+
+/// The job of `h`'s disc, ripped by an older engine and about to be remuxed, with the engine stopped: its ID.
+fn old_job_before_its_remux(h: &Harness) -> String {
+    h.insert("tok0", DISC);
+    h.run_until("Remuxing");
+    let id = only_job(h);
+    common::swap_header(h, &id, KEY);
+    id
+}
+
+/// FM-R28: a rip that cannot be read before the remux ends the step as a failed copy does: the job fails, or waits for
+/// the share when staging does not answer. No half header stays, which would be taken for the rip's from then on, so
+/// the job goes on once the rip can be read.
+#[test]
+fn an_old_rip_that_cannot_be_read_stops_the_remux() {
+    for lost in [false, true] {
+        let h = harness(&["movie-direct"], settings());
+        let id = old_job_before_its_remux(&h);
+        common::header_answer(&h, "title_t00.mkv", |header| header["exit_code"] = json!(1));
+        let staging = root(h.staging());
+        let loss = common::lose_at_spawn(&h, &["stream_disposition", "title_t00.mkv"]);
+        h.restart();
+        let failed = Box::new(State::Remuxing);
+        let (state, message) = if lost {
+            loss.lose(&h, &staging);
+            let message = format!("ffprobe exited with code 1; {staging} does not answer (gone)");
+            (State::AwaitingShare { return_to: failed }, message)
+        } else {
+            drop(loss);
+            (State::Failed { class: FailureClass::Unknown, from: failed }, "ffprobe exited with code 1".to_string())
+        };
+        h.wait("the step's end", |h| h.state_of(&id) == state.as_str());
+        h.settle();
+        let record = h.record(&id);
+        assert_eq!((&record.state, record.message.as_deref()), (&state, Some(message.as_str())));
+        let folder = h.job_dir(&id).join(KEY);
+        assert!(!folder.join("header.json").exists() && folder.join("mkvmerge.json").is_file());
+        assert!(common::remuxes_run(&h).is_empty());
+        common::header_answer(&h, "title_t00.mkv", |header| header["exit_code"] = json!(0));
+        h.shares().set_reach(&staging, Reach::Reachable);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("retry", json!({"job": id}));
+        let record = wait_for_file_end(&h, &id);
+        assert_eq!(record.state, State::Filed, "lost: {lost}: {:?}", record.message);
+        assert!(folder.join("header.json").is_file());
+    }
+}
+
+/// FM-R31: a cancel while an old job's rip is read, or while the copy runs, ends the job as cancelled, not with what
+/// the killed run says. A half header that an engine left when it was killed is read again.
+#[test]
+fn a_cancel_before_or_in_the_remux_ends_as_cancelled() {
+    for (file, needles) in [("ffprobe-files.json", ["stream_disposition", "title_t00.mkv"]),
+                            ("ffmpeg-files.json", common::REMUX)] {
+        let h = harness(&["movie-direct"], settings());
+        common::hold_without_watchdogs(&h);
+        let id = old_job_before_its_remux(&h);
+        let header = h.job_dir(&id).join(KEY).join("header.json");
+        fs::write(&header, "{ \"streams\": [").unwrap();
+        common::change_answer(&h, file, &needles, |answer| answer["hang_after_line"] = json!(0));
+        let starts = |h: &Harness| {
+            let holds = |spawn: &Spawn| needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle)));
+            h.spawns().iter().filter(|spawn| holds(spawn)).count()
+        };
+        let before = starts(&h);
+        h.restart();
+        h.wait("the hanging run", |h| starts(h) > before);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("cancel", json!({"job": id}));
+        h.settle();
+        let record = h.record(&id);
+        assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
+        assert_eq!(record.message.as_deref(), Some("cancelled by the owner"), "{file}");
+        assert_eq!(header.exists(), file == "ffmpeg-files.json", "{file}");
+        common::change_answer(&h, file, &needles, |answer| {
+            answer.as_object_mut().unwrap().remove("hang_after_line");
+        });
+        c.ok("retry", json!({"job": id}));
+        let record = wait_for_file_end(&h, &id);
+        assert_eq!(record.state, State::Filed, "{file}: {:?}", record.message);
+    }
+}
+
+/// FM-9, FM-R28: the first Decide, which holds its probes, reads either header too. The files are swapped when
+/// `ffprobe` is started for the streams, after the header was recorded.
 #[test]
 fn a_first_decide_reads_mkvmerges_header_in_place_of_ffprobes() {
     let h = harness(&["movie-direct"], settings());
@@ -697,7 +828,7 @@ fn a_first_decide_reads_mkvmerges_header_in_place_of_ffprobes() {
     h.on_spawn(&["-show_streams", "t00-00800"], move || common::swap_header_in(&folder));
     h.run_until("Filed");
     assert!(h.job_dir(&id).join("t00-00800/mkvmerge.json").is_file(), "the hook ran");
-    assert!(!h.job_dir(&id).join("t00-00800/header.json").exists());
+    assert_read_again_before_the_remux(&h, &id);
     let log = fs::read_to_string(h.job_dir(&id).join("job.log")).unwrap();
     assert!(!log.contains("decide inputs read back"), "{log}");
 }
@@ -711,7 +842,7 @@ fn a_title_folder_without_a_header_fails_naming_both_files() {
     let id = format!("{}-1", h.fingerprint(DISC).to_ascii_lowercase());
     let folder = h.job_dir(&id).join("t00-00800");
     let header = folder.join("header.json");
-    h.on_spawn(&["--track-order"], move || fs::remove_file(&header).unwrap());
+    h.on_spawn(&common::REMUX, move || fs::remove_file(&header).unwrap());
     h.run_until("Failed");
     let message = h.record(&id).message.expect("a failed job says why");
     let [new, old] = ["header.json", "mkvmerge.json"].map(|name| folder.join(name).display().to_string());
@@ -1094,8 +1225,9 @@ fn stale_before_the_probe(h: &Harness) -> String {
     id
 }
 
-/// The spawns of steps 10 and 10a (the worker, and ffmpeg but its `-version`, which copies the subtitles out and reads
-/// the sound), over the harness's whole life: its spawn list spans a restart.
+/// The spawns of steps 10 and 10a (the worker, and ffmpeg where it copies the subtitles out or reads the sound, so not
+/// its `-version` and not the copy of the finished file), over the harness's whole life: its spawn list spans a
+/// restart.
 fn unit_spawns(h: &Harness) -> Vec<String> {
     h.spawns()
         .into_iter()
@@ -1103,7 +1235,7 @@ fn unit_spawns(h: &Harness) -> Vec<String> {
             let stem = s.program.file_stem()?.to_str()?.to_string();
             let unit = match stem.as_str() {
                 "lazymkv-ocr" => true,
-                "ffmpeg" => !s.args.iter().any(|a| a == "-version"),
+                "ffmpeg" => !s.args.iter().any(|a| a == "-version" || a.ends_with(".partial")),
                 _ => false,
             };
             unit.then(|| format!("{stem} {}", s.args.join(" ")))
@@ -1426,7 +1558,7 @@ fn a_restart_during_a_refiling_remux_finishes_it() {
     // What the restarted remux finds as it starts: whether the partial file is there, and the library file's bytes.
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (found, at, library) = (std::sync::Arc::clone(&seen), partial.clone(), target.clone());
-    h.on_spawn(&["--track-order"], move || {
+    h.on_spawn(&common::REMUX, move || {
         *found.lock().unwrap() = Some((at.exists(), fs::read(&library).unwrap()));
     });
     h.restart();

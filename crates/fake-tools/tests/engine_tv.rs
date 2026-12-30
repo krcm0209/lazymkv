@@ -631,7 +631,7 @@ fn a_discard_while_a_newer_rip_is_past_the_gate_leaves_its_episodes() {
     let held = std::sync::Mutex::new(held);
     let at_remux = Arc::new(AtomicBool::new(false));
     let (entered, cap) = (Arc::clone(&at_remux), Duration::from_secs(60) * ci_factor());
-    h.on_spawn(&["--gui-mode", &second], move || {
+    h.on_spawn(&common::remux_of(&second), move || {
         if !entered.swap(true, Ordering::SeqCst) {
             let _ = held.lock().unwrap().recv_timeout(cap);
         }

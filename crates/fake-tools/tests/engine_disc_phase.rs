@@ -113,8 +113,8 @@ fn a_rip_is_checked_with_ffprobe() {
     let check = at("check of the rip", &|spawn| has(spawn, "stream_disposition") && has(spawn, "title_t00.mkv"));
     let look = at("look at the streams", &|spawn| has(spawn, "-show_streams"));
     let mkvmerge = at("run of mkvmerge", &|spawn| spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge"));
-    let remux = at("remux", &|spawn| has(spawn, "--gui-mode"));
-    assert!(check < look && look < mkvmerge && mkvmerge <= remux, "{check} {look} {mkvmerge} {remux}: {spawns:?}");
+    let remux = at("remux", &|spawn| common::REMUX.iter().all(|needle| has(spawn, needle)));
+    assert!(check < look && look < mkvmerge && mkvmerge < remux, "{check} {look} {mkvmerge} {remux}: {spawns:?}");
     assert!(!spawns.iter().any(|spawn| has(spawn, "-J") && has(spawn, "title_t00.mkv")), "{spawns:?}");
 }
 

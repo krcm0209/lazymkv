@@ -14,7 +14,7 @@ use crate::tracks::subtitle::{language_of, place_of, SubtitleDecision};
 use crate::tracks::{SoundKind, SubtitleRole};
 use crate::verify::VerifyReport;
 
-/// One track of the final file (spec 8.10), with the values `mkvmerge` writes for it.
+/// One track of the final file (spec 8.10), with the values that the remux writes for it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutputTrack {
     /// The scan stream (0-based, within the title) the track comes from.

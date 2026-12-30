@@ -82,6 +82,7 @@ const PROFILES: &str = "the profiles that lazymkv gives to MakeMKV";
 const BESIDE: &str = "what the tools printed beside their output";
 const SUBTITLES: &str = "the subtitles, and what was read from them";
 const MEASURED: &str = "measurements of the sound, and earlier attempts";
+const PROGRESS: &str = "how far a copy got";
 const MENU: &str = "the map of the disc's menu, and what an agent program wrote";
 const FOLDERS: &str = "the names of folders in the library";
 const FOUND: &str = "the header of a file that was in the library";
@@ -163,6 +164,7 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("<t>/evidence-ffmpeg.txt", Out(SUBTITLES)),
     // In a job from before FFmpeg copied the subtitles out.
     ("<t>/evidence-mkvmerge.txt", Out(SUBTITLES)),
+    ("<t>/remux-ffmpeg.txt", Out(PROGRESS)),
     ("<t>/subs/**", Out(SUBTITLES)),
     ("<t>/subs-ocr/**", Out(SUBTITLES)),
     ("<t>/audio-levels-20ms-*/**", Out(MEASURED)),
@@ -953,6 +955,7 @@ mod tests {
             ("t00-00800/rip-stopped-1.txt.exit.json", values("*.exit.json")),
             ("t00-00800/evidence-ffmpeg.txt.exit.json", values("*.exit.json")),
             ("t00-00800/evidence-mkvmerge.txt.exit.json", values("*.exit.json")),
+            ("t00-00800/remux-ffmpeg.txt.exit.json", values("*.exit.json")),
             ("t01-00901/found-mkvmerge.json.exit.json", values("*.exit.json")),
             ("t00-00800/subs/sub-3.packets.json.exit.json", values("*.exit.json")),
             ("thediscdb-hash.json", values("thediscdb-hash.json")),
@@ -1004,6 +1007,8 @@ mod tests {
             "t00-00800/evidence-ffmpeg.txt",
             "t00-00800/evidence-ffmpeg.txt.stderr",
             "t00-00800/evidence-mkvmerge.txt",
+            "t00-00800/remux-ffmpeg.txt",
+            "t00-00800/remux-ffmpeg.txt.stderr",
             "t00-00800/subs/sub-3.sup",
             "t00-00800/subs/sub-3.packets.json.stderr",
             "t00-00800/subs-ocr/sub-3.ocr.jsonl",

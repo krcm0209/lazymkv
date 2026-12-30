@@ -571,8 +571,9 @@ fn a_proxy_that_clips_at_minus_18_is_made_again_at_minus_30_and_nothing_else_cha
     assert_eq!(audio(&h, &id), audio(&plain, &plain_id));
     let line = format!("{KEY}: the audio proxy of stream 1 (mix) clips at -18 dB, so the title's proxy is made again at -30 dB");
     assert!(job_log(&h, &id).contains(&line));
-    // Both decodes say how far they are, into a file of their own working folder, and nothing else does.
-    let says = |spawn: &Spawn| spawn.args.iter().any(|arg| arg == "-progress");
+    // Both decodes say how far they are, into a file of their own working folder. The film's copy, which says it too,
+    // tells it on standard output.
+    let says = |spawn: &Spawn| spawn.args.windows(2).any(|pair| pair[0] == "-progress" && pair[1] != "pipe:1");
     assert_eq!(h.spawns().into_iter().filter(says).count(), passes.len());
     assert!(passes.iter().all(|pass| pass.args[..4] == ["-progress", "progress.txt", "-stats_period", "5"]));
     // The second decode says nothing of how long one takes.
@@ -584,7 +585,7 @@ fn a_proxy_that_clips_at_minus_18_is_made_again_at_minus_30_and_nothing_else_cha
         "levels t00-00800 4096: t00-00800/redo/pass.txt",
         "levels t00-00800 4096: done",
     ];
-    let remux = ["remux t00-00800 4096: t00-00800/remux-mkvmerge.txt", "remux t00-00800 4096: measured"];
+    let remux = ["remux t00-00800 4096: t00-00800/remux-ffmpeg.txt", "remux t00-00800 4096: measured"];
     assert_eq!(common::news_of(&h, &id), [&started[..], &common::TITLE_MEASURED, &remux].concat());
 }
 
@@ -2099,13 +2100,38 @@ fn a_probe_error_fails_probe_failed_unknown() {
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::ProbeFailed { .. })));
 }
 
+/// FM-R10, FM-R17: `ffmpeg` makes the finished file with the arguments of `final_args`, `-y` among them, and says how
+/// far it is into `remux-ffmpeg.txt`. `mkvmerge` only reads that file's header.
 #[test]
-fn a_remux_exit_2_fails_remux_failed_unknown_and_keeps_the_raw() {
+fn the_remux_is_ffmpegs() {
+    let h = harness(&[], json!({}));
+    let id = run_to(&h, "Filed");
+    let remuxes = common::remuxes_run(&h);
+    let [remux] = &remuxes[..] else { panic!("one remux: {remuxes:?}") };
+    assert_eq!(remux.program, h.tools().join(exe_name(Tool::Ffmpeg)));
+    assert_eq!(remux.args, common::final_args_of(&h, &id, KEY, remux));
+    assert!(remux.args.iter().any(|arg| arg == "-y"), "{remux:?}");
+    let folder = h.job_dir(&id).join(KEY);
+    for (file, says) in [("remux-ffmpeg.txt", "copy-progress.txt"), ("remux-ffmpeg.txt.stderr", "copy-report.txt")] {
+        let text = |path: &Path| fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        assert_eq!(text(&folder.join(file)), text(&h.tools().join(says)), "{file}");
+    }
+    let log = job_log(&h, &id);
+    assert!(log.contains(&format!("run {KEY}/remux-ffmpeg.txt: ")), "{log}");
+    assert!(log.contains(&format!("ended {KEY}/remux-ffmpeg.txt: exit 0 after ")), "{log}");
+    let mkvmerge = h.spawns().into_iter().filter(|s| s.program.file_stem().is_some_and(|stem| stem == "mkvmerge"));
+    let runs: Vec<String> = mkvmerge.map(|spawn| spawn.args[0].clone()).collect();
+    assert_eq!(runs, ["--version", "-J"]);
+}
+
+/// `ffmpeg` has no exit code for a warning, as 1 was `mkvmerge`'s: any code but 0 fails the job, and the rip stays.
+#[test]
+fn exit_1_fails_the_copy() {
     let h = harness(&["movie-direct-remux-error"], json!({}));
     let id = run_to(&h, "Failed");
     let record = h.record(&id);
     assert_eq!(record.state, State::Failed { class: FailureClass::Unknown, from: Box::new(State::Remuxing) });
-    assert_eq!(record.message.as_deref(), Some("mkvmerge exited with code 2"));
+    assert_eq!(record.message.as_deref(), Some("ffmpeg exited with code 1"));
     assert!(events(&h, &id).iter().any(|e| matches!(e, Event::RemuxFailed { .. })));
     assert_eq!(fs::read(h.staging().join(&id).join("rip").join(KEY).join("title_t00.mkv")).unwrap(), b"lazymkv-test-mkv");
     assert!(!final_path(&h).exists());
@@ -3284,8 +3310,9 @@ mod rerun {
         id
     }
 
-    /// The spawns of steps 10 and 10a: the worker, and ffmpeg but its `-version`, which copies the subtitles into an
-    /// `.mks` evidence file and reads the sound; each as its program's stem and its arguments.
+    /// The spawns of steps 10 and 10a: the worker, and ffmpeg where it copies the subtitles into an `.mks` evidence
+    /// file or reads the sound, so not its `-version` and not the copy of the finished file; each as its program's stem
+    /// and its arguments.
     pub(super) fn unit_spawns(h: &Harness) -> Vec<String> {
         h.spawns()
             .into_iter()
@@ -3293,7 +3320,7 @@ mod rerun {
                 let stem = s.program.file_stem()?.to_str()?.to_string();
                 let unit = match stem.as_str() {
                     "lazymkv-ocr" => true,
-                    "ffmpeg" => !s.args.iter().any(|a| a == "-version"),
+                    "ffmpeg" => !s.args.iter().any(|a| a == "-version" || a.ends_with(".partial")),
                     _ => false,
                 };
                 unit.then(|| format!("{stem} {}", s.args.join(" ")))
@@ -4575,11 +4602,16 @@ mod due_passes {
         assert!(!events(&h, &id).iter().any(|event| matches!(event, Event::ToolMissing { .. })));
     }
 
+    /// The job is decided without `ffmpeg` and asks for it at the remux, before anything is copied.
     #[test]
-    fn a_job_with_nothing_to_measure_asks_for_no_tool() {
+    fn a_job_with_nothing_to_measure_asks_for_ffmpeg_at_the_remux_alone() {
         let h = harness(&[], json!({"tool_paths": {"ffmpeg": null}}));
-        let id = run_to(&h, "Filed");
-        assert!(!events(&h, &id).contains(&Event::ToolMissing { tool: Tool::Ffmpeg }));
+        let id = run_to(&h, "AwaitingTool");
+        h.settle();
+        assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Remuxing) });
+        let missing = events(&h, &id).into_iter().filter(|event| matches!(event, Event::ToolMissing { .. }));
+        assert_eq!(missing.collect::<Vec<_>>(), [Event::ToolMissing { tool: Tool::Ffmpeg }]);
+        assert!(!h.library().join(".lazymkv-partial").exists());
     }
 
     /// `movie-direct-three-audio` with only the movie's own language chosen, measured while nobody knows that one and

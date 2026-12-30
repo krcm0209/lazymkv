@@ -8,11 +8,12 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use common::{
     approve_titles, copy_only, extract_dir, extracted_keys, extractions, files_under, filed_as_the_three_episodes,
-    held_after_copy, tv_harness, tv_held, wait_filed, Client, CLIP_KEYS, EPISODE_KEYS, SKETCHES, SKETCHES_STEM,
+    held_after_copy, remux_inputs, tv_harness, tv_held, wait_filed, Client, CLIP_KEYS, EPISODE_KEYS, SKETCHES,
+    SKETCHES_STEM,
 };
 use lazymkv_clients::{record_url, season_url, TransportError};
 use lazymkv_core::job::{Action, Event, FailureClass, Held, NotifyEvent, State};
@@ -350,15 +351,6 @@ fn a_copy_with_hash_errors_is_held_again_at_the_gate() {
     assert!(common::title(&record, KEY).rip_reviews.contains(&ReviewReason::CopyHashErrors));
     c.ok("review_action", json!({"job": id, "action": "approve"}));
     wait_filed(&h, &id);
-}
-
-/// The input file of each remux (a mkvmerge run whose arguments hold `--track-order`), in order.
-fn remux_inputs(h: &Harness) -> Vec<PathBuf> {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        let mkvmerge = spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
-        mkvmerge && spawn.args.iter().any(|arg| arg == "--track-order")
-    });
-    remuxes.map(|spawn| PathBuf::from(spawn.args.last().cloned().unwrap_or_default())).collect()
 }
 
 /// Z20, T36-R15: a copy whose scan fails falls back to a direct rip of the plan's first title

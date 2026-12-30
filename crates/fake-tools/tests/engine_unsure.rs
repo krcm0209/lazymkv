@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{held, refiling_end, remuxes_of, rivals, title, Client};
+use common::{held, refiling_end, remux_of, remuxes_of, rivals, title, Client};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -266,11 +266,7 @@ fn a_rival_marked_not_wanted_is_not_remuxed_and_its_rip_stays() {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
     filed(&h, &id);
     assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
-    });
-    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
-    assert!(remuxed.is_empty(), "{remuxed:?}");
+    assert_eq!(["t00-00800", "t01-00801"].map(|key| remuxes_of(&h, key)), [1, 0]);
     assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
     let record = h.record(&id);
     assert_eq!(title(&record, "t01-00801").decision, None);
@@ -344,11 +340,8 @@ fn a_restart_after_the_decision_does_not_remux_the_title_not_wanted() {
     filed(&h, &id);
     assert_eq!(plan_of(&h, &id), made_again);
     assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
-    });
-    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
-    assert!(remuxed.is_empty(), "{remuxed:?}");
+    // The film's first remux was done, and only its end was not saved.
+    assert_eq!(["t00-00800", "t01-00801"].map(|key| remuxes_of(&h, key)), [2, 0]);
     assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
 }
 
@@ -1298,7 +1291,7 @@ fn a_two_title_job_held_at_filing_meets_its_own_first_file() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     let extended = in_film_folder(&h, EXTENDED);
     let late = extended.clone();
-    h.on_spawn(&["--gui-mode", "-o", "t01-00801"], move || {
+    h.on_spawn(&remux_of("t01-00801"), move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"the owner's own cut").unwrap();
     });

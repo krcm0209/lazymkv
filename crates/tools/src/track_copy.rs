@@ -20,7 +20,7 @@ use crate::run::{
 };
 
 /// The message of a final file's copy killed because its size had not grown for `limits.no_line` (FM-R13). Def: FM-4.
-/// Use: FM-4, FM-13.
+/// Use: FM-4, FM-12.
 pub const COPY_STALLED: &str = "ffmpeg wrote nothing for stall_timeout_s and was killed";
 
 /// How both copies begin, up to the rip's path. `-y`, since FFmpeg otherwise leaves an old file as it is and ends with
@@ -162,7 +162,7 @@ pub fn copied_bytes(line: &str) -> Option<u64> {
 /// 0 (FM-R11). `Err` holds, in this order: `CANCELLED`; `COPY_STALLED` when the file has not grown for
 /// `limits.no_line` (FM-R13); for any exit code but 0 `ffmpeg exited with code <c>`, and behind it ` (<text>)` when the
 /// errors name a reason, see `copied_whole`; the sentence of `not_read_to_its_end` for the rip (FM-R9); and `ffmpeg
-/// changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-13.
+/// changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-12.
 pub fn copy_final(
     ctx: &ToolCtx,
     program: &Path,

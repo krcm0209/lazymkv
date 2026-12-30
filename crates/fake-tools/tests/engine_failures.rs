@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point, limits,
-    lose_at_spawn, Client, WAIT,
+    change_answer, dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point,
+    limits, lose_at_spawn, Client, WAIT,
 };
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
@@ -24,7 +24,7 @@ use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::fakes::StallGate;
 use lazymkv_platform::Reach;
-use lazymkv_tools::mkvmerge::STALLED;
+use lazymkv_tools::track_copy::COPY_STALLED;
 use lazymkv_tools::{ceiling_passed, Limits};
 use serde_json::{json, Value};
 
@@ -468,12 +468,38 @@ fn fails_as_unknown(h: &Harness, c: &mut Client, from: State, message: &str) -> 
 fn a_remux_that_stalls_with_the_library_share_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["--gui-mode"]);
+    let loss = lose_at_spawn(&h, &common::REMUX);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("{STALLED}; {}", unanswered(&library));
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
     let failed = Event::RemuxFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+}
+
+/// FM-R13: `ffmpeg` says every two seconds how far it is, also while the share takes nothing. So a copy whose file does
+/// not grow is killed though its lines keep coming, and then the library root is asked.
+#[test]
+fn a_copy_that_stands_still_waits_for_the_share() {
+    let (h, mut c) = watched_over(&[], limits(|limits| limits.no_line = floor()));
+    // One block every 100 ms, for half as long again as the limit.
+    let count = 30 * ci_factor() as usize;
+    let block = "bitrate=N/A\ntotal_size=500\nout_time=N/A\nprogress=continue\n";
+    fs::write(h.tools().join("still.txt"), block.repeat(count)).unwrap();
+    let pauses: Vec<Value> = (1..count).map(|at| json!({"after_line": at * 4, "ms": 100})).collect();
+    change_answer(&h, "ffmpeg-files.json", &common::REMUX, |remux| {
+        remux["stdout"] = json!("still.txt");
+        remux["pauses"] = json!(pauses);
+        remux["hang_after_line"] = json!(count * 4);
+    });
+    let library = root(h.library());
+    let loss = lose_at_spawn(&h, &common::REMUX);
+    insert(&h);
+    loss.lose(&h, &library);
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
+    let failed = Event::RemuxFailed { failure: SHARE_LOST };
+    let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+    let said = fs::read_to_string(h.job_dir(&id).join("t00-00800").join("remux-ffmpeg.txt")).unwrap();
+    assert!((1..count * 4).contains(&said.lines().count()), "the lines had ended before the copy was killed");
 }
 
 /// T35-R14: the same stalled remux with both shares answering fails as Unknown with sentence 11 alone.
@@ -481,7 +507,7 @@ fn a_remux_that_stalls_with_the_library_share_lost_waits_in_awaiting_share() {
 fn a_remux_that_stalls_with_the_shares_healthy_fails_as_unknown() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     insert(&h);
-    fails_as_unknown(&h, &mut c, State::Remuxing, STALLED);
+    fails_as_unknown(&h, &mut c, State::Remuxing, COPY_STALLED);
 }
 
 /// FM-R14, T35-R14: step 10's subtitle copy has the ceiling of a packet listing, the longer of `exit_wait_min` and the
@@ -575,7 +601,7 @@ fn a_probe_that_fails_with_staging_lost_waits_in_awaiting_share() {
 fn a_remux_error_with_the_shares_healthy_still_fails_as_unknown() {
     let (h, mut c) = watched("movie-direct-remux-error", limits(|_| {}));
     insert(&h);
-    let id = fails_as_unknown(&h, &mut c, State::Remuxing, "mkvmerge exited with code 2");
+    let id = fails_as_unknown(&h, &mut c, State::Remuxing, "ffmpeg exited with code 1");
     let unknown = Failure { class: FailureClass::Unknown, output: None };
     assert_eq!(last_event(&h, &id), Some(Event::RemuxFailed { failure: unknown }));
 }
@@ -1855,14 +1881,17 @@ fn a_job_short_of_room_with_nothing_to_delete_returns_by_itself_when_room_appear
     assert_eq!(events_of(&h, &id), expected);
 }
 
-/// Adds, after the hanging `--gui-mode` response of the harness's `mkvmerge.json`, the same response without the hang,
-/// so the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
+/// Adds, after the hanging answer to a remux in the harness's `ffmpeg-files.json`, the same answer without the hang, so
+/// the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
 /// responses one per run, in file order.
 fn the_remux_hangs_once(h: &Harness) {
-    change_responses(h, "mkvmerge.json", |responses| {
+    change_responses(h, "ffmpeg-files.json", |responses| {
         let at = responses.iter().position(|response| response.get("hang_after_line").is_some()).unwrap();
         let mut healthy = responses[at].clone();
-        healthy.as_object_mut().unwrap().remove("hang_after_line");
+        let healthy_answer = healthy.as_object_mut().unwrap();
+        healthy_answer.remove("hang_after_line");
+        let created = healthy_answer.remove("creates_first").unwrap();
+        healthy_answer.insert("creates".to_string(), created);
         responses.insert(at + 1, healthy);
     });
 }
@@ -1875,10 +1904,10 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     the_remux_hangs_once(&h);
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["--gui-mode"]);
+    let loss = lose_at_spawn(&h, &common::REMUX);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("{STALLED}; {}", unanswered(&library));
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
     let failed = Event::RemuxFailed { failure: SHARE_LOST };
     let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
     assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
@@ -1888,8 +1917,7 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
     h.settle();
     assert_eq!(h.state_of(&id), "Filed");
     assert_eq!(films_under(h.library()), vec![final_of(&h, &id)]);
-    let remuxes = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--gui-mode")).count();
-    assert_eq!(remuxes, 2);
+    assert_eq!(common::remuxes_run(&h).len(), 2);
     let expected = [
         NotifyEvent::DiscDone,
         NotifyEvent::Waiting { reason: WaitReason::Share },

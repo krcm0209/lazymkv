@@ -217,7 +217,7 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     let mut runs: Vec<String> = vec!["drive-list.txt".into(), "scan.txt".into()];
     runs.extend(["mkvmerge-version.txt", "ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
     runs.extend(LATER_LISTINGS.iter().map(|name| name.to_string()));
-    for name in ["rip.txt", "header.json", "ffprobe-streams.json", "remux-mkvmerge.txt", "partial-mkvmerge.json"] {
+    for name in ["rip.txt", "header.json", "ffprobe-streams.json", "remux-ffmpeg.txt", "partial-mkvmerge.json"] {
         runs.push(format!("{KEY}/{name}"));
     }
     for run in &runs {

@@ -505,7 +505,7 @@ fn an_answer_that_waited_for_tmdb_is_refused_once_the_job_went_on() {
     let mut late = Correction::new();
     fs::remove_file(&late.target).unwrap();
     common::file_with_one_subtitle(&late.h, &late.id);
-    let work = common::ProbeHold::on(&late.h, &["--track-order", &late.id]);
+    let work = common::ProbeHold::on(&late.h, &common::remux_of(&late.id));
     late.slot.release();
     assert!(work.wait_reached(), "the job never went on");
     late.assert_refused();

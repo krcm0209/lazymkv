@@ -1472,14 +1472,12 @@ impl CheckEnv {
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `ffprobe`
     /// found and `makemkv`'s check showing a usable `makemkvcon` (found, and a version of at least
     /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, the tools
-    /// its steps use found give ToolFound { Mkvmerge }: `mkvmerge`, `ffprobe` and `ffmpeg` for Inspecting (Probe, then
-    /// ExtractSubtitleEvidence with step 10's mkvmerge) and Ejected (Inspecting's steps come next), none for Verified
-    /// (File runs no tool), and `mkvmerge` for any other (Remux and VerifyFile in Remuxing) (`needed_tools`). A
-    /// needed tool below its minimum gives None too (T35-R20): with `job_dir`, a re-check on its own thread, its
-    /// version runs again, recorded at `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the
-    /// check's cancel token ended gives None; without, on the owner thread after a self-test, the memory alone is
-    /// read, so no tool runs there and a file not judged since it changed holds nothing. `makemkv` runs only once
-    /// every needed tool is found and none is below its minimum.
+    /// its steps use (`needed_tools`) found give ToolFound { Mkvmerge }. A needed tool below its minimum gives None too
+    /// (T35-R20): with `job_dir`, a re-check on its own thread, its version runs again, recorded at
+    /// `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the check's cancel token ended gives
+    /// None; without, on the owner thread after a self-test, the memory alone is read, so no tool runs there and a file
+    /// not judged since it changed holds nothing. `makemkv` runs only once every needed tool is found and none is below
+    /// its minimum.
     /// Def: T26, T35-12. Changed: FM-11. Use: T26, T35-12.
     pub(crate) fn tool_found(
         &self,
@@ -1560,19 +1558,19 @@ fn names_its_own(settings: &Settings, tool: Tool) -> bool {
 /// The tools a job returning to `return_to` from AwaitingTool needs, those its steps use (Ruling S81, T35-R20): a
 /// disc-phase return (RunScan, RipTitle, VerifyFile in Ripping) and an extraction need `makemkvcon` and `ffprobe`;
 /// Inspecting (Probe, ExtractSubtitleEvidence) and Ejected, whose next steps are Inspecting's, need `ffprobe` and
-/// `ffmpeg`, which copies the subtitles out too (FM-12). Decided needs `mkvmerge`, since it goes on to Remuxing, and
-/// both of Inspecting's tools: its Decide reads and measures a title that an answer made a main title
-/// (`read_named_extras`). Looking for `mkvmerge` alone, the check found it, and a job without one of the others went to
-/// Decided and back to AwaitingTool each time. Verified (File) needs none; any other file-phase return (Remux and
-/// VerifyFile in Remuxing) needs `mkvmerge`.
+/// `ffmpeg`, which copies the subtitles out too (FM-12). Remuxing needs `ffmpeg`, which makes the finished file,
+/// `mkvmerge`, which reads that file's header, and `ffprobe`, which reads the rip's when an older engine has not
+/// (FM-12). Decided needs the same three, since it goes on to Remuxing, and its Decide reads and measures a title that
+/// an answer made a main title (`read_named_extras`). Looking for one alone, the check found it, and a job without one
+/// of the others went to Decided and back to AwaitingTool each time. Verified (File) needs none: an extra whose tool is
+/// missing is left out.
 fn needed_tools(return_to: &State) -> &'static [Tool] {
     match return_to {
         _ if return_to.is_disc_phase() => &[Tool::Makemkvcon, Tool::Ffprobe],
         State::Extracting => &[Tool::Makemkvcon, Tool::Ffprobe],
         State::Inspecting | State::Ejected { .. } => &[Tool::Ffprobe, Tool::Ffmpeg],
-        State::Decided { .. } => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
         State::Verified => &[],
-        _ => &[Tool::Mkvmerge],
+        _ => &[Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg],
     }
 }
 
@@ -3476,13 +3474,13 @@ pub(crate) mod tests {
         assert_eq!(tool_found(), found);
         env.judged.judge(Tool::Ffprobe, &ffprobe, || VersionRun::PastLimit);
         assert_eq!(tool_found(), found);
-        // Fix round 1: ffmpeg holds a job that returns to Inspecting, whose ExtractSubtitleEvidence runs it, and not
-        // one that returns to Remuxing, which never runs it.
+        // ffmpeg holds a job that returns to Inspecting, whose ExtractSubtitleEvidence runs it (fix round 1), and one
+        // that returns to Remuxing, where it makes the finished file (FM-12).
         env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("6.1.1"));
         assert_eq!(tool_found(), None);
         let returning_to = |state: State| env.tool_found(&settings, &state, None, || not_checked("makemkvcon"));
-        assert_eq!(returning_to(State::Remuxing), found);
-        // FM-R9: mkvmerge copies no subtitles out any more, so it holds the return to Remuxing alone.
+        assert_eq!(returning_to(State::Remuxing), None);
+        // FM-12: mkvmerge copies no subtitles out any more, so it holds the return to Remuxing alone.
         env.judged.judge(Tool::Ffmpeg, &ffmpeg, || completed("7.1"));
         env.judged.judge(Tool::Mkvmerge, &mkvmerge, || completed("64.0"));
         assert_eq!((tool_found(), returning_to(State::Remuxing)), (found, None));
@@ -3499,9 +3497,10 @@ pub(crate) mod tests {
         for state in [State::Inspecting, State::Ejected { after_copy: false }] {
             assert_eq!(needed_tools(&state), inspecting, "{state:?}");
         }
-        let decided = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
-        assert_eq!(needed_tools(&State::Decided { approved: None }), decided);
-        assert_eq!(needed_tools(&State::Remuxing), [Tool::Mkvmerge]);
+        let remuxing = [Tool::Mkvmerge, Tool::Ffprobe, Tool::Ffmpeg];
+        for state in [State::Decided { approved: None }, State::Remuxing] {
+            assert_eq!(needed_tools(&state), remuxing, "{state:?}");
+        }
         assert_eq!(needed_tools(&State::Verified), []);
     }
 
@@ -3519,6 +3518,12 @@ pub(crate) mod tests {
         fs::write(&mkvmerge, "a made-up tool\n").unwrap();
         let mut settings = Settings::default();
         settings.tool_paths.mkvmerge = Some(mkvmerge.display().to_string());
+        // The other two tools of the return are there, and as little to be run.
+        let [ffprobe, ffmpeg] = ["ffprobe", "ffmpeg"].map(|name| {
+            fs::write(s.0.join(name), "a made-up tool\n").unwrap();
+            Some(s.0.join(name).display().to_string())
+        });
+        (settings.tool_paths.ffprobe, settings.tool_paths.ffmpeg) = (ffprobe, ffmpeg);
         let env = fake_env(&s.0);
         let found = Some(Event::ToolFound { tool: Tool::Mkvmerge });
         let remuxing = |job_dir: Option<&Path>| {

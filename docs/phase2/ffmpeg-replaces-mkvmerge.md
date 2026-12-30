@@ -57,6 +57,7 @@ What differs in the headers, and why it is left so:
 - The picture's set-up data is compared by `copy-proof`, not by the engine.
 - A dropped track of the rip that begins 50 to 60 seconds before every kept one leaves the first piece without a packet to compare.
 - FFmpeg refuses a film in which one sound or subtitle packet lies before the one ahead of it in time, or in which pictures are more than 500 ms out of order (FM-E16).
+- FFmpeg's file is a little larger than the rip. The most seen is 55 MB, 0.3 %, for a film copied on 2026-12-30. The space check asks for the rip's size and 5 % more, which is enough for a film. A small extra on a nearly full disk can still run out of room in its copy: it is then left out with a note, and the film stays filed.
 
 ### Rulings
 
