@@ -42,13 +42,17 @@ pub(crate) enum Stopped {
 
 /// Ends the engine, its watcher and the desktop app, for an update or else for a removal. It looks every half second
 /// and asks an engine that runs each time, also after an `ok`, since the watcher starts one again that crashed while it
-/// stopped (TS-R20). The app ends with its engine; one that runs without an engine is told to.
+/// stopped (TS-R20). The app ends with its engine; one that runs without an engine is told to. Nothing runs any more
+/// when two looks in a row say so, since an engine that Task Scheduler is just starting is in no list yet. The very
+/// first look is enough alone.
 pub(crate) fn stop(pc: &dyn SetupPc, engine: &dyn Engine, how: How, update: bool) -> Stopped {
     let (payload, most) = question(how, update);
     // Since when the engine that runs has given no answer.
     let mut silent = None;
     // Since when the app runs without an engine.
     let mut alone = None;
+    // Whether a look that finds nothing is enough now.
+    let mut clear = true;
     loop {
         let running = match pc.running() {
             Ok(running) => running,
@@ -57,7 +61,7 @@ pub(crate) fn stop(pc: &dyn SetupPc, engine: &dyn Engine, how: How, update: bool
         let now = pc.now();
         match running {
             Running { engine: true, .. } => {
-                alone = None;
+                (clear, alone) = (false, None);
                 if silent.is_some_and(|since| now.saturating_sub(since) >= SILENCE) {
                     let sentence = "lazymkv runs but does not answer. Restart the PC, then run this again.";
                     return Stopped::Failed(sentence.to_string());
@@ -66,17 +70,13 @@ pub(crate) fn stop(pc: &dyn SetupPc, engine: &dyn Engine, how: How, update: bool
                     Answer::Done => silent = None,
                     Answer::Refused(_) if how == How::Ask => return Stopped::Busy,
                     Answer::Refused(message) => return Stopped::Failed(message),
-                    Answer::Nobody => {
-                        // A question without a limit may have waited for hours when its engine ends. An engine was
-                        // there then, since a question that nobody takes is over after `SNAPSHOT`, long before `ASK`.
-                        let end = pc.now();
-                        let waited = most.is_none() && end.saturating_sub(now) > ASK;
-                        silent = if waited { Some(end) } else { silent.or(Some(now)) };
-                    }
+                    // It was there until now, and a wait can have taken hours.
+                    Answer::BrokeOff => silent = Some(pc.now()),
+                    Answer::Nobody => silent = silent.or(Some(now)),
                 }
             }
             Running { app: true, .. } => {
-                silent = None;
+                (clear, silent) = (false, None);
                 let since = *alone.get_or_insert(now);
                 // At each look, since the event is away for a moment when one copy of the app takes over from another.
                 let told = pc.close_app();
@@ -84,7 +84,8 @@ pub(crate) fn stop(pc: &dyn SetupPc, engine: &dyn Engine, how: How, update: bool
                     return Stopped::Failed(app_stays(told));
                 }
             }
-            Running { .. } => return Stopped::Done,
+            Running { .. } if clear => return Stopped::Done,
+            Running { .. } => (clear, silent, alone) = (true, None, None),
         }
         pc.pause(LOOK);
     }
@@ -191,9 +192,22 @@ mod tests {
 
     #[test]
     fn nothing_runs_and_nothing_is_asked() {
-        let engine = Scripted::new([]);
-        assert_eq!(stop(&idle(), &engine, How::Ask, true), Stopped::Done);
+        let (pc, engine) = (idle(), Scripted::new([]));
+        assert_eq!(stop(&pc, &engine, How::Ask, true), Stopped::Done);
         assert!(engine.asked().is_empty());
+        assert_eq!(pc.now(), Duration::ZERO, "the very first look is enough");
+    }
+
+    /// An engine that Task Scheduler is just starting is in no list yet.
+    #[test]
+    fn one_look_that_finds_nothing_is_not_enough() {
+        for before in [ENGINE, APP] {
+            let pc = runs(before).until(secs(10), Running::default()).until(Duration::from_millis(10_500), ENGINE);
+            let pc = pc.until(secs(20), Running::default());
+            let engine = Scripted::new([Answer::Done]);
+            assert_eq!(stop(&pc, &engine, How::Ask, true), Stopped::Done);
+            assert_eq!(pc.now(), Duration::from_millis(20_500), "{before:?}");
+        }
     }
 
     #[test]
@@ -290,7 +304,7 @@ mod tests {
     /// The engine crashes while it waits for the end of a step, and the watcher starts it again.
     #[test]
     fn an_hour_of_waiting_is_no_silence() {
-        let hour = || (secs(3600), Answer::Nobody);
+        let hour = || (secs(3600), Answer::BrokeOff);
         let pc = runs(ENGINE).until(secs(3610), Running::default());
         let engine = slow(&pc, [hour(), (Duration::ZERO, Answer::Done)]);
         assert_eq!(stop(&pc, &engine, How::Wait, true), Stopped::Done);
@@ -304,6 +318,23 @@ mod tests {
             assert_eq!(stop(&pc, &engine, How::Wait, true), said);
             let waited = pc.now() - Duration::from_millis(500) * before as u32;
             assert!(waited >= secs(3780) && waited < secs(3782), "{waited:?}");
+        }
+    }
+
+    /// An engine that gave its snapshot was there, however it was asked and however long it took.
+    #[test]
+    fn the_three_minutes_begin_anew_after_an_answer_that_broke_off() {
+        for how in [How::Ask, How::Wait, How::Force] {
+            for time in [0, 5] {
+                let pc = runs(ENGINE);
+                let silence = vec![(Duration::ZERO, Answer::Nobody); 200]; // 100 s
+                let broken = [(secs(time), Answer::BrokeOff), (Duration::ZERO, Answer::Nobody)];
+                let engine = slow(&pc, silence.into_iter().chain(broken));
+                let said = failed("lazymkv runs but does not answer. Restart the PC, then run this again.");
+                assert_eq!(stop(&pc, &engine, how, true), said);
+                let since = pc.now() - secs(100 + time);
+                assert!(since >= secs(180) && since < secs(182), "{how:?} {time}: {since:?}");
+            }
         }
     }
 
@@ -348,7 +379,7 @@ mod tests {
             let close = vec![(Duration::ZERO, before), (secs(5), Ok(true))];
             let pc = FakePc { close, ..runs(APP).ends_when_told() };
             assert_eq!(stop(&pc, &Scripted::new([]), How::Ask, true), Stopped::Done);
-            assert!(pc.now() < secs(6));
+            assert!(pc.now() < secs(7));
         }
         // An app that ended leaves the box of another start.
         let pc = FakePc { close: vec![(Duration::ZERO, Ok(true)), (secs(5), Ok(false))], ..runs(APP) };

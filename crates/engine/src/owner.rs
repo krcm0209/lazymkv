@@ -28,7 +28,7 @@ use lazymkv_core::ipc::{
     is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult,
     ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream,
     Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried, CANCELLED,
-    SECRET_NAMES, WEBHOOK_SECRETS,
+    SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -86,7 +86,7 @@ use crate::ipc_server::{
     reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
     session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
     waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
-    NO_CLIENT, SEARCH_NEEDS_A_NAME, STOPPING, UI_QUIT_REFUSED,
+    NO_CLIENT, SEARCH_NEEDS_A_NAME, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam, RUNNER_SECONDS};
 use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};

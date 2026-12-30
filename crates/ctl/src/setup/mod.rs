@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use lazymkv_core::ipc::STOPPING;
 use lazymkv_dev::Args;
 use lazymkv_platform::setup::SetupPc;
 use lazymkv_platform::IpcConnector;
@@ -40,7 +41,7 @@ pub struct SetupNeeds<'a> {
     /// The PC.
     pub pc: &'a dyn SetupPc,
     /// The way to the engine, for questions that each run on a thread of their own.
-    pub connector: Arc<dyn IpcConnector + Send + Sync>,
+    pub connector: Connector,
 }
 
 /// What came of a question to the engine.
@@ -50,7 +51,9 @@ pub(crate) enum Answer {
     Done,
     /// Its `error`, with the text.
     Refused(String),
-    /// No engine is there, it did not answer in time, or the connection broke before the answer was whole.
+    /// An engine was there, and the connection broke before its answer was whole: it ended or crashed.
+    BrokeOff,
+    /// No engine is there, it did not answer in time, or it is about to end.
     Nobody,
 }
 
@@ -107,11 +110,13 @@ impl Engine for OverPipe {
             None => {
                 let Some((mut peer, _)) = self.greeted(self.snapshot) else { return Answer::Nobody };
                 let payload = payload.clone();
-                apart(move || match peer.ask("shutdown", payload) {
-                    Ok(_) => Some(Answer::Done),
-                    Err(Failure::Refused { message, .. }) => Some(Answer::Refused(message)),
-                    Err(Failure::Gone(_)) => None,
-                })
+                let ask = move || match peer.ask("shutdown", payload) {
+                    Ok(_) => Answer::Done,
+                    Err(Failure::Refused { message, .. }) if message == STOPPING => Answer::Nobody,
+                    Err(Failure::Refused { message, .. }) => Answer::Refused(message),
+                    Err(Failure::Gone(_)) => Answer::BrokeOff,
+                };
+                apart(|| Some(ask()))
             }
         };
         came(answer, most).unwrap_or_else(|still| {
@@ -224,8 +229,10 @@ fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
 fn run_stop(needs: SetupNeeds, how: How, removal: bool, watch: Option<u32>) -> (i32, String) {
     // The end of this program breaks the connection to the engine, which then takes a waiting stop back.
     let end = || std::process::exit(1);
-    if watch.is_some_and(|pid| needs.pc.when_ended(pid, Box::new(end)).is_err()) {
-        return (1, "Setup has ended.".to_string());
+    match watch.map(|pid| needs.pc.when_ended(pid, Box::new(end))) {
+        None | Some(Ok(true)) => {}
+        Some(Ok(false)) => return (1, "Setup has ended.".to_string()),
+        Some(Err(detail)) => return (1, format!("lazymkv could not watch Setup: {detail}")),
     }
     match stop(needs.pc, &OverPipe::new(needs.connector), how, !removal) {
         Stopped::Done => (0, "lazymkv has stopped.".to_string()),
@@ -313,7 +320,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
-    use lazymkv_core::ipc::{reply_error, reply_ok};
+    use lazymkv_core::ipc::{reply_error, reply_ok, STOPPING};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::{FakePc, MemoryConnector, MemoryIpc};
@@ -492,9 +499,20 @@ mod tests {
         engine.connections();
     }
 
+    /// It ends by itself, so nobody has to hear of it.
+    #[test]
+    fn an_engine_that_is_stopping_has_not_refused() {
+        let (engine, _) = answers(|id| reply_error(Some(id), STOPPING, &[]));
+        let pipe = engine.pipe(SOON);
+        for (payload, most) in ways() {
+            assert_eq!(pipe.shutdown(&payload, most), Answer::Nobody, "{payload}");
+        }
+        engine.connections();
+    }
+
     /// An engine that ends, or crashes, while it answers.
     #[test]
-    fn an_answer_that_breaks_off_is_nobody() {
+    fn an_answer_that_breaks_off_is_told_apart_from_nobody() {
         for part in ["", r#"{"v":1,"type":"ok","id":1,"payl"#] {
             let engine = served(move |mut stream| {
                 greet(&mut stream, "0.2.0");
@@ -504,7 +522,7 @@ mod tests {
             });
             let pipe = engine.pipe(SOON);
             for (payload, most) in ways() {
-                assert_eq!(pipe.shutdown(&payload, most), Answer::Nobody, "{payload} {part:?}");
+                assert_eq!(pipe.shutdown(&payload, most), Answer::BrokeOff, "{payload} {part:?}");
             }
             assert_eq!(engine.connections(), 3, "each is asked anew");
         }
@@ -699,6 +717,14 @@ mod tests {
         assert_eq!(stop("7").0, 3);
         assert_eq!(*pc.watched.borrow(), [7]);
         assert_eq!(engine.connections(), 1);
+    }
+
+    /// Only a program that is gone has ended.
+    #[test]
+    fn setup_that_cannot_be_watched_has_not_ended() {
+        let pc = FakePc { others: vec![7], no_watch: Some("access denied".into()), ..runs(ENGINE) };
+        let refused = said(1, "lazymkv could not watch Setup: access denied");
+        assert_eq!(ctl(&["setup", "stop", "--watch", "7"], Some(&pc)), refused);
     }
 
     #[test]

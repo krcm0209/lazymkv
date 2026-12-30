@@ -3,9 +3,12 @@
 
 mod common;
 
+use std::fs;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::Client;
 use lazymkv_core::decision::Disposition;
@@ -19,6 +22,7 @@ use lazymkv_engine::testkit::{ci_factor, Harness, StepScript};
 use lazymkv_engine::StepResult;
 use lazymkv_platform::fakes::FakePc;
 use lazymkv_platform::setup::Running;
+use lazymkv_tools::CancelToken;
 use serde_json::json;
 
 const DISC: &str = "movie-direct";
@@ -27,13 +31,22 @@ const DISC: &str = "movie-direct";
 const WAITS: &str = "a stop waits for the running steps of ";
 const TAKEN_BACK: &str = "the stop was taken back: nobody waits for it any more";
 
-/// An engine whose job is in its scan, which takes far longer than a question, and the ID of the job.
-fn in_a_long_scan() -> (Rc<Harness>, String) {
+/// How often something is looked at that a test waits for.
+const LOOK: Duration = Duration::from_millis(10);
+
+/// An engine whose job is in its scan, the ID of the job, and what holds the scan: it ends when that is dropped, as it
+/// also is when the test fails.
+fn in_a_scan() -> (Rc<Harness>, String, Sender<()>) {
+    let (hold, held) = channel::<()>();
+    let scan = move |cancel: &CancelToken, _: &(dyn Fn(Option<&str>, f64) + Sync)| {
+        while !cancel.is_cancelled() && held.recv_timeout(LOOK) == Err(RecvTimeoutError::Timeout) {}
+        StepResult { event: Some(Event::ScanDone), message: None }
+    };
     let result = |event| StepResult { event, message: None };
     let step = |event| StepScript::Result(result(Some(event)));
     let decided = Event::DecisionDone { disposition: Disposition::AutoFile, reasons: vec![], has_path: true };
     let script = vec![
-        ("RunScan", StepScript::After(Duration::from_secs(2) * ci_factor(), result(Some(Event::ScanDone)))),
+        ("RunScan", StepScript::Does(Box::new(scan))),
         ("Plan", step(Event::PlanDone { mode: Mode::Direct })), ("CheckSpace", step(Event::SpaceOk)),
         ("RipTitle", step(Event::TitleRipped)), ("VerifyFile", step(Event::TitleVerified { last: true })),
         ("Eject", step(Event::Ejected)), ("Probe", step(Event::ProbeDone)),
@@ -47,7 +60,20 @@ fn in_a_long_scan() -> (Rc<Harness>, String) {
     h.insert("tok0", DISC);
     h.wait("the scan runs", |h| h.steps().calls() == ["RunScan"]);
     let id = h.job_ids().remove(0);
-    (Rc::new(h), id)
+    (Rc::new(h), id, hold)
+}
+
+/// Ends the scan once engine.log says that a stop waits for it, on a thread of its own, since `setup_stop` returns only
+/// after that. After a minute it ends without the line, so that a test that fails ends too.
+fn end_once_a_stop_waits(h: &Harness, hold: Sender<()>) {
+    let log = h.data().join("engine.log");
+    thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(60) * ci_factor();
+        while Instant::now() < until && !fs::read_to_string(&log).unwrap_or_default().contains(WAITS) {
+            thread::sleep(LOOK);
+        }
+        drop(hold);
+    });
 }
 
 /// `lazymkvctl setup stop` with `words`, on a PC on which only this engine runs: the exit code, standard output and
@@ -74,10 +100,11 @@ fn wait_filed(h: &Harness, id: &str) {
 
 #[test]
 fn a_disc_in_work_is_told_and_goes_on() {
-    let (h, id) = in_a_long_scan();
+    let (h, id, hold) = in_a_scan();
     let busy = "lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. That \
                 can take an hour or more. Nothing is lost.\n";
     assert_eq!(setup_stop(&h, &[]), (3, busy.to_string(), String::new()));
+    drop(hold);
     wait_filed(&h, &id);
     assert!(!h.wait_for_exit(Duration::ZERO), "the engine still runs");
     assert!(!h.engine_log().contains(WAITS), "{}", h.engine_log());
@@ -85,8 +112,10 @@ fn a_disc_in_work_is_told_and_goes_on() {
 
 #[test]
 fn a_waiting_stop_ends_with_the_step_and_the_job_goes_on_later() {
-    let (h, id) = in_a_long_scan();
+    let (h, id, hold) = in_a_scan();
+    end_once_a_stop_waits(&h, hold);
     assert_eq!(setup_stop(&h, &["--wait"]), (0, "lazymkv has stopped.\n".to_string(), String::new()));
+    assert!(h.engine_log().contains(WAITS), "{}", h.engine_log());
     assert!(h.wait_for_exit(Duration::ZERO));
     assert_eq!(h.steps().calls(), ["RunScan"], "no step after it");
     assert_eq!(h.state_of(&id), "Scanned", "and its result is kept");
@@ -99,12 +128,13 @@ fn a_waiting_stop_ends_with_the_step_and_the_job_goes_on_later() {
 /// can call, so the same request goes over a connection of the test's own.
 #[test]
 fn a_waiting_stop_that_ends_leaves_the_engine_running() {
-    let (h, id) = in_a_long_scan();
+    let (h, id, hold) = in_a_scan();
     let mut client = Client::open(&h);
     client.send("shutdown", json!({"force": false, "wait": true, "reason": "update"}));
     h.wait("the wait began", |h| h.engine_log().contains(WAITS));
     drop(client);
+    h.wait("the stop was taken back", |h| h.engine_log().contains(TAKEN_BACK));
+    drop(hold);
     wait_filed(&h, &id);
-    assert!(h.engine_log().contains(TAKEN_BACK), "{}", h.engine_log());
     assert!(!h.wait_for_exit(Duration::ZERO), "the engine still runs");
 }

@@ -1,5 +1,6 @@
-//! `lazymkvctl setup start` (the installer's design, part 5.5): starts the engine after its files were replaced, and
-//! waits until it answers. Pure over `SetupPc` and `Engine`, but for the reason of a refused start in the data folder.
+//! `lazymkvctl setup start` (the installer's design, part 5.3, step 5, and part 5.6): starts the engine after its files
+//! were replaced, and waits until it answers. Pure over `SetupPc` and `Engine`, but for the reason of a refused start
+//! in the data folder.
 
 use std::time::Duration;
 

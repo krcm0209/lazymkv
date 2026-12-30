@@ -1151,6 +1151,8 @@ pub struct FakePc {
     pub others: Vec<u32>,
     /// The ones among them that `when_ended` waits for. None of them ends.
     pub watched: RefCell<Vec<u32>>,
+    /// Why Windows does not let one of them be watched.
+    pub no_watch: Option<String>,
     /// How far `pause` has moved the clock.
     pub clock: Cell<Duration>,
     /// When the engine's task was started.
@@ -1211,6 +1213,7 @@ impl FakePc {
             forgotten: Cell::default(),
             others: Vec::new(),
             watched: RefCell::default(),
+            no_watch: None,
             clock: Cell::default(),
             engine_started: Cell::default(),
             app_told: Cell::default(),
@@ -1383,12 +1386,15 @@ impl SetupPc for FakePc {
         self.passwords.clone()
     }
 
-    fn when_ended(&self, pid: u32, _then: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    fn when_ended(&self, pid: u32, _then: Box<dyn FnOnce() + Send>) -> Result<bool, String> {
         if !self.others.contains(&pid) {
-            return Err(format!("there is no program {pid}"));
+            return Ok(false);
+        }
+        if let Some(detail) = &self.no_watch {
+            return Err(detail.clone());
         }
         self.watched.borrow_mut().push(pid);
-        Ok(())
+        Ok(true)
     }
 
     fn now(&self) -> Duration {

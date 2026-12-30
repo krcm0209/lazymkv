@@ -51,9 +51,6 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// `ui_quit`'s refusal to a client that is not the app (Ruling S76). Def: T26. Use: T26. Changed: the desktop app's
 /// engine part, task 5.
 pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit is for the desktop app, after its hello";
-/// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26.
-/// Use: T26.
-pub(crate) const STOPPING: &str = "the engine is stopping (design part 3.8)";
 
 /// An `identity_search` whose name is empty or blank (sentence 21). Def: phase 3 pull request 4, Task 10.
 pub(crate) const SEARCH_NEEDS_A_NAME: &str = "identity_search needs a name to search for";

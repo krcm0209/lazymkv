@@ -14,7 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NONE_MAPPED, ERROR_SUCCESS, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_NONE_MAPPED, ERROR_SUCCESS,
+};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{LookupAccountNameW, PSID};
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -167,22 +169,27 @@ impl SetupPc for ThisPc {
     }
 
     /// The program is opened at once, so that its number can't come to mean another one.
-    fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+    fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<bool, String> {
         // SAFETY: OpenProcess takes no pointer; a null result is checked before the handle is owned.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if raw.is_null() {
-            return Err(format!("the program {pid} could not be opened: {}", io::Error::last_os_error()));
+            let error = io::Error::last_os_error();
+            // So Windows answers for a number that no program has.
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                return Ok(false);
+            }
+            return Err(format!("the program {pid} could not be opened: {error}"));
         }
         // SAFETY: `raw` is the open handle OpenProcess just returned, which nothing else owns.
         let program = unsafe { OwnedHandle::from_raw_handle(raw) };
         let wait = move || {
             // SAFETY: the handle is open for the whole call, which the closure owns.
-            if unsafe { WaitForSingleObject(program.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
-                then();
-            }
+            unsafe { WaitForSingleObject(program.as_raw_handle(), INFINITE) };
+            // Also when the wait failed: a waiting `setup stop` must not outlive Setup.
+            then();
         };
         let started = thread::Builder::new().name("lazymkv-setup-watch".into()).spawn(wait);
-        started.map(drop).map_err(|error| format!("no thread for the wait: {error}"))
+        started.map(|_| true).map_err(|error| format!("no thread for the wait: {error}"))
     }
 
     fn now(&self) -> Duration {
@@ -452,7 +459,7 @@ mod tests {
         let mut stand = Stand::start(&command_prompt());
         let (ended, wait) = channel();
         let then = Box::new(move || ended.send(()).unwrap());
-        ThisPc::new().when_ended(stand.0.id(), then).unwrap();
+        assert_eq!(ThisPc::new().when_ended(stand.0.id(), then), Ok(true));
         assert_eq!(wait.recv_timeout(Duration::from_millis(500)), Err(RecvTimeoutError::Timeout), "it still runs");
         stand.end();
         assert_eq!(wait.recv_timeout(bound), Ok(()));
@@ -462,8 +469,7 @@ mod tests {
     fn a_program_that_is_not_there_can_not_be_watched() {
         // Windows gives no process this number.
         let never = Box::new(|| panic!("nothing ended"));
-        let refused = ThisPc::new().when_ended(0xFFFF_FFFC, never);
-        assert!(refused.as_ref().is_err_and(|error| error.contains("4294967292")), "{refused:?}");
+        assert_eq!(ThisPc::new().when_ended(0xFFFF_FFFC, never), Ok(false));
     }
 
     #[test]

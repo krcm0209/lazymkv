@@ -105,8 +105,9 @@ pub trait SetupPc {
     fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String>;
     /// Deletes every password that lazymkv stored for the user of this program.
     fn forget_passwords(&self) -> Result<(), String>;
-    /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. Err when there is none.
-    fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<(), String>;
+    /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. False when there is no
+    /// such program, and Err when it can't be watched; `then` is not called for either.
+    fn when_ended(&self, pid: u32, then: Box<dyn FnOnce() + Send>) -> Result<bool, String>;
     /// The time since a fixed moment, on a clock that nobody sets.
     fn now(&self) -> Duration;
     /// The time in Unix seconds, as the engine notes it.
