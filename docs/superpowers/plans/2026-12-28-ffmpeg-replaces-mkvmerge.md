@@ -287,7 +287,7 @@ The intervals and what is compared of them (by the rip's times, `T` = `seconds`)
 | `Whole` | none | the first packet | the last |
 | `Start` | `%+60` | the first packet | 50 s after it |
 | `Middle` | `<T/2-30>%<T/2+30>` | T/2-20 s | T/2+20 s |
-| `End` | `<T-60>%` | T-50 s | the last packet |
+| `End` | `<T-60>%+86400` (FM-E18) | T-50 s | the last packet |
 
 How a line is read: a line whose first field is no number is skipped (side data); of the others the first seven fields count, `N/A` is a missing time or length, the hash is compared as text, and a number of fields below seven or a number that does not read is an `Err` with the line's number, never its text. The time is `pts`; for the first of `streams`, the video track, it is `dts` when `pts` is missing, and an `Err` when both are (FM-R19). A piece without a picture is an `Err`: `<file name> holds no picture in the piece at its start` (`in its middle`, `at its end`; `holds no picture` for `Whole`). Another track may be empty. In `Start` and `Middle` the last packet of any listed track must lie at or after the end of the part that is compared, in `End` at or after its start, or the read stopped early: `<file name> was not read to the end of the piece at its start` (`in its middle`, `at its end`). Any track, since one picture may stand still for longer than that. In `Middle` and `End` a picture must lie at or before the start of that part (`<file name> holds no picture before the part to compare in its middle`, `at its end`). After the end `cut_short` is asked: `ffprobe could not read <file name> to its end (…)`.
 
