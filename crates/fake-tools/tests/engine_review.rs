@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 
 use common::{first_kept_subtitle, held, hold_two_subs, remux_subtitle_tracks, subtitle_item_id};
 use common::{Client, WAIT};
+use lazymkv_clients::{record_url, Gate};
 use lazymkv_core::decision::FileDecision;
 use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::{Action, Event, Held, NotifyEvent, State};
+use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::remembered::{
     overrides_from_value, Overrides, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
@@ -418,6 +420,106 @@ fn an_answer_can_be_corrected_while_the_disc_waits_for_its_turn() {
     let decision = h.record(&id).titles[0].decision.clone().unwrap();
     let kept: Vec<_> = decision.subtitles.kept.iter().map(|track| (track.stream, track.role.as_str())).collect();
     assert_eq!(kept, [(dropped, role)]);
+}
+
+/// A held job whose first answer, which drops a track, waits for the slot, and whose user changes their mind to another
+/// film on the sheet asked for anew: TMDb is asked for that film and does not answer yet.
+struct Correction {
+    id: String,
+    /// The file at the job's path that is the user's own.
+    target: PathBuf,
+    c: Client,
+    /// The number of the second request, which has no reply yet.
+    sent: u64,
+    tmdb: Gate,
+    /// The files of the job (`saved`) as the first answer left them.
+    first: [String; 2],
+    slot: common::ProbeHold,
+    /// The last field, so that the engine stops after the slot is let go.
+    h: Harness,
+}
+
+const OTHER_FILM: TmdbIdentity = TmdbIdentity { kind: TmdbKind::Movie, id: 900002 };
+
+impl Correction {
+    fn new() -> Correction {
+        let h = harness();
+        let (id, target) = hold_two_subs(&h);
+        let (slot, _) = common::second_rip_holds_the_slot(&h, &id);
+        let mut c = client(&h);
+        let sheet = document(&mut c, &id);
+        c.ok("review_action", approving(&sheet, json!({"overrides": drop_the_first_kept(&h, &id, &sheet)})));
+        let first = saved(&h, &id);
+        let again = document(&mut c, &id);
+        let url = record_url(OTHER_FILM);
+        let tmdb = h.http().gate(&url);
+        h.http().answer(&url, 200, &common::film_record(OTHER_FILM.id, "Seven Quiet Kettles", 119));
+        let sent = c.send("review_action", approving(&again, json!({"overrides": {"identity": OTHER_FILM}})));
+        h.wait("TMDb asked for the film", |h| h.http().requests().iter().any(|(asked, _)| *asked == url));
+        Correction { id, target, c, sent, tmdb, first, slot, h }
+    }
+
+    /// Lets TMDb answer, and gives the engine's reply to the second request.
+    fn answered_by_tmdb(&mut self) -> Reply {
+        self.tmdb.open();
+        self.c.reply_to(self.sent).1
+    }
+
+    /// The second answer is refused as RF-R3 says and left nothing.
+    fn assert_refused(&mut self) {
+        match self.answered_by_tmdb() {
+            Reply::Error { message, code, .. } => assert_eq!((code, message), answered_already(&self.id)),
+            other => panic!("not refused: {other:?}"),
+        }
+        assert_eq!(saved(&self.h, &self.id), self.first);
+    }
+}
+
+/// What an approval with another film writes into the job's folder: its answers and TMDb's record of the film.
+fn saved(h: &Harness, id: &str) -> [String; 2] {
+    ["review.json", "tmdb-record.json"].map(|name| fs::read_to_string(h.job_dir(id).join(name)).unwrap())
+}
+
+/// RF-R3: the slot comes free while TMDb is asked, so the first answer is the one that counts. The job is in work when
+/// TMDb answers, and the user of the second answer is told that it was answered, not that it is held no more.
+#[test]
+fn an_answer_that_waited_for_tmdb_is_refused_once_the_job_went_on() {
+    let mut late = Correction::new();
+    fs::remove_file(&late.target).unwrap();
+    common::file_with_one_subtitle(&late.h, &late.id);
+    let work = common::ProbeHold::on(&late.h, &["--track-order", &late.id]);
+    late.slot.release();
+    assert!(work.wait_reached(), "the job never went on");
+    late.assert_refused();
+    work.release();
+    filed(&late.h, &late.id);
+}
+
+/// RF-R3: as above, but the first answer's decision has held the job at the gate again when TMDb answers, for the file
+/// that is still at its path. The second answer was given to a sheet that is no longer the job's, and is not saved. The
+/// job does not say that it is answered while TMDb is asked: only an answer that was taken counts (RF-R5).
+#[test]
+fn an_answer_that_waited_for_tmdb_is_refused_once_the_job_is_held_again() {
+    let mut late = Correction::new();
+    assert_eq!(seen_answered(&late.h, &late.id), Some(true));
+    late.slot.release();
+    assert_eq!(common::stopped_after(&late.h, &late.id, 2), "NeedsReview");
+    assert_eq!(seen_answered(&late.h, &late.id), None);
+    late.assert_refused();
+    assert_eq!(late.h.record(&late.id).state, State::NeedsReview { held: Held::DispositionGate });
+    assert_eq!(common::decided_reasons(&late.h, &late.id).len(), 2);
+}
+
+/// RF-R3: while the first answer still waits for the slot, nothing has changed, and the correction is taken when TMDb
+/// answers.
+#[test]
+fn an_answer_that_waited_for_tmdb_is_taken_while_the_first_one_waits() {
+    let mut late = Correction::new();
+    let reply = late.answered_by_tmdb();
+    assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+    let review = json_file(&late.h.job_dir(&late.id).join("review.json"));
+    assert_eq!(review["reviews"].as_array().unwrap().len(), 2, "{review}");
+    assert_eq!(review["overrides"]["identity"], json!(OTHER_FILM), "{review}");
 }
 
 /// RF-R5: while another job has the slot, a job whose answer was taken is still held, and its summary says that it is

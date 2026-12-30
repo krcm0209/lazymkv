@@ -2199,11 +2199,13 @@ struct Quiet {
 }
 
 /// What a `review_action` request holds beside its job and action, as it came: `overrides` and `labels`, which
-/// `read_answers` reads, and what the user named (`asked_and_named` checks it). Def: the what-to-keep design, plan 3.
+/// `read_answers` reads, what the user named (`asked_and_named` checks it) and the stamp of the sheet that was answered
+/// (`check_stamp`). Def: the what-to-keep design, plan 3. Changed: the review page's answers, task 2.
 struct Given<'a> {
     overrides: Option<&'a Value>,
     labels: Option<&'a Value>,
     named: BTreeMap<String, String>,
+    stamp: Option<&'a str>,
 }
 
 /// A `refinalise` whose rip is being checked (ruling T33-R3), or that waits for the file-phase slot once the check
@@ -2236,8 +2238,9 @@ enum RecordSource {
 /// answers and label entries, checked against the held job's document, the reasons the sheet showed and the
 /// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
 /// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
-/// `asked` and `named`: what the job's document asked and what the user named (`asked_and_named`).
-/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9.
+/// `asked` and `named`: what the job's document asked and what the user named (`asked_and_named`). `stamp`: the
+/// sheet's, looked at again when the approval is taken, since an earlier answer can be fed while TMDb is asked.
+/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9; the review page's answers, task 2.
 struct PendingApproval {
     answers: Overrides,
     entries: Vec<LabelEntry>,
@@ -2246,6 +2249,7 @@ struct PendingApproval {
     reasons: Vec<ReviewReason>,
     time_unix: u64,
     after_copy: bool,
+    stamp: Option<String>,
 }
 
 /// What `feed` did with an event (review round 1, V1, RR1-16; Ruling W23). Def: T3-20. Use: T3-20.
@@ -4964,8 +4968,10 @@ impl Owner {
 
     /// Refuses an answer that brings back another stamp than the job's own (RF-R3), before anything of it is looked at
     /// or saved. One without a stamp comes from an older program or from a command that shows no sheet, and goes on as
-    /// before there was one. Def: the review page's answers, task 2. Use: `on_request`, `discard`.
+    /// before there was one. Def: the review page's answers, task 2. Use: `on_request`, `discard`, `take_approval`.
     fn check_stamp(&self, id: &str, given: Option<&str>) -> Result<(), Refusal> {
+        // `refused` would give none here too. Asked first, so that review.json is not read for nothing, and one that
+        // cannot be read refuses no answer that has no stamp.
         if given.is_none() {
             return Ok(());
         }
@@ -5988,7 +5994,8 @@ impl Owner {
                     Err(refusal) => Err(refusal),
                     Ok(()) if is_answering => Err(already_answered(&job)),
                     Ok(()) => {
-                        let given = Given { overrides: overrides.as_ref(), labels: labels.as_ref(), named };
+                        let (overrides, labels, stamp) = (overrides.as_ref(), labels.as_ref(), stamp.as_deref());
+                        let given = Given { overrides, labels, named, stamp };
                         if action == "refinalise" {
                             return self.refinalise(client, id, &job, given);
                         }
@@ -6854,6 +6861,7 @@ impl Owner {
         }
         let reasons = job_summary(&job.record).review_reasons;
         let record = job.record.clone();
+        let stamp = given.stamp.map(str::to_string);
         let (answers, labels) = read_answers(given.overrides, given.labels)?;
         let job_dir = self.store.job_dir(job_id);
         let facts = self.doc_facts(job_id, answered_with(&answers), None).ok_or_else(|| no_job(job_id))?;
@@ -6864,7 +6872,7 @@ impl Owner {
             let (asked, named) = asked_and_named(&doc, &facts.settings, given.named)?;
             let time_unix = self.parts.host.now_unix();
             let entries = Vec::new();
-            return Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy }));
+            return Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp }));
         }
         let recorded = has_answers_on_what_to_keep(&facts.settings);
         let named_nothing = given.named.is_empty() || !recorded;
@@ -6888,7 +6896,7 @@ impl Owner {
         let (asked, named) = asked_and_named(&doc, &facts.settings, given.named)?;
         // A labels file that does not read is refused before TMDb is asked or anything is written.
         review_store::read_labels(&job_dir)?;
-        Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy }))
+        Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp }))
     }
 
     /// An approval whose answers need a record that is not in hand waits in `answering` while `spawn_fetch` fetches the
@@ -6950,24 +6958,25 @@ impl Owner {
     }
 
     /// An approval taken (phase 3 design, part 6.4; ruling T34-R11; phase 4 design, part 8.6). Everything that can
-    /// still refuse runs first: a job the owner no longer holds (`no_job`), a job no longer held at the disposition
-    /// gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not read, and the
-    /// answers checked again and named for every title with the record they need (`named_answers`), so an approval
-    /// that answers one title of a show's sheet files every wanted title. Then the job takes the library folder it
-    /// began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save (`fetched`:
-    /// one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
-    /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
-    /// and the job's sheet record is dropped; then the review is recorded in `review.json` with what was asked and what
-    /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
-    /// `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and the approved
-    /// reasons: those the sheet showed, without those `approved_with` takes out when the merged answers name another
-    /// film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails refuses the request. One
-    /// window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
-    /// those files name an identity the plan does not until an identity is answered again. An approval after the copy
-    /// needs the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries
-    /// no approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull
-    /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
-    /// request 3, Task 7; phase 4b, Task 5.
+    /// still refuse runs first: a job the owner no longer holds (`no_job`), an approval of a sheet that is no longer
+    /// the job's (`check_stamp`, RF-R3: an earlier answer went on while TMDb was asked), a job no longer held at the
+    /// disposition gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not
+    /// read, and the answers checked again and named for every title with the record they need (`named_answers`), so an
+    /// approval that answers one title of a show's sheet files every wanted title. Then the job takes the library
+    /// folder it began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save
+    /// (`fetched`: one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its
+    /// lines in `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`,
+    /// T34-E22), and the job's sheet record is dropped; then the review is recorded in `review.json` with what was
+    /// asked and what the user named, also when there is no answer beside them (`review_store::record`), the labels
+    /// appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and
+    /// the approved reasons: those the sheet showed, without those `approved_with` takes out when the merged answers
+    /// name another film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails refuses the
+    /// request. One window stays (the notes' known limits): when `review.json` cannot be written after the record's
+    /// files were, those files name an identity the plan does not until an identity is answered again. An approval
+    /// after the copy needs the job still held after its copy, reads no labels file, appends no label, and its
+    /// ReviewApproved carries no approved reason (T36-R10), so a decision that still has a reason is held at the gate.
+    /// Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task
+    /// 9; phase 4 pull request 3, Task 7; phase 4b, Task 5; the review page's answers, task 2.
     fn take_approval(
         &mut self,
         job_id: &str,
@@ -6975,6 +6984,7 @@ impl Owner {
         fetched: Option<Fetched>,
     ) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        self.check_stamp(job_id, pending.stamp.as_deref())?;
         let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
         if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));
@@ -6985,7 +6995,7 @@ impl Owner {
         if !pending.after_copy {
             review_store::read_labels(&job_dir)?;
         }
-        let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy } = pending;
+        let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp: _ } = pending;
         let answers = self.named_answers(job_id, answers, fetched.as_ref().map(|fetched| fetched.record.clone()))?;
         let saved = review_store::saved(&job_dir)?;
         self.take_missing_folder(job_id, answers.identity.or(saved.identity))?;

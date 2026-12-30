@@ -782,8 +782,9 @@ pub struct JobSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
     /// Whether an answer to the job's sheet was taken and waits for its turn: the job is still held or filed and goes
-    /// on by itself (RF-R5). It is kept in the owner thread's memory, never in the record, so `job_summary` gives
-    /// false. Left out when false. Def: the review page's answers, task 2. Use: the desktop app.
+    /// on by itself (RF-R5). Also true of a job that nobody answered, once the folder that a user named for another
+    /// disc of its film or show set it free (RF-E8). It is kept in the owner thread's memory, never in the record, so
+    /// `job_summary` gives false. Left out when false. Def: the review page's answers, task 2. Use: the desktop app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
 }

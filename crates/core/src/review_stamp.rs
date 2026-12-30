@@ -7,14 +7,16 @@ use crate::job::State;
 use crate::plan::Plan;
 use crate::record::{sorted_notes, sorted_titles, JobRecord, TitleRecord};
 use crate::refusal::{Refusal, RefusalCode};
-use crate::review::Noted;
+use crate::review::{Note, Noted};
 
 /// How many characters of a SHA-1 a half of the stamp is. That is enough: a stamp is only compared with the one of its
 /// own job.
 const HALF: usize = 16;
 
 /// What a user is shown of a job's record. `updated_unix` is left out: the record is also written when nothing that is
-/// shown changed. The titles and the notes are in the order of the file, so that a restart changes nothing (RF-R2).
+/// shown changed. So is the note that the job's recordings wait to be copied (RF-E10): the engine can add it while the
+/// job is held, and the sheet never says it. The titles and the notes are in the order of the file, so that a restart
+/// changes nothing (RF-R2).
 #[derive(serde::Serialize)]
 struct Shown<'a> {
     state: &'a State,
@@ -23,19 +25,20 @@ struct Shown<'a> {
     titles: &'a [TitleRecord],
     collisions: &'a [String],
     #[serde(serialize_with = "sorted_notes")]
-    notes: &'a [Noted],
+    notes: Vec<Noted>,
 }
 
 /// The stamp of the sheet that the job would show now: `answers-decision` (RF-R1). The first half covers what a user
 /// answered, the second what the engine decided. `review`: the bytes of the job folder's review.json, empty without
 /// one. `waits`: an answer waits for its turn. Def: the review page's answers, task 2. Use: the engine's `stamp_of`.
 pub fn stamp(record: &JobRecord, review: &[u8], waits: bool) -> String {
+    let is_shown = |noted: &&Noted| noted.note != Note::TuningEvidencePending;
     let shown = Shown {
         state: &record.state,
         plan: record.plan.as_ref(),
         titles: &record.titles,
         collisions: &record.collisions,
-        notes: &record.notes,
+        notes: record.notes.iter().filter(is_shown).cloned().collect(),
     };
     let shown = serde_json::to_vec(&shown).expect("a job's record is written as JSON at every step");
     format!("{}-{}", half(&[&[u8::from(waits)], review]), half(&[&shown]))
@@ -80,7 +83,7 @@ mod tests {
     use crate::job::Held;
     use crate::plan::season::tests::named;
     use crate::record::{TuningCopy, JOB_FORMAT};
-    use crate::review::{Note, ReviewReason};
+    use crate::review::ReviewReason;
     use crate::tracks::audio::AudioDecision;
     use crate::tracks::layout::Layout;
     use crate::tracks::subtitle::{SubtitleCase, SubtitleDecision};
@@ -209,15 +212,20 @@ mod tests {
     }
 
     /// RF-R1, RF-R2: what no user sees is not in the stamp. The record is also written when the job's recordings are
-    /// copied, and a program that starts again reads the titles and the notes in the order of the file.
+    /// copied, or their copy has to wait, which is noted on a job that is held already (RF-E10); and a program that
+    /// starts again reads the titles and the notes in the order of the file.
     #[test]
     fn the_stamp_is_the_same_for_the_same_content() {
         let first = stamp(&held(), REVIEW, false);
         halves(&first);
-        let same: [fn(&mut JobRecord); 4] = [
+        let same: [fn(&mut JobRecord); 5] = [
             |_| {},
             |record| record.updated_unix += 60,
             |record| record.tuning_copy = Some(TuningCopy::Done),
+            |record| {
+                let note = Note::TuningEvidencePending;
+                record.notes.push(Noted { note, stream: None, detail: String::new() });
+            },
             |record| {
                 record.titles.reverse();
                 record.notes.reverse();
