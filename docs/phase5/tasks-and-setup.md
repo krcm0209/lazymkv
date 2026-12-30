@@ -154,8 +154,9 @@ removed and made anew.
 **Also:** a folder is made anew while a program of its task runs, so the app's repair works; `lazymkv.exe --quiet`
 writes through a pipe; `setup check` passes on the runner.
 
-The last run with an answer when these notes were written was that of `b2761d97`, with one failure in a test of
-krcm0209/lazymkv#130. The later commits, which fix small points of the reviews and merge `main`, had no answer yet.
+The run of `73663149`, which has all tasks, the small points of the reviews and the merge with `main`, is green on three
+systems but for one test of krcm0209/lazymkv#130, a fault of ffprobe that krcm0209/lazymkv#160 has fixed since. The held
+folder (TS-E14) came after it; its answer is the last run of the pull request.
 
 ## Known limits
 
