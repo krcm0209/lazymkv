@@ -5,7 +5,7 @@ These are the notes of the desktop app's third pull request, which came in two h
 `docs/superpowers/plans/2026-12-29-tray-app-status.md` ("the plan"). The owner approved the plan on 2026-12-29.
 
 A "ruling" is a decision with its reason and its cost if it is wrong. The plan's own are SP-R1 to SP-R33, those made
-while it was built and after its reviews SP-E1 to SP-E107. Both are in [tables below](#rulings).
+while it was built and after its reviews SP-E1 to SP-E108. Both are in [tables below](#rulings).
 
 ## What the two halves deliver
 
@@ -170,19 +170,23 @@ The runs of 3a:
 For the extras the app got one message and one field. After that `main` came in once more, with the notice about a new
 version (krcm0209/lazymkv#152), and the app got one more of each. Nothing else in the code changed.
 
-The runs of 3b, up to its review:
+The runs of 3b:
 
 | Commit | What came of it |
 |---|---|
 | `8ce11035` | The app's job passed, with the engine's part. One job on Windows failed: two tests of the list of words did not read its Windows line ends |
 | `29ed1455` | Every check passed |
 | `41ca3458` | Every check passed, on Linux and Windows |
+| `881a9442` | The first release package with the app in it. One test of the engine failed on Windows: it held one of two right orders of an eject for the only one. The package's trial run counted no app and did not judge it |
+| `ec9343ad` | Every check passed, with the changes after the last review and with `main` as of krcm0209/lazymkv#161. The package's trial run: a real engine started the shipped app, and the app said hello. 8943 tests on Linux; 1290 (engine) and 7899 (the rest) on Windows; the app's tests: 95 plain and 103 with `demo`. 76 pictures |
 
 The pictures of 3a show every made-up state, some also at 320 pixels, at 200% text and in a contrast theme. They were
 looked through at `b2e5b3ec`, from which SP-E53 to E55 came. At `d808139b` all states were looked at again, by the final
 review and by the session that built the page, and nothing was wrong with a drawing. The run of `a51b04c4` drew one new
-state and two that changed; the others are the same to the last pixel. No picture shows "Next: ..." or "lazymkv tries
-this one again ...".
+state and two that changed; the others are the same to the last pixel. The states that 3b added or changed were looked
+through at `881a9442`, with the contrast theme, 200% text and 320 pixels, and the three that changed after it at
+`ec9343ad`. One reason of the engine had no full stop; nothing was wrong with a drawing. No picture shows "Next: ..." or
+"lazymkv tries this one again ...".
 
 The design has drawings of three states only: a disc that is copied, no disc, and lazymkv that does not run. The page
 matches those but for two things. The title in the card "The disc in the drive" is not bold, and the bar has no "Set-up"
@@ -198,6 +202,7 @@ no picture shows a window of 1280.
 | 2026-12-29 | The plan with its seven recommended answers: two pull requests; "Answer" opens the text sheet until the review page exists; both times' rows say "no estimate yet" until the engine tells them; "movie" in the older messages with 3b; one line in each lock file for `serde_json`; Windows' own box for an account that is not an administrator; one draft pull request for each half |
 | 2026-12-29 | "Delete this copy" is the word for discard (given for the review page's design; SP-R33 and SP-E8) |
 | 2026-12-30 | The new sentences on the page are right as they stand (the design, TO-6) |
+| 2026-12-30 | The new and changed sentences of 3b, on the icon, in Windows' messages and on the page, are right as they stand (TO-6) |
 
 ### The plan's rulings
 
@@ -336,7 +341,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E89 | "Other discs go on while this one waits." is left out while "What to keep" stands in the card. That is the last entry, and "this one" has to be the disc. | With both, nobody reads that other discs go on. |
 | SP-E90 | While the set-up is open and nothing waits for a person, the icon says "Cannot work: open to see why" and not "Ready", since no disc starts then. | The app's pull request 4, which builds the set-up, has to look at these words again. |
 | SP-E91 | A disc that was copied before makes the icon "Needs you" only after "Copy it again" was pressed, when it has to be put in again. It has come out, its movie is in the library, and the button is an offer: the icon would call for weeks for nothing. A disc that lazymkv does not copy calls only while it is in its drive. | Whoever wants a second copy finds it on the page only. |
-| SP-E92 | The plain sentence of a filed disc names no file and no folder: "It is in the library.", with extras "It is in the library, with 3 extras.", for a show "Season 2, episodes 1 to 4 are in the library." A message of Windows holds no path, and the page has the ticket. The whole text, for the webhooks and a phone, keeps the path. | It changes sentences that stood in the plan, so the owner reads them again. |
+| SP-E92 | The plain sentence of a filed disc names no file and no folder: "It is in the library.", with extras "It is in the library, with 3 extras.", for a show "Season 2, episodes 1 to 4 are in the library." A message of Windows holds no path, and the page has the ticket. The whole text, for the webhooks and a phone, keeps the path. | It changes sentences that stood in the plan, so the owner read them again, and said yes. |
 | SP-E93 | The engine keeps `new_question` for the first app that says `hello`, as it does `engine_restarted` and `new_version`, and drops it when the question was answered meanwhile. It tells it as it starts, before any app is there. | A client that is connected at that moment, such as `lazymkvctl watch`, does not get it. |
 | SP-E94 | The job of a message that Windows took counts for five minutes while Windows does not say that the message came on the screen. After that a click means the last message given. A message that Windows left out would shift all later clicks. | A click can lead to another entry of the page. Nothing is pressed by it. |
 | SP-E95 | `resumed` is shown in one case: the job needs its disc, and that is in no drive ("I can go on. Put the disc in again."). SP-R26 leaves it out because nobody has to do anything then, and here somebody has to. | One message more. |
@@ -350,8 +355,9 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E103 | An earlier try of a disc, a copy that failed or was stopped before a younger job of the same disc began, does not call for the user: the icon leaves it out, and so do the sign and what a screen reader is told by itself. Its entry stays with "Delete this copy" and says "This is an earlier try. The disc was put in again after it." The page itself advises to try the other drive, and the icon would else say "Needs you" for a disc that is in the library. | One more sentence. Who wants to know why the old copy failed finds the reason gone. |
 | SP-E104 | Changes SP-E98. The release's trial run judges the start of the app where no `lazymkv.exe` ran before it, as on GitHub's runner: none within 30 s is a failure. Elsewhere it only prints. `release.yml` gives it a folder directly below `%ProgramFiles%`, since the engine starts no app from below a folder that an ordinary program could change (SH-R13). In the runner's temporary folder no app came. The run prints what `engine.log` says of the desktop app. Nothing else shows that the real engine starts the real app. | A run that fails because the runner was slow. |
 | SP-E105 | The engine goes on refusing to start an app that an ordinary program could change (SH-R13), since the app gets raised rights. `engine-task.ps1` looks for that and says so: "the engine will not start the desktop app from here: an ordinary program could change {folder}". `-AcceptWritableBuild` does not silence it. | On a PC with such a folder the icon comes only when the user opens the app. |
-| SP-E106 | A disc that was copied before and that the drive does not let go gets the message `eject_failed`, like one that was just copied. The page and the icon said that it comes out. | None known. |
+| SP-E106 | A disc that was copied before and that the drive does not let go gets the message `eject_failed`, like one that was just copied. The page and the icon said that it comes out. | SP-E108. |
 | SP-E107 | A folder check that failed after the engine's start stays until "Check again" or the engine's next start, also when discs are filed there meanwhile. Later work: a look after each filing is a change of the engine of its own. | The icon can say "Needs you" for a network folder that is back. |
+| SP-E108 | "Take it out by hand" stands in the place of "Copy it again" for a disc that was copied before and stays in the drive. The offer comes back when the disc goes in again. | With a drive that never lets a disc go, only `lazymkvctl rip-again` copies it again. |
 
 ## What differs from the design
 
@@ -436,7 +442,7 @@ Messages and the app:
   there, and the first step of Task 15 cannot be done.
 - **Nobody has seen the app beside a real engine.** Its tests use made-up states and a pipe in memory. `app.yml` starts
   the trial program and, for a short time, the shipped one, neither beside an engine. In the release's trial run a real
-  engine starts the shipped one, but only whether it runs is looked at. Task 15 is the first real try.
+  engine starts the shipped one and gets its hello; no one looks at the page there. Task 15 is the first real try.
 - So none of this has been seen on a real PC: the page following a disc, the boxes in front of the window, Task
   Scheduler's answers to "Start lazymkv" and "Repair", the console window with the questions (also from an app that
   restarted itself with raised rights), the restart after an update, closing the icon, and the zoom after a restart.
@@ -455,7 +461,6 @@ Messages and the app:
 Not tested otherwise:
 
 - "Restart lazymkv" with the app's task missing has no test of the part in `ui`.
-- The pictures of the states that 3b added or changed have not been looked through.
 - Titles in letters that are written from right to left are in no picture and no test.
 - A long path in a disc's technical line is in no made-up state.
 - The tests of the page use stand-in letters (SH-R12).

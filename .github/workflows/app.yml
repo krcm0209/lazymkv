@@ -13,9 +13,9 @@ name: App
 # Each test run also saves pictures of what the app draws, to look at: lazymkv-app-pictures from the plain one, and
 # lazymkv-app-trial-pictures from the one with `demo`, which has the trial's card as well.
 #
-# Last, the trial program and then, shortly, the shipped one are really started, by .github/scripts/app-start.ps1, which
-# says what that proves and what it does not. Its results are in the job's summary; pictures of the screen and the app's
-# logs are in lazymkv-app-start.
+# Last, the trial program and then, for a short time, the shipped one are really started, by
+# .github/scripts/app-start.ps1, which says what that proves and what it does not. Its results are in the job's summary;
+# pictures of the screen and the app's logs are in lazymkv-app-start.
 #
 # It runs when something it builds from changes. The job first deletes every file outside the paths below, so it fails
 # when the app begins to need a file they lack (docs/ci.md).
