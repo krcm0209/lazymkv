@@ -32,7 +32,7 @@ use crate::file_phase::{job_passes, job_work};
 use crate::menu_map::{has_mark, ready, AgentSeam};
 use crate::passes::runs;
 use crate::step10::read_language;
-use crate::steps::{disc_bytes, gets_decided, staged_titles, step10_due};
+use crate::steps::{disc_bytes, exit_file, gets_decided, staged_titles, step10_due, COPY_SCAN};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -186,9 +186,24 @@ pub(crate) fn with_just_out(places: Places, just_out: impl Iterator<Item = Strin
     Places { count, holders, queue }
 }
 
+/// How long a run of the job in `job_dir` took in milliseconds, by the name of its recording. None when it did not run.
+fn run_ms(job_dir: &Path, name: &str) -> Option<u64> {
+    exit_file(&job_dir.join(name)).map(|(_, ms)| ms)
+}
+
+/// How long MakeMKV takes to open what a piece of `kind` reads, in milliseconds: as long as the job's own scan of it,
+/// which does nothing else (KP6-E26). So it is this disc's time on this PC. None for a kind that does not count it.
+pub(crate) fn opening_ms(job_dir: &Path, kind: PaceKind) -> Option<u64> {
+    match kind {
+        PaceKind::RipExtra => run_ms(job_dir, "scan.txt"),
+        PaceKind::ExtractExtra => run_ms(job_dir, COPY_SCAN),
+        _ => None,
+    }
+}
+
 /// The sample of `work` that took `ms`. Only of a rip and a disc copy it says where the disc was read.
 pub(crate) fn sample_of(work: &Work, ms: u64, origin: impl FnOnce() -> Option<Origin>) -> Sample {
-    let origin = if matches!(work.kind, PaceKind::Rip | PaceKind::Copy) { origin() } else { None };
+    let origin = if work.kind.reads_the_disc() { origin() } else { None };
     let (drive, disc) = origin.map(|origin| (origin.drive, origin.disc)).unzip();
     Sample { kind: work.kind, drive, disc, size: work.size, ms }
 }
@@ -221,15 +236,24 @@ pub(crate) struct Watch {
 #[derive(Default)]
 struct Watched {
     running: Option<Piece>,
-    /// The pieces that are done, or that are not to come any more, by their kind and title: of a reading that runs the
-    /// size is another one.
-    done: BTreeSet<(PaceKind, Option<String>)>,
+    /// The pieces that are done, or that are not to come any more.
+    done: BTreeSet<Which>,
     facts: Option<Facts>,
+}
+
+/// Which piece it is: its kind, of an extra that of a movie, and its title. Of a reading that runs the size is another
+/// one, and an extraction can go by a newer plan than the record's, which calls other titles extras.
+type Which = (PaceKind, Option<String>);
+
+fn which(work: &Work) -> Which {
+    (work.kind.of_movie(), work.title.clone())
 }
 
 /// A piece that runs.
 struct Piece {
     work: Work,
+    /// When it began.
+    began_ms: u64,
     /// When the count of its time began.
     start_ms: u64,
     /// The fraction at which that was.
@@ -267,6 +291,11 @@ struct JobPasses {
     titles: BTreeMap<String, Vec<PaceKind>>,
     /// Whether a menu map is to come.
     menu: bool,
+    /// How long it takes before the rip of an extra begins to copy, in milliseconds: the listing of the drives, and
+    /// `opening_ms`.
+    before_a_rip_ms: u64,
+    /// The same for an extraction, which needs no listing.
+    before_an_extraction_ms: u64,
 }
 
 impl Watch {
@@ -278,8 +307,9 @@ impl Watch {
     /// `work` of `job` begins now, for the first time or once more.
     pub(crate) fn began(&mut self, job: &str, work: Work, now_ms: u64) {
         let watched = self.jobs.entry(job.to_string()).or_default();
-        watched.done.remove(&(work.kind, work.title.clone()));
-        watched.running = Some(Piece { work, start_ms: now_ms, from: 0.0, fraction: None, seen_ms: now_ms });
+        watched.done.remove(&which(&work));
+        let (began_ms, start_ms, seen_ms) = (now_ms, now_ms, now_ms);
+        watched.running = Some(Piece { work, began_ms, start_ms, from: 0.0, fraction: None, seen_ms });
         watched.look_again();
     }
 
@@ -294,8 +324,8 @@ impl Watch {
     /// `work` of `job` is done, or is not to come any more. It can be said more than once.
     pub(crate) fn ended(&mut self, job: &str, work: &Work) {
         let watched = self.jobs.entry(job.to_string()).or_default();
-        watched.running.take_if(|piece| piece.work.kind == work.kind && piece.work.title == work.title);
-        watched.done.insert((work.kind, work.title.clone()));
+        watched.running.take_if(|piece| which(&piece.work) == which(work));
+        watched.done.insert(which(work));
         watched.look_again();
     }
 
@@ -329,7 +359,8 @@ impl Watch {
         now_ms: u64,
     ) -> Option<JobLine> {
         let stage = stage(state)?;
-        let mut line = JobLine { id: record.id.clone(), origin: None, stage, running: None, to_come: None };
+        let id = record.id.clone();
+        let mut line = JobLine { id, origin: None, stage, running: None, to_come: None, opening_ms: 0 };
         if !matches!(stage, Stage::Disc | Stage::File) {
             return Some(line);
         }
@@ -340,6 +371,7 @@ impl Watch {
         };
         line.origin = Some(Origin { drive: record.drive.clone(), disc: facts.format });
         let work = facts.work(&self.agent, self.host.as_ref(), job_dir, record, settings, state);
+        line.opening_ms = facts.before_an_extra_ms(state);
         let whole = work.and_then(|work| to_come(state, &work));
         line.to_come = whole.map(|ToCome { disc, library }| ToCome {
             disc: disc.map(|pieces| watched.left_of(pieces)),
@@ -379,10 +411,8 @@ impl Watched {
 
     /// `pieces` without the one that runs and those that are done.
     fn left_of(&self, pieces: Vec<Work>) -> Vec<Work> {
-        let is_now = |work: &Work| {
-            self.running.as_ref().is_some_and(|piece| piece.work.kind == work.kind && piece.work.title == work.title)
-        };
-        let is_done = |work: &Work| self.done.contains(&(work.kind, work.title.clone()));
+        let is_now = |work: &Work| self.running.as_ref().is_some_and(|piece| which(&piece.work) == which(work));
+        let is_done = |work: &Work| self.done.contains(&which(work));
         pieces.into_iter().filter(|work| !is_now(work) && !is_done(work)).collect()
     }
 }
@@ -396,6 +426,9 @@ impl Piece {
         if newest < last || now_ms < self.seen_ms {
             (self.start_ms, self.from) = (now_ms, newest);
         }
+        if now_ms < self.seen_ms {
+            self.began_ms = now_ms;
+        }
         self.seen_ms = now_ms;
         self.fraction = fraction.or(self.fraction);
     }
@@ -403,8 +436,9 @@ impl Piece {
     /// The piece at `now_ms`, without its fraction until it has counted for `SETTLE_MS`.
     fn at(&mut self, now_ms: u64) -> Running {
         self.count(None, now_ms);
-        let elapsed_ms = now_ms - self.start_ms;
-        let fraction = self.fraction.filter(|_| elapsed_ms >= SETTLE_MS);
+        let counted_ms = now_ms - self.start_ms;
+        let fraction = self.fraction.filter(|_| counted_ms >= SETTLE_MS);
+        let elapsed_ms = if fraction.is_some() { counted_ms } else { now_ms - self.began_ms };
         Running { work: self.work.clone(), fraction, from: self.from, elapsed_ms }
     }
 }
@@ -451,6 +485,15 @@ impl DiscFacts {
         Some(JobWork { mode: plan.mode, disc_bytes: self.bytes, titles: titles.collect(), menu: passes.menu })
     }
 
+    /// How long it takes in `state` before an extra begins to copy (KP6-E26), as far as `work` found it out.
+    fn before_an_extra_ms(&self, state: &State) -> u64 {
+        match &self.passes {
+            Some(Ok(passes)) if *state == State::Extracting => passes.before_an_extraction_ms,
+            Some(Ok(passes)) => passes.before_a_rip_ms,
+            _ => 0,
+        }
+    }
+
     fn read_passes(
         &mut self,
         agent: &AgentSeam,
@@ -468,6 +511,9 @@ impl DiscFacts {
             needs_map |= passes.menu;
         }
         let menu = needs_map && menu_to_come(&self.is_ready, agent, host, job_dir, record, settings);
-        Ok(JobPasses { titles, menu })
+        let opening = |kind: PaceKind| opening_ms(job_dir, kind).unwrap_or(0);
+        let listing_ms = run_ms(job_dir, "drive-list.txt").unwrap_or(0);
+        let before_a_rip_ms = listing_ms.saturating_add(opening(PaceKind::RipExtra));
+        Ok(JobPasses { titles, menu, before_a_rip_ms, before_an_extraction_ms: opening(PaceKind::ExtractExtra) })
     }
 }
