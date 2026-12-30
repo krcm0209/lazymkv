@@ -1,27 +1,155 @@
 //! Why a question is asked: the words of the facts of a sheet (the review page's design, parts 6.1 to 6.9).
 
 use crate::decision::{MisnumberedEpisode, UnlistedEpisode};
+use crate::disc::StreamKind;
 use crate::keep::{MissingPass, Pass};
 use crate::lookup::Kind;
 use crate::menu::AudioRole;
 use crate::plan::guards::{OffLength, ShortFilm};
-use crate::plan::season::episode_numbers_text;
 use crate::review::ReviewReason;
 use crate::review_cuts::hours_and_minutes;
-use crate::review_doc::{capitalised, DocTitle, ItemKind, PointKind, ReviewDoc};
-use crate::review_facts::{Fact, NoOwnSound};
+use crate::review_doc::{capitalised, extras_without_a_row, is_open, DocTitle, HeldAs, PointKind, ReviewDoc};
+use crate::review_facts::{Became, Fact, NoOwnSound};
+use crate::review_flow::{Flow, Question, QuestionId};
 use crate::review_tv::{EXTRA, NOT_WANTED};
+use crate::tracks::SubtitleRole;
 
-use super::{facts, kind_word, length, number, quoted, title_of, video, videos};
+use super::{episodes, kind_word, length, number, quoted, title_of, track, video, videos};
 
-/// What `fact` says; None where another sentence says it: a reason beside its exact fact, a file in the way, which the
-/// sign says, and that the movie is filed as it stands, which an answer says. A sentence that says "this video" is
-/// about the one title of the fact and stands at that title. A fact that nobody knows here has a general sentence.
-pub fn why(doc: &ReviewDoc, fact: &Fact) -> Option<String> {
+/// What stands under the sign of `question`, each sentence once: why it is asked, what else is to know about it, and
+/// what the disc list is where that is named first. What an earlier question of the sheet has said, which videos were
+/// not copied and how short the movie is, is not said again: a person reads them one after the other. A sentence that
+/// says "this video" is about the one title of its fact and stands at that title. Empty for a file in the way, whose
+/// sign says it all. Def: the review page's answers, task 9. Use: the desktop app.
+pub fn says(flow: &Flow, question: &Question) -> Vec<String> {
+    let doc = flow.doc();
+    let questions = flow.questions();
+    let at = questions.iter().position(|each| each.id == question.id).unwrap_or_default();
+    let before = &questions[..at];
+    let mut said = own(doc, before, question);
+    let names_the_list = |before: &[Question], question: &Question| {
+        let names = |text: &String| text.contains("disc list");
+        own(doc, before, question).iter().any(names) || of_its_tracks(doc, question).iter().any(names)
+    };
+    let is_explained = before.iter().enumerate().any(|(at, earlier)| names_the_list(&before[..at], earlier));
+    if !is_explained && names_the_list(before, question) {
+        said.push(DISC_LIST.to_string());
+    }
+    said
+}
+
+/// What the last page says that no question has said: the facts of what takes no answer now, as that the library does
+/// not answer, and the general sentence where nothing at all is asked (design, part 6). Def: the review page's answers,
+/// task 9. Use: the desktop app.
+pub fn notes(flow: &Flow) -> Vec<String> {
+    let doc = flow.doc();
+    let questions = flow.questions();
+    let titles: Vec<String> = doc.titles.iter().map(|title| title.key.clone()).collect();
+    let mut said = Vec::new();
+    // A copy that may be damaged is a question, though its point takes no answer.
+    for point in doc.points.iter().filter(|point| !point.answerable && point.kind != PointKind::Rip) {
+        let is_new = |fact: &&Fact| !questions.iter().any(|question| question.facts.contains(fact));
+        let new = point.facts.iter().filter(is_new);
+        said.extend(new.filter_map(|fact| sentence(doc, &titles, &point.facts, fact)));
+    }
+    let is_asked = questions.iter().any(|question| question.open);
+    if said.is_empty() && !is_asked && doc.held != HeldAs::Filed {
+        said.push(NOT_SURE_ENOUGH.to_string());
+    }
+    once(said)
+}
+
+/// The sentences of `question` itself. `before`: the questions that are read before it.
+fn own(doc: &ReviewDoc, before: &[Question], question: &Question) -> Vec<String> {
+    let is_said = |fact: &Fact| match fact {
+        Fact::NotCopied { .. } | Fact::ShortMovie { .. } => before.iter().any(|each| each.facts.contains(fact)),
+        // The sign of the question about a file.
+        Fact::Reason { reason: ReviewReason::PathCollision, .. } => matches!(question.id, QuestionId::Collision(_)),
+        _ => false,
+    };
+    let new = question.facts.iter().filter(|fact| !is_said(fact));
+    let mut said: Vec<String> =
+        new.filter_map(|fact| sentence(doc, &question.titles, &question.facts, fact)).collect();
+    if said.is_empty() {
+        said = left_to_say(doc, question);
+    }
+    said.extend(beside(doc, question));
+    once(said)
+}
+
+/// What a question says whose facts were all said before it: the reasons in their own words, else what lazymkv does
+/// not know of the videos.
+fn left_to_say(doc: &ReviewDoc, question: &Question) -> Vec<String> {
+    let of_a_reason = |fact: &Fact| match fact {
+        Fact::Reason { reason, title } => Some(reason_words(doc, &question.titles, *reason, title.as_deref())),
+        _ => None,
+    };
+    let left_behind = || question.facts.iter().any(|fact| matches!(fact, Fact::NotCopied { .. }));
+    match question.id {
+        QuestionId::Episodes | QuestionId::Titles => {
+            let reasons: Vec<String> = question.facts.iter().filter_map(of_a_reason).collect();
+            let unknown = (reasons.is_empty() && left_behind()).then(|| not_mapped(doc, &question.titles));
+            reasons.into_iter().chain(unknown).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What `question` says beside its facts: that some extras need no answer, and that several episodes are asked about
+/// as one.
+fn beside(doc: &ReviewDoc, question: &Question) -> Option<String> {
+    let count = question.titles.len();
+    match question.id {
+        QuestionId::Episodes | QuestionId::Titles => extras(doc),
+        QuestionId::Sound(_) | QuestionId::Subtitles(_) if count > 1 => {
+            Some(format!("These {count} episodes have the same tracks. Your answer goes for all of them."))
+        }
+        _ => None,
+    }
+}
+
+/// The extras that stand in no row, since nothing is asked about them.
+fn extras(doc: &ReviewDoc) -> Option<String> {
+    let (count, beside_others) = extras_without_a_row(doc);
+    let more = if beside_others { "more " } else { "" };
+    let place = if doc.tv { "episodes" } else { "movie" };
+    match count {
+        0 => None,
+        1 => Some(format!("1 {more}extra goes beside the {place}. It needs no answer.")),
+        n => Some(format!("{n} {more}extras go beside the {place}. They need no answer.")),
+    }
+}
+
+/// What becomes of the tracks that stand at `question`: all of its videos' own of the kind that it is about.
+fn of_its_tracks(doc: &ReviewDoc, question: &Question) -> Vec<String> {
+    let kind = match question.id {
+        QuestionId::Sound(_) => StreamKind::Audio,
+        QuestionId::Subtitles(_) => StreamKind::Subtitles,
+        _ => return Vec::new(),
+    };
+    let titles = question.titles.iter().filter_map(|title| title_of(doc, title));
+    titles.flat_map(|title| &title.tracks).filter(|each| each.kind == kind).map(|each| track(each).became).collect()
+}
+
+/// Each sentence once, where it is said first.
+fn once(said: Vec<String>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for each in said {
+        if !all.contains(&each) {
+            all.push(each);
+        }
+    }
+    all
+}
+
+/// What `fact` says, one of `facts`, which stand together at a question or a point about `titles`. None where another
+/// sentence says it: a reason beside its exact fact, and that the movie is filed as it stands, which an answer says. A
+/// fact that nobody knows here has the general sentence.
+fn sentence(doc: &ReviewDoc, titles: &[String], facts: &[Fact], fact: &Fact) -> Option<String> {
     let said = match fact {
         Fact::Reason { reason, title } => {
             let title = title.as_deref();
-            return (!is_said_already(doc, *reason, title)).then(|| reason_words(doc, *reason, title));
+            return (!is_said_already(doc, facts, *reason, title)).then(|| reason_words(doc, titles, *reason, title));
         }
         Fact::ShortMovie { held, long_enough } if long_enough.is_empty() => one_of_two_discs(*held),
         Fact::ShortMovie { held, long_enough } => too_short(doc, *held, long_enough),
@@ -29,8 +157,9 @@ pub fn why(doc: &ReviewDoc, fact: &Fact) -> Option<String> {
         Fact::Misnumbered { held, taken, .. } => misnumbered(held, taken),
         Fact::LengthOff { held, .. } => off_length(held),
         Fact::OneName { titles } => {
-            let which = videos(doc, titles).map_or_else(|| "Two videos".to_string(), |which| capitalised(&which));
-            format!("{which} would have the same file name.")
+            let are_shown = titles.iter().filter(|title| number(doc, title).is_some()).count() > 1;
+            let which = videos(doc, titles).filter(|_| are_shown).unwrap_or_else(|| "two videos".to_string());
+            format!("{} would have the same file name.", capitalised(&which))
         }
         Fact::FolderGone { name } => {
             format!("The folder {} is not in your library any more. Does it have its old name back?", quoted(name))
@@ -40,33 +169,31 @@ pub fn why(doc: &ReviewDoc, fact: &Fact) -> Option<String> {
         Fact::FoldersFound { count } => format!("Your library already has {count} folders that look like this one."),
         Fact::FoldersNotListed => FOLDER_LOOKED_FOR.to_string(),
         Fact::NoLibraryFolder { kind } => no_library_folder(*kind),
-        Fact::NotCopied { count, kind } => return not_copied(doc, *count, *kind),
-        Fact::NothingThere { .. } => "lazymkv tries again to put it there.".to_string(),
+        Fact::NotCopied { count, kind } => return not_copied(doc, facts, *count, *kind),
+        Fact::NothingThere { .. } => nothing_there(doc),
         Fact::NotMeasured { title, pass } => not_measured(doc, title, pass).to_string(),
-        Fact::MenuOnMain { role, .. } => match role {
-            Some(AudioRole::Commentary) => "The disc's menu calls the main sound track a commentary.",
-            Some(AudioRole::AudioDescription) => {
-                "The disc's menu calls the main sound track a track for blind viewers."
-            }
-            Some(AudioRole::Programme) | None => "The disc's menu points to another sound track as the main one.",
-        }
-        .to_string(),
+        Fact::MenuOnMain { role, .. } => menu_on_main(doc, *role),
         Fact::NoOwnSound { why, .. } => no_own_sound(doc, *why),
         Fact::CopiedWhole => "lazymkv copied the whole disc. Now it has to know which videos you want.".to_string(),
-        Fact::LeftOpenIsExtra => "A video without an answer is kept as an extra.".to_string(),
+        // One that only repeats another video is not kept, so somebody who wants it has to say so.
+        Fact::LeftOpenIsExtra => {
+            "A video without an answer is kept as an extra, unless it only repeats another video.".to_string()
+        }
         Fact::LeftOut { titles, plays_all } => return left_out(titles.len(), plays_all.len()),
-        Fact::Other => "lazymkv was not sure enough to do this by itself. Please look it over.".to_string(),
+        Fact::Other => NOT_SURE_ENOUGH.to_string(),
     };
     Some(said)
 }
 
+const NOT_SURE_ENOUGH: &str = "lazymkv was not sure enough to do this by itself. Please look it over.";
+const DISC_LIST: &str = "The disc list is thediscdb.com, a public list of what is on each disc.";
 const FOLDER_FOUND: &str = "Your library already has a folder that looks like this one.";
 /// What "Look again" does, and what an approval does where the folders cannot be shown (design part 6.3).
 pub(super) const FOLDER_LOOKED_FOR: &str = "lazymkv looks for the folder in your library again.";
 const NO_SOUND_YOU_WANT: &str = "The disc has no sound in a language you want.";
 
 /// The disc holds far less than the movie, and nothing else on it is long enough (design parts 6.1 and 6.4).
-pub(super) fn one_of_two_discs(held: ShortFilm) -> String {
+fn one_of_two_discs(held: ShortFilm) -> String {
     let (here, whole) = (length(held.seconds), hours_and_minutes(held.runtime_min));
     format!("This disc holds {here} of a movie that runs {whole}. It may be one of two discs.")
 }
@@ -78,15 +205,26 @@ pub(super) fn no_library_folder(kind: Kind) -> String {
     }
 }
 
-/// Whether the sheet says `reason` in another sentence: the exact fact for the same thing, or the sign of the question
-/// about a file in the way.
-fn is_said_already(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> bool {
+/// Nothing is at the video's place any more. While the folder is asked for, nothing is put anywhere.
+fn nothing_there(doc: &ReviewDoc) -> String {
+    let gone = "The file that was in the way is gone.";
+    if doc.points.iter().any(|point| point.kind == PointKind::Folder && is_open(doc, point)) {
+        return gone.to_string();
+    }
+    let what = if doc.tv { "video" } else { "movie" };
+    format!("{gone} lazymkv tries again to put the {what} there.")
+}
+
+/// Whether one of `facts` says `reason` in a better sentence: the exact fact for the same thing.
+fn is_said_already(doc: &ReviewDoc, facts: &[Fact], reason: ReviewReason, title: Option<&str>) -> bool {
     let is_about = |other: &String| title.is_none_or(|title| title == other);
     let exact = |fact: &Fact| match (reason, fact) {
         (ReviewReason::FilmTooShort, Fact::ShortMovie { .. })
         | (ReviewReason::EpisodeUnlisted, Fact::Unlisted { .. })
         | (ReviewReason::EpisodeMisnumbered, Fact::Misnumbered { .. })
         | (ReviewReason::EpisodeLengthOff, Fact::LengthOff { .. }) => true,
+        // What was taken for a show and is a movie is not mapped, since its video was left behind.
+        (ReviewReason::TvUnmapped, Fact::NotCopied { kind: Kind::Tv, .. }) => !doc.tv,
         (ReviewReason::FolderFound, Fact::FoldersFound { count }) => *count > 0,
         (ReviewReason::FolderFound, Fact::FolderGone { .. } | Fact::FoldersNotListed) => true,
         (ReviewReason::NoWantedAudio, Fact::NoOwnSound { title, .. })
@@ -95,19 +233,15 @@ fn is_said_already(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -
         (ReviewReason::PathCollision, Fact::OneName { titles }) => title.is_none() || titles.iter().any(is_about),
         _ => false,
     };
-    let on_the_sign = || {
-        let mut questions = doc.points.iter().filter(|point| point.kind == PointKind::Collision && point.answerable);
-        questions.any(|point| point.title_key.as_ref().is_some_and(is_about))
-    };
-    facts(doc).any(exact) || (reason == ReviewReason::PathCollision && on_the_sign())
+    facts.iter().any(exact)
 }
 
-/// The sentence of a reason alone.
-fn reason_words(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> String {
+/// The sentence of a reason alone, at a question about `titles`.
+fn reason_words(doc: &ReviewDoc, titles: &[String], reason: ReviewReason, title: Option<&str>) -> String {
     let whose = kind_word(doc);
     // A title is named only where there are others.
     let which = title.filter(|_| doc.titles.len() > 1).and_then(|title| number(doc, title));
-    // What the plan of a movie found says nothing true of a show's disc, but that its episodes are not known.
+    // What the plan of a movie found says nothing true of a show's disc, but that its episodes are not mapped.
     let is_of_a_movie = matches!(
         reason,
         ReviewReason::TitleAmbiguous
@@ -119,12 +253,12 @@ fn reason_words(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> S
         ReviewReason::IdentityUnknown => "lazymkv could not find out which movie or show this is.",
         ReviewReason::IdentityAmbiguous => "lazymkv is not sure which movie or show this is.",
         ReviewReason::FolderFound => FOLDER_FOUND,
-        ReviewReason::TvUnmapped if doc.titles.len() == 1 => "lazymkv does not know which episode this video is.",
-        ReviewReason::TvUnmapped => "lazymkv does not know which episodes these videos are.",
+        ReviewReason::TvUnmapped => return not_mapped(doc, titles),
         ReviewReason::TitleAmbiguous => {
-            "Several videos look alike, or the likeliest one is much longer or shorter than the movie."
+            "lazymkv can't tell which video is the movie. Several look alike, or the best match is much longer or \
+             shorter than the movie."
         }
-        ReviewReason::FilmTooShort => "This disc holds much less than the whole movie.",
+        ReviewReason::FilmTooShort => "The video that lazymkv chose is much shorter than the movie.",
         ReviewReason::MultipleFeatures => {
             "More than one video looks like the movie. They may be different versions."
         }
@@ -133,11 +267,11 @@ fn reason_words(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> S
         }
         ReviewReason::EpisodeUnlisted => "TMDb does not have an episode with one of these numbers.",
         ReviewReason::EpisodeMisnumbered => {
-            "The name of an episode belongs to another number than the disc list gives."
+            "The disc list gives an episode a number that does not fit its name."
         }
         ReviewReason::EpisodeLengthOff => "A video is much longer or shorter than its episode should be.",
         ReviewReason::OriginalLanguageMissing => {
-            return format!("The disc has no sound in the {whose}'s original language.");
+            return format!("lazymkv found no sound in the {whose}'s original language that is the {whose}'s own.");
         }
         ReviewReason::NoWantedAudio => NO_SOUND_YOU_WANT,
         ReviewReason::AudioReferenceUnclear => {
@@ -146,14 +280,12 @@ fn reason_words(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> S
         ReviewReason::CommentaryDetected => {
             return format!("One sound track sounds like people talking about the {whose}.");
         }
-        ReviewReason::SubtitleAmbiguous if is_one_track(doc, title) => {
-            "lazymkv is not sure what one of the subtitle tracks is for."
-        }
-        ReviewReason::SubtitleAmbiguous => {
+        ReviewReason::SubtitleAmbiguous if do_differ(doc, title) => {
             return format!(
                 "Two subtitle tracks do not say the same. lazymkv can't tell which one goes with the {whose}."
             );
         }
+        ReviewReason::SubtitleAmbiguous => "lazymkv can't tell what each of these subtitle tracks is for.",
         ReviewReason::RememberedStreamsDiffer => {
             "You answered this disc before, but its tracks are different now. So lazymkv asks again."
         }
@@ -171,15 +303,28 @@ fn reason_words(doc: &ReviewDoc, reason: ReviewReason, title: Option<&str>) -> S
     .to_string()
 }
 
-/// Whether the doubt about subtitles is about a single track, so that no two of them can be compared: the ones the
-/// sheet marks as in doubt, else all that it asks about.
-fn is_one_track(doc: &ReviewDoc, title: Option<&str>) -> bool {
-    let Some(title) = title.and_then(|title| title_of(doc, title)) else { return false };
-    let asked = || title.items.iter().filter(|item| item.kind == ItemKind::Subtitle);
-    match asked().filter(|item| item.in_doubt).count() {
-        0 => asked().count() == 1,
-        in_doubt => in_doubt == 1,
+/// What lazymkv does not know of `titles`. A movie that was picked for a disc of a show has no episodes, and a number
+/// that is proposed is not unknown.
+fn not_mapped(doc: &ReviewDoc, titles: &[String]) -> String {
+    if !doc.tv {
+        return "lazymkv took this disc for a show, so it does not know which video is the movie.".to_string();
     }
+    let is_numbered = |title: &DocTitle| title.episode.as_ref().is_some_and(|line| !line.episodes.is_empty());
+    let which = if titles.len() == 1 { "which episode this video is" } else { "which episodes these videos are" };
+    match titles.iter().filter_map(|title| title_of(doc, title)).any(is_numbered) {
+        true => format!("lazymkv is not sure {which}."),
+        false => format!("lazymkv does not know {which}."),
+    }
+}
+
+/// Whether two subtitle tracks of `title` were compared and do not match, which only their timing shows ("alignment"):
+/// lazymkv then keeps both as the usual ones. Every other doubt is about what a track is for.
+fn do_differ(doc: &ReviewDoc, title: Option<&str>) -> bool {
+    let tracks = title.and_then(|title| title_of(doc, title)).map(|title| title.tracks.as_slice()).unwrap_or_default();
+    let is_usual_by_timing = |became: &Became| {
+        matches!(became, Became::KeptSubtitles { role: SubtitleRole::Regular, how, .. } if how == "alignment")
+    };
+    tracks.iter().filter(|track| is_usual_by_timing(&track.became)).count() > 1
 }
 
 /// The movie's video is too short, and other videos are long enough.
@@ -207,7 +352,7 @@ fn left_on_the_disc(doc: &ReviewDoc, titles: &[String]) -> bool {
 
 /// The videos that were left on the disc, since it was copied as `kind`. How many videos the disc has is not on the
 /// sheet, so only those are counted. A longer video that the fact of the short movie names is not said twice.
-fn not_copied(doc: &ReviewDoc, count: u32, kind: Kind) -> Option<String> {
+fn not_copied(doc: &ReviewDoc, facts: &[Fact], count: u32, kind: Kind) -> Option<String> {
     let (taken_for, could_be) = match (kind, count) {
         (Kind::Movie, 1) => ("a movie", "an episode"),
         (Kind::Movie, _) => ("a movie", "episodes"),
@@ -219,7 +364,7 @@ fn not_copied(doc: &ReviewDoc, count: u32, kind: Kind) -> Option<String> {
     };
     let which = match count {
         0 => return None,
-        _ if facts(doc).any(is_said) => return Some(format!("lazymkv took this disc for {taken_for}.")),
+        _ if facts.iter().any(is_said) => return Some(format!("lazymkv took this disc for {taken_for}.")),
         1 => "1 video".to_string(),
         n => format!("{n} videos"),
     };
@@ -245,24 +390,25 @@ fn unlisted(doc: &ReviewDoc, held: &UnlistedEpisode) -> String {
     let lacks = |number: &&u32| listed.is_some_and(|listed| !listed.iter().any(|each| each.number == **number));
     let known: Vec<u32> = held.episodes.iter().filter(lacks).copied().collect();
     let missing = if known.is_empty() { &held.episodes } else { &known };
-    let numbers = episode_numbers_text(missing);
-    match (missing.len(), known.is_empty()) {
-        (1, _) | (_, false) => format!("TMDb has no {numbers} {place}."),
+    let numbers = episodes(missing);
+    match (missing.as_slice(), known.is_empty()) {
+        ([_], _) | (_, false) => format!("TMDb has no {numbers} {place}."),
+        ([one, other], _) => format!("TMDb lacks episode {one} or {other} {place}, or both."),
         _ => format!("TMDb does not have all of {numbers} {place}."),
     }
 }
 
 fn misnumbered(held: &MisnumberedEpisode, taken: &[u32]) -> String {
-    let (given, fitting) = (episode_numbers_text(&held.episodes), episode_numbers_text(&held.fitting));
+    let (given, fitting) = (episodes(&held.episodes), episodes(&held.fitting));
     let said = format!("The disc list calls this {given}, but its name, {}, belongs to {fitting}.", quoted(&held.name));
     match taken {
         [] => said,
-        _ => format!("{said} Another disc of the season already has {}.", episode_numbers_text(taken)),
+        _ => format!("{said} You already have {}, from another disc of this season.", episodes(taken)),
     }
 }
 
 fn off_length(held: &OffLength) -> String {
-    let numbers = capitalised(&episode_numbers_text(&held.episodes));
+    let numbers = capitalised(&episodes(&held.episodes));
     let (runs, listed) = (length(held.seconds), hours_and_minutes(held.listed_min));
     let together = if held.episodes.len() > 1 { " together" } else { "" };
     format!("This video runs {runs}. {numbers} should run {listed}{together}.")
@@ -293,6 +439,22 @@ fn not_measured(doc: &ReviewDoc, title: &str, missing: &MissingPass) -> &'static
     }
 }
 
+/// What the disc's menu says against the main sound track. It names no main track itself: where it calls other tracks
+/// something else, another one would be the main track without those.
+fn menu_on_main(doc: &ReviewDoc, role: Option<AudioRole>) -> String {
+    match role {
+        Some(AudioRole::Commentary) => "The disc's menu calls the main sound track a commentary.".to_string(),
+        Some(AudioRole::AudioDescription) => {
+            "The disc's menu calls the main sound track a track for blind viewers.".to_string()
+        }
+        Some(AudioRole::Programme) | None => format!(
+            "The disc's menu calls some sound tracks a commentary or a track for blind viewers. So lazymkv is not sure \
+             which one is the {}'s own.",
+            kind_word(doc),
+        ),
+    }
+}
+
 fn no_own_sound(doc: &ReviewDoc, why: NoOwnSound) -> String {
     let whose = kind_word(doc);
     match why {
@@ -306,10 +468,12 @@ fn no_own_sound(doc: &ReviewDoc, why: NoOwnSound) -> String {
         }
         NoOwnSound::MayBeCommentary => "The only sound in your languages may be a commentary.",
         NoOwnSound::OneWithoutLanguage => {
-            "One track does not say its language. It is kept, since it may be the right one."
+            "No sound track is marked with a language you want. One does not say its language. It is kept, since it \
+             may be the right one."
         }
         NoOwnSound::SomeWithoutLanguage => {
-            "Some tracks do not say their language. They are kept, since one of them may be the right one."
+            "No sound track is marked with a language you want. Some do not say their language. They are kept, since \
+             one of them may be the right one."
         }
         NoOwnSound::MenuSaysCommentary => "The disc's menu calls the only sound in your languages a commentary.",
         NoOwnSound::MenuSaysForBlind => {

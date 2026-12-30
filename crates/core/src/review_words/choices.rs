@@ -1,16 +1,15 @@
 //! What each answer does (the review page's design, parts 6.1 to 6.8).
 
 use crate::lookup::tmdb::TmdbKind;
-use crate::plan::season::episode_numbers_text;
 use crate::remembered::TitleRole;
-use crate::review_doc::{capitalised, day_month, shown_text, DocShow, Item, ItemKind, ReviewDoc, SEASON_ID};
+use crate::review_doc::{capitalised, shown_text, DocShow, Item, ItemKind, ReviewDoc, SEASON_ID};
 use crate::review_facts::Became;
 use crate::review_flow::{By, Choice, Does, Field, Flow};
 use crate::review_tv;
 use crate::tracks::SoundKind;
 
 use super::reasons::FOLDER_LOOKED_FOR;
-use super::{item_of, kind_word, quoted};
+use super::{day, episodes, item_of, kind_word, quoted};
 
 /// One answer in words. Def: the review page's answers, task 9. Use: the desktop app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,8 +50,12 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
         Does::LookAgain => with("Look again.", FOLDER_LOOKED_FOR),
         Does::TheMovie => text("This is the movie."),
         Does::Version => text("This is another version of it, called"),
-        Does::Extra if doc.tv => with("An extra", "It goes beside the episodes."),
-        Does::Extra => with("This is an extra.", "It goes beside the movie."),
+        Does::Extra if doc.tv => {
+            with("An extra", "Such as a deleted scene or an interview. It goes beside the episodes.")
+        }
+        Does::Extra => {
+            with("This is an extra.", "Such as a deleted scene or an interview. It goes beside the movie.")
+        }
         Does::LeaveOut if item.is_some_and(|item| item.kind == ItemKind::Episode) => text("Leave it out"),
         Does::LeaveOut => text("Leave it out."),
         Does::Episode => episode(flow, field),
@@ -77,7 +80,8 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
             with("The old one.", "It stays, and the copy of this disc is deleted.")
         }
         Does::TheOldOne => {
-            with("The old one.", "It stays, and only this video is left out. The others go to your library.")
+            let others = "It stays, and only this video is left out. The other videos you keep go to your library.";
+            with("The old one.", others)
         }
         Does::UseAsItIs => text("Yes, use it as it is."),
         Does::AnotherMovie => with("It is another movie.", "lazymkv asks which one."),
@@ -129,21 +133,21 @@ fn episode(flow: &Flow, field: &Field) -> ChoiceText {
     let season = flow.given(SEASON_ID).and_then(|given| given.word.parse().ok()).or(own);
     let word = field.given.as_ref().map(|given| &given.word).or(field.proposed.as_ref());
     let role = word.and_then(|word| review_tv::episode_answer(&field.id, word, season.or(Some(0)), false).ok());
-    let Some(TitleRole::Episodes { season: of, episodes }) = role else {
+    let Some(TitleRole::Episodes { season: of, episodes: numbers }) = role else {
         return ChoiceText { head: "An episode".to_string(), more: Some("Type its number.".to_string()) };
     };
-    let numbers = episode_numbers_text(&episodes);
+    let words = episodes(&numbers);
     if Some(of) != season.or(Some(0)) {
         let place = if of == 0 { "Specials".to_string() } else { format!("Season {of}") };
-        return ChoiceText { head: format!("{place}, {numbers}"), more: None };
+        return ChoiceText { head: format!("{place}, {words}"), more: None };
     }
     // The names on the sheet are those of its own season.
     let show = doc.show.as_ref().filter(|show| show.season == Some(of) && !show.listed.is_empty());
-    let more = match (show, episodes.as_slice()) {
+    let more = match (show, numbers.as_slice()) {
         (Some(show), [only]) => name_of(show, *only, is_typed(field)),
         _ => None,
     };
-    ChoiceText { head: capitalised(&numbers), more }
+    ChoiceText { head: capitalised(&words), more }
 }
 
 /// Whether the user gave the row another number than it had. A number that stands can have a name of the disc list,
@@ -163,7 +167,7 @@ fn name_of(show: &DocShow, number: u32, is_typed: bool) -> Option<String> {
     }
 }
 
-/// What a track is that is kept, and is not the movie's own sound. The first sentence is for the kinds that it names.
+/// What a track is that is kept, and is not the movie's own sound.
 fn stays(doc: &ReviewDoc, item: Option<&Item>, whose: &str) -> String {
     let title = item.and_then(|item| item_of(doc, &item.id)).map(|(title, _)| title);
     let mut tracks = title.into_iter().flat_map(|title| &title.tracks);
@@ -173,14 +177,16 @@ fn stays(doc: &ReviewDoc, item: Option<&Item>, whose: &str) -> String {
         _ => None,
     });
     match kind {
-        Some(SoundKind::Commentary | SoundKind::AudioDescription | SoundKind::MusicOnly) => {
-            format!("It is a commentary, music only, or a voice for blind viewers, not the {whose}'s own sound.")
+        Some(SoundKind::Commentary) => format!("It is a commentary, not the {whose}'s own sound."),
+        Some(SoundKind::AudioDescription) => {
+            format!("It is a track for blind viewers, not the {whose}'s own sound.")
         }
+        Some(SoundKind::MusicOnly) => format!("It has only the music, not the {whose}'s own sound."),
         Some(SoundKind::MusicAndEffects) => {
             format!("It has the music and the effects without the voices, not the {whose}'s own sound.")
         }
         Some(SoundKind::PictureInPicture) => {
-            format!("It is the sound of a small second picture, not the {whose}'s own sound.")
+            format!("It belongs to a small second picture that can be shown inside the {whose}.")
         }
         Some(SoundKind::SimplerCopy) => "It is a simpler copy of another sound track.".to_string(),
         None => format!("It is not the {whose}'s own sound."),
@@ -217,11 +223,12 @@ fn number_in<'a>(first: &str, second: &'a str) -> Option<&'a str> {
     added.chars().all(|digit| digit.is_ascii_digit()).then_some(added)
 }
 
-/// What becomes of the file that is there.
+/// What becomes of the file that is there. Without a day it is not kept for one: the job keeps what it replaces for 0
+/// days.
 fn replaced(doc: &ReviewDoc) -> String {
     match doc.aside_until_unix {
-        Some(until) => format!("The old file is moved aside and kept until {}, then deleted.", day_month(until)),
-        None => "The old file is moved aside and kept for some time, then deleted.".to_string(),
+        Some(until) => format!("The old file is moved aside and kept until {}, then deleted.", day(until)),
+        None => "The old file is moved aside and deleted soon after.".to_string(),
     }
 }
 

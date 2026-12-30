@@ -2,22 +2,25 @@
 //! page's design, parts 6 to 8, and its table of codes).
 
 use crate::refusal::RefusalCode;
-use crate::review_doc::{day_month, DocTitle, ReviewDoc};
+use crate::remembered::TitleRole;
+use crate::review_doc::{DocTitle, ReviewDoc};
 use crate::review_facts::NotChangeable;
 use crate::review_flow::{Flow, Missing};
 
 use super::reasons::no_library_folder;
-use super::{kind_word, number, title_of, videos};
+use super::{day, kind_word, number, title_of, videos};
 
 /// The sentences that a refusal and something missing share.
 const PICK_A_FOLDER: &str = "Pick a folder from the list, or make a new one.";
 const PICK_A_NAME: &str = "Pick a movie or show from the list, or search for it.";
 const CHOOSE_THE_MOVIE: &str = "Choose the video that is the movie.";
+const SAY_WHAT_EACH_IS: &str = "Say what each video is, or leave it out.";
 const KEEP_AN_EPISODE: &str = "Keep at least one video as an episode.";
 const TYPE_A_SEASON: &str = "Type the season first.";
 const TYPE_A_NUMBER: &str = "Type an episode number, or leave this video out.";
 const TYPE_IT_AGAIN: &str = "This video has a number of another season. Type its number again.";
 const SAME_NAME: &str = "Two videos have the same name. Give each version its own.";
+const ONE_MOVIE: &str = "Only one video can be the movie. Give each other version its own name.";
 const SAME_EPISODE: &str = "Two videos have the same episode.";
 const COPY_GONE: &str =
     "The copy of this disc is gone, so this can't be changed any more. Put the disc in to copy it again.";
@@ -32,19 +35,37 @@ pub fn missing(flow: &Flow, missing: &Missing) -> String {
         Missing::NoLibraryFolder(kind) => no_library_folder(*kind),
         Missing::Season => TYPE_A_SEASON.to_string(),
         Missing::Episodes(titles) => numbers_missing(doc, titles),
-        Missing::Video => if doc.tv { KEEP_AN_EPISODE } else { CHOOSE_THE_MOVIE }.to_string(),
-        Missing::SameName(_) => if doc.tv { SAME_EPISODE } else { SAME_NAME }.to_string(),
+        Missing::Video if doc.tv => KEEP_AN_EPISODE.to_string(),
+        // The movie is chosen, and what another video is has not been said.
+        Missing::Video if keeps_a_video(flow) => SAY_WHAT_EACH_IS.to_string(),
+        Missing::Video => CHOOSE_THE_MOVIE.to_string(),
+        Missing::SameName(_) if doc.tv => SAME_EPISODE.to_string(),
+        // Nobody typed a name for the movie itself.
+        Missing::SameName(titles) if has_the_movie(flow, titles) => ONE_MOVIE.to_string(),
+        Missing::SameName(_) => SAME_NAME.to_string(),
         Missing::FileInTheWay(title) => match which(doc, title) {
             Some(video) => format!("There is already a file with the name of {video}. Choose which one you want."),
             None => "There is already a file with this name. Choose which one you want.".to_string(),
         },
         Missing::OwnSound(title) => match which(doc, title) {
             Some(video) => {
-                format!("Keep at least one sound track with the {}'s own sound for {video}.", kind_word(doc))
+                format!("For {video}, keep at least one sound track with the {}'s own sound.", kind_word(doc))
             }
             None => own_sound(doc),
         },
     }
+}
+
+/// Whether some video of a movie's disc is kept, as it stands or by an answer.
+fn keeps_a_video(flow: &Flow) -> bool {
+    let is_kept = |role: &Option<TitleRole>| matches!(role, Some(TitleRole::Feature | TitleRole::Cut { .. }));
+    flow.roles_so_far().iter().any(|(_, _, role)| is_kept(role))
+}
+
+/// Whether one of `titles` is the movie itself, so that it has no name of its own.
+fn has_the_movie(flow: &Flow, titles: &[String]) -> bool {
+    let is_it = |role: &Option<TitleRole>| matches!(role, Some(TitleRole::Feature));
+    flow.roles_so_far().iter().any(|(title, _, role)| is_it(role) && titles.contains(&title.key))
 }
 
 /// `title` as "video 2", where the sheet has other videos.
@@ -100,7 +121,7 @@ pub fn refusal(doc: &ReviewDoc, code: RefusalCode) -> Option<String> {
         RefusalCode::FolderSilent => FOLDER_SILENT,
         RefusalCode::LibraryFolder => "The library folder can't be used. Please check it in the set-up.",
         RefusalCode::TmdbSilent => "TMDb did not answer. Please try again in a moment.",
-        RefusalCode::TmdbUnknown => "TMDb does not have that one.",
+        RefusalCode::TmdbUnknown => "TMDb has no movie or show with that address or number.",
         RefusalCode::NeedsAName => "Type a name to search for.",
         RefusalCode::NothingToRemember => "lazymkv can't remember this disc.",
         RefusalCode::NotAnIdentity => PICK_A_NAME,
@@ -139,10 +160,10 @@ pub fn not_changeable(why: &NotChangeable) -> String {
     let again = "so this can't be changed any more. Put the disc in to copy it again.";
     match why {
         NotChangeable::Kept { until_unix } => {
-            format!("The copy of this disc was kept until {}, {again}", day_month(*until_unix))
+            format!("The copy of this disc was kept until {}, {again}", day(*until_unix))
         }
         NotChangeable::MadeRoom { on_unix } => {
-            format!("The copy of this disc was deleted on {} to make room, {again}", day_month(*on_unix))
+            format!("The copy of this disc was deleted on {} to make room, {again}", day(*on_unix))
         }
         NotChangeable::Gone => COPY_GONE.to_string(),
         NotChangeable::NoAnswer => FOLDER_SILENT.to_string(),

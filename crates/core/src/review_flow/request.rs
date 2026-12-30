@@ -367,8 +367,8 @@ impl Flow {
         }
     }
 
-    /// Each title that has a row, with the row and the role it has so far.
-    fn roles_so_far(&self) -> Vec<(&DocTitle, &Item, Option<TitleRole>)> {
+    /// Each title that has a row, with the row and the role it has so far. Use: `missing`, `review_words`.
+    pub(crate) fn roles_so_far(&self) -> Vec<(&DocTitle, &Item, Option<TitleRole>)> {
         let rows = self.doc.titles.iter().filter_map(|title| Some((title, row_of(title)?)));
         rows.map(|(title, row)| (title, row, self.role_so_far(title, row))).collect()
     }

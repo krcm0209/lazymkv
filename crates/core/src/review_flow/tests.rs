@@ -278,13 +278,25 @@ fn copied_as_a_movie() -> ReviewDoc {
 
 /// The same for this season.
 fn copied_as_a_movie_for(season: Option<u32>) -> ReviewDoc {
+    copied_as_a_movie_with(&[ReviewReason::IdentityAmbiguous], season)
+}
+
+/// The same, held for `reasons` of the movie's plan.
+fn copied_as_a_movie_with(reasons: &[ReviewReason], season: Option<u32>) -> ReviewDoc {
     let disc = show::copied_disc(&show::COPIED);
     let mut held = movie::record(&disc_with_the_film(&disc));
-    held.plan.as_mut().unwrap().reviews = vec![ReviewReason::IdentityAmbiguous];
+    held.plan.as_mut().unwrap().reviews = reasons.to_vec();
     let with = ReviewWith { identity: Some(show::show_identity()), season, first: None };
     let tmdb = show::show_record(season.unwrap_or(1));
     let both = disc_with_the_film(&disc);
     build(&DocInputs { with, tmdb: Some(&tmdb), ..folders::inputs_of(&held, &both) }).unwrap()
+}
+
+/// The movie's disc, once another movie is picked for it that runs longer than anything on it.
+fn a_longer_movie() -> ReviewDoc {
+    let disc = movie::film_disc();
+    let long = movie::tmdb_of(TmdbKind::Movie, 2, Some(179));
+    movie::built_for(&movie::unknown(&disc), &disc, movie::named(2), Some(&long))
 }
 
 /// The movie's disc with the episodes of `disc` beside it, as titles 20 and on.
@@ -350,6 +362,13 @@ pub(crate) fn documents() -> Vec<(&'static str, ReviewDoc)> {
         ("special sound", special_sound()),
         ("two sound tracks", two_sounds()),
         ("a show of a movie's plan", copied_as_a_movie()),
+        ("a show of a movie's plan that is not sure of the movie", {
+            let of_the_movie = [ReviewReason::TitleAmbiguous, ReviewReason::MultipleFeatures];
+            copied_as_a_movie_with(&of_the_movie, None)
+        }),
+        ("a movie of a show's plan", show::a_movie_picked_for_a_show(false)),
+        ("a movie of a show's plan, which was not copied", show::a_movie_picked_for_a_show(true)),
+        ("a movie too long for the disc", a_longer_movie()),
         ("a show's movie sheet", movie::tv_sheet(&film)),
         ("the example", show::sheet(&example, &example_disc, &given)),
         ("three episodes", show::sheet(&three, &three_disc, &show::Given::default())),
@@ -2018,7 +2037,7 @@ fn explains(missing: &Missing, code: RefusalCode) -> bool {
         Missing::Folder | Missing::NoLibraryFolder(_) | Missing::FileInTheWay(_) => &[],
         Missing::Season => &[RefusalCode::NeedsASeason, RefusalCode::NotAnEpisode],
         Missing::Episodes(_) => &[RefusalCode::NeedsAnEpisode, RefusalCode::OtherSeason],
-        Missing::Video => &[RefusalCode::NothingKept, RefusalCode::NoMovieYet],
+        Missing::Video => &[RefusalCode::NothingKept, RefusalCode::NoMovieYet, RefusalCode::NeedsAnAnswer],
         Missing::SameName(_) => &[RefusalCode::SameName, RefusalCode::SameEpisode],
         Missing::OwnSound(_) => &[RefusalCode::NoSound],
     };

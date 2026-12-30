@@ -215,7 +215,8 @@ pub struct ReviewDoc {
     pub not_changeable: Option<NotChangeable>,
     /// Until when a library file that "replace" moves aside is kept, in Unix seconds, were it moved now: the clock of
     /// the engine that made the document plus the job's own `retention_days` (RF-R13). The engine puts it in, on a
-    /// sheet with a collision item only, so `document` gives None. Left out when None: the page then names no day.
+    /// sheet with a collision item only, so `document` gives None. Left out when None, as with 0 days: the page then
+    /// names no day and says that the file is deleted soon after.
     /// Def: the review page's answers, task 5. Use: the desktop app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside_until_unix: Option<u64>,
@@ -1023,7 +1024,7 @@ pub(crate) fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
 
 /// How many extras are filed that have no row of their own on the sheet, and whether another extra has one. Those are
 /// the ones that the document only counts and each title that stands as an extra while no point shows it, but for one
-/// that was left out. Use: `extras_line`, `review_words::also`.
+/// that was left out. Use: `extras_line`, `review_words::says`.
 pub(crate) fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
     let rows: BTreeSet<&String> = doc.points.iter().flat_map(|point| &point.items).collect();
     let filed = doc.titles.iter().filter(|title| title.left_out.is_none()).flat_map(|title| &title.items);
@@ -1522,6 +1523,16 @@ impl WhatToKeep {
             SubtitleDrop::Reviewed => false,
             SubtitleDrop::Remembered => self.remembered_by_rules(stream, subtitles),
             _ => self.given(),
+        }
+    }
+
+    /// What a subtitle track is that is left out for its kind alone: of the two, the one that the answers do not keep.
+    /// Def: the review page's answers, task 9. Use: `review_facts::subtitle_track`.
+    pub(crate) fn kind_left_out(&self, why: &SubtitleDrop) -> Option<SubtitleRole> {
+        match (why, self.answers.subtitles_for_deaf) {
+            (SubtitleDrop::NotThatKind, keep::DeafSubtitles::Ordinary) => Some(SubtitleRole::Sdh),
+            (SubtitleDrop::NotThatKind, keep::DeafSubtitles::ForDeaf) => Some(SubtitleRole::Regular),
+            _ => None,
         }
     }
 

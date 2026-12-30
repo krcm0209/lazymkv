@@ -221,10 +221,13 @@ pub enum Became {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_rules: bool,
     },
+    /// `role`: what the track is, where that alone is why it is left out (`SubtitleDrop::NotThatKind`).
     LeftOutSubtitles {
         why: SubtitleDrop,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_rules: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<SubtitleRole>,
     },
     /// The decision does not say it, or a newer engine says it in a way that this version cannot read.
     #[default]
@@ -345,7 +348,8 @@ fn subtitle_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) 
     }
     let Some((_, why)) = subtitles.dropped.iter().find(|(stream, _)| *stream == scan.number) else { return track };
     let by_rules = to_keep.subtitles_out_by_rules(scan.number, why, subtitles);
-    DocTrack { became: Became::LeftOutSubtitles { why: why.clone(), by_rules }, ..track }
+    let role = to_keep.kind_left_out(why);
+    DocTrack { became: Became::LeftOutSubtitles { why: why.clone(), by_rules, role }, ..track }
 }
 
 /// A list whose entries are read one by one: None for one that this version cannot read, since a newer engine may

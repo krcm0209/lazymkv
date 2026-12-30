@@ -5,13 +5,15 @@
 
 use serde_json::{json, Value};
 
-use super::{also, asks, choice, missing, not_changeable, refusal, track, video as video_name, why};
+use super::{asks, choice, missing, not_changeable, notes, refusal, says, track, video as video_name};
+use crate::keep::{MissingPass, Pass};
 use crate::lookup::{DescriptionKind, Kind};
 use crate::menu::AudioRole;
 use crate::refusal::RefusalCode;
+use crate::review::ReviewReason;
 use crate::review_doc::{ReviewDoc, DOC_FORMAT, FOLDER_ID, IDENTITY_ID};
-use crate::review_facts::{Became, DocTrack, Fact, NotChangeable};
-use crate::review_flow::{By, Does, Field, Flow, Missing, Question, COPIED_ID, DAMAGE_ID, WHOLE_ID};
+use crate::review_facts::{Became, DocTrack, Fact, NoOwnSound, NotChangeable};
+use crate::review_flow::{By, Choice, Does, Field, Flow, Missing, COPIED_ID, DAMAGE_ID, WHOLE_ID};
 use crate::tracks::audio::AudioDrop;
 use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
@@ -19,7 +21,7 @@ use crate::tracks::{SoundKind, SubtitleRole};
 pub(super) const MOVIE: &str = "Seven Quiet Kettles";
 const SHOW: &str = "Marmalade Station";
 /// 5 January of a made-up year.
-const DAY: u64 = 1_799_150_400;
+pub(super) const DAY: u64 = 1_799_150_400;
 
 // ---- The made-up sheets, written as the engine writes them ----
 
@@ -126,12 +128,18 @@ pub(super) fn sound(number: u32, place: u32, stands: &str, became: Value) -> (Va
     (own, with(track_json(place), made))
 }
 
-/// A subtitle track's item and the track.
-fn subtitles(number: u32, place: u32, stands: &str, lines: u32) -> (Value, Value) {
+/// What becomes of a sound track that the disc list calls a commentary.
+pub(super) fn called_a_commentary() -> Value {
+    let why = AudioDrop::Described { kind: DescriptionKind::Commentary };
+    json!(Became::LeftOutSound { why, by_rules: false })
+}
+
+/// A subtitle track's item and the track; `how`: what its place among the subtitles was decided by.
+pub(super) fn subtitles(number: u32, place: u32, stands: &str, lines: u32, how: &str) -> (Value, Value) {
     let id = format!("sub {place}");
     let answers = json!(["regular", "sdh", "forced", "special", "commentary", "drop"]);
     let own = with(item(number, &id, "subtitle", stands, answers), json!({"stream": place, "in_doubt": true}));
-    let became = json!({"as": "kept_subtitles", "role": stands, "how": "count"});
+    let became = json!({"as": "kept_subtitles", "role": stands, "how": how});
     let made = json!({"kind": "subtitles", "language": "eng", "lines": lines, "became": became});
     (own, with(track_json(place), made))
 }
@@ -149,7 +157,7 @@ pub(super) fn a_track() -> DocTrack {
 }
 
 /// The movie as one video with these tracks, and a point about them.
-fn with_tracks(kind: &str, tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc {
+pub(super) fn with_tracks(kind: &str, tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc {
     let (items, tracks): (Vec<Value>, Vec<Value>) = tracks.into_iter().unzip();
     let ids: Vec<String> = items.iter().filter_map(|item| Some(item["id"].as_str()?.to_string())).collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -161,12 +169,14 @@ pub(super) fn with_sound(tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc
     with_tracks("audio", tracks, facts)
 }
 
-fn with_subtitles(facts: Value) -> ReviewDoc {
-    with_tracks("subtitles", vec![subtitles(1, 9, "regular", 1224), subtitles(1, 10, "regular", 1410)], facts)
+/// Two subtitle tracks; `how`: what was decided by, "alignment" for two that were compared and do not match.
+fn with_subtitles(how: &str, facts: Value) -> ReviewDoc {
+    let two = [(9, 1224), (10, 1410)].map(|(place, lines)| subtitles(1, place, "regular", lines, how));
+    with_tracks("subtitles", two.to_vec(), facts)
 }
 
 /// Two sound tracks: the movie's own, and one that may be a commentary.
-fn two_sounds(facts: Value) -> ReviewDoc {
+pub(super) fn two_sounds(facts: Value) -> ReviewDoc {
     let own = || json!({"as": "kept_sound"});
     with_sound(vec![sound(1, 1, "default", own()), sound(1, 2, "keep", own())], facts)
 }
@@ -184,8 +194,36 @@ pub(super) fn three_episodes(facts: Value) -> ReviewDoc {
     read(with(show(json!([point("titles", None, &ids, facts)]), titles), json!({"extras_kept": true})))
 }
 
+/// The same while lazymkv has no numbers.
+fn without_numbers(facts: Value) -> ReviewDoc {
+    let mut doc = three_episodes(facts);
+    doc.titles.iter_mut().for_each(|title| title.episode = None);
+    doc
+}
+
+/// Only the first of them is on the disc.
+fn one_episode(mut doc: ReviewDoc) -> ReviewDoc {
+    doc.titles.truncate(1);
+    doc.points[0].items.truncate(1);
+    doc
+}
+
+/// `doc` with so many extras that lazymkv is sure of, and one more that is asked about.
+fn with_extras(mut doc: ReviewDoc, sure: u32, asked: bool) -> ReviewDoc {
+    let extra = |number: u32| json!({"key": key(number), "scan_title": number});
+    doc.extras = serde_json::from_value((7..7 + sure).map(extra).collect()).expect("extras");
+    let last = doc.titles.last_mut().and_then(|title| title.items.first_mut());
+    last.into_iter().filter(|_| asked).for_each(|item| item.stands = "extra".to_string());
+    doc
+}
+
+/// A sheet whose only point takes no answer, so that what it says stands on the last page.
+fn unasked(kind: &str, facts: Value) -> Value {
+    with(point(kind, None, &[], facts), json!({"answerable": false}))
+}
+
 /// Videos of a movie's disc with these lengths in seconds, the first one the movie.
-fn cards(lengths: &[u32], facts: Value) -> Value {
+pub(super) fn cards(lengths: &[u32], facts: Value) -> ReviewDoc {
     let ids: Vec<String> = (1..).zip(lengths).map(|(number, _)| format!("{} title", key(number))).collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let title = |(number, seconds): (u32, &u32)| {
@@ -193,7 +231,7 @@ fn cards(lengths: &[u32], facts: Value) -> Value {
         video(number, *seconds, role, json!([row(number, role)]))
     };
     let titles: Vec<Value> = (1..).zip(lengths).map(title).collect();
-    movie(json!([point("titles", None, &ids, facts)]), json!(titles))
+    read(movie(json!([point("titles", None, &ids, facts)]), json!(titles)))
 }
 
 /// A disc that was copied as the other kind than the one picked, so that `count` videos were left behind.
@@ -220,8 +258,10 @@ fn unknown_disc() -> ReviewDoc {
 
 /// A movie that is longer than what the disc holds, picked in place of the job's own.
 fn too_long_for_the_disc() -> ReviewDoc {
-    let mut doc = movie(json!([point("identity", None, &["identity"], json!([]))]), json!([]));
-    doc["identity"]["short"] = json!({"seconds": 6360, "runtime_min": 179});
+    let held = json!({"seconds": 6360, "runtime_min": 179});
+    let short = json!([{"what": "short_movie", "held": held}]);
+    let mut doc = movie(json!([point("identity", None, &["identity"], short)]), json!([]));
+    doc["identity"]["short"] = held;
     read(doc)
 }
 
@@ -231,7 +271,7 @@ fn folders(changes: Value, facts: Value) -> ReviewDoc {
 }
 
 /// The movie with a file in its way; `others`: how many more videos of the disc are kept.
-fn file_there(others: u32, second: Option<&str>, until: Option<u64>) -> ReviewDoc {
+pub(super) fn file_there(others: u32, second: Option<&str>, until: Option<u64>) -> ReviewDoc {
     let id = format!("{} collision", key(1));
     let title = |number: u32| match number {
         1 => video(1, 6360, "feature", json!([row(1, "feature"), file(1, "2160p", second)])),
@@ -348,7 +388,15 @@ fn became_of_subtitles() -> Vec<Became> {
         Became::KeptSubtitles { role, commentary, how: "count".to_string(), by_rules: false }
     };
     let roles = SubtitleRole::ALL.map(|role| kept(role, false)).into_iter().chain([kept(SubtitleRole::Special, true)]);
-    roles.chain(subtitle_drops().into_iter().map(|why| Became::LeftOutSubtitles { why, by_rules: false })).collect()
+    // Only this reason needs to know what the track is.
+    let kinds = |why: &SubtitleDrop| match why {
+        SubtitleDrop::NotThatKind => vec![Some(SubtitleRole::Sdh), Some(SubtitleRole::Regular), None],
+        _ => vec![None],
+    };
+    let left_out = subtitle_drops().into_iter().flat_map(|why| {
+        kinds(&why).into_iter().map(move |role| Became::LeftOutSubtitles { why: why.clone(), by_rules: false, role })
+    });
+    roles.chain(left_out).collect()
 }
 
 pub(super) fn every_became() -> Vec<Became> {
@@ -380,6 +428,155 @@ pub(super) fn every_missing() -> Vec<Missing> {
         Missing::OwnSound(_) => None,
     };
     std::iter::successors(Some(Missing::Identity), next).collect()
+}
+
+fn no_own_sounds() -> Vec<NoOwnSound> {
+    let next = |why: &NoOwnSound| match why {
+        NoOwnSound::NoneWanted => Some(NoOwnSound::NoneKept),
+        NoOwnSound::NoneKept => Some(NoOwnSound::OnlySpecial),
+        NoOwnSound::OnlySpecial => Some(NoOwnSound::MayBeCommentary),
+        NoOwnSound::MayBeCommentary => Some(NoOwnSound::OneWithoutLanguage),
+        NoOwnSound::OneWithoutLanguage => Some(NoOwnSound::SomeWithoutLanguage),
+        NoOwnSound::SomeWithoutLanguage => Some(NoOwnSound::MenuSaysCommentary),
+        NoOwnSound::MenuSaysCommentary => Some(NoOwnSound::MenuSaysForBlind),
+        NoOwnSound::MenuSaysForBlind => None,
+    };
+    std::iter::successors(Some(NoOwnSound::NoneWanted), next).collect()
+}
+
+fn missing_passes() -> Vec<MissingPass> {
+    let pass = |pass: Pass, for_menu: bool, both_named: bool| {
+        // The other fields stay named, so that a new one is looked at too.
+        MissingPass { pass, streams: vec![1, 2], for_menu, both_named }
+    };
+    let next = |missing: &MissingPass| match (missing.pass, missing.for_menu, missing.both_named) {
+        (Pass::Levels, ..) => Some(pass(Pass::Checksums, false, false)),
+        (Pass::Checksums, false, _) => Some(pass(Pass::Checksums, true, false)),
+        (Pass::Checksums, true, false) => Some(pass(Pass::Checksums, true, true)),
+        (Pass::Checksums, true, true) => Some(pass(Pass::Subtitles, false, false)),
+        (Pass::Subtitles, ..) => Some(pass(Pass::MenuMap, false, false)),
+        (Pass::MenuMap, ..) => None,
+    };
+    std::iter::successors(Some(pass(Pass::Levels, false, false)), next).collect()
+}
+
+/// Every fact that a sentence is made of, with each value that its words depend on (`is_like`). Not among them are the
+/// ones that another sentence says: a file in the way, which the sign says, and a movie that is filed as it stands.
+pub(super) fn every_fact() -> Vec<Fact> {
+    let of = |value: Value| serde_json::from_value::<Fact>(value).expect("a fact");
+    let one = key(1);
+    let short = |long: &[&str]| of(json!({
+        "what": "short_movie", "held": {"seconds": 6360, "runtime_min": 179}, "long_enough": long,
+    }));
+    let unlisted = |season: u32, episodes: &[u32], listed: Option<u32>| {
+        let held = json!({"season": season, "episodes": episodes, "listed": listed});
+        of(json!({"what": "unlisted", "title": key(1), "held": held}))
+    };
+    let misnumbered = |taken: &[u32]| {
+        let held = json!({"season": 1, "episodes": [1], "name": "", "fitting": [11]});
+        of(json!({"what": "misnumbered", "title": key(1), "held": held, "taken": taken}))
+    };
+    let length_off = |episodes: &[u32]| {
+        let held = json!({"season": 1, "episodes": episodes, "seconds": 720, "listed_min": 47});
+        of(json!({"what": "length_off", "title": key(1), "held": held}))
+    };
+    let left_out = |titles: usize, plays_all: usize| Fact::LeftOut {
+        titles: vec![key(1); titles],
+        plays_all: vec![key(1); plays_all],
+    };
+    let not_copied = |count: u32, kind: Kind| Fact::NotCopied { count, kind };
+    let menu = |role: Option<AudioRole>| Fact::MenuOnMain { title: key(1), role };
+    // The values of the kind that `fact` starts, and the first value of the next one.
+    let kind = |fact: &Fact| -> (Vec<Fact>, Option<Fact>) {
+        match fact {
+            Fact::Reason { .. } => {
+                let said = ReviewReason::ALL.into_iter().filter(|reason| *reason != ReviewReason::PathCollision);
+                (said.map(|reason| Fact::Reason { reason, title: None }).collect(), Some(short(&[])))
+            }
+            Fact::ShortMovie { .. } => {
+                (vec![short(&[]), short(&["title07"]), short(&["a", "b"])], Some(unlisted(1, &[14], Some(3))))
+            }
+            Fact::Unlisted { .. } => {
+                let all = vec![
+                    unlisted(1, &[14], Some(3)),
+                    unlisted(2, &[14], Some(3)),
+                    unlisted(2, &[13, 14], Some(3)),
+                    unlisted(0, &[9], Some(3)),
+                    unlisted(0, &[9], None),
+                    unlisted(2, &[1], None),
+                ];
+                (all, Some(misnumbered(&[])))
+            }
+            Fact::Misnumbered { .. } => (vec![misnumbered(&[]), misnumbered(&[11])], Some(length_off(&[1]))),
+            Fact::LengthOff { .. } => {
+                (vec![length_off(&[1]), length_off(&[1, 2])], Some(Fact::OneName { titles: vec![key(1), key(2)] }))
+            }
+            Fact::OneName { .. } => (vec![fact.clone()], Some(Fact::FolderGone { name: String::new() })),
+            Fact::FolderGone { .. } => (vec![fact.clone()], Some(Fact::FoldersFound { count: 1 })),
+            Fact::FoldersFound { .. } => {
+                (vec![Fact::FoldersFound { count: 1 }, Fact::FoldersFound { count: 3 }], Some(Fact::FoldersNotListed))
+            }
+            Fact::FoldersNotListed => (vec![fact.clone()], Some(Fact::NoLibraryFolder { kind: Kind::Movie })),
+            Fact::NoLibraryFolder { .. } => {
+                let all = [Kind::Movie, Kind::Tv].map(|kind| Fact::NoLibraryFolder { kind });
+                (all.to_vec(), Some(not_copied(1, Kind::Movie)))
+            }
+            Fact::NotCopied { .. } => {
+                let all = [(1, Kind::Movie), (5, Kind::Movie), (1, Kind::Tv), (5, Kind::Tv)];
+                let nothing_there = Fact::NothingThere { title: one.clone() };
+                (all.map(|(count, kind)| not_copied(count, kind)).to_vec(), Some(nothing_there))
+            }
+            Fact::NothingThere { .. } => {
+                let first = Fact::NotMeasured { title: one.clone(), pass: missing_passes().remove(0) };
+                (vec![fact.clone()], Some(first))
+            }
+            Fact::NotMeasured { .. } => {
+                let all = missing_passes().into_iter().map(|pass| Fact::NotMeasured { title: one.clone(), pass });
+                (all.collect(), Some(menu(None)))
+            }
+            Fact::MenuOnMain { .. } => {
+                let all = [None, Some(AudioRole::Commentary), Some(AudioRole::AudioDescription)];
+                (all.map(menu).to_vec(), Some(Fact::NoOwnSound { title: one.clone(), why: NoOwnSound::NoneWanted }))
+            }
+            Fact::NoOwnSound { .. } => {
+                let all = no_own_sounds().into_iter().map(|why| Fact::NoOwnSound { title: one.clone(), why });
+                (all.collect(), Some(Fact::CopiedWhole))
+            }
+            Fact::CopiedWhole => (vec![Fact::CopiedWhole], Some(Fact::LeftOpenIsExtra)),
+            Fact::LeftOpenIsExtra => (vec![Fact::LeftOpenIsExtra], Some(Fact::FilesAsItStands)),
+            Fact::FilesAsItStands => (Vec::new(), Some(left_out(1, 0))),
+            Fact::LeftOut { .. } => {
+                let all = [(1, 0), (2, 0), (0, 1), (0, 2), (1, 1), (2, 2)];
+                (all.map(|(titles, plays_all)| left_out(titles, plays_all)).to_vec(), Some(Fact::Other))
+            }
+            Fact::Other => (vec![Fact::Other], None),
+        }
+    };
+    let first = kind(&Fact::Reason { reason: ReviewReason::IdentityUnknown, title: None });
+    std::iter::successors(Some(first), |(_, next)| next.as_ref().map(kind)).flat_map(|(all, _)| all).collect()
+}
+
+/// Whether two facts have the same words but for a disc's own numbers and names: one and several are not alike, and a
+/// season is the specials, the first one, which the page's show has, or another.
+pub(super) fn is_like(one: &Fact, other: &Fact) -> bool {
+    fn outline(value: &Value) -> Value {
+        match value {
+            Value::Object(all) => {
+                // Whose it is, and the numbers that a sentence has in any case.
+                let own = ["title", "name", "fitting", "streams", "seconds", "listed_min", "runtime_min"];
+                all.iter().filter(|(name, _)| !own.contains(&name.as_str())).map(|(name, value)| {
+                    // How many episodes TMDb lists is not said, only whether it lists any.
+                    let value = if name == "listed" { json!(value.is_null()) } else { outline(value) };
+                    (name.clone(), value)
+                }).collect()
+            }
+            Value::Array(all) => json!(all.len().min(2)),
+            Value::Number(number) => json!(number.as_u64().unwrap_or_default().min(2)),
+            other => other.clone(),
+        }
+    }
+    let of = |fact: &Fact| outline(&serde_json::to_value(fact).expect("a fact"));
+    of(one) == of(other)
 }
 
 /// When a refusal is said, for the page.
@@ -436,6 +633,8 @@ pub(super) struct Made {
     pub(super) said: Vec<(String, bool)>,
     /// What the answers on it do.
     pub(super) does: Vec<Does>,
+    /// The discs whose questions it shows, each with what the page says of it.
+    pub(super) flows: Vec<(String, Flow)>,
 }
 
 const SAYS: [&str; 2] = ["What it says", "When"];
@@ -486,11 +685,12 @@ impl Made {
     }
 
     fn flow(&mut self, about: &str, flow: &Flow, fields: &[&str]) {
+        self.flows.push((about.to_string(), flow.clone()));
         let question = flow.questions().into_iter().next().expect("a question");
         self.paragraph(&format!("### {about}"));
         let asked = self.say(asks(flow, &question), true);
         self.paragraph(&format!("**{asked}**"));
-        for said in reasons_of(flow, &question).into_iter().chain(also(flow, &question)) {
+        for said in says(flow, &question) {
             let said = self.say(said, false);
             self.paragraph(&said);
         }
@@ -523,31 +723,57 @@ impl Made {
         (!of_a_file).then(|| format!("*{name}, {}*", super::length(title.seconds.unwrap_or_default())))
     }
 
+    /// What the sheet says: at its question, or on the last page where it has none.
+    fn said_on(&mut self, when: &str, doc: ReviewDoc) -> Vec<String> {
+        let flow = Flow::new(doc);
+        let said = match flow.questions().first() {
+            Some(question) => says(&flow, question),
+            None => notes(&flow),
+        };
+        assert!(!said.is_empty(), "nothing is said when {when}");
+        self.flows.push((when.to_string(), flow));
+        said
+    }
+
     /// A table of what else a question says: for each sheet its sentences, and when they are said.
     fn reasons(&mut self, rows: Vec<(&str, ReviewDoc)>) {
         self.paragraph("### Other reasons it gives");
         let mut cells = Vec::new();
         for (when, doc) in rows {
-            let said: Vec<String> = super::facts(&doc).filter_map(|fact| why(&doc, fact)).collect();
-            assert!(!said.is_empty(), "nothing is said when {when}");
-            let said: Vec<String> = said.into_iter().map(|each| self.say(each, false)).collect();
+            let said: Vec<String> = self.said_on(when, doc).into_iter().map(|each| self.say(each, false)).collect();
             cells.push([said.join(" "), when.to_string()]);
         }
         self.table(SAYS, cells);
     }
 
-    /// A table of single answers of the question, as (the sheet, the field, what the answer does, when it is there).
+    /// A table of single answers of the question, as (when it is there, the sheet, the field, what the answer does).
     fn answers(&mut self, rows: Vec<(&str, Flow, String, Does)>) {
-        self.paragraph("### Other answers it has");
-        let mut cells = Vec::new();
-        for (when, flow, id, does) in rows {
+        let rows = rows.into_iter().map(|(when, flow, id, does)| {
             let field = flow.questions().into_iter().flat_map(|question| question.fields).find(|field| field.id == id);
             let field = field.unwrap_or_else(|| panic!("no {id}"));
-            let each = field.choices.iter().find(|each| each.does == does).expect("the answer");
-            let [head, more] = self.answer(&flow, &field, each);
+            let each = field.choices.iter().find(|each| each.does == does).expect("the answer").clone();
+            (when, flow, field, each)
+        });
+        self.other_answers(rows.collect());
+    }
+
+    fn other_answers(&mut self, rows: Vec<(&str, Flow, Field, Choice)>) {
+        self.paragraph("### Other answers it has");
+        let mut cells = Vec::new();
+        for (when, flow, field, each) in rows {
+            let [head, more] = self.answer(&flow, &field, &each);
+            self.flows.push((when.to_string(), flow));
             cells.push([head, more, when.to_string()]);
         }
         self.table(["Answer", "Under it", "When"], cells);
+    }
+
+    /// The first answer of the list, with a word that the list has not any more.
+    fn an_old_answer(&mut self, doc: ReviewDoc) {
+        let flow = Flow::new(doc);
+        let field = flow.questions().remove(0).fields.remove(0);
+        let gone = Choice { word: "99".to_string(), ..field.choices[0].clone() };
+        self.other_answers(vec![("the list changed after you chose", flow, field, gone)]);
     }
 
     /// Each sentence once: two causes can have the same one.
@@ -561,10 +787,6 @@ impl Made {
         listed.iter().for_each(|said| self.text.push_str(&format!("- {said}\n")));
         self.text.push('\n');
     }
-}
-
-fn reasons_of(flow: &Flow, question: &Question) -> Vec<String> {
-    question.facts.iter().filter_map(|fact| why(flow.doc(), fact)).collect()
 }
 
 /// The whole page.
@@ -581,20 +803,20 @@ pub(super) fn made() -> Made {
     );
     page.paragraph(&format!(
         "The movie \"{MOVIE}\" and the show \"{SHOW}\" are made up. Names, lengths, numbers and days are those of your \
-         own disc. For a show, a sentence says \"the show\" where it says \"the movie\" here. A \
-         sentence about several videos has a form for one video too. lazymkv takes the names \
-         from TMDb (themoviedb.org) and from a list of discs (thediscdb.com), which it calls \"the disc list\".",
+         own disc. For a show, a sentence says \"the show\" where it says \"the movie\" here. TMDb (themoviedb.org) is \
+         where lazymkv looks up movies and shows.",
     ));
     page.paragraph(
-        "Not here are the buttons, the hints beside a field and the last page, \"Look it over\". They come with the \
-         page itself.",
+        "Not here are the buttons, the hints beside a field and most of the last page, \"Look it over\". They come \
+         with the page itself.",
     );
     page.paragraph("## When there is nothing special to ask");
     page.paragraph(
         "Then the last page opens at once, with this sentence. It also stands for a reason that is too new for the \
          app.",
     );
-    let general = why(&unknown_disc(), &Fact::Other).into_iter().collect();
+    let mut general = page.said_on("nothing is asked", read(movie(json!([]), json!([]))));
+    general.extend(page.said_on("the reason is too new", cards(&[7140], json!([{"what": "a newer reason"}]))));
     page.list(general, false);
     identity(&mut page);
     folder(&mut page);
@@ -619,32 +841,39 @@ fn identity(page: &mut Made) {
     page.disc("You pick a show, and the disc was copied as a movie", picked("tv", 5), &[COPIED_ID]);
     page.disc("You pick a movie, and the disc was copied as a show", picked("movie", 1), &[COPIED_ID]);
     let unsure = movie(json!([point("identity", None, &["identity"], json!(["identity_ambiguous"]))]), json!([]));
-    page.reasons(vec![("lazymkv has a guess", read(unsure))]);
+    page.reasons(vec![
+        ("lazymkv has a guess", read(unsure)),
+        ("you pick a show, and one video was not copied", picked("tv", 1)),
+        ("you pick a movie, and several videos were not copied", picked("movie", 2)),
+    ]);
+    page.an_old_answer(unknown_disc());
 }
 
 fn folder(page: &mut Made) {
     page.paragraph("## The folder");
     let name = format!("{MOVIE} (1994)");
-    let one = json!({"found": [{"name": name}], "new": format!("{name} {{tmdb-900001}}")});
-    page.disc(
-        "Your library has a folder with nearly the same name",
-        folders(one, json!(["folder_found", {"what": "folders_found", "count": 1}])),
-        &[FOLDER_ID],
-    );
+    let one = || {
+        let folder = json!({"found": [{"name": name}], "new": format!("{name} {{tmdb-900001}}")});
+        folders(folder, json!(["folder_found", {"what": "folders_found", "count": 1}]))
+    };
+    page.disc("Your library has a folder with nearly the same name", one(), &[FOLDER_ID]);
     let used = json!([{"name": format!("{MOVIE} (1995)")}, {"name": MOVIE, "used_for": "Kettles at Sea"}]);
     let gone = json!({"found": used, "gone": "Kettles", "new": name});
-    page.disc(
-        "You picked a folder before, and it is gone",
-        folders(gone, json!(["folder_found", {"what": "folder_gone", "name": "Kettles"}])),
-        &[FOLDER_ID],
-    );
+    let two = json!({"what": "folders_found", "count": 2});
+    let facts = json!(["folder_found", {"what": "folder_gone", "name": "Kettles"}, two]);
+    page.disc("You picked a folder before, and it is gone", folders(gone, facts), &[FOLDER_ID]);
+    let last_page = |point: Value| read(movie(json!([point]), json!([])));
+    let no_folder = |kind: &str| unasked("titles", json!([{"what": "no_library_folder", "kind": kind}]));
     page.reasons(vec![
         ("there are several such folders", folders(json!({}), json!([{"what": "folders_found", "count": 3}]))),
         (
             "the library does not answer; this stands on the last page, and nothing is asked",
-            folders(json!({}), json!([{"what": "folders_not_listed"}])),
+            last_page(unasked("folder", json!(["folder_found", {"what": "folders_not_listed"}]))),
         ),
+        ("you have not set a folder for movies yet; this stands on the last page too", last_page(no_folder("movie"))),
+        ("the same, for shows", last_page(no_folder("tv"))),
     ]);
+    page.an_old_answer(one());
 }
 
 fn episodes(page: &mut Made) {
@@ -652,6 +881,9 @@ fn episodes(page: &mut Made) {
     let row = |number: u32| format!("{} episode", key(number));
     let left_out = json!({"what": "left_out", "titles": [key(4), key(5)], "plays_all": [key(6)]});
     page.disc("lazymkv proposes a number for each video", three_episodes(json!(["tv_unmapped", left_out])), &[&row(2)]);
+    let unmapped = || json!(["tv_unmapped"]);
+    let alone = one_episode(without_numbers(unmapped()));
+    page.disc("The disc has one video, and lazymkv has no number", alone, &[&row(1)]);
     let one = |fact: Value| three_episodes(json!([fact]));
     let unlisted = |season: u32, episodes: Value, listed: Value| {
         one(exact("unlisted", json!({"held": {"season": season, "episodes": episodes, "listed": listed}})))
@@ -664,36 +896,50 @@ fn episodes(page: &mut Made) {
         let held = json!({"season": 1, "episodes": episodes, "seconds": seconds, "listed_min": listed});
         one(exact("length_off", json!({"held": held})))
     };
-    let out = |titles: Value, plays_all: Value| {
-        one(json!({"what": "left_out", "titles": titles, "plays_all": plays_all}))
+    let out = |titles: u32, plays_all: u32| {
+        let keys = |from: u32, count: u32| (from..from + count).map(key).collect::<Vec<String>>();
+        one(json!({"what": "left_out", "titles": keys(4, titles), "plays_all": keys(8, plays_all)}))
     };
-    let single = json!([video(1, 2820, "episode", json!([]))]);
     page.reasons(vec![
-        ("the disc has one video", read(show(json!([point("titles", None, &[], json!(["tv_unmapped"]))]), single))),
+        ("lazymkv has no numbers", without_numbers(unmapped())),
+        ("the disc has one video, and lazymkv proposes a number", one_episode(three_episodes(unmapped()))),
         ("the number is not on TMDb's list; at the video", unlisted(1, json!([14]), json!(3))),
+        ("the same, for two episodes in one video", unlisted(1, json!([13, 14]), json!(3))),
         ("the same, in another season than the one above the videos", unlisted(2, json!([14]), json!(3))),
         ("the same, for two episodes in one video", unlisted(2, json!([13, 14]), json!(13))),
-        ("the same, for the specials", unlisted(0, json!([9]), json!(3))),
+        ("the same, for three", unlisted(2, json!([12, 13, 14]), json!(13))),
+        ("the number is not among TMDb's specials", unlisted(0, json!([9]), json!(3))),
+        ("TMDb lists no specials", unlisted(0, json!([9]), json!(null))),
         ("TMDb does not know the season", unlisted(7, json!([1]), json!(null))),
         ("the name belongs to another number; at the video", misnumbered(json!([1]), json!([11]), json!([]))),
         ("the same, and you have that episode", misnumbered(json!([1]), json!([11]), json!([11]))),
         ("the video is much shorter or longer than its episode; at the video", off(json!([1]), 720, 47)),
-        ("the same, for two episodes in one video", off(json!([1, 2]), 2820, 94)),
+        ("the video runs only a few seconds", off(json!([1]), 20, 47)),
+        ("the length is wrong for two episodes in one video", off(json!([1, 2]), 2820, 94)),
         ("lazymkv cannot say which video has such a number", one(json!("episode_unlisted"))),
         ("lazymkv cannot say which video has such a name", one(json!("episode_misnumbered"))),
         ("lazymkv cannot say which video has such a length", one(json!("episode_length_off"))),
-        ("some videos look like extras; above the videos", out(json!([key(4)]), json!([]))),
-        ("one video repeats the others; above the videos", out(json!([]), json!([key(4)]))),
+        ("a video looks like an extra; above the videos", out(1, 0)),
+        ("the same, for several", out(2, 0)),
+        ("a video repeats the others; above the videos", out(0, 1)),
+        ("the same, for several", out(0, 2)),
+        ("one of each", out(1, 1)),
+        ("several of each", out(2, 2)),
+        ("you keep extras, and lazymkv is sure of some", with_extras(without_numbers(unmapped()), 2, false)),
+        ("the same, and it asks about another one", with_extras(without_numbers(unmapped()), 1, true)),
+        ("the same, for several", with_extras(without_numbers(unmapped()), 2, true)),
         ("the whole disc was copied", one(json!({"what": "copied_whole"}))),
     ]);
     let typed = |word: &str| {
-        let mut flow = Flow::new(three_episodes(json!(["tv_unmapped"])));
+        let mut flow = Flow::new(three_episodes(unmapped()));
         flow.answer(&row(1), word, By::User).expect("a number");
         flow
     };
     page.answers(vec![
         ("you type a number that TMDb does not have", typed("14"), row(1), Does::Episode),
+        ("the video has two episodes", typed("2-3"), row(1), Does::Episode),
         ("you type a number of another season", typed("s2e5"), row(1), Does::Episode),
+        ("you type a number of the specials", typed("s0e4"), row(1), Does::Episode),
         ("the video has no number", typed("not_wanted"), row(1), Does::Episode),
     ]);
 }
@@ -701,38 +947,41 @@ fn episodes(page: &mut Made) {
 fn versions(page: &mut Made) {
     page.paragraph("## The versions of a movie");
     let row = |number: u32| format!("{} title", key(number));
-    let alike = cards(&[7140, 7200], json!(["title_ambiguous"]));
-    let extras: Vec<Value> = (7..=9).map(|number| json!({"key": key(number), "scan_title": number})).collect();
-    page.disc("Two videos could be the movie", read(with(alike, json!({"extras": extras}))), &[&row(1)]);
+    let alike = || cards(&[7140, 7200], json!(["title_ambiguous"]));
+    page.disc("Two videos could be the movie", with_extras(alike(), 3, false), &[&row(1)]);
     page.paragraph("After \"called\" stands a field for the name of the version, such as Extended Cut.");
     let short = |long: Value| json!({
         "what": "short_movie", "held": {"seconds": 6360, "runtime_min": 179}, "long_enough": long,
     });
-    page.disc(
-        "The disc is much shorter than the movie",
-        read(cards(&[6360], json!(["film_too_short", short(json!([]))]))),
-        &[WHOLE_ID],
-    );
-    let two = |facts: Value| read(cards(&[7140, 7200], facts));
-    let one_name = json!({"what": "one_name", "titles": [key(1), key(2)]});
+    let too_short = |lengths: &[u32], long: Value| cards(lengths, json!(["film_too_short", short(long)]));
+    page.disc("The disc is much shorter than the movie", too_short(&[6360], json!([])), &[WHOLE_ID]);
+    let two = |facts: Value| cards(&[7140, 7200], facts);
+    let one_name = |titles: Value| two(json!([{"what": "one_name", "titles": titles}]));
     let left_behind = json!([short(json!(["title07"])), {"what": "not_copied", "count": 1, "kind": "tv"}]);
     page.reasons(vec![
         ("the videos show different things", two(json!(["multiple_features"]))),
         ("lazymkv found another version without a name", two(json!(["unnamed_cut"]))),
-        ("two videos would be one file", two(json!([one_name]))),
+        ("two videos would be one file", one_name(json!([key(1), key(2)]))),
+        ("the same, and lazymkv does not say which ones", one_name(json!([]))),
+        ("lazymkv took the disc for a show, and you picked a movie", two(json!(["tv_unmapped"]))),
         (
             "the chosen video is much shorter than the movie, and another one is not",
-            read(cards(&[6360, 600, 10_740], json!([short(json!([key(3)]))]))),
+            too_short(&[6360, 600, 10_740], json!([key(3)])),
         ),
-        ("the same, and the longer one was not copied", read(cards(&[6360], json!([short(json!(["title07"]))])))),
-        ("the same, on a disc that was copied as a show", read(cards(&[6360], left_behind))),
-        ("the disc is too short, and the app has no lengths to show", two(json!(["film_too_short"]))),
+        ("the same, and several are not", too_short(&[6360, 600, 10_740, 10_800], json!([key(3), key(4)]))),
+        ("the same, and the longer one was not copied", too_short(&[6360], json!(["title07"]))),
+        ("the same, and lazymkv does not say which one it chose", too_short(&[7140], json!(["title07"]))),
+        ("the same, on a disc that was copied as a show", cards(&[6360], left_behind)),
+        ("the question about the movie said the lengths already", two(json!(["film_too_short"]))),
+        ("lazymkv is sure of one extra", with_extras(alike(), 1, false)),
+        ("the same, and it asks about another one", with_extras(alike(), 1, true)),
+        ("the same, for several", with_extras(alike(), 2, true)),
         ("the whole disc was copied", two(json!([{"what": "copied_whole"}]))),
         ("the same, and you keep extras", two(json!([{"what": "left_open_is_extra"}]))),
     ]);
     let mut keeps_extras = cards(&[7140, 600], json!(["title_ambiguous"]));
-    keeps_extras["titles"][1]["items"][0]["answers"] = json!(["feature", "cut", "extra", "not_wanted"]);
-    page.answers(vec![("you keep extras", Flow::new(read(keeps_extras)), row(2), Does::Extra)]);
+    keeps_extras.titles[1].items[0].answers.push("extra".to_string());
+    page.answers(vec![("you keep extras", Flow::new(keeps_extras), row(2), Does::Extra)]);
 }
 
 fn sounds(page: &mut Made) {
@@ -748,11 +997,12 @@ fn sounds(page: &mut Made) {
     let doc = with_sound(three, json!(["commentary_detected"]));
     page.disc("One track sounds like a commentary", doc, &[&row(2), &row(3)]);
     let menu = |role: Value| two_sounds(json!([exact("menu_on_main", json!({"role": role}))]));
-    let without = |why: &str| two_sounds(json!([exact("no_own_sound", json!({"why": why}))]));
+    let without = |why: &str| two_sounds(json!(["no_wanted_audio", exact("no_own_sound", json!({"why": why}))]));
     let unmeasured = |pass: &str, changes: Value| {
         let pass = with(json!({"pass": pass, "streams": [1, 2]}), changes);
         two_sounds(json!([exact("not_measured", json!({"pass": pass}))]))
     };
+    let described = vec![sound(1, 1, "default", own()), sound(1, 2, "drop", called_a_commentary())];
     page.reasons(vec![
         ("you want the original language, and the disc lacks it", two_sounds(json!(["original_language_missing"]))),
         ("no track has one of your languages", without("none_wanted")),
@@ -760,9 +1010,9 @@ fn sounds(page: &mut Made) {
         ("nothing else is there in your languages", without("only_special")),
         ("the only track sounds like one", without("may_be_commentary")),
         ("the disc's menu names your only track", without("menu_says_commentary")),
-        ("the same", without("menu_says_for_blind")),
-        ("the disc does not name one track's language", without("one_without_language")),
-        ("the disc does not name several tracks' languages", without("some_without_language")),
+        ("the same, for blind viewers", without("menu_says_for_blind")),
+        ("one track may have your language", without("one_without_language")),
+        ("the same, for several", without("some_without_language")),
         ("a later track sounds more like the movie than the first one", two_sounds(json!(["audio_reference_unclear"]))),
         ("the disc's menu and lazymkv do not agree", menu(json!("commentary"))),
         ("the same, for blind viewers", menu(json!("audio_description"))),
@@ -776,6 +1026,10 @@ fn sounds(page: &mut Made) {
         ),
         ("lazymkv could not read the disc's menu", unmeasured("menu_map", json!({}))),
         ("you answered an earlier copy of the disc", two_sounds(json!(["remembered_streams_differ"]))),
+        (
+            "one of the tracks is left out for what the disc list says",
+            with_sound(described, json!(["audio_reference_unclear"])),
+        ),
     ]);
     let kept = |kind: &str| {
         Flow::new(with_sound(vec![sound(1, 1, "default", own()), sound(1, 2, "keep", special(kind))], json!([])))
@@ -784,8 +1038,10 @@ fn sounds(page: &mut Made) {
     keeps.titles[0].items[1].commentary_stays = true;
     page.answers(vec![
         ("you keep commentaries", Flow::new(keeps), row(2), Does::KeepAsCommentary),
+        ("the track is a commentary, and you keep those", kept("commentary"), row(2), Does::KeepAsItIs),
         ("the track is a simpler copy", kept("simpler_copy"), row(2), Does::KeepAsItIs),
         ("the track belongs to a small second picture", kept("picture_in_picture"), row(2), Does::KeepAsItIs),
+        ("the track has only music", kept("music_only"), row(2), Does::KeepAsItIs),
         ("the track has no voices", kept("music_and_effects"), row(2), Does::KeepAsItIs),
         ("the track is of a kind that is too new for the app", kept("a new kind"), row(2), Does::KeepAsItIs),
     ]);
@@ -794,18 +1050,18 @@ fn sounds(page: &mut Made) {
 fn subtitle_tracks(page: &mut Made) {
     page.paragraph("## The subtitles");
     let row = format!("{} sub 9", key(1));
-    page.disc("Two tracks do not match", with_subtitles(json!(["subtitle_ambiguous"])), &[&row]);
+    let compared = |facts: Value| with_subtitles("alignment", facts);
+    page.disc("Two tracks do not match", compared(json!(["subtitle_ambiguous"])), &[&row]);
     page.disc("Two episodes have the same tracks", a_group(), &[]);
     page.paragraph("The answers are the same as above.");
-    let pass = |place: u32| json!({"pass": {"pass": "subtitles", "streams": [place]}});
-    let one = with_tracks("subtitles", vec![subtitles(1, 9, "regular", 1224)], json!(["subtitle_ambiguous"]));
+    let pass = |place: u32| json!([exact("not_measured", json!({"pass": {"pass": "subtitles", "streams": [place]}}))]);
     page.reasons(vec![
-        ("one track alone is not clear", one),
-        ("lazymkv could not read the tracks", with_subtitles(json!([exact("not_measured", pass(9))]))),
-        ("the same, and it could not count the lines", with_subtitles(json!([exact("not_measured", pass(40))]))),
-        ("you answered an earlier copy of the disc", with_subtitles(json!(["remembered_streams_differ"]))),
+        ("lazymkv has another doubt about one or more tracks", with_subtitles("count", json!(["subtitle_ambiguous"]))),
+        ("lazymkv could not read the tracks", compared(pass(9))),
+        ("the same, and it could not count the lines", compared(pass(40))),
+        ("you answered an earlier copy of the disc", compared(json!(["remembered_streams_differ"]))),
     ]);
-    let mut keeps = with_subtitles(json!([]));
+    let mut keeps = compared(json!([]));
     keeps.titles[0].items[0].commentary_stays = true;
     page.answers(vec![("you keep commentaries", Flow::new(keeps), row, Does::KeepAsCommentary)]);
 }
@@ -813,7 +1069,7 @@ fn subtitle_tracks(page: &mut Made) {
 /// Two episodes whose one subtitle track is asked about once.
 fn a_group() -> ReviewDoc {
     let title = |number: u32| {
-        let (item, track) = subtitles(number, 9, "regular", 612);
+        let (item, track) = subtitles(number, 9, "regular", 612, "count");
         let line = json!({"season": 1, "episodes": [number], "suggested": false, "fits": true, "file": null});
         with(video(number, 2820, "episode", json!([item])), json!({"tracks": [track], "episode": line}))
     };
@@ -827,20 +1083,25 @@ fn files(page: &mut Made) {
     page.paragraph("## A file in the way");
     let row = format!("{} collision", key(1));
     page.disc("The disc has one movie", file_there(0, Some("2160p 2"), Some(DAY)), &[&row]);
-    let gone = json!(["path_collision", exact("nothing_there", json!({}))]);
-    let nothing = movie(
-        json!([point("collision", Some(1), &[], gone)]),
-        json!([video(1, 6360, "feature", json!([]))]),
-    );
-    page.reasons(vec![(
-        "the file that was in the way is gone; this stands on the last page, and nothing is asked",
-        read(nothing),
-    )]);
-    let unknown = || Flow::new(file_there(1, None, None));
+    let gone = || unasked("collision", json!(["path_collision", exact("nothing_there", json!({}))]));
+    let titles = |role: &str| json!([video(1, 6360, role, json!([]))]);
+    let folder_too = json!([unasked("folder", json!([])), gone()]);
+    let mut folder_too = read(movie(folder_too, titles("feature")));
+    folder_too.points[0].reasons = vec![ReviewReason::FolderFound];
+    page.reasons(vec![
+        (
+            "the file that was in the way is gone; this stands on the last page, and nothing is asked",
+            read(movie(json!([gone()]), titles("feature"))),
+        ),
+        ("the same, for an episode", read(show(json!([gone()]), titles("episode")))),
+        ("the same, while the folder for the movie is not known", folder_too),
+    ]);
+    let there = |others: u32, second: Option<&str>, until: Option<u64>| Flow::new(file_there(others, second, until));
     page.answers(vec![
-        ("lazymkv does not know the number yet", unknown(), row.clone(), Does::Both),
-        ("lazymkv does not know the day yet", unknown(), row.clone(), Does::TheNewOne),
-        ("the disc has other videos that you keep", unknown(), row, Does::TheOldOne),
+        ("other videos have such a number already", there(0, Some("2160p 8"), Some(DAY)), row.clone(), Does::Both),
+        ("lazymkv does not know the number yet", there(0, None, Some(DAY)), row.clone(), Does::Both),
+        ("you chose that replaced files are kept for 0 days", there(0, None, None), row.clone(), Does::TheNewOne),
+        ("the disc has other videos that you keep", there(1, None, Some(DAY)), row, Does::TheOldOne),
     ]);
 }
 
@@ -864,6 +1125,8 @@ fn tracks(page: &mut Made) {
         json!({"kind": "subtitles", "language": "eng", "lines": 1224}),
         json!({"kind": "audio", "language": "qqz", "channels": 6}),
         json!({"kind": "audio", "channels": 2}),
+        json!({"kind": "audio", "language": "fra", "channels": 1}),
+        json!({"kind": "subtitles", "language": "fra", "lines": 1}),
     ];
     page.list(named.map(|changes| track(&track_with(changes)).name).into_iter().collect(), true);
     let all = |kind: &str, every: Vec<Became>| {
@@ -884,12 +1147,23 @@ fn tracks(page: &mut Made) {
 fn lacks(page: &mut Made) {
     page.paragraph("## What is still missing");
     page.paragraph("The page says this when you go on without an answer that lazymkv needs.");
-    let one_video = || Flow::new(read(cards(&[7140], json!([]))));
+    let one_video = || Flow::new(cards(&[7140], json!([])));
     let three = || Flow::new(three_episodes(json!([])));
     let keys = |numbers: &[u32]| numbers.iter().map(|number| key(*number)).collect::<Vec<String>>();
     let mut other_season = three_episodes(json!([]));
     other_season.titles.iter_mut().filter_map(|title| title.episode.as_mut()).for_each(|line| line.suggested = false);
     let other_season = Flow::new(other_season);
+    let mut nothing_kept = one_video();
+    nothing_kept.answer(&format!("{} title", key(1)), "not_wanted", By::User).expect("left out");
+    // A disc that was planned as a show: what a video is does not stand.
+    let mut chosen = cards(&[7140, 7200], json!([]));
+    chosen.titles[1].items[0].stands = "episode".to_string();
+    let mut versions = Flow::new(cards(&[7140, 7200], json!([])));
+    for number in [1, 2] {
+        versions.answer(&format!("{} title", key(number)), "cut Extended Cut", By::User).expect("a version");
+    }
+    let mut movies = Flow::new(cards(&[7140, 7200], json!([])));
+    movies.answer(&format!("{} title", key(2)), "feature", By::User).expect("the movie");
     let rows = vec![
         ("no movie or show is picked", one_video(), Missing::Identity),
         ("no folder is picked", one_video(), Missing::Folder),
@@ -900,9 +1174,11 @@ fn lacks(page: &mut Made) {
         ("several videos have none", three(), Missing::Episodes(keys(&[2, 3]))),
         ("you changed the season, and a video keeps its old one", other_season.clone(), Missing::Episodes(keys(&[2]))),
         ("the same, for several videos", other_season, Missing::Episodes(keys(&[2, 3]))),
-        ("every video of a movie's disc is left out", one_video(), Missing::Video),
+        ("no video is the movie", nothing_kept, Missing::Video),
+        ("the movie is chosen, and other videos have no answer", Flow::new(chosen), Missing::Video),
         ("every video of a show's disc is left out", three(), Missing::Video),
-        ("two versions have one name", one_video(), Missing::SameName(keys(&[1, 2]))),
+        ("two versions have one name", versions, Missing::SameName(keys(&[1, 2]))),
+        ("you chose two videos as the movie", movies, Missing::SameName(keys(&[1, 2]))),
         ("two videos have one number", three(), Missing::SameName(keys(&[1, 2]))),
         ("nothing is chosen for a file in the way", one_video(), Missing::FileInTheWay(key(1))),
         ("the same, on a disc with several videos", three(), Missing::FileInTheWay(key(2))),
@@ -922,7 +1198,7 @@ fn refusals(page: &mut Made) {
         "Most of these are rare, since the page offers only what fits. Where a sentence speaks of a video, it stands \
          at that video.",
     );
-    let (of_movie, of_show) = (read(cards(&[7140], json!([]))), three_episodes(json!([])));
+    let (of_movie, of_show) = (cards(&[7140], json!([])), three_episodes(json!([])));
     let mut cells = Vec::new();
     for code in RefusalCode::ALL {
         let said = refusal(&of_movie, *code).expect("a sentence");

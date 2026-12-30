@@ -2624,6 +2624,17 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         held(disc, planned)
     }
 
+    /// The sheet of a movie that was picked for a disc planned as a show, whose three titles were ripped as episodes;
+    /// `longer`: a fourth one, as long as the movie, was not. Use: the tests of `review_flow` and `review_words`.
+    pub(crate) fn a_movie_picked_for_a_show(longer: bool) -> ReviewDoc {
+        let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900403 };
+        let tmdb = TmdbRecord { identity: film, runtime: Some(130), seasons: vec![], ..show_record(3) };
+        let with = ReviewWith { identity: Some(film), ..ReviewWith::default() };
+        let all = [(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)];
+        let disc = bluray(if longer { &all } else { &all[..3] });
+        sheet(&three_ripped_as_episodes(&disc), &disc, &Given { with, tmdb: Some(tmdb), ..Given::default() })
+    }
+
     /// PU-1: the ripped episodes are all the disc holds of a named film only when no film-length title was left
     /// unripped. With one, that title may be the whole film, so nothing is said of its length.
     #[test]

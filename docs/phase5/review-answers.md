@@ -72,10 +72,10 @@ as before. The sentences, items, reasons and their order changed only where the 
 |---|---|
 | `built_for`, `disc_name` | for which movie or show, season and first episode the sheet was made; the disc's own name |
 | `facts` of a point | what each sentence says, as values, so that the app can say it in its own words (`review_facts.rs`) |
-| `tracks` of a title | every sound and subtitle track, what became of it and why, its place in the finished file (`order`) and in the copied file (`place`) |
+| `tracks` of a title | every sound and subtitle track, what became of it and why, its place in the finished file (`order`) and in the copied file (`place`). `role` of subtitles that are left out for their kind alone says which kind they are |
 | `not_changeable` | why nothing of a filed disc can be changed any more |
 | `second_path`, `file` of a file in the way | the name a second file would get; the size and date of the file that is there |
-| `aside_until_unix` | until when a file that is replaced is kept. The answer to `discard_preview` has it too |
+| `aside_until_unix` | until when a file that is replaced is kept. Left out when such files are kept for 0 days. The answer to `discard_preview` has it too |
 
 - A fact or a track's word that a program does not know reads as `other`; the rest of the document stays readable. An
   unknown review *reason* still makes the document unreadable, as before.

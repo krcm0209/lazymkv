@@ -54,7 +54,7 @@ fn became(track: &DocTrack) -> String {
         Became::KeptSound { kind } => kept_sound(*kind),
         Became::KeptSubtitles { role, commentary, .. } => kept_subtitles(*role, *commentary),
         Became::LeftOutSound { why, .. } => return left_out(sound_left_out(why)),
-        Became::LeftOutSubtitles { why, .. } => return left_out(subtitles_left_out(why)),
+        Became::LeftOutSubtitles { why, role, .. } => return left_out(subtitles_left_out(why, *role)),
         Became::Other => return "lazymkv can't tell what becomes of it.".to_string(),
     };
     let is_own_sound = matches!(track.became, Became::KeptSound { kind: None });
@@ -74,7 +74,9 @@ fn kept_sound(kind: Option<SoundKind>) -> &'static str {
         Some(SoundKind::AudioDescription) => "It is kept as a track for blind viewers.",
         Some(SoundKind::MusicOnly) => "It is kept. It has only the music.",
         Some(SoundKind::MusicAndEffects) => "It is kept. It has the music and the effects without the voices.",
-        Some(SoundKind::PictureInPicture) => "It is kept. It is the sound of a small second picture.",
+        Some(SoundKind::PictureInPicture) => {
+            "It is kept. It belongs to a small second picture that can be shown inside the video."
+        }
         Some(SoundKind::SimplerCopy) => "It is kept. It is a simpler copy of another sound track.",
     }
 }
@@ -89,7 +91,6 @@ fn kept_subtitles(role: SubtitleRole, commentary: bool) -> &'static str {
     }
 }
 
-const NOT_YOUR_LANGUAGE: &str = "It is not in a language you want.";
 const MARKED_COMMENTARY: &str = "The disc marks it as a commentary.";
 const SAID_COMMENTARY: &str = "You said that it is a commentary.";
 const AS_THE_LAST_TIME: &str = "It was left out the last time too.";
@@ -104,7 +105,7 @@ fn sound_left_out(why: &AudioDrop) -> &'static str {
             (false, true) => "The disc marks it as a track for blind viewers.",
             (true, false) | (false, false) => MARKED_COMMENTARY,
         },
-        AudioDrop::Secondary => "It is the sound of a small second picture.",
+        AudioDrop::Secondary => "It belongs to a small second picture that can be shown inside the video.",
         AudioDrop::Duplicate { .. } => "Another sound track is exactly the same.",
         AudioDrop::Described { kind } => match kind {
             DescriptionKind::Commentary => "The disc list calls it a commentary.",
@@ -116,7 +117,7 @@ fn sound_left_out(why: &AudioDrop) -> &'static str {
             // Neither is a reason to leave sound out.
             DescriptionKind::Sdh | DescriptionKind::Dialogue => "The disc list says what it is.",
         },
-        AudioDrop::UnwantedLanguage => NOT_YOUR_LANGUAGE,
+        AudioDrop::UnwantedLanguage => "It is not in a language you want.",
         AudioDrop::Remembered => AS_THE_LAST_TIME,
         AudioDrop::Reviewed => YOUR_CHOICE,
         AudioDrop::Menu { role } => match role {
@@ -130,20 +131,32 @@ fn sound_left_out(why: &AudioDrop) -> &'static str {
     }
 }
 
-fn subtitles_left_out(why: &SubtitleDrop) -> &'static str {
+/// `role`: what the track is, where that alone is the reason. Which tracks stay depends on the answers too, so a reason
+/// that there is another track does not say that it is kept.
+fn subtitles_left_out(why: &SubtitleDrop, role: Option<SubtitleRole>) -> &'static str {
     match why {
-        SubtitleDrop::OtherLanguage => NOT_YOUR_LANGUAGE,
+        // Every track is one, when no subtitles are wanted.
+        SubtitleDrop::OtherLanguage => "You do not keep subtitles in this language.",
         SubtitleDrop::DerivedForcedOnlyEmpty | SubtitleDrop::NoEvents => "lazymkv found no lines in it.",
-        SubtitleDrop::DerivedForcedOnlyUnused => "It has only some lines of another track.",
+        SubtitleDrop::DerivedForcedOnlyUnused => {
+            "It has only the lines for the parts in another language, taken from another track."
+        }
         SubtitleDrop::DirectorsComments => MARKED_COMMENTARY,
-        SubtitleDrop::OutsideDialogueGroup => "Its lines do not show when people speak, so it may be a commentary.",
-        SubtitleDrop::Partial => "It has lines for a part of the video only.",
-        SubtitleDrop::ExtraDialogueTrack => "Another track that is kept says the same.",
-        SubtitleDrop::ExtraForced => "Another track for the parts in another language is kept.",
-        SubtitleDrop::ClosedCaptionsUnused => "Another track for the deaf and hard of hearing is kept.",
+        // Its timing says so, or the disc list, and then nobody compared its lines.
+        SubtitleDrop::OutsideDialogueGroup => "It seems to be a commentary, not what the people in the video say.",
+        SubtitleDrop::Partial => "It has far fewer lines than another track.",
+        SubtitleDrop::ExtraDialogueTrack => "The disc has another track that says the same.",
+        SubtitleDrop::ExtraForced => "The disc has another track for the parts in another language.",
+        SubtitleDrop::ClosedCaptionsUnused => "The disc has another track for the deaf and hard of hearing.",
         SubtitleDrop::Remembered => AS_THE_LAST_TIME,
         SubtitleDrop::Reviewed => YOUR_CHOICE,
-        SubtitleDrop::NotThatKind => "You keep one kind of subtitles for each language, and this is the other kind.",
+        SubtitleDrop::NotThatKind => match role {
+            Some(SubtitleRole::Sdh) => "It is for the deaf and hard of hearing, and you keep the usual subtitles.",
+            Some(SubtitleRole::Regular) => {
+                "It has the usual subtitles, and you keep the ones for the deaf and hard of hearing."
+            }
+            _ => "You keep one kind of subtitles for each language, and this is the other kind.",
+        },
         SubtitleDrop::PartsOnly => "It is for the parts in another language only, and you leave those out.",
         SubtitleDrop::SaidCommentary => SAID_COMMENTARY,
     }
