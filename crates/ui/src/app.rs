@@ -154,7 +154,7 @@ pub(crate) fn put(sender: &Sender<Happened>, happened: Happened) {
 /// Writes down that Setup will not be able to end this app (TS-R12).
 fn note_if_it_cannot_be_ended(instance: &AppInstance, records: &Records) {
     if !instance.can_be_closed() {
-        records.line("another program holds the name by which Setup ends lazymkv");
+        records.line("Setup cannot end lazymkv: another program holds the name for that, or Windows refused it");
     }
 }
 
@@ -372,7 +372,10 @@ impl Running {
                 return true;
             }
             Happened::SecondStart => Event::Open,
-            Happened::EndAsked => Event::EndAsked,
+            Happened::EndAsked => {
+                self.records.line("Setup ended lazymkv");
+                Event::EndAsked
+            }
             Happened::Opened(Ok(window)) => {
                 self.window = Some(window);
                 if !win::complete_top_bar() {

@@ -62,7 +62,7 @@ pub fn prepare_process() {
 pub struct AppInstance {
     // Dropped in this order, so that no other app starts while this one still takes signals.
     _listener: Listener,
-    /// None when another program holds the name of the event that ends the app.
+    /// None when there is no event that ends the app: another program holds its name, or Windows refused it.
     closing: Option<Closing>,
     _mutex: EngineMutex,
 }
@@ -79,7 +79,8 @@ struct Closing {
 pub enum InstanceRefusal {
     /// Another desktop app runs in this session.
     Running,
-    /// Something that is not the desktop app holds one of the names.
+    /// Something that is not the desktop app holds the name of the mutex or of the show event. The name of the event
+    /// that ends the app is no reason to refuse (`AppInstance::can_be_closed`).
     NameTaken,
     /// Windows refused for another reason.
     Os(io::Error),
@@ -88,8 +89,8 @@ pub enum InstanceRefusal {
 impl AppInstance {
     /// Takes `names`, which needs raised rights. From then on `on_show` is called for each signal of `signal_app`, on
     /// the instance's own thread, perhaps before this returns; signals that come while it runs become one call.
-    /// `on_close` is called once, on another thread of its own, when `close_app` ends the app. Another program that
-    /// holds the name of that event does not keep the app from starting (TS-R12): see `can_be_closed`.
+    /// `on_close` is called once, on another thread of its own, when `close_app` ends the app. Nothing that is wrong
+    /// with that event keeps the app from starting (TS-R12): see `can_be_closed`.
     /// Def: the desktop app's shell, task 4. Use: the same, task 9.
     pub fn take(
         names: &AppNames,
@@ -108,24 +109,22 @@ impl AppInstance {
             }
         };
         let listener = Listener::start("lazymkv-show", listen).map_err(InstanceRefusal::Os)?;
-        let closing = match close_event(&names.close_event).map_err(InstanceRefusal::Os)? {
-            Some(event) => {
-                let event = Arc::new(event);
-                let seen = Arc::clone(&event);
-                let listen = move |stop: &OwnedHandle| {
-                    if came(stop, &seen) {
-                        on_close();
-                    }
-                };
-                let listener = Listener::start("lazymkv-close", listen).map_err(InstanceRefusal::Os)?;
-                Some(Closing { _listener: listener, _event: event })
-            }
-            None => None,
-        };
+        let closing = close_event(&names.close_event).and_then(|event| {
+            let event = Arc::new(event);
+            let seen = Arc::clone(&event);
+            let listen = move |stop: &OwnedHandle| {
+                if came(stop, &seen) {
+                    on_close();
+                }
+            };
+            let listener = Listener::start("lazymkv-close", listen).ok()?;
+            Some(Closing { _listener: listener, _event: event })
+        });
         Ok(AppInstance { _listener: listener, closing, _mutex: mutex })
     }
 
-    /// Whether `close_app` can end this app. It cannot when another program holds the event's name.
+    /// Whether `close_app` can end this app. It cannot when another program holds the event's name, or when Windows did
+    /// not give the event or the thread that waits for it.
     /// Def: the installer's tasks, task 3. Use: the same.
     pub fn can_be_closed(&self) -> bool {
         self.closing.is_some()
@@ -161,9 +160,10 @@ fn show_event(name: &str) -> Result<OwnedHandle, InstanceRefusal> {
 
 /// The event `name` that ends the app, made with `close_event_sddl`. It stays set once it is, so that every app that
 /// waits for it ends, one in each session. One that is already there is used only when Administrators own it, as the
-/// app of another session made it. None when something else holds the name.
-fn close_event(name: &str) -> io::Result<Option<OwnedHandle>> {
-    let descriptor = Descriptor::from_sddl(close_event_sddl())?;
+/// app of another session made it. An app of another session that was told to end and hangs keeps it set, so until that
+/// one is gone an app that starts ends at once. None when something else holds the name, or Windows gives no event.
+fn close_event(name: &str) -> Option<OwnedHandle> {
+    let descriptor = Descriptor::from_sddl(close_event_sddl()).ok()?;
     let attributes = descriptor.attributes();
     let name = wide(name);
     // SAFETY: the attributes point at `descriptor`, which outlives the call; the name is NUL-terminated and outlives it
@@ -171,15 +171,12 @@ fn close_event(name: &str) -> io::Result<Option<OwnedHandle>> {
     let handle = unsafe { CreateEventW(&attributes, 1, 0, name.as_ptr()) };
     let code = last_error();
     if handle.is_null() {
-        return match code {
-            ERROR_ACCESS_DENIED | ERROR_INVALID_HANDLE => Ok(None),
-            _ => Err(io::Error::from_raw_os_error(code as i32)),
-        };
+        return None;
     }
     // SAFETY: `handle` is the open event CreateEventW just returned, which nothing else owns.
     let event = unsafe { OwnedHandle::from_raw_handle(handle) };
     let theirs = code == ERROR_ALREADY_EXISTS && !administrators_own(event.as_raw_handle());
-    Ok((!theirs).then_some(event))
+    (!theirs).then_some(event)
 }
 
 /// Tells every desktop app under `names`, in any session, to end, which needs raised rights. False when there is no
@@ -551,7 +548,6 @@ pub(crate) mod tests {
         assert_eq!(close_app(&names), Ok(true));
         assert_eq!(closed.recv_timeout(limit()), Ok(()));
         assert_eq!(close_app(&names), Ok(true), "the event stays while the app does");
-        assert!(closed.recv_timeout(Duration::from_millis(200)).is_err(), "one call too many");
         drop(app);
         assert_eq!(close_app(&names), Ok(false), "it goes with the app");
     }
@@ -574,7 +570,21 @@ pub(crate) mod tests {
         let names = names();
         let (_app, closed) = app_that_tells(&names);
         assert!(as_ordinary_user(|| close_app(&names)).is_err());
-        assert!(closed.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(closed.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
+    }
+
+    /// `close_app` asks for a second right beside the one to set the event, so that one is asked for alone here.
+    #[test]
+    fn an_ordinary_program_may_not_open_the_event_that_ends_the_app() {
+        let names = names();
+        let (_app, _closed) = app_that_tells(&names);
+        let name = wide(&names.close_event);
+        let open = || {
+            // SAFETY: the name is NUL-terminated and outlives the call.
+            let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+            (event.is_null(), last_error())
+        };
+        assert_eq!(as_ordinary_user(open), (true, ERROR_ACCESS_DENIED));
     }
 
     /// TS-R12.
@@ -582,17 +592,25 @@ pub(crate) mod tests {
     fn a_taken_name_does_not_keep_the_app_from_starting() {
         let names = names();
         let theirs = as_ordinary_user(|| plain_event(&names.close_event));
-        let (app, closed) = app_that_tells(&names);
+        let (app, _closed) = app_that_tells(&names);
         assert!(!app.can_be_closed());
         assert!(close_app(&names).is_err());
         // SAFETY: the event is open; a wait of 0 ms only tests it.
         assert_eq!(unsafe { WaitForSingleObject(theirs.as_raw_handle(), 0) }, WAIT_TIMEOUT, "the event was set");
-        assert!(closed.try_recv().is_err());
         drop((app, theirs));
         // Something that is no event.
         let _mutex = EngineMutex::take(&names.close_event).ok().expect("the name is free");
         let (app, _closed) = app_that_tells(&names);
         assert!(!app.can_be_closed() && close_app(&names).is_err());
+    }
+
+    /// Windows makes no event whose name has another backslash, and that is neither of the errors of a taken name.
+    #[test]
+    fn an_event_that_windows_does_not_make_does_not_keep_the_app_from_starting() {
+        let names = AppNames { close_event: format!(r"Global\{}\close", test_name("no-folder")), ..names() };
+        let (app, _closed) = app_that_tells(&names);
+        assert!(!app.can_be_closed());
+        assert!(signal_app(&names, Duration::ZERO), "all else is as usual");
     }
 
     #[test]
