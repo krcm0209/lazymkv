@@ -156,6 +156,33 @@ fn a_held_job_stays_held_after_a_restart() {
     assert_eq!(fs::read(final_path(&h)).unwrap(), b"owner's");
 }
 
+/// RF-R2: a sheet that was asked for before a restart can be answered after it: the stamp is made of the job's files,
+/// so the engine makes the same one again, for the held job and, once its answer is saved, for the filed one.
+#[test]
+fn the_stamp_survives_a_restart() {
+    let h = harness(&["movie-direct", "movie-direct-two-subs"], settings());
+    let (id, target) = common::hold_two_subs(&h);
+    let stamp = |h: &Harness| {
+        let mut c = Client::open(h);
+        c.snapshot();
+        let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).unwrap();
+        doc.stamp.expect("the sheet has a stamp")
+    };
+    let held = stamp(&h);
+    h.restart();
+    assert_eq!(stamp(&h), held);
+    fs::remove_file(&target).unwrap();
+    common::file_with_both_subtitles(&h, &id);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    c.ok("review_action", json!({"job": id, "action": "approve", "stamp": held}));
+    common::wait_filed(&h, &id);
+    let filed = stamp(&h);
+    assert_ne!(filed, held);
+    h.restart();
+    assert_eq!(stamp(&h), filed);
+}
+
 /// T36-R26: a copy whose scan fails with no title to rip directly fails with its disc left in (Z28); at a restart that
 /// disc is noted as handled, so nothing starts for it.
 #[test]
@@ -1484,6 +1511,10 @@ fn a_restart_while_a_refiling_waits_for_the_slot_leaves_the_job_filed_and_saves_
     h.shutdown_handle().shutdown(true);
     // The handle's request reaches the owner before this one, so the forced shutdown already waits for the Probe.
     assert_eq!(c.err("review", json!({"job": id})), "the engine is stopping (design part 3.8)");
+    // RF-R5: the clients are told that the change waited, and that it does no more.
+    let updates = c.pushes.iter().filter(|push| push.kind == "job_update" && push.payload["id"] == json!(id));
+    let answered: Vec<bool> = updates.map(|push| push.payload.get("answered").is_some()).collect();
+    assert_eq!(answered, [true, false]);
     hold.release();
     assert!(h.wait_for_exit(common::WAIT * ci_factor()), "the forced shutdown never ended");
     unchanged(&h);

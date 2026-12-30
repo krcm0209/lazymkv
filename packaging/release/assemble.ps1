@@ -7,8 +7,8 @@
 # not attach them yet (MR4-E6).
 #
 #   1. Fetches the MKVToolNix portable archive and the five source archives (MKVToolNix, FFmpeg, zlib, libbluray,
-#      FreeType) named in packaging/tools.json with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256)
-#      is the pinned one.
+#      FreeType) named in packaging/tools.json, from main's kept copies or with curl.exe, and fails unless each SHA-256
+#      (Secure Hash Algorithm 256) is the pinned one.
 #   2. Extracts mkvmerge.exe alone into resources\ with 7-Zip and runs mkvmerge --version from there: its first line
 #      must start "mkvmerge v<manifest version> ". Steps 1 and 2 use archive.ps1 beside this script, which ffmpeg.yml
 #      also uses: its Get-Mkvmerge fetches the portable archive and extracts mkvmerge.exe in one call, so step 2 runs

@@ -13,13 +13,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lazymkv_core::ipc::{
-    job_summary, parse_request, reply_error, JobSummary, SecretState, CHECKED_VALUES, HISTORY_PAGE, LINE_TOO_LONG,
+    error_line, job_summary, parse_request, JobSummary, SecretState, CHECKED_VALUES, HISTORY_PAGE, LINE_TOO_LONG,
     MAX_LINE_BYTES, SECRET_NAMES,
 };
 use lazymkv_core::job::{reduce, Event, Failure, FailureClass, State};
 use lazymkv_core::lookup::stale::civil_date;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::record::JobRecord;
+use lazymkv_core::refusal::{Refusal, RefusalCode};
+use lazymkv_core::review_doc::IDENTITY_ID;
 use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::{IpcTransport, SecretStore};
 use serde_json::{json, Value};
@@ -53,17 +55,20 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 pub(crate) const UI_QUIT_REFUSED: &str = "ui_quit is for the desktop app, after its hello";
 
 /// An `identity_search` whose name is empty or blank (sentence 21). Def: phase 3 pull request 4, Task 10.
-pub(crate) const SEARCH_NEEDS_A_NAME: &str = "identity_search needs a name to search for";
+pub(crate) fn search_needs_a_name() -> Refusal {
+    Refusal::new(RefusalCode::NeedsAName, "identity_search needs a name to search for").about(IDENTITY_ID)
+}
 
 /// Sentence 4 of the failures plan: a request that would start a review worker while `most` of them still run
 /// (T35-R28). Def: T35-15.
-pub(crate) fn reviews_busy(most: usize) -> String {
-    format!("the engine is working on {most} review requests already; ask again in a moment")
+pub(crate) fn reviews_busy(most: usize) -> Refusal {
+    let message = format!("the engine is working on {most} review requests already; ask again in a moment");
+    Refusal::new(RefusalCode::Busy, message)
 }
 
 /// `no job <id>` (Ruling S76). Def: T26. Use: T26.
-pub(crate) fn no_job(id: &str) -> String {
-    format!("no job {id}")
+pub(crate) fn no_job(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::NoJob, format!("no job {id}"))
 }
 
 /// Sentence 8: a `session_action` of an ID that is not a stored session, whatever its text (phase 4 design, part 12;
@@ -94,33 +99,37 @@ pub(crate) fn no_running_step(id: &str, state: &State) -> String {
 
 /// A `discard` of a job with a step running names `cancel`, which fails the job so that it can then be discarded
 /// (phase 3 design, part 6.8). Def: P3-T10. Use: P3-T15, P3-T16.
-pub(crate) fn discard_running(id: &str) -> String {
-    format!("job {id} has a step running: cancel it first")
+pub(crate) fn discard_running(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::StepRunning, format!("job {id} has a step running: cancel it first"))
 }
 
 /// A `discard` whose transition could not be persisted: the job is not discarded (phase 3 design, part 6.8; design
 /// part 7.3). A held or failed job keeps its state; a waiting job may end Failed, since the owner's `unpersisted`
 /// feeds a waiting job whose transition was lost its failure event. Def: P3-T10. Use: P3-T15, P3-T16.
-pub(crate) fn discard_not_persisted(id: &str) -> String {
-    format!("job {id} was not discarded: its transition could not be persisted")
+pub(crate) fn discard_not_persisted(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::NotSaved, format!("job {id} was not discarded: its transition could not be persisted"))
 }
 
 /// A `discard` of a job the reducer does not discard names its state (phase 3 design, part 6.8). Def: P3-T10.
 /// Use: P3-T15, P3-T16.
-pub(crate) fn no_discard(id: &str, state: &State) -> String {
-    format!("job {id} is {}: only a held, failed or waiting job can be discarded", state.as_str())
+pub(crate) fn no_discard(id: &str, state: &State) -> Refusal {
+    let message = format!("job {id} is {}: only a held, failed or waiting job can be discarded", state.as_str());
+    Refusal::new(RefusalCode::NotWaiting, message)
 }
 
 /// Sentence 29's refusal: a `discard` with an identity to remember, of a job that is not held (phase 4 design, part
 /// 12; T43-R17). It names the job's state as `no_discard` does. Def: phase 4 pull request 3, Task 8.
-pub(crate) fn not_held_to_remember(id: &str, state: &State) -> String {
-    format!("job {id} is {}: only a held job can be discarded with an identity to remember", state.as_str())
+pub(crate) fn not_held_to_remember(id: &str, state: &State) -> Refusal {
+    let message =
+        format!("job {id} is {}: only a held job can be discarded with an identity to remember", state.as_str());
+    Refusal::new(RefusalCode::NothingToRemember, message)
 }
 
 /// A `discard` with an identity to remember, of a held job that has no disc fingerprint to name the remembered file
 /// by. Not a numbered sentence of the plan. Def: phase 4 pull request 3, Task 8.
-pub(crate) fn no_identity_to_remember(id: &str) -> String {
-    format!("job {id} has no disc fingerprint, so nothing can be remembered for it")
+pub(crate) fn no_identity_to_remember(id: &str) -> Refusal {
+    let message = format!("job {id} has no disc fingerprint, so nothing can be remembered for it");
+    Refusal::new(RefusalCode::NothingToRemember, message)
 }
 
 /// A `cancel` during CheckSpace or Eject is refused (Ruling S76, design part 9.4). Def: T26. Use: T26.
@@ -129,8 +138,8 @@ pub(crate) fn not_cancellable(id: &str, tag: &str) -> String {
 }
 
 /// An `approve` outside the disposition gate names the job's state (Ruling S76). Def: T26. Use: T26.
-pub(crate) fn not_held(id: &str, state: &State) -> String {
-    format!("job {id} is {}, not held at the disposition gate", state.as_str())
+pub(crate) fn not_held(id: &str, state: &State) -> Refusal {
+    Refusal::new(RefusalCode::NotWaiting, format!("job {id} is {}, not held at the disposition gate", state.as_str()))
 }
 
 /// A `review_action` whose action this version does not take (phase 3 design, part 11): `approve` and `refinalise`
@@ -140,60 +149,66 @@ pub(crate) fn not_a_review_action(action: &str) -> String {
 }
 
 /// A `refinalise` of a job that is not filed names its state (phase 3 design, part 7). Def: T33-12.
-pub(crate) fn not_filed(id: &str, state: &State) -> String {
-    format!("job {id} is {}: only a filed job can be filed again", state.as_str())
+pub(crate) fn not_filed(id: &str, state: &State) -> Refusal {
+    let message = format!("job {id} is {}: only a filed job can be filed again", state.as_str());
+    Refusal::new(RefusalCode::NotWaiting, message)
 }
 
 /// A `refinalise` of a job whose rip is being checked for a re-filing, or that is queued to file again (ruling
 /// T33-R15). Def: T33-12.
-pub(crate) fn already_refiling(id: &str) -> String {
-    format!("job {id} is already queued to file again")
+pub(crate) fn already_refiling(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::AnsweredAlready, format!("job {id} is already queued to file again"))
 }
 
 /// Sentence 21's second half: a `review_action` for a job whose approval waits while TMDb is asked for its identity's
 /// record (ruling T34-R11). Def: phase 3 pull request 4, Task 11.
-pub(crate) fn already_answered(id: &str) -> String {
-    format!("job {id} is already being answered")
+pub(crate) fn already_answered(id: &str) -> Refusal {
+    Refusal::new(RefusalCode::AnsweredAlready, format!("job {id} is already being answered"))
 }
 
 /// A `refinalise` of a job whose retention ended on `kept_until_unix`, named as its day in UTC (ruling T33-R3).
 /// Def: T33-12.
-pub(crate) fn rip_deleted(id: &str, kept_until_unix: u64) -> String {
+pub(crate) fn rip_deleted(id: &str, kept_until_unix: u64) -> Refusal {
     let (year, month, day) = civil_date(kept_until_unix);
-    format!(
+    let message = format!(
         "job {id}'s rip was kept until {year:04}-{month:02}-{day:02} and is deleted: to change the job, rip the disc \
          again (rip-again)"
-    )
+    );
+    Refusal::new(RefusalCode::CopyGone, message)
 }
 
 /// Sentence 3 of the failures plan: a `refinalise` of a job whose rip was deleted early to make room, on `on_unix`,
 /// named as its day in UTC (T35-R24). Def: T35-4.
-pub(crate) fn rip_deleted_early(id: &str, on_unix: u64) -> String {
+pub(crate) fn rip_deleted_early(id: &str, on_unix: u64) -> Refusal {
     let (year, month, day) = civil_date(on_unix);
-    format!(
+    let message = format!(
         "job {id}'s rip was deleted on {year:04}-{month:02}-{day:02} to make room for another job: to change the job, \
          rip the disc again (rip-again)"
-    )
+    );
+    Refusal::new(RefusalCode::CopyGone, message)
 }
 
 /// A `refinalise` of a job whose title folder `folder` holds no ripped file (ruling T33-R3). Def: T33-12.
-pub(crate) fn rip_missing(id: &str, folder: &str) -> String {
-    format!(
+pub(crate) fn rip_missing(id: &str, folder: &str) -> Refusal {
+    let message = format!(
         "job {id}'s rip is not on the staging share ({folder} holds no ripped file): to change the job, rip the disc \
          again (rip-again)"
-    )
+    );
+    Refusal::new(RefusalCode::CopyGone, message)
 }
 
 /// A `refinalise` whose staging share did not answer the check, with why (ruling T33-R3). Def: T33-12.
-pub(crate) fn rip_unchecked(id: &str, why: &str) -> String {
-    format!(
+pub(crate) fn rip_unchecked(id: &str, why: &str) -> Refusal {
+    let message = format!(
         "the staging share did not answer ({why}), so the rip of job {id} could not be checked; nothing was changed"
-    )
+    );
+    Refusal::new(RefusalCode::FolderSilent, message)
 }
 
 /// A `refinalise` with no answer and no label (ruling T33-R2). Def: T33-12.
-pub(crate) fn nothing_to_refile(id: &str) -> String {
-    format!("job {id}: no answer was given, so there is nothing to file again")
+pub(crate) fn nothing_to_refile(id: &str) -> Refusal {
+    let message = format!("job {id}: no answer was given, so there is nothing to file again");
+    Refusal::new(RefusalCode::NothingChanged, message)
 }
 
 /// A `shutdown` without `force` while steps run names their jobs (Ruling S76, design part 3.8), and both ways on, the
@@ -242,8 +257,16 @@ pub(crate) fn waits_for_its_disc(id: &str) -> String {
 }
 
 /// A `rip_again` of a job still in its disc phase (design part 9.4). Def: T26. Use: T26.
-pub(crate) fn no_rip_again(id: &str, state: &State) -> String {
-    format!("job {id} is {}; rip_again takes a job past its disc phase (design part 9.4)", state.as_str())
+pub(crate) fn no_rip_again(id: &str, state: &State) -> Refusal {
+    let message =
+        format!("job {id} is {}; rip_again takes a job past its disc phase (design part 9.4)", state.as_str());
+    Refusal::new(RefusalCode::StepRunning, message)
+}
+
+/// An approval whose job cannot take the library folder it began without, for `made`, the problem that the folder makes
+/// (`Owner::take_missing_folder`). Def: the review page's answers, task 1.
+pub(crate) fn folder_not_taken(made: SettingsProblem) -> Refusal {
+    Refusal::new(RefusalCode::LibraryFolder, made.problem)
 }
 
 /// The problem the snapshot adds while `staging_root` is unset (Ruling S77). Def: T26. Use: T26.
@@ -648,7 +671,7 @@ pub(crate) fn history_page(
     jobs: &[JobRecord],
     struggling: &BTreeSet<String>,
     before: Option<&str>,
-) -> Result<Vec<JobSummary>, String> {
+) -> Result<Vec<JobSummary>, Refusal> {
     let after = match before {
         None => None,
         Some(id) => {
@@ -727,7 +750,7 @@ pub(crate) fn spawn_reader(client: u64, reader: Box<dyn BufRead + Send>, clients
             match read_line_capped(&mut *reader, MAX_LINE_BYTES) {
                 Ok(None) | Err(_) => break,
                 Ok(Some(Err(()))) => {
-                    clients.send(client, reply_error(None, LINE_TOO_LONG, &[]));
+                    clients.send(client, error_line(None, LINE_TOO_LONG));
                     break;
                 }
                 Ok(Some(Ok(line))) if line.trim().is_empty() => {}
@@ -1090,10 +1113,57 @@ mod tests {
     #[test]
     fn a_rip_deleted_early_is_refused_naming_the_day() {
         assert_eq!(
-            rip_deleted_early("a-1", 1_800_576_000 + 86_399),
+            rip_deleted_early("a-1", 1_800_576_000 + 86_399).message,
             "job a-1's rip was deleted on 2027-01-22 to make room for another job: to change the job, rip the disc \
              again (rip-again)"
         );
+    }
+
+    /// RF-R6: what is wrong, beside today's sentence, for each refusal of a request that has a code. None speaks of a
+    /// place on the sheet, but the search's, which speaks of the identity.
+    #[test]
+    fn each_refusal_of_a_request_has_its_code() {
+        let ripping = State::Ripping;
+        let rows = [
+            (reviews_busy(8), RefusalCode::Busy, "the engine is working on 8 review requests already; ask again in a \
+                moment"),
+            (no_job("a-1"), RefusalCode::NoJob, "no job a-1"),
+            (discard_running("a-1"), RefusalCode::StepRunning, "job a-1 has a step running: cancel it first"),
+            (no_rip_again("a-1", &ripping), RefusalCode::StepRunning, "job a-1 is Ripping; rip_again takes a job past \
+                its disc phase (design part 9.4)"),
+            (discard_not_persisted("a-1"), RefusalCode::NotSaved, "job a-1 was not discarded: its transition could not \
+                be persisted"),
+            (no_discard("a-1", &ripping), RefusalCode::NotWaiting, "job a-1 is Ripping: only a held, failed or waiting \
+                job can be discarded"),
+            (not_held("a-1", &ripping), RefusalCode::NotWaiting, "job a-1 is Ripping, not held at the disposition \
+                gate"),
+            (not_filed("a-1", &ripping), RefusalCode::NotWaiting, "job a-1 is Ripping: only a filed job can be filed \
+                again"),
+            (not_held_to_remember("a-1", &ripping), RefusalCode::NothingToRemember, "job a-1 is Ripping: only a held \
+                job can be discarded with an identity to remember"),
+            (no_identity_to_remember("a-1"), RefusalCode::NothingToRemember, "job a-1 has no disc fingerprint, so \
+                nothing can be remembered for it"),
+            (already_refiling("a-1"), RefusalCode::AnsweredAlready, "job a-1 is already queued to file again"),
+            (already_answered("a-1"), RefusalCode::AnsweredAlready, "job a-1 is already being answered"),
+            (rip_deleted("a-1", 1_800_576_000), RefusalCode::CopyGone, "job a-1's rip was kept until 2027-01-22 and is \
+                deleted: to change the job, rip the disc again (rip-again)"),
+            (rip_deleted_early("a-1", 1_800_576_000), RefusalCode::CopyGone, "job a-1's rip was deleted on 2027-01-22 \
+                to make room for another job: to change the job, rip the disc again (rip-again)"),
+            (rip_missing("a-1", "S:/a-1"), RefusalCode::CopyGone, "job a-1's rip is not on the staging share (S:/a-1 \
+                holds no ripped file): to change the job, rip the disc again (rip-again)"),
+            (rip_unchecked("a-1", "timed out"), RefusalCode::FolderSilent, "the staging share did not answer (timed \
+                out), so the rip of job a-1 could not be checked; nothing was changed"),
+            (nothing_to_refile("a-1"), RefusalCode::NothingChanged, "job a-1: no answer was given, so there is nothing \
+                to file again"),
+        ];
+        for (refusal, code, message) in rows {
+            assert_eq!(refusal, Refusal { message: message.to_string(), code: Some(code), about: None });
+        }
+        let made = SettingsProblem { key: "movies_root".to_string(), problem: "two folders are one".to_string() };
+        assert_eq!(folder_not_taken(made), Refusal::new(RefusalCode::LibraryFolder, "two folders are one"));
+        let nameless = search_needs_a_name();
+        assert_eq!(nameless.message, "identity_search needs a name to search for");
+        assert_eq!((nameless.code, nameless.about.as_deref()), (Some(RefusalCode::NeedsAName), Some("identity")));
     }
 
     fn record(n: u64, state: lazymkv_core::job::State) -> lazymkv_core::record::JobRecord {
@@ -1260,7 +1330,7 @@ mod tests {
         assert_eq!((first[0].updated_unix, first[49].updated_unix), (60, 11));
         let next = history_page(&jobs, &none, Some(&first[49].id)).unwrap();
         assert_eq!(next.iter().map(|s| s.updated_unix).collect::<Vec<_>>(), (1..=10).rev().collect::<Vec<_>>());
-        assert_eq!(history_page(&jobs, &none, Some("nope-1")), Err("no job nope-1".to_string()));
+        assert_eq!(history_page(&jobs, &none, Some("nope-1")), Err(no_job("nope-1")));
     }
 
     /// T35-R12: a summary is marked struggling only when the owner's marks name its job.

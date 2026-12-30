@@ -520,7 +520,7 @@ fn talk(env: Env, exchange: Exchange) -> i32 {
             (Reply::Ok { id: Some(1), result }, Wait::Reply(answer)) => {
                 return answered(answer, result, selftest, env.out, env.err);
             }
-            (Reply::Error { id: Some(1), message, problems }, Wait::Reply(answer)) => {
+            (Reply::Error { id: Some(1), message, problems, .. }, Wait::Reply(answer)) => {
                 print_refusal(env.err, &message, &problems);
                 return if matches!(answer, Answer::ExitCode) { 2 } else { 1 };
             }
@@ -760,7 +760,9 @@ pub(crate) fn print_json(out: &mut dyn Write, value: &Value) {
 mod tests {
     use super::{Answer, Exchange, REQUEST_TOO_LONG};
     use crate::{run, Env, NOT_ELEVATED, NOT_RUNNING, NO_TRANSPORT, REFUSED};
-    use lazymkv_core::ipc::{push_line, reply_error, reply_ok, OutputStream, Push, StartRefused, MAX_LINE_BYTES};
+    use lazymkv_core::ipc::{
+        error_line, push_line, reply_error, reply_ok, OutputStream, Push, StartRefused, MAX_LINE_BYTES,
+    };
     use lazymkv_core::review::ReviewReason;
     use lazymkv_core::score::{Row, Score};
     use lazymkv_core::settings::SettingsProblem;
@@ -1620,7 +1622,7 @@ Why lazymkv asked (one disc can have several reasons):
         let server = peer(
             ipc,
             vec![SNAPSHOT.to_string()],
-            Some(vec![reply_error(Some(1), "the settings were refused", &[problem])]),
+            Some(vec![reply_error(Some(1), &"the settings were refused".to_string().into(), &[problem])]),
         );
         let (code, out, err) = call(&["settings", "set", file.to_str().unwrap()], Some(&connector), b"", &scratch.0);
         let request = request_of(&finish(server, connector));
@@ -1853,7 +1855,7 @@ Why lazymkv asked (one disc can have several reasons):
         let server = peer(
             ipc,
             vec![SNAPSHOT.to_string()],
-            Some(vec![reply_error(Some(1), "a command is already running", &[])]),
+            Some(vec![error_line(Some(1), "a command is already running")]),
         );
         let (code, out, err) = call(&["plan", "--job", "a-1"], Some(&connector), b"", &scratch.0);
         finish(server, connector);

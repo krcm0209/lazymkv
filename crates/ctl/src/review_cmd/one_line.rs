@@ -99,7 +99,8 @@ impl Session<'_> {
         let word = |wanted: &str| given.iter().rev().find(|(id, _)| id == wanted).map(|(_, word)| word.clone());
         let identity = match word(IDENTITY_ID) {
             Some(word) => {
-                let answers = review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word.clone())])?;
+                let answers = review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word.clone())])
+                    .map_err(|refusal| refusal.message)?;
                 if let Some(refusal) = self.label_row_refused(&word).filter(|_| yes) {
                     return Err(refusal);
                 }
@@ -107,8 +108,8 @@ impl Session<'_> {
             }
             None => None,
         };
-        let season = word(SEASON_ID).map(|word| review_tv::season_answer(&word)).transpose()?;
-        Ok((identity, season))
+        let season = word(SEASON_ID).map(|word| review_tv::season_answer(&word)).transpose();
+        Ok((identity, season.map_err(|refusal| refusal.message)?))
     }
 
     /// Why `word` is not sent unseen when it is the number of a row the search for the disc's label found (PU14-S6).
@@ -135,7 +136,7 @@ impl Session<'_> {
         let mut seen: Vec<&str> = Vec::new();
         for (id, word) in words {
             if seen.contains(&id.as_str()) {
-                return Err(review_doc::named_twice(id));
+                return Err(review_doc::named_twice(id).message);
             }
             seen.push(id);
             // The film or show, its season and its folder belong to no title: core refuses a word that is no answer,
@@ -147,7 +148,7 @@ impl Session<'_> {
                 || review_doc::counted_extra_of(&self.doc, id).is_some();
             if self.doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
                 let refusal = match review_doc::answers_of(&self.doc, &[(id.clone(), word.clone())]) {
-                    Err(refusal) => refusal,
+                    Err(refusal) => refusal.message,
                     Ok(_) => continue,
                 };
                 let example = ids.iter().find(|each| each.ends_with(&format!(" {id}"))).or(ids.first());
@@ -231,10 +232,14 @@ pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> 
     Some(format!("lazymkvctl review {job} {answers}--yes"))
 }
 
-/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers`: with no
-/// answers, no labels or nothing that the user named it does not carry that key.
-pub(super) fn approval(job: &str, answers: &Answers, action: &str) -> Value {
+/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers` to the
+/// sheet with `stamp`, by which the engine refuses an answer to an outdated sheet (RF-R3): with no answers, no labels,
+/// nothing that the user named or no stamp it does not carry that key.
+pub(super) fn approval(job: &str, stamp: Option<&str>, answers: &Answers, action: &str) -> Value {
     let mut payload = json!({"job": job, "action": action});
+    if let Some(stamp) = stamp {
+        payload["stamp"] = json!(stamp);
+    }
     if !answers.overrides.is_empty() {
         payload["overrides"] = serde_json::to_value(&answers.overrides).expect("overrides serialise");
     }

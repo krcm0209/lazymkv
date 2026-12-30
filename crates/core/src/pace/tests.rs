@@ -31,11 +31,15 @@ fn the_file_reads_back_as_written() {
     let pace = kept([
         rip("tok0", DiscFormat::BluRay, 4096, 3_600_000),
         sample(PaceKind::MenuMap, None, 840_000),
+        Sample { kind: PaceKind::RipExtra, ..rip("tok0", DiscFormat::BluRay, 512, 70_000) },
+        sample(PaceKind::ExtractExtra, Some(512), 9_000),
     ]);
     let text = concat!(
         r#"{"format":"lazymkv pace v1","samples":["#,
         r#"{"kind":"rip","drive":"tok0","disc":"blu_ray","size":4096,"ms":3600000},"#,
-        r#"{"kind":"menu_map","ms":840000}]}"#);
+        r#"{"kind":"menu_map","ms":840000},"#,
+        r#"{"kind":"rip_extra","drive":"tok0","disc":"blu_ray","size":512,"ms":70000},"#,
+        r#"{"kind":"extract_extra","size":512,"ms":9000}]}"#);
     assert_eq!(serde_json::to_string(&pace).unwrap(), text);
     assert_eq!(Pace::read(text.as_bytes()), Ok(pace));
 }
@@ -54,6 +58,7 @@ fn what_does_not_read_is_an_error() {
         file(PACE_FORMAT, r#"{"kind":"remux","ms":1}"#),
         file(PACE_FORMAT, r#"{"kind":"rip","disc":"blu_ray","size":1,"ms":1}"#),
         file(PACE_FORMAT, r#"{"kind":"rip","drive":"tok0","size":1,"ms":1}"#),
+        file(PACE_FORMAT, r#"{"kind":"rip_extra","size":1,"ms":1}"#),
     ];
     for document in &bad {
         assert!(Pace::read(document.as_bytes()).is_err(), "{document}");
@@ -145,6 +150,7 @@ fn on_disc(id: &str, running: Option<Running>, rips: &[u64], library: Option<Vec
         stage: Stage::Disc,
         running,
         to_come: Some(ToCome { disc: Some(disc), library }),
+        opening_ms: 0,
     }
 }
 
@@ -157,6 +163,7 @@ fn in_file(id: &str, running: Option<Running>, remuxes: &[u64]) -> JobLine {
         stage: Stage::File,
         running,
         to_come: Some(ToCome { disc: None, library: Some(library) }),
+        opening_ms: 0,
     }
 }
 
@@ -232,6 +239,57 @@ fn the_running_rip_says_nothing_of_the_rips_after_it() {
     assert_eq!(disc(&one, second, &[200]), times(Some(When::At(3600)), None));
 }
 
+/// KP6-E26: MakeMKV opens the disc again for each extra. Here a movie rips 100 bytes in 100 s, an extra needs 200 s for
+/// as much, and the disc opens in 30 s.
+#[test]
+fn each_extra_counts_the_opening_of_the_disc_and_its_own_speed() {
+    use PaceKind::{Rip, RipExtra};
+    let blu_ray = |kind: PaceKind, ms: u64| Sample { kind, ..rip("tok0", DiscFormat::BluRay, 100, ms) };
+    let disc = |pace: &Pace, running: Option<Running>, pieces: &[(PaceKind, u64)]| {
+        let rips = pieces.iter().map(|(kind, size)| work(*kind, Some(*size))).collect();
+        let to_come = Some(ToCome { disc: Some(rips), library: None });
+        let job = JobLine { to_come, opening_ms: 30_000, ..on_disc("a", running, &[], None) };
+        match estimate(0, pace, &[job], &places(1, &[], &[]))["a"] {
+            Expected::Times { disc: Some(when), .. } => when,
+            other => panic!("{other:?}"),
+        }
+    };
+    let film_and_two = [(Rip, 100), (RipExtra, 10), (RipExtra, 20)];
+    let known = kept([blu_ray(Rip, 100_000), blu_ray(RipExtra, 200_000)]);
+    assert_eq!(disc(&known, None, &film_and_two), When::At(100 + (30 + 20) + (30 + 40)));
+    // Before the first extra was ripped in this drive, the movies' speed stands in for its own.
+    let films_only = kept([blu_ray(Rip, 100_000)]);
+    assert_eq!(disc(&films_only, None, &film_and_two), When::At(100 + (30 + 10) + (30 + 20)));
+    assert_eq!(disc(&Pace::default(), None, &[(RipExtra, 10)]), When::NotYet);
+    // The extras' speed says nothing of a movie.
+    assert_eq!(disc(&kept([blu_ray(RipExtra, 200_000)]), None, &[(Rip, 100)]), When::NotYet);
+
+    // One that runs counts its opening down too.
+    let runs_for = |seconds: u64| Some(runs(RipExtra, Some(10), None, 0.0, seconds));
+    assert_eq!(disc(&known, runs_for(10), &[(RipExtra, 20)]), When::At(40 + 70));
+    // At its own speed it is past the opening: 100 s for a half.
+    let half = Some(runs(RipExtra, Some(10), Some(0.5), 0.0, 100));
+    assert_eq!(disc(&known, half, &[]), When::At(100));
+}
+
+/// Of a disc that was copied whole the copy is opened again for each extra.
+#[test]
+fn each_extra_counts_the_opening_of_the_copy() {
+    use PaceKind::{Extract, ExtractExtra};
+    let library = |pace: &Pace| {
+        let pieces = [(Extract, 100), (ExtractExtra, 10), (ExtractExtra, 20)];
+        let pieces = pieces.map(|(kind, size)| work(kind, Some(size))).to_vec();
+        let to_come = Some(ToCome { disc: None, library: Some(pieces) });
+        let job = JobLine { to_come, opening_ms: 5_000, ..in_file("a", None, &[]) };
+        estimate(0, pace, &[job], &places(1, &["a"], &[]))["a"]
+    };
+    let extracts = |kind: PaceKind, ms: u64| sample(kind, Some(100), ms);
+    let known = kept([extracts(Extract, 100_000), extracts(ExtractExtra, 300_000)]);
+    assert_eq!(library(&known), times(None, Some(When::At(100 + (5 + 30) + (5 + 60)))));
+    let films_only = kept([extracts(Extract, 100_000)]);
+    assert_eq!(library(&films_only), times(None, Some(When::At(100 + (5 + 10) + (5 + 20)))));
+}
+
 #[test]
 fn sums_saturate() {
     let longest = kept([sample(PaceKind::Remux, Some(1), u64::MAX)]);
@@ -290,16 +348,16 @@ fn the_final_files_of_the_extras_are_to_come_while_the_movie_is_filed() {
 
 #[test]
 fn an_extra_has_a_rip_and_a_final_file_and_no_pass() {
-    use PaceKind::{Extract, MenuMap, Remux, Rip, Subtitles};
+    use PaceKind::{Extract, ExtractExtra, MenuMap, Remux, Rip, RipExtra, Subtitles};
     let movie = |kind: PaceKind| Work { kind, title: Some("movie".to_string()), size: Some(900) };
     let kept = |kind: PaceKind| Work { kind, title: Some("kept".to_string()), size: Some(100) };
     let mut titles = movie_and_extras(false);
     titles.pop();
     let work = JobWork { mode: Mode::Direct, disc_bytes: None, titles, menu: true };
     let file = vec![movie(Subtitles), work_of_the_disc(MenuMap), movie(Remux), kept(Remux)];
-    let ripping = ToCome { disc: Some(vec![movie(Rip), kept(Rip)]), library: Some(file.clone()) };
+    let ripping = ToCome { disc: Some(vec![movie(Rip), kept(RipExtra)]), library: Some(file.clone()) };
     assert_eq!(to_come(&State::Ripping, &work), Some(ripping));
-    let extracted = [movie(Extract), kept(Extract)].into_iter().chain(file).collect();
+    let extracted = [movie(Extract), kept(ExtractExtra)].into_iter().chain(file).collect();
     let extracting = ToCome { disc: None, library: Some(extracted) };
     assert_eq!(to_come(&State::Extracting, &JobWork { mode: Mode::Copy, ..work }), Some(extracting));
 }

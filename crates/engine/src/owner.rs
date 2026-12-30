@@ -25,10 +25,10 @@ use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
-    is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential, ChannelResult,
-    ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, OutputStream,
-    Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried, CANCELLED,
-    SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
+    error_line, is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential,
+    ChannelResult, ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification,
+    OutputStream, Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried,
+    CANCELLED, SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -46,10 +46,12 @@ use lazymkv_core::progress;
 use lazymkv_core::record::{
     job_id_shaped, DriveRecord, DrivesFile, JobRecord, Transition, TuningCopy, DRIVES_FORMAT, JOB_FORMAT,
 };
+use lazymkv_core::refusal::Refusal;
 use lazymkv_core::remembered::{overrides_from_value, Overrides, Remembered, TitleRole};
 use lazymkv_core::review::{Note, Noted, ReviewReason};
 use lazymkv_core::review_cuts;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewDoc, ReviewLabel, ReviewWith, RipCheck};
+use lazymkv_core::review_stamp;
 use lazymkv_core::review_tv;
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::{
@@ -73,20 +75,19 @@ use crate::arrival::{
 };
 use crate::backup;
 use crate::check_value::{caught, MADE_FOLDER};
-use crate::cleanup::{run_pass, without_roots, CleanupJob, PassDone};
+use crate::cleanup::{aside_until, run_pass, without_roots, CleanupJob, PassDone};
 use crate::discard::spawn_preview;
 use crate::extras::{leave_out, left_out_line, open_extras, stopped_lines, DISC_OUT};
 use crate::file_phase::{refreshed_plan, waiting_message, RenameFn, SlotQueue, PARTIAL_FOLDER};
 use crate::identity::{spawn_fetch, spawn_search, take_record, Fetched};
 use crate::ipc_server::{
     already_answered, already_refiling, cancel_event, cancel_not_persisted, discard_not_persisted, discard_running,
-    failure_event, folder_action_unknown, folder_rows, history_page, main_tag, no_discard, no_folder,
+    failure_event, folder_action_unknown, folder_not_taken, folder_rows, history_page, main_tag, no_discard, no_folder,
     no_identity_to_remember, no_job, no_retry, no_rip_again, no_running_step, no_session, not_a_checked_value,
     not_a_review_action, not_a_secret, not_cancellable, not_filed, not_held, not_held_to_remember, nothing_to_refile,
-    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, secret_states, session_action_unknown,
-    session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset, steps_running,
-    waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN,
-    NO_CLIENT, SEARCH_NEEDS_A_NAME, UI_QUIT_REFUSED,
+    reviews_busy, rip_deleted, rip_deleted_early, rip_missing, rip_unchecked, search_needs_a_name, secret_states,
+    session_action_unknown, session_rows, settings_refused, snapshot_jobs, spawn_reader, spawn_serve, staging_unset,
+    steps_running, waits_for_its_disc, Clients, ProgressGate, CLIENT_DRAIN, NO_CLIENT, UI_QUIT_REFUSED,
 };
 use crate::menu_map::{set_access_at_start, AgentSeam, RUNNER_SECONDS};
 use crate::notify::{spawn_notifier, spawn_test, NotifySink, NOTIFY_DRAIN_S};
@@ -99,7 +100,7 @@ use crate::relay::{
 use crate::refile::{checked_rip, named_main, retention_ended, spawn_check, RipState};
 use crate::restart::{holds_slot, plan_restart, reads_drive, rebuild_book};
 use crate::review_build::{spawn_review, Built, ReviewJob};
-use crate::review_store::{self, label_entries, LabelEntry, Reviewed};
+use crate::review_store::{self, label_entries, labelled_item, LabelEntry, Reviewed};
 use crate::room::{deleted_early, Ask, EngineDesk, RoomDesk, RoomEnd, RoomGrant};
 use crate::score::{spawn_score, HeldJob};
 use crate::selftest::{
@@ -402,7 +403,7 @@ pub(crate) enum Msg {
     /// serialised document or the refusal. It holds subtitle lines, so it goes to that client only, never to a log.
     /// `fetched` is the record the worker fetched for `job`'s sheet, kept in memory for the approval that follows
     /// (T43-R14). Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull request 3, Task 7.
-    ReviewBuilt { client: u64, id: Option<u64>, job: String, answer: Result<Value, String>, fetched: Option<Fetched> },
+    ReviewBuilt { client: u64, id: Option<u64>, job: String, answer: Result<Value, Refusal>, fetched: Option<Fetched> },
     /// A `score` worker ended (LF-R21): the answer to the request `id` of `client`, the counts or why there are none.
     /// Def: LF-T8. Use: `Owner::score`.
     Scored { client: u64, id: Option<u64>, answer: Result<Value, String> },
@@ -414,14 +415,14 @@ pub(crate) enum Msg {
     /// answer the worker fetched the record first when it was not in hand (ruling T34-R11, T43-R13): Ok holds the
     /// rip's state and the record to save, none when nothing is to be saved; Err is the fetch's refusal, and the rip
     /// was not checked. Def: T33-12. Changed: phase 3 pull request 4, Task 11; phase 4 pull request 3, Task 7.
-    RefileChecked { client: u64, id: Option<u64>, job: String, checked: Result<(RipState, Option<Fetched>), String> },
+    RefileChecked { client: u64, id: Option<u64>, job: String, checked: Result<(RipState, Option<Fetched>), Refusal> },
     /// An `identity_search` worker ended (ruling T34-R13): the answer to the request `id` of `client`,
     /// `{"results": [..]}` or the refusal. Def: phase 3 pull request 4, Task 10.
-    IdentitySearched { client: u64, id: Option<u64>, answer: Result<Value, String> },
+    IdentitySearched { client: u64, id: Option<u64>, answer: Result<Value, Refusal> },
     /// An approval's fetch of its identity's record and seasons ended (ruling T34-R11, T43-R13): the record or the
     /// refusal, for the `review_action` request `id` of `client`, which is answered only now. Def: phase 3 pull request
     /// 4, Task 11. Changed: phase 4 pull request 3, Task 7.
-    IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Fetched, String> },
+    IdentityFetched { client: u64, id: Option<u64>, job: String, fetched: Result<Fetched, Refusal> },
     /// A job short of room on `volume` asks for a filed job's rip (design part 9.5; T35-R22, T35-R23): `reply` gets the
     /// job whose record now says its rip went early, or None. `ask` is the handshake the owner claims before it writes
     /// a mark, so no mark is written for an asker that gave up. `free` is the free room of the short check that made
@@ -1196,6 +1197,12 @@ fn event_tag(event: &Event) -> String {
     serde_json::to_value(event).ok().and_then(|value| value["event"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
+/// Whether `event` is a user's answer to a job's sheet: an approval, or a change of a filed job. A Retry waits for the
+/// slot as they do and is none (RF-R5). Def: the review page's answers, task 2.
+fn is_answer(event: &Event) -> bool {
+    matches!(event, Event::ReviewApproved { .. } | Event::ReFinalise { .. })
+}
+
 /// The detail of a note a RecordNote action adds (spec 10.2, 6.3).
 fn note_detail(note: Note) -> String {
     match note {
@@ -1285,7 +1292,7 @@ fn review_answers(
     answers: &Overrides,
     labels: &[ReviewLabel],
     time_unix: u64,
-) -> Result<(ReviewDoc, Vec<LabelEntry>), String> {
+) -> Result<(ReviewDoc, Vec<LabelEntry>), Refusal> {
     let doc = local_doc(record, job_dir, facts)?;
     review_doc::check_after(&doc, &answers_before(record, job_dir, &facts.settings)?, answers)?;
     let entries = label_entries(&doc, labels, time_unix)?;
@@ -1323,7 +1330,7 @@ fn asked_and_named(
     doc: &ReviewDoc,
     settings: &Settings,
     named: BTreeMap<String, String>,
-) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+) -> Result<(Vec<String>, BTreeMap<String, String>), Refusal> {
     if !has_answers_on_what_to_keep(settings) {
         return Ok(Default::default());
     }
@@ -1336,7 +1343,7 @@ fn asked_and_named(
 }
 
 /// The refusal of a request with nothing in it (`left_as_it_stands`), for a re-filing.
-fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<(), String> {
+fn kept_or_discarded(store: &Store, record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<(), Refusal> {
     left_as_it_stands(store, record, job_dir, facts).map(|_| ())
 }
 
@@ -1356,7 +1363,7 @@ fn left_as_it_stands(
     record: &JobRecord,
     job_dir: &Path,
     facts: &DocFacts,
-) -> Result<Option<ReviewDoc>, String> {
+) -> Result<Option<ReviewDoc>, Refusal> {
     match local_doc(record, job_dir, facts) {
         Ok(doc) => {
             let earlier = answers_before(record, job_dir, &facts.settings)?;
@@ -1408,7 +1415,7 @@ fn picked_folder_gone(job_dir: &Path) -> bool {
 /// against (`review_doc::build_to_check`), since the request does not say whether the sheet was asked for with `--all`.
 /// Def: P3-T8 (from `review_answers`). Use: phase 3 pull request 4, Task 7. Changed: phase 4 pull request 3, Tasks 4
 /// and 7.
-fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, String> {
+fn local_doc(record: &JobRecord, job_dir: &Path, facts: &DocFacts) -> Result<ReviewDoc, Refusal> {
     let scanned = job_scan(job_dir)?;
     let (staged, collisions) = (BTreeMap::new(), BTreeMap::new());
     let (lines, unread) = (BTreeMap::new(), BTreeMap::new());
@@ -1547,6 +1554,16 @@ fn read_answers(overrides: Option<&Value>, labels: Option<&Value>) -> Result<(Ov
         _ => Vec::new(),
     };
     Ok((answers.unwrap_or_default(), labels))
+}
+
+/// The item that the first of a request's `labels` names, as the sheet of the job with `plan` has it: the place of the
+/// refusal of a label at a hold after the copy, which comes before the labels are read. None when they do not read.
+/// Def: the review page's answers, task 1.
+fn first_labelled(plan: Option<&Plan>, labels: Option<&Value>) -> Option<String> {
+    let labels: Vec<ReviewLabel> = serde_json::from_value(labels?.clone()).ok()?;
+    let first = labels.first()?;
+    let planned = plan.and_then(|plan| plan.titles.iter().find(|title| title.title == first.title));
+    Some(labelled_item(first, planned.map(|title| title.key.as_str())))
 }
 
 /// Whether a cleanup pass leaves a job out (`Owner::start_cleanup`): a Discarded job whose dataset copy thread runs
@@ -2212,11 +2229,13 @@ struct Quiet {
 }
 
 /// What a `review_action` request holds beside its job and action, as it came: `overrides` and `labels`, which
-/// `read_answers` reads, and what the user named (`asked_and_named` checks it). Def: the what-to-keep design, plan 3.
+/// `read_answers` reads, what the user named (`asked_and_named` checks it) and the stamp of the sheet that was answered
+/// (`check_stamp`). Def: the what-to-keep design, plan 3. Changed: the review page's answers, task 2.
 struct Given<'a> {
     overrides: Option<&'a Value>,
     labels: Option<&'a Value>,
     named: BTreeMap<String, String>,
+    stamp: Option<&'a str>,
 }
 
 /// A `refinalise` whose rip is being checked (ruling T33-R3), or that waits for the file-phase slot once the check
@@ -2249,8 +2268,9 @@ enum RecordSource {
 /// answers and label entries, checked against the held job's document, the reasons the sheet showed and the
 /// request's time. Nothing of it is written before the record is in hand (`identity_fetched`). `after_copy`: the job
 /// is held after its copy, so the answers name every title and the approval approves no reason (T36-R9, T36-R10).
-/// `asked` and `named`: what the job's document asked and what the user named (`asked_and_named`).
-/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9.
+/// `asked` and `named`: what the job's document asked and what the user named (`asked_and_named`). `stamp`: the
+/// sheet's, looked at again when the approval is taken, since an earlier answer can be fed while TMDb is asked.
+/// Def: phase 3 pull request 4, Task 11. Changed: phase 3 pull request 6, Task 9; the review page's answers, task 2.
 struct PendingApproval {
     answers: Overrides,
     entries: Vec<LabelEntry>,
@@ -2259,6 +2279,7 @@ struct PendingApproval {
     reasons: Vec<ReviewReason>,
     time_unix: u64,
     after_copy: bool,
+    stamp: Option<String>,
 }
 
 /// What `feed` did with an event (review round 1, V1, RR1-16; Ruling W23). Def: T3-20. Use: T3-20.
@@ -3061,7 +3082,7 @@ impl Owner {
             Msg::Log(line) => self.store.log(&line),
             Msg::CommandDone { client, id, exit } => {
                 self.command = None;
-                self.reply(client, id, command_answer(exit));
+                self.reply(client, id, command_answer(exit).map_err(Refusal::from));
             }
             Msg::CommandRefetched { client, id, words, refetched, warnings } => {
                 self.on_command_refetched(client, id, words, refetched, warnings)
@@ -3082,7 +3103,7 @@ impl Owner {
             Msg::DiscardPreviewed { client, id, answer } => self.reply(client, id, Ok(answer)),
             Msg::RefileChecked { client, id, job, checked } => self.refile_checked(client, id, &job, checked),
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
-            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer.map_err(Refusal::from)),
             Msg::IdentityFetched { client, id, job, fetched } => self.identity_fetched(client, id, &job, fetched),
             Msg::RoomAsk { for_job, volume, free, ask, reply } => {
                 let _ = reply.send(self.room_for(&for_job, &volume, free, &ask));
@@ -3090,7 +3111,7 @@ impl Owner {
             Msg::RoomDone { volume, job, end } => self.room_done(volume, &job, end),
             Msg::RipsGone { jobs } => self.rips_gone(&jobs),
             Msg::DiscardCleaned { job } => self.cleaned.note(job),
-            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer.map_err(Refusal::from)),
             Msg::FoldersAgain => self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: true }),
             Msg::VersionLook => self.look_for_version(),
             Msg::VersionAnswer(answer) => self.on_version_answer(answer),
@@ -3118,14 +3139,14 @@ impl Owner {
                 self.rounds_running.remove(&job);
                 self.retry_rounds.remove(&job);
             }
-            Msg::Request { client, id, .. } => self.parts.clients.send(client, reply_error(id, STOPPING, &[])),
+            Msg::Request { client, id, .. } => self.parts.clients.send(client, error_line(id, STOPPING)),
             Msg::Checked { client, id, outcome } => {
                 self.checking = false;
                 self.check_cancel = None;
                 self.release_check_token();
                 // T35-R18, EP-R24: a timed check and a look at the folders answer no client.
                 if !matches!(outcome, CheckOutcome::Timed { .. } | CheckOutcome::Folders { .. }) {
-                    self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                    self.parts.clients.send(client, error_line(id, STOPPING));
                 }
             }
             Msg::CheckListed => self.release_check_token(),
@@ -3147,17 +3168,17 @@ impl Owner {
             // A search sent before the shutdown began still answers its request, as a review does: it saved nothing.
             Msg::IdentitySearched { client, id, answer } => self.reply(client, id, answer),
             // So does a score counted before the shutdown began: it changed nothing.
-            Msg::Scored { client, id, answer } => self.reply(client, id, answer),
+            Msg::Scored { client, id, answer } => self.reply(client, id, answer.map_err(Refusal::from)),
             // A re-filing checked during a forced shutdown is refused: nothing of it was saved (ruling T33-R3).
             Msg::RefileChecked { client, id, job, .. } => {
                 self.refiles.remove(&job);
-                self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                self.parts.clients.send(client, error_line(id, STOPPING));
             }
             // An approval whose record arrives during a forced shutdown is refused, as a re-filing is: nothing of it
             // was saved (ruling T34-R11).
             Msg::IdentityFetched { client, id, job, .. } => {
                 self.answering.remove(&job);
-                self.parts.clients.send(client, reply_error(id, STOPPING, &[]));
+                self.parts.clients.send(client, error_line(id, STOPPING));
             }
             // Nothing is deleted for room while a forced shutdown waits: the asking job waits for space.
             Msg::RoomAsk { reply, .. } => {
@@ -3169,7 +3190,7 @@ impl Owner {
             // nothing, and a restart forgets the holds (ruling T35-E32).
             Msg::RoomDone { .. } | Msg::RipsGone { .. } => {}
             // A test message asked for before the shutdown began still answers its request.
-            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer),
+            Msg::TestMessageSent { client, id, answer } => self.reply(client, id, answer.map_err(Refusal::from)),
             // The forced shutdown cancelled every running rip and bumped its generation, so no mark is taken.
             Msg::Drive(_)
             | Msg::Struggling { .. }
@@ -4405,6 +4426,7 @@ impl Owner {
                         continue;
                     }
                     let tag = event_tag(&event);
+                    let was_answer = is_answer(&event);
                     let delivered = self.feed(&head, event, None) == Fed::Persisted;
                     if self.stopping {
                         return;
@@ -4413,6 +4435,10 @@ impl Owner {
                         self.slots.leave(&head);
                         let line = format!("{tag} was not delivered: its transition could not be persisted");
                         self.store.job_log(&head, &line);
+                        // The job is held or filed as before and no answer waits any more (RF-R5).
+                        if was_answer {
+                            self.publish(&head);
+                        }
                     }
                 } else {
                     self.slots.leave(&head);
@@ -4916,7 +4942,8 @@ impl Owner {
     /// owner thread never reads and it may ask TMDb, kept in `reviews`, which a stop does not wait for. The worker is
     /// given the identity and season the sheet is built for (`with`, Z4-31), the stored season sessions, show order and
     /// remembered folders read here from the engine's own data folder (one that cannot be read gives none), and the
-    /// record the job's last sheet fetched (`sheet_records`). Its answer, serialised there, comes back as
+    /// record the job's last sheet fetched (`sheet_records`), and the document's stamp (`stamp_of`, whose refusal
+    /// refuses the request). Its answer, serialised there, comes back as
     /// `Msg::ReviewBuilt` and goes to `client` only (a client that has gone gets nothing). A job with nothing to
     /// review gets `review_doc::build`'s refusal. Def: P3-T9. Use: P3-T13, P3-T14, P3-T16. Changed: phase 4 pull
     /// request 3, Task 7.
@@ -4930,10 +4957,15 @@ impl Owner {
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
+        let stamp = match self.stamp_of(job_id) {
+            Ok(stamp) => stamp,
+            Err(refusal) => return self.reply(client, id, Err(refusal)),
+        };
         let sender = self.sender.clone();
         let job = job_id.to_string();
         let answer = move |built: Built| {
-            let answer = built.doc.and_then(|doc| serde_json::to_value(doc).map_err(|error| error.to_string()));
+            let as_json = |doc| serde_json::to_value(doc).map_err(|error| Refusal::from(error.to_string()));
+            let answer = built.doc.and_then(as_json);
             let _ = sender.send(Msg::ReviewBuilt { client, id, job, answer, fetched: built.fetched });
         };
         let work = ReviewJob {
@@ -4948,9 +4980,42 @@ impl Owner {
             http: Arc::clone(&self.parts.http),
             token: self.parts.secrets.get("tmdb_token"),
             today: self.parts.host.local_date(),
+            stamp,
         };
         let now = self.parts.host.now_unix();
         self.reviews.push(spawn_review(work, Arc::clone(&self.parts.shares), now, answer));
+    }
+
+    /// The stamp of the job's sheet as it would be now (`review_stamp::stamp`), of its record, its local job folder's
+    /// `review.json` and whether an answer waits. The document and the check of an answer both have it from here
+    /// (RF-R4). Refused for a job the owner does not hold (`no_job`), and when `review.json` is there and cannot be
+    /// read: nobody can tell then whether the job was answered. Def: the review page's answers, task 2.
+    fn stamp_of(&self, id: &str) -> Result<String, Refusal> {
+        let job = self.jobs.get(id).ok_or_else(|| no_job(id))?;
+        let review = review_store::bytes(&self.store.job_dir(id))?.unwrap_or_default();
+        Ok(review_stamp::stamp(&job.record, &review, self.waits_with_answer(id)))
+    }
+
+    /// Refuses an answer that brings back another stamp than the job's own (RF-R3), before anything of it is looked at
+    /// or saved. One without a stamp comes from an older program or from a command that shows no sheet, and goes on as
+    /// before there was one. Def: the review page's answers, task 2. Use: `on_request`, `discard`, `take_approval`.
+    fn check_stamp(&self, id: &str, given: Option<&str>) -> Result<(), Refusal> {
+        // `refused` would give none here too. Asked first, so that review.json is not read for nothing, and one that
+        // cannot be read refuses no answer that has no stamp.
+        if given.is_none() {
+            return Ok(());
+        }
+        review_stamp::refused(id, given, &self.stamp_of(id)?).map_or(Ok(()), Err)
+    }
+
+    /// Whether an answer to the held or filed job was taken and waits for its turn, in the slot's queue or, with its
+    /// place in the slot, for the disc phase's token (`placed`): the job goes on by itself (RF-R5). A Retry waits in
+    /// the same places, but its job has failed. Def: the review page's answers, task 2. Use: `stamp_of`,
+    /// `with_sentence`, `wait_for_slot`.
+    fn waits_with_answer(&self, id: &str) -> bool {
+        let is_open = |job: &Job| matches!(job.record.state, State::NeedsReview { .. } | State::Filed);
+        self.jobs.get(id).is_some_and(is_open)
+            && (self.slot_events.get(id).is_some_and(is_answer) || self.placed.contains(id))
     }
 
     /// `Msg::ReviewBuilt`: the answer goes to `client`, and a record the worker fetched for the sheet replaces the
@@ -4962,7 +5027,7 @@ impl Owner {
         client: u64,
         id: Option<u64>,
         job_id: &str,
-        answer: Result<Value, String>,
+        answer: Result<Value, Refusal>,
         fetched: Option<Fetched>,
     ) {
         let open = |job: &Job| matches!(job.record.state, State::NeedsReview { .. } | State::Filed);
@@ -5005,7 +5070,7 @@ impl Owner {
     /// as it is. Err, with nothing changed, is the problem the folder makes for a folder of the job's own (its staging
     /// folder inside a library folder; `Settings::validate`) or for one of lazymkv's own (SP-R7;
     /// `own_folder_problems`), or the write's.
-    fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), String> {
+    fn take_missing_folder(&mut self, job_id: &str, identity: Option<TmdbIdentity>) -> Result<(), Refusal> {
         let taken = self.with_missing_folder(job_id, identity);
         let (Some(settings), Some(job)) = (taken, self.jobs.get_mut(job_id)) else {
             return Ok(());
@@ -5014,7 +5079,7 @@ impl Owner {
         let problems = |settings: &Settings| [settings.validate(), own_folder_problems(settings, own)].concat();
         let before = problems(&job.settings);
         if let Some(made) = problems(&settings).into_iter().find(|problem| !before.contains(problem)) {
-            return Err(made.problem);
+            return Err(folder_not_taken(made));
         }
         self.store.write_job_settings(job_id, &settings)?;
         for (key, had, has) in [
@@ -5078,7 +5143,7 @@ impl Owner {
         Some(RecordSource::Fetch(identity, seasons_to_ask(identity, &seasons, plan)))
     }
 
-    /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `SEARCH_NEEDS_A_NAME` for
+    /// `identity_search` (ruling T34-R13): `no_job` for a job the owner does not hold, and `search_needs_a_name` for
     /// an empty or blank `query`, both at once; otherwise TMDb is asked by `spawn_search` on a thread of its own, since
     /// the owner thread never asks the network, kept in `reviews`, which a stop does not wait for; its answer,
     /// `{"results": [..]}` or the refusal, comes back as `Msg::IdentitySearched` and goes to `client` only. Nothing is
@@ -5088,13 +5153,13 @@ impl Owner {
             return self.reply(client, id, Err(no_job(job_id)));
         }
         if query.trim().is_empty() {
-            return self.reply(client, id, Err(SEARCH_NEEDS_A_NAME.to_string()));
+            return self.reply(client, id, Err(search_needs_a_name()));
         }
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
         let sender = self.sender.clone();
-        let answer = move |found: Result<Vec<review_doc::IdentityCandidate>, String>| {
+        let answer = move |found: Result<Vec<review_doc::IdentityCandidate>, Refusal>| {
             let answer = found.map(|results| json!({ "results": results }));
             let _ = sender.send(Msg::IdentitySearched { client, id, answer });
         };
@@ -5130,13 +5195,15 @@ impl Owner {
     /// `discard_preview` (phase 3 design, parts 6.8, 11; ruling T32-R7): `no_job` for a job the owner does not hold;
     /// otherwise the job's staging folder is counted by `spawn_preview` on a thread of its own, since it reads the
     /// staging share the owner thread never reads, kept in `reviews` with the review workers, which a stop does not
-    /// wait for; its answer comes back as `Msg::DiscardPreviewed` and goes to `client` only. It changes nothing.
+    /// wait for; its answer comes back as `Msg::DiscardPreviewed` and goes to `client` only. Until when the files that
+    /// the job moved aside are kept is counted here, from the record and the clock (`aside_until`). It changes nothing.
     /// Def: P3-T10. Use: P3-T15, P3-T16.
     fn discard_preview(&mut self, client: u64, id: Option<u64>, job_id: &str) {
         let Some(job) = self.jobs.get(job_id) else {
             return self.reply(client, id, Err(no_job(job_id)));
         };
         let (staging_root, shares) = (job.settings.staging_root.clone(), Arc::clone(&self.parts.shares));
+        let until = aside_until(&job.record, job.settings.retention_days, self.parts.host.now_unix());
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
@@ -5144,7 +5211,7 @@ impl Owner {
         let answer = move |answer: Value| {
             let _ = sender.send(Msg::DiscardPreviewed { client, id, answer });
         };
-        self.reviews.push(spawn_preview(job_id.to_string(), staging_root, shares, answer));
+        self.reviews.push(spawn_preview(job_id.to_string(), staging_root, until, shares, answer));
     }
 
     /// `score` (PU-7; LF-R20, LF-R21): a settings.json that cannot be read refuses the request with its problem, since
@@ -5158,14 +5225,14 @@ impl Owner {
             Ok((now, _)) => now,
             Err(unreadable) => {
                 let message = "the score cannot be counted: the settings file cannot be read";
-                let line = reply_error(id, message, &[unreadable]);
+                let line = reply_error(id, &Refusal::from(message.to_string()), &[unreadable]);
                 return self.parts.clients.send(client, line);
             }
         };
         if self.jobs_unread {
             // The reason holds a path, so it stays in engine.log.
             let message = "the score cannot be counted: the job folders could not be read when the engine started";
-            return self.reply(client, id, Err(message.to_string()));
+            return self.reply(client, id, Err(message.to_string().into()));
         }
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
@@ -5181,7 +5248,7 @@ impl Owner {
     /// Room for one more review worker (T35-R28): the ended workers are dropped from `reviews` first, then
     /// `REVIEW_WORKERS_MOST` that still run refuse the request with sentence 4. Called before a request that starts a
     /// review worker keeps anything of it, after its own refusals. Def: T35-15. Use: T35-15.
-    fn review_room(&mut self) -> Result<(), String> {
+    fn review_room(&mut self) -> Result<(), Refusal> {
         self.reviews.retain(|thread| !thread.is_finished());
         if self.reviews.len() >= REVIEW_WORKERS_MOST {
             return Err(reviews_busy(REVIEW_WORKERS_MOST));
@@ -5251,7 +5318,7 @@ impl Owner {
                 let line = if persisted {
                     reply_ok(request, Value::Null)
                 } else {
-                    reply_error(request, &cancel_not_persisted(id), &[])
+                    error_line(request, &cancel_not_persisted(id))
                 };
                 self.parts.clients.send(client, line);
             }
@@ -5628,7 +5695,8 @@ impl Owner {
                 Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
             };
             if let Some(stage) = waits {
-                lines.push(JobLine { id: id.clone(), origin: None, stage, running: None, to_come: None });
+                let id = id.clone();
+                lines.push(JobLine { id, origin: None, stage, running: None, to_come: None, opening_ms: 0 });
                 continue;
             }
             lines.extend(self.paces.watch.line(&self.store.job_dir(id), record, &job.settings, &state, now_ms));
@@ -5761,7 +5829,7 @@ impl Owner {
             let event = words::event_of(&job.record.state, &job.record)?;
             Some(self.job_message(&event, job, &job.record.drive))
         });
-        JobSummary { sentence, ..summary }
+        JobSummary { sentence, answered: self.waits_with_answer(&summary.id), ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -5913,11 +5981,11 @@ impl Owner {
             .collect()
     }
 
-    /// Sends `client` the `ok` of `answer`'s result, or its `error` with no problems.
-    fn reply(&self, client: u64, id: Option<u64>, answer: Result<Value, String>) {
+    /// Sends `client` the `ok` of `answer`'s result, or its `error` with the refusal's code and place and no problems.
+    fn reply(&self, client: u64, id: Option<u64>, answer: Result<Value, Refusal>) {
         let line = match answer {
             Ok(result) => reply_ok(id, result),
-            Err(message) => reply_error(id, &message, &[]),
+            Err(refusal) => reply_error(id, &refusal, &[]),
         };
         self.parts.clients.send(client, line);
     }
@@ -5927,22 +5995,22 @@ impl Owner {
     fn on_request(&mut self, client: u64, id: Option<u64>, request: Request) {
         let answer = match request {
             Request::SettingsSet { changes } => return self.settings_set(client, id, changes),
-            Request::SecretSet { name, value } => self.secret_set(&name, value.as_str()),
-            Request::SecretUnset { name } => self.secret_unset(&name),
-            Request::SecretStored { name } => self.secret_stored(&name),
+            Request::SecretSet { name, value } => self.secret_set(&name, value.as_str()).map_err(Refusal::from),
+            Request::SecretUnset { name } => self.secret_unset(&name).map_err(Refusal::from),
+            Request::SecretStored { name } => self.secret_stored(&name).map_err(Refusal::from),
             Request::CheckValue { name, value } => {
                 if is_checked_value(&name) {
                     return self.queue_value(client, id, CheckWork::Value { name, value });
                 }
-                Err(not_a_checked_value())
+                Err(not_a_checked_value().into())
             }
             Request::MakeFolder { path } => return self.queue_value(client, id, CheckWork::Folder(path)),
             Request::Retry { job } => return self.retry(client, id, &job),
             Request::Cancel { job } => return self.cancel(client, id, &job),
-            Request::Discard { job, remember } => self.discard(&job, remember),
+            Request::Discard { job, remember, stamp } => self.discard(&job, remember, stamp.as_deref()),
             Request::RipAgain { job } => self.rip_again(&job),
             Request::RunSelftest { names } => match names.iter().find(|name| !CHECK_ROWS.contains(&name.as_str())) {
-                Some(name) => Err(format!("the self-test has no row \"{name}\"")),
+                Some(name) => Err(format!("the self-test has no row \"{name}\"").into()),
                 None => return self.queue_check(client, id, CheckWork::Selftest { names }),
             },
             Request::History { before } => history_page(&self.records(), self.struggling.jobs(), before.as_deref())
@@ -5952,26 +6020,33 @@ impl Owner {
                 return self.shutdown(Asker { client, id, reason }, force, wait);
             }
             Request::Command { words } => return self.command(client, id, words),
-            // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
-            Request::ReviewAction { job, .. } if self.answering.contains_key(&job) || self.placed.contains(&job) => {
-                Err(already_answered(&job))
-            }
-            Request::ReviewAction { job, action, overrides, labels, named } => {
-                let given = Given { overrides: overrides.as_ref(), labels: labels.as_ref(), named };
-                if action == "refinalise" {
-                    return self.refinalise(client, id, &job, given);
+            Request::ReviewAction { job, action, overrides, labels, named, stamp } => {
+                // T36-R16: an approval that waits for the token with its place in the slot is being answered too.
+                let is_answering = self.answering.contains_key(&job) || self.placed.contains(&job);
+                match self.check_stamp(&job, stamp.as_deref()) {
+                    Err(refusal) => Err(refusal),
+                    Ok(()) if is_answering => Err(already_answered(&job)),
+                    Ok(()) => {
+                        let (overrides, labels, stamp) = (overrides.as_ref(), labels.as_ref(), stamp.as_deref());
+                        let given = Given { overrides, labels, named, stamp };
+                        if action == "refinalise" {
+                            return self.refinalise(client, id, &job, given);
+                        }
+                        return self.review_action(client, id, &job, &action, given);
+                    }
                 }
-                return self.review_action(client, id, &job, &action, given);
             }
             Request::Review { job, all, with } => return self.review(client, id, &job, all, with),
             Request::DiscardPreview { job } => return self.discard_preview(client, id, &job),
             Request::IdentitySearch { job, query } => return self.identity_search(client, id, &job, query),
-            Request::Sessions => self.sessions(),
+            Request::Sessions => self.sessions().map_err(Refusal::from),
             Request::Score => return self.score(client, id),
-            Request::SessionAction { id: session, action } => self.session_action(&session, &action),
-            Request::Folders => self.folders(),
-            Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action),
-            Request::UiQuit => self.ui_quit(client),
+            Request::SessionAction { id: session, action } => {
+                self.session_action(&session, &action).map_err(Refusal::from)
+            }
+            Request::Folders => self.folders().map_err(Refusal::from),
+            Request::FolderAction { id: entry, action } => self.folder_action(&entry, &action).map_err(Refusal::from),
+            Request::UiQuit => self.ui_quit(client).map_err(Refusal::from),
             Request::Hello { client: kind, version } => {
                 let answer = Ok(self.hello(client, kind, &version));
                 self.reply(client, id, answer);
@@ -5992,10 +6067,10 @@ impl Owner {
     /// recordings (`retune_jobs`).
     fn command(&mut self, client: u64, id: Option<u64>, words: Vec<String>) {
         if self.command.is_some() {
-            return self.reply(client, id, Err(COMMAND_BUSY.to_string()));
+            return self.reply(client, id, Err(COMMAND_BUSY.to_string().into()));
         }
         let Some(ctl) = self.parts.ctl.clone() else {
-            return self.reply(client, id, Err(COMMAND_NO_CTL.to_string()));
+            return self.reply(client, id, Err(COMMAND_NO_CTL.to_string().into()));
         };
         // A path with no folder is refused as one whose folder could be written. lazymkvctl itself is judged as
         // find_tool judges a program file (review round 1 of pull request 3, V2, R15), but only when it is a file:
@@ -6003,7 +6078,7 @@ impl Owner {
         // (Ruling T3-22-b). A protected folder lets no non-elevated process add one between this check and the spawn.
         let host = self.parts.host.as_ref();
         if ctl.parent().is_none_or(|folder| host.user_writable(folder)) || (ctl.is_file() && host.user_writable(&ctl)) {
-            return self.reply(client, id, Err(COMMAND_WRITABLE.to_string()));
+            return self.reply(client, id, Err(COMMAND_WRITABLE.to_string().into()));
         }
         if let Err(refusal) = self.command_words(&words) {
             return self.reply(client, id, Err(refusal));
@@ -6013,7 +6088,7 @@ impl Owner {
             return self.retune_jobs(client, id, words);
         };
         let Some(job) = self.jobs.get(&job_id) else {
-            return self.reply(client, id, Err(COMMAND_FORMS.to_string()));
+            return self.reply(client, id, Err(COMMAND_FORMS.to_string().into()));
         };
         let work = CommandRefetch {
             job_dir: self.store.job_dir(&job.record.id),
@@ -6064,7 +6139,7 @@ impl Owner {
     /// `child_words` over the jobs the owner holds, each with its own settings' `tuning_root` for decide's `--text`
     /// (given only to the titles whose step 10 ran), and the engine's `tuning_root` for `retune --jobs` (design part
     /// 9.5; ENG-19; T5-R14).
-    fn command_words(&self, words: &[String]) -> Result<Vec<String>, String> {
+    fn command_words(&self, words: &[String]) -> Result<Vec<String>, Refusal> {
         let (settings, _) = self.store.settings();
         let job = |job_id: &str| {
             let job = self.jobs.get(job_id)?;
@@ -6127,13 +6202,13 @@ impl Owner {
         };
         let Some(ctl) = self.parts.ctl.clone() else {
             self.command = None;
-            return self.reply(client, id, Err(COMMAND_NO_CTL.to_string()));
+            return self.reply(client, id, Err(COMMAND_NO_CTL.to_string().into()));
         };
         let spawn = Spawn { program: ctl, args, below_normal: true, ..Spawn::default() };
         match self.parts.env.processes.spawn(&spawn) {
             Err(error) => {
                 self.command = None;
-                self.reply(client, id, Err(not_started(&error)));
+                self.reply(client, id, Err(not_started(&error).into()));
             }
             Ok(child) => {
                 self.command = Some(RunningCommand { client, id, kill: Some(child.killer()) });
@@ -6180,7 +6255,7 @@ impl Owner {
         let current = match self.store.settings_file() {
             Ok((current, _)) => current,
             Err(unreadable) => {
-                let line = reply_error(id, &settings_refused(1), &[unreadable]);
+                let line = reply_error(id, &settings_refused(1).into(), &[unreadable]);
                 return self.parts.clients.send(client, line);
             }
         };
@@ -6189,10 +6264,12 @@ impl Owner {
             if problems.is_empty() { Ok(settings) } else { Err(ChangeRefused::Problems(problems)) }
         });
         let line = match changed {
-            Err(ChangeRefused::Unreadable(error)) => reply_error(id, &error, &[]),
-            Err(ChangeRefused::Problems(problems)) => reply_error(id, &settings_refused(problems.len()), &problems),
+            Err(ChangeRefused::Unreadable(error)) => error_line(id, &error),
+            Err(ChangeRefused::Problems(problems)) => {
+                reply_error(id, &settings_refused(problems.len()).into(), &problems)
+            }
             Ok(settings) => match self.store.write_settings(&settings) {
-                Err(error) => reply_error(id, &format!("settings.json could not be written: {error}"), &[]),
+                Err(error) => error_line(id, &format!("settings.json could not be written: {error}")),
                 Ok(()) => {
                     self.slots.set_capacity(settings.file_phase_concurrency as usize);
                     // Nobody may go on by it, but it moves the times of the jobs in line.
@@ -6313,7 +6390,7 @@ impl Owner {
         let state = job.record.state.clone();
         match &state {
             State::Failed { .. } if job.failed_with_its_disc_out() => {
-                self.reply(client, id, Err(waits_for_its_disc(job_id)))
+                self.reply(client, id, Err(waits_for_its_disc(job_id).into()))
             }
             State::Failed { from, .. } if reduce(&state, &Event::Retry).is_ok() => {
                 if from.is_disc_phase() {
@@ -6335,7 +6412,7 @@ impl Owner {
                 self.reply(client, id, Ok(Value::Null));
             }
             waiting if waiting.is_waiting() => self.queue_check(client, id, CheckWork::Recheck(job_id.to_string())),
-            other => self.reply(client, id, Err(no_retry(job_id, other))),
+            other => self.reply(client, id, Err(no_retry(job_id, other).into())),
         }
     }
 
@@ -6402,6 +6479,10 @@ impl Owner {
         }
         self.slots.leave(id);
         self.store.job_log(id, line);
+        // An answer that waited is gone, and its job is held as before (RF-R5). A Retry's job has failed.
+        if self.jobs.get(id).is_some_and(|job| matches!(job.record.state, State::NeedsReview { .. })) {
+            self.publish(id);
+        }
         self.grant_next();
     }
 
@@ -6427,7 +6508,8 @@ impl Owner {
     /// slot is free for it (design part 5.7); the job then holds the slot.
     fn wait_for_slot(&mut self, id: &str, event: Event) {
         // T36-R16: a job granted its place for an event that waits for the token already waits; a second Retry adds
-        // nothing (an approval is refused before it comes here, `already_answered`).
+        // nothing. An approval is refused before it comes here (`already_answered`), by `on_request`, or by
+        // `take_approval` when TMDb was asked for it.
         if self.placed.contains(id) {
             return;
         }
@@ -6435,6 +6517,10 @@ impl Owner {
         self.slots.join(id);
         self.paces.due = true;
         self.grant_next();
+        // RF-R5: no transition tells the clients that an answer was taken and waits.
+        if self.waits_with_answer(id) {
+            self.publish(id);
+        }
     }
 
     /// `cancel` (design part 9.4, R-A7, S78): refused for a job with no running step, naming its state, and for a
@@ -6452,11 +6538,11 @@ impl Owner {
         let at = live.or_else(stopping);
         let Some(worker) = at.map(|at| &mut self.workers[at]) else {
             let refusal = no_running_step(job_id, &job.record.state);
-            return self.reply(client, id, Err(refusal));
+            return self.reply(client, id, Err(refusal.into()));
         };
         let tag = main_tag(&worker.tags);
         if tag == "CheckSpace" || tag == "Eject" {
-            return self.reply(client, id, Err(not_cancellable(job_id, &tag)));
+            return self.reply(client, id, Err(not_cancellable(job_id, &tag).into()));
         }
         match &mut worker.cancelled {
             Some(cancelled) => cancelled.replies.push((client, id)),
@@ -6471,22 +6557,29 @@ impl Owner {
     }
 
     /// `discard` (phase 3 design, part 6.8): refused, in this order, for a job the owner does not hold (`no_job`), for
-    /// a job with a step running, the worker of its current generation or one a `cancel` is stopping, as `cancel` finds
-    /// it (`discard_running`, which names `cancel`), and for a job whose state the reducer does not discard
-    /// (`no_discard`: only a held, a failed or a waiting job). Otherwise ReviewDiscarded is fed through `feed`, so
-    /// Discarded is persisted before anything else happens, and the reply is `ok` once it is; its DeleteJobData is
-    /// answered on this thread (`delete_job_data`). A transition that could not be persisted is answered with
-    /// `discard_not_persisted` and the job keeps its state. Def: P3-T10. Use: P3-T15, P3-T16.
+    /// a `stamp` of a sheet that is no longer the job's (`check_stamp`, RF-R3), for a job with a step running, the
+    /// worker of its current generation or one a `cancel` is stopping, as `cancel` finds it (`discard_running`, which
+    /// names `cancel`), and for a job whose state the reducer does not discard (`no_discard`: only a held, a failed or
+    /// a waiting job). Otherwise ReviewDiscarded is fed through `feed`, so Discarded is persisted before anything else
+    /// happens, and the reply is `ok` once it is; its DeleteJobData is answered on this thread (`delete_job_data`). A
+    /// transition that could not be persisted is answered with `discard_not_persisted` and the job keeps its state.
+    /// Def: P3-T10. Use: P3-T15, P3-T16.
     ///
     /// With `remember` (phase 4 design, parts 8.4 and 12; T43-R17, T43-R18) a job that is not held is refused with
-    /// `not_held_to_remember`, after the two refusals above. Otherwise the file `Remembered { fingerprint, tmdb,
+    /// `not_held_to_remember`, after the first three refusals. Otherwise the file `Remembered { fingerprint, tmdb,
     /// titles: [] }` replaces the disc's remembered file before anything else happens, with no TMDb request, and a
     /// write that fails refuses the discard with its error: the job stays held and nothing of it is deleted. Since the
     /// file is written first, a transition that is then not persisted (`discard_not_persisted`, or a stop between the
     /// two) leaves the job held with the disc's remembered file already replaced by the identity alone; a retry writes
     /// the same file, and a later filing of the disc replaces it again. Changed: phase 4 pull request 3, Task 8.
-    fn discard(&mut self, job_id: &str, remember: Option<TmdbIdentity>) -> Result<Value, String> {
+    fn discard(
+        &mut self,
+        job_id: &str,
+        remember: Option<TmdbIdentity>,
+        stamp: Option<&str>,
+    ) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        self.check_stamp(job_id, stamp)?;
         let generation = job.generation;
         let running =
             |worker: &Worker| worker.job == job_id && (worker.generation == generation || worker.cancelled.is_some());
@@ -6714,7 +6807,7 @@ impl Owner {
     }
 
     /// `rip_again` (design part 9.4): RipAgain for a job past its disc phase, which arms it; refused otherwise.
-    fn rip_again(&mut self, job_id: &str) -> Result<Value, String> {
+    fn rip_again(&mut self, job_id: &str) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         if reduce(&job.record.state, &Event::RipAgain).is_err() {
             return Err(no_rip_again(job_id, &job.record.state));
@@ -6724,8 +6817,9 @@ impl Owner {
     }
 
     /// `review_action` (design part 9.4, P25, S82; phase 3 design, parts 6.4 to 6.6; rulings T32-R1, T34-R11;
-    /// phase 4 design, part 8.6): `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses a job
-    /// whose approval waits for TMDb with `already_answered`), any other action refused (`not_a_review_action`). The
+    /// phase 4 design, part 8.6): `approve` here, `refinalise` in `refinalise` (`on_request`, which first refuses the
+    /// stamp of a sheet that is no longer the job's, `check_stamp`, and then a job whose approval waits for TMDb or for
+    /// the token, `already_answered`), any other action refused (`not_a_review_action`). The
     /// checks run on the owner thread (`approval`). An approval with nothing in it, of a job that was asked nothing,
     /// waits for the slot at once and is answered `ok`. An approval whose answers need a record that is not in hand
     /// (`record_source`: the identity's record, or a season the answers name, T43-R13) waits in `answering` while
@@ -6784,9 +6878,9 @@ impl Owner {
         job_id: &str,
         action: &str,
         given: Given<'_>,
-    ) -> Result<Option<PendingApproval>, String> {
+    ) -> Result<Option<PendingApproval>, Refusal> {
         if action != "approve" {
-            return Err(not_a_review_action(action));
+            return Err(not_a_review_action(action).into());
         }
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let after_copy = match job.record.state {
@@ -6796,10 +6890,12 @@ impl Owner {
         };
         // T36-R10: no title is extracted yet at a hold after the copy, so a label is refused before anything else.
         if after_copy && !is_empty_value(given.labels) {
-            return Err(review_doc::tracks_after_copy(job_id));
+            let about = first_labelled(job.record.plan.as_ref(), given.labels);
+            return Err(Refusal { about, ..review_doc::tracks_after_copy(job_id) });
         }
         let reasons = job_summary(&job.record).review_reasons;
         let record = job.record.clone();
+        let stamp = given.stamp.map(str::to_string);
         let (answers, labels) = read_answers(given.overrides, given.labels)?;
         let job_dir = self.store.job_dir(job_id);
         let facts = self.doc_facts(job_id, answered_with(&answers), None).ok_or_else(|| no_job(job_id))?;
@@ -6810,7 +6906,7 @@ impl Owner {
             let (asked, named) = asked_and_named(&doc, &facts.settings, given.named)?;
             let time_unix = self.parts.host.now_unix();
             let entries = Vec::new();
-            return Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy }));
+            return Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp }));
         }
         let recorded = has_answers_on_what_to_keep(&facts.settings);
         let named_nothing = given.named.is_empty() || !recorded;
@@ -6834,7 +6930,7 @@ impl Owner {
         let (asked, named) = asked_and_named(&doc, &facts.settings, given.named)?;
         // A labels file that does not read is refused before TMDb is asked or anything is written.
         review_store::read_labels(&job_dir)?;
-        Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy }))
+        Ok(Some(PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp }))
     }
 
     /// An approval whose answers need a record that is not in hand waits in `answering` while `spawn_fetch` fetches the
@@ -6855,7 +6951,7 @@ impl Owner {
         self.answering.insert(job_id.to_string(), pending);
         let sender = self.sender.clone();
         let job = job_id.to_string();
-        let reply = move |fetched: Result<Fetched, String>| {
+        let reply = move |fetched: Result<Fetched, Refusal>| {
             let _ = sender.send(Msg::IdentityFetched { client, id, job, fetched });
         };
         let (http, token) = (Arc::clone(&self.parts.http), self.parts.secrets.get("tmdb_token"));
@@ -6867,7 +6963,7 @@ impl Owner {
     /// request answered. A fetch that was refused (sentence 18, or 27 for a season) refuses the request and nothing is
     /// saved; a fetched record is taken with the approval (`take_approval`). Def: phase 3 pull request 4, Task 11.
     /// Changed: phase 4 pull request 3, Task 7.
-    fn identity_fetched(&mut self, client: u64, id: Option<u64>, job_id: &str, fetched: Result<Fetched, String>) {
+    fn identity_fetched(&mut self, client: u64, id: Option<u64>, job_id: &str, fetched: Result<Fetched, Refusal>) {
         let answer = match (self.answering.remove(job_id), fetched) {
             (None, _) => Err(no_job(job_id)),
             (Some(_), Err(refusal)) => Err(refusal),
@@ -6886,7 +6982,7 @@ impl Owner {
     /// title answers is saved through it: an approval (`take_approval`) and a re-filing (`refile_kept`, F1). Def: phase
     /// 4 pull request 3, Task 7 (from phase 3 pull request 6, Task 9's `approval`). Changed: phase 4 pull request 4,
     /// Task 8 (words only).
-    fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, String> {
+    fn named_answers(&self, job_id: &str, answers: Overrides, tmdb: Option<TmdbRecord>) -> Result<Overrides, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let facts = self.doc_facts(job_id, answered_with(&answers), tmdb).ok_or_else(|| no_job(job_id))?;
         let job_dir = self.store.job_dir(job_id);
@@ -6896,31 +6992,38 @@ impl Owner {
     }
 
     /// An approval taken (phase 3 design, part 6.4; ruling T34-R11; phase 4 design, part 8.6). Everything that can
-    /// still refuse runs first: a job the owner no longer holds (`no_job`), a job no longer held at the disposition
-    /// gate (`not_held`, a job discarded while TMDb was asked among them), a labels file that does not read, and the
-    /// answers checked again and named for every title with the record they need (`named_answers`), so an approval
-    /// that answers one title of a show's sheet files every wanted title. Then the job takes the library folder it
-    /// began without, at either hold (`take_missing_folder`, which can refuse too). Then a record to save (`fetched`:
-    /// one TMDb was asked for now, or the one the job's last sheet fetched) is saved, its files and its lines in
-    /// `lookup-status.txt` written and the job's lookup book made again from the job folder (`take_record`, T34-E22),
-    /// and the job's sheet record is dropped; then the review is recorded in `review.json` with what was asked and what
-    /// the user named, also when there is no answer beside them (`review_store::record`), the labels appended to
-    /// `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged answers and the approved
-    /// reasons: those the sheet showed, without those `approved_with` takes out when the merged answers name another
-    /// film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails refuses the request. One
-    /// window stays (the notes' known limits): when `review.json` cannot be written after the record's files were,
-    /// those files name an identity the plan does not until an identity is answered again. An approval after the copy
-    /// needs the job still held after its copy, reads no labels file, appends no label, and its ReviewApproved carries
-    /// no approved reason (T36-R10), so a decision that still has a reason is held at the gate. Def: phase 3 pull
-    /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
-    /// request 3, Task 7; phase 4b, Task 5.
+    /// still refuse runs first: a job the owner no longer holds (`no_job`), an approval of a sheet that is no longer
+    /// the job's (`check_stamp`, RF-R3: while TMDb was asked an earlier answer went on, or the job was discarded), one
+    /// of a job whose earlier answer got its place in the slot meanwhile and waits for the token (`already_answered`,
+    /// RF-E22, as `on_request` refuses it: the stamp is the same, and that answer is the one the job goes on with), a
+    /// job no longer held as it was (`not_held`: one that was discarded or went on, when the approval has no stamp), a
+    /// labels file that does not read, and the answers checked again and named for every title with the record they
+    /// need (`named_answers`), so an approval that answers one title of a show's sheet files every wanted title. Then
+    /// the job takes the library folder it began without, at either hold (`take_missing_folder`, which can refuse too).
+    /// Then a record to save (`fetched`: one TMDb was asked for now, or the one the job's last sheet fetched) is saved,
+    /// its files and its lines in `lookup-status.txt` written and the job's lookup book made again from the job folder
+    /// (`take_record`, T34-E22), and the job's sheet record is dropped; then the review is recorded in `review.json`
+    /// with what was asked and what the user named, also when there is no answer beside them (`review_store::record`),
+    /// the labels appended to `review-labels.json`, and the job waits for the slot with `ReviewApproved`, the merged
+    /// answers and the approved reasons: those the sheet showed, without those `approved_with` takes out when the
+    /// merged answers name another film or show (PU-1, PU-2), while `review.json` keeps all of them. A write that fails
+    /// refuses the request. One window stays (the notes' known limits): when `review.json` cannot be written after the
+    /// record's files were, those files name an identity the plan does not until an identity is answered again. An
+    /// approval after the copy needs the job still held after its copy, reads no labels file, appends no label, and its
+    /// ReviewApproved carries no approved reason (T36-R10), so a decision that still has a reason is held at the gate.
+    /// Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task
+    /// 9; phase 4 pull request 3, Task 7; phase 4b, Task 5; the review page's answers, task 2.
     fn take_approval(
         &mut self,
         job_id: &str,
         pending: PendingApproval,
         fetched: Option<Fetched>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
+        self.check_stamp(job_id, pending.stamp.as_deref())?;
+        if self.placed.contains(job_id) {
+            return Err(already_answered(job_id));
+        }
         let held = if pending.after_copy { Held::AfterCopy } else { Held::DispositionGate };
         if job.record.state != (State::NeedsReview { held }) {
             return Err(not_held(job_id, &job.record.state));
@@ -6931,7 +7034,7 @@ impl Owner {
         if !pending.after_copy {
             review_store::read_labels(&job_dir)?;
         }
-        let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy } = pending;
+        let PendingApproval { answers, entries, asked, named, reasons, time_unix, after_copy, stamp: _ } = pending;
         let answers = self.named_answers(job_id, answers, fetched.as_ref().map(|fetched| fetched.record.clone()))?;
         let saved = review_store::saved(&job_dir)?;
         self.take_missing_folder(job_id, answers.identity.or(saved.identity))?;
@@ -7005,7 +7108,7 @@ impl Owner {
                 return self.reviews.push(spawn_check(context, main, shares, now, reply));
             }
         };
-        let reply = move |fetched: Result<Fetched, String>| {
+        let reply = move |fetched: Result<Fetched, Refusal>| {
             let checked = fetched.map(|fetched| (checked_rip(&context, &main, shares.as_ref(), now), Some(fetched)));
             let _ = sender.send(Msg::RefileChecked { client, id, job, checked });
         };
@@ -7023,7 +7126,7 @@ impl Owner {
         job_id: &str,
         given: Given<'_>,
         now: u64,
-    ) -> Result<(PendingRefile, JobContext), String> {
+    ) -> Result<(PendingRefile, JobContext), Refusal> {
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         if job.record.state != State::Filed {
             return Err(not_filed(job_id, &job.record.state));
@@ -7075,7 +7178,7 @@ impl Owner {
         client: u64,
         id: Option<u64>,
         job_id: &str,
-        checked: Result<(RipState, Option<Fetched>), String>,
+        checked: Result<(RipState, Option<Fetched>), Refusal>,
     ) {
         let answer = self.refile_kept(job_id, checked);
         self.reply(client, id, answer);
@@ -7086,8 +7189,8 @@ impl Owner {
     fn refile_kept(
         &mut self,
         job_id: &str,
-        checked: Result<(RipState, Option<Fetched>), String>,
-    ) -> Result<Value, String> {
+        checked: Result<(RipState, Option<Fetched>), Refusal>,
+    ) -> Result<Value, Refusal> {
         let pending = self.refiles.remove(job_id);
         let job = self.jobs.get(job_id).ok_or_else(|| no_job(job_id))?;
         let mut pending = pending.ok_or_else(|| no_job(job_id))?;
@@ -7124,7 +7227,7 @@ impl Owner {
         let job_dir = self.store.job_dir(id);
         let PendingRefile { answers, entries, named, reasons, time_unix, fetched } = pending;
         if let Some(fetched) = &fetched {
-            let job = self.jobs.get(id).ok_or_else(|| no_job(id))?;
+            let job = self.jobs.get(id).ok_or_else(|| no_job(id).message)?;
             take_record(&job_dir, fetched, &job.lookups, &self.parts.host.local_date())?;
         }
         // The re-filing is taken, so the job's sheet record is dropped whether or not one was saved (T43-R14).
@@ -7141,6 +7244,8 @@ impl Owner {
     fn refile_not_saved(&mut self, id: &str, error: &str) {
         self.slots.leave(id);
         self.store.job_log(id, &format!("refinalise: {error}; the job stays as it is filed"));
+        // RF-R5: no answer waits any more.
+        self.publish(id);
     }
 
     /// A forced shutdown drops every re-filing that waits for the slot, with its unsaved answers (ruling T33-E19): it
@@ -7149,6 +7254,7 @@ impl Owner {
         for id in std::mem::take(&mut self.refile_saves).into_keys() {
             self.slot_events.remove(&id);
             self.slots.leave(&id);
+            self.publish(&id);
         }
     }
 
@@ -7437,7 +7543,7 @@ impl Owner {
                     self.store.log(text);
                 }
                 let answer = answer.map(|row| serde_json::to_value(row).unwrap_or(Value::Null));
-                self.reply(client, id, answer);
+                self.reply(client, id, answer.map_err(Refusal::from));
             }
             CheckOutcome::Folders { second, folders, selftest } => {
                 self.keep_selftest(&selftest);
@@ -7445,7 +7551,7 @@ impl Owner {
             }
             CheckOutcome::Panicked(text) => {
                 self.store.log(&format!("a check panicked: {text}"));
-                self.reply(client, id, Err(format!("the check panicked: {text}")));
+                self.reply(client, id, Err(format!("the check panicked: {text}").into()));
             }
         }
         if !self.stopping {
@@ -7608,7 +7714,7 @@ impl Owner {
             if wait {
                 return self.wait_to_stop(asker, &running);
             }
-            return self.reply(asker.client, asker.id, Err(steps_running(&running)));
+            return self.reply(asker.client, asker.id, Err(steps_running(&running).into()));
         }
         self.parts.asked.store(true, Ordering::SeqCst);
         let reason = asker.reason;
@@ -7752,7 +7858,7 @@ impl Owner {
         self.push_overview();
         self.stop_command(askers, reason);
         for PendingCheck { client, id, .. } in std::mem::take(&mut self.checks) {
-            self.reply(client, id, Err(STOPPING.to_string()));
+            self.reply(client, id, Err(STOPPING.to_string().into()));
         }
         self.say_stopping_and_close(reason);
         self.stopping = true;
@@ -7791,7 +7897,7 @@ impl Owner {
             return;
         };
         self.kill_command(&command);
-        self.reply(command.client, command.id, Err(STOPPING.to_string()));
+        self.reply(command.client, command.id, Err(STOPPING.to_string().into()));
         if askers.iter().all(|asker| asker.client != command.client) {
             self.parts.clients.close_after(command.client, stopping_line(reason));
         }

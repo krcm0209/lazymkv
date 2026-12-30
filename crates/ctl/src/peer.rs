@@ -4,6 +4,7 @@
 use std::io::{BufRead, Write};
 
 use lazymkv_core::ipc::{engine_version, read_reply, Envelope, Reply, Snapshot, PROTOCOL_VERSION};
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::settings::SettingsProblem;
 use lazymkv_platform::{IpcConnector, IpcStream};
 use serde_json::Value;
@@ -27,8 +28,8 @@ pub(crate) struct Peer {
 pub(crate) enum Failure {
     /// The connection closed, or a line could not be read: exit 4, with this text on standard error.
     Gone(String),
-    /// The engine answered `error`: exit 1.
-    Refused { message: String, problems: Vec<SettingsProblem> },
+    /// The engine answered `error`: exit 1. `code` says what was wrong, where the engine has a code for it.
+    Refused { message: String, problems: Vec<SettingsProblem>, code: Option<RefusalCode> },
 }
 
 impl Failure {
@@ -39,7 +40,7 @@ impl Failure {
                 let _ = writeln!(err, "{message}");
                 4
             }
-            Failure::Refused { message, problems } => {
+            Failure::Refused { message, problems, .. } => {
                 print_refusal(err, &message, &problems);
                 1
             }
@@ -79,8 +80,8 @@ impl Peer {
         loop {
             match self.read()? {
                 Reply::Ok { id: Some(answered), result } if answered == id => return Ok(result),
-                Reply::Error { id: Some(answered), message, problems } if answered == id => {
-                    return Err(Failure::Refused { message, problems });
+                Reply::Error { id: Some(answered), message, problems, code, .. } if answered == id => {
+                    return Err(Failure::Refused { message, problems, code });
                 }
                 _ => {}
             }

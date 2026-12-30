@@ -92,7 +92,8 @@ Rust's own linker, which CI does not use.
 
 ## Caches
 
-GitHub keeps 10 GB for the repository, drops the oldest first, and drops what nobody used for seven days.
+GitHub keeps 10 GB for the repository, drops first what no run has read for the longest time, and drops what nobody
+read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry that no run read lasted about 40 hours.
 
 - **Only `main` saves**, with one exception. What a pull request saves is of no use to any other, and the app's cache
   alone is nearly 2 GB. The exception is the OCR models: a pull request that changes them must save them for its own
@@ -100,13 +101,45 @@ GitHub keeps 10 GB for the repository, drops the oldest first, and drops what no
 - **FFmpeg and the menu runtime** are saved under a digest of everything they are built from. A pull request takes them
   from there; their files must still have the SHA-256 values in `packaging/tools.json`. **A run for a `v*` tag never
   reads them.** It builds from the sources. A run started by hand builds them too.
-- **The one cache a release reads holds the OCR models**, as before. The build compares both files with the SHA-256
-  values in the source, and the release's assembly does so again.
+- **A release reads two caches: the OCR models and the kept downloads.** The build compares both models with the
+  SHA-256 values in the source, and the release's assembly does so again. The next part is about the downloads.
 - **When a saved build is gone**, pull requests build FFmpeg and the menu runtime twice again. That costs minutes and
   nothing else. Starting the **FFmpeg** and **Menu runtime** workflows by hand on `main` saves them again.
 
+## When a download server is down
+
+`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256: MKVToolNix and the
+source archives, 60 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes to the
+address only when it has no good copy.
+
+- **A copy is checked like a download.** Every use compares the file with its SHA-256 in the manifest, wherever it came
+  from. A copy with other bytes is not used.
+- **The two build scripts do not know of the copies.** They are inputs of the digests that the proofs on the Windows
+  machine are recorded under, so changing them would undo those proofs. The jobs put a small program named `curl` in
+  front of the real one. It hands a script the copy, and the script checks the SHA-256 as ever.
+- **Only `main` saves the copies**, in a job of `ci.yml` that looks for them on every push. When a server is down just
+  then, nothing is saved, the run stays green, and the next push tries again. Starting **CI** by hand on `main` does the
+  same.
+- **When the copies are gone**, a pull request or a release downloads from the addresses, with six more tries over 90
+  seconds or longer. It can then fail while a server is down.
+- **When the manifest changes**, a pull request uses the old copies for what did not change and downloads the rest.
+
+These still come from outside on every run that needs them:
+
+| What | From | Where |
+|---|---|---|
+| The Rust toolchain and the crates | static.rust-lang.org, crates.io | Nearly every job |
+| Actions, and the tests' FFmpeg | GitHub | Nearly every job; the tests |
+| MKVToolNix for the tests, the cross-compilers | Ubuntu's package servers | The Linux tests; the builds of FFmpeg and the menu runtime |
+| The FFmpeg that makes layer 2's input files | Chocolatey | `ffmpeg.yml`, which the Release dry run and a release call |
+| FFmpeg and MKVToolNix | Homebrew | The macOS tests |
+
 ## What was tried or looked at and left out
 
+- **More tries alone, for a server that is down.** On 2026-12-29 and 2026-12-30 the server of FreeType's sources failed
+  four tries over one to three minutes.
+- **A second address for FreeType's sources.** The address is an input of the menu runtime's digest, so a new one would
+  undo its proof on the Windows machine.
 - **Skipping CodeQL for documents.** The pull request would stay blocked.
 - **Caching compiled crates for the tests.** The crates.io crates compile in under a minute.
 - **More test threads.** Eight in place of four saved 90 seconds, and some of the engine's tests depend on time.

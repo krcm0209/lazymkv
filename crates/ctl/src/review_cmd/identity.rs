@@ -1,4 +1,5 @@
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{self, IdentityCandidate, PointKind, IDENTITY_ID};
 use serde_json::json;
@@ -10,8 +11,6 @@ use super::{Session, NOT_A_CHOICE, NUMBER_NAME};
 
 /// The most rows of a search that are printed, and that a number can pick (T34-R13).
 const SEARCH_ROWS: usize = 10;
-/// How the engine's refusal of a search that TMDb did not answer starts (sentence 8 gives it back with a full stop).
-const TMDB_SILENT: &str = "TMDb did not answer (";
 
 /// What the owner typed at the identity question.
 pub(super) enum Identified {
@@ -111,7 +110,8 @@ impl Session<'_> {
         let reply = ask(self.connector, "identity_search", json!({"job": self.job, "query": text}));
         let result = match reply {
             Ok(result) => result,
-            Err(Failure::Refused { message, .. }) if message.starts_with(TMDB_SILENT) => {
+            // Sentence 8 is the engine's refusal with a full stop.
+            Err(Failure::Refused { message, code: Some(RefusalCode::TmdbSilent), .. }) => {
                 let _ = writeln!(self.out, "{message}.");
                 return Ok(None);
             }

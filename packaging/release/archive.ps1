@@ -2,12 +2,13 @@
 # whose SHA-256 (Secure Hash Algorithm 256) is pinned, listing and choosing an archive's entries, and fetching
 # mkvmerge.exe alone from the MKVToolNix portable archive that packaging/tools.json names. assemble.ps1 dot-sources it
 # for its steps 1 and 2, and ffmpeg.yml's smoke job dot-sources it for the mkvmerge.exe its layer 2 tests run, so the
-# two fetch and check that archive with the same code (the review of pull request #21 (X8)).
+# two fetch and check that archive with the same code (the review of pull request #21 (X8)). ci.yml's Windows tests get
+# mkvmerge.exe and their FFmpeg with it too.
 #
 #   Get-Sha256 <file>                         the file's SHA-256, lower-case hex.
 #   Get-UrlLeaf <url>                         the URL's last segment.
-#   Get-Pinned <url> <sha256> <file>          downloads the URL to the file with curl.exe, trying again after
-#                                             any error; fails unless the file's SHA-256 is the pinned one.
+#   Get-Pinned <url> <sha256> <file>          writes the URL's file to <file>, from main's kept copy or with
+#                                             curl.exe; fails unless its SHA-256 is the pinned one.
 #   Get-ArchiveEntries <archive> <name>       the archive's file entries named exactly <name>, from 7-Zip's listing.
 #   Select-TopEntry <archive> <name>          the one entry <top folder>\<name>; fails unless there is exactly one.
 #   Get-Mkvmerge <manifest> <downloads> <out> fetches the manifest's portable archive into <downloads>, extracts
@@ -29,13 +30,24 @@ function Get-UrlLeaf([string]$Url) {
     return $Url.Substring($Url.LastIndexOf('/') + 1)
 }
 
-# fetch: downloads $Url to $File with curl.exe and fails unless its SHA-256 is $Sha256.
+# fetch: writes $Url's file to $File and fails unless its SHA-256 is $Sha256. LAZYMKV_DOWNLOADS may name a folder of
+# copies, each named after its SHA-256 (.github/actions/kept-downloads). A copy with the right bytes is taken in place
+# of a download, so a server that is down stops nothing.
 function Get-Pinned([string]$Url, [string]$Sha256, [string]$File) {
-    Write-Host "fetching $Url"
-    # Tried again after any error, a missing file too: an address may send each request on to another mirror, and one
-    # mirror may lack the file (FreeType's does).
-    & curl.exe --fail --location --silent --show-error --retry 3 --retry-all-errors --output $File $Url
-    if ($LASTEXITCODE -ne 0) { throw "curl.exe could not download $Url (exit $LASTEXITCODE)" }
+    $kept = "$env:LAZYMKV_DOWNLOADS\$Sha256"
+    if ($env:LAZYMKV_DOWNLOADS -and (Test-Path -LiteralPath $kept -PathType Leaf) -and
+        (Get-Sha256 $kept) -eq $Sha256) {
+        Write-Host "taking the kept copy of $Url"
+        Copy-Item -LiteralPath $kept -Destination $File
+    } else {
+        Write-Host "fetching $Url"
+        # Tried again after any error, a missing file too: an address may send each request on to another mirror, and
+        # one mirror may lack the file (FreeType's does). A server that says nothing for two minutes counts as a failed
+        # try.
+        & curl.exe --fail --location --silent --show-error --retry 6 --retry-delay 15 --retry-all-errors `
+            --connect-timeout 30 --speed-limit 1 --speed-time 120 --output $File $Url
+        if ($LASTEXITCODE -ne 0) { throw "curl.exe could not download $Url (exit $LASTEXITCODE)" }
+    }
     $got = Get-Sha256 $File
     if ($got -ne $Sha256) { throw "$Url has SHA-256 $got, not the pinned $Sha256" }
     Write-Host "  SHA-256 $got, as pinned"

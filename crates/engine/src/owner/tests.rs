@@ -6,6 +6,7 @@ use crate::StepResult;
 use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, NotifyEvent, State, WaitReason};
 use lazymkv_core::plan::Mode;
+use lazymkv_core::refusal::RefusalCode;
 use serde_json::json;
 
 mod pace;
@@ -1179,14 +1180,16 @@ fn a_folder_that_a_request_names_is_checked_against_the_list_or_for_its_shape() 
         assert_eq!(kept, named, "the words are kept as they were given");
         Ok(())
     };
+    // Both refusals of the folder's word are about the folder (RF-R6).
+    let not_in_list = |message: String| Err(Refusal::new(RefusalCode::FolderNotInList, message).about("folder"));
     let no_answer = |word: &str| {
-        Err(format!("\"{word}\" is not an answer for folder (a number from the list, or new)"))
+        not_in_list(format!("\"{word}\" is not an answer for folder (a number from the list, or new)"))
     };
     for identity in [None, Some(film(900001))] {
         assert_eq!((taken(identity, "1"), taken(identity, "new")), (Ok(()), Ok(())));
         assert_eq!(taken(identity, "yes"), no_answer("yes"));
         let refused = "there is no folder 2 on this sheet: answer with 1 or new".to_string();
-        assert_eq!(taken(identity, "2"), Err(refused));
+        assert_eq!(taken(identity, "2"), not_in_list(refused));
     }
     for word in ["1", "2", "new"] {
         assert_eq!(taken(Some(film(900002)), word), Ok(()), "{word}");

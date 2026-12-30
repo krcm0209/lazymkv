@@ -320,7 +320,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
-    use lazymkv_core::ipc::{reply_error, reply_ok, STOPPING};
+    use lazymkv_core::ipc::{error_line, reply_ok, STOPPING};
     use lazymkv_core::testsupport::Scratch;
     use lazymkv_dev::evidence::Ctx;
     use lazymkv_platform::fakes::{FakePc, MemoryConnector, MemoryIpc};
@@ -491,7 +491,7 @@ mod tests {
         let expected = ways().map(|(payload, _)| ("shutdown".to_string(), payload));
         assert_eq!(*asked.lock().unwrap(), expected);
         assert_eq!(engine.connections(), 3, "each on a connection of its own");
-        let (engine, _) = answers(|id| reply_error(Some(id), "a step runs", &[]));
+        let (engine, _) = answers(|id| error_line(Some(id), "a step runs"));
         let pipe = engine.pipe(SOON);
         for (payload, most) in ways() {
             assert_eq!(pipe.shutdown(&payload, most), Answer::Refused("a step runs".into()), "{payload}");
@@ -502,7 +502,7 @@ mod tests {
     /// It ends by itself, so nobody has to hear of it.
     #[test]
     fn an_engine_that_is_stopping_has_not_refused() {
-        let (engine, _) = answers(|id| reply_error(Some(id), STOPPING, &[]));
+        let (engine, _) = answers(|id| error_line(Some(id), STOPPING));
         let pipe = engine.pipe(SOON);
         for (payload, most) in ways() {
             assert_eq!(pipe.shutdown(&payload, most), Answer::Nobody, "{payload}");
@@ -681,7 +681,7 @@ mod tests {
     /// Setup waits for this code with a page of its own, so no other failure has it.
     #[test]
     fn a_disc_in_work_has_a_code_of_its_own() {
-        let (engine, asked) = answers(|id| reply_error(Some(id), "a step runs", &[]));
+        let (engine, asked) = answers(|id| error_line(Some(id), "a step runs"));
         let stop = |words: &[&str]| {
             let argv = [&["setup", "stop"], words].concat();
             ctl_over(&argv, Some(&runs(ENGINE_AND_APP)), Arc::new(engine.connector.clone()))
@@ -706,7 +706,7 @@ mod tests {
     /// TS-R22.
     #[test]
     fn setup_is_watched_before_the_first_question() {
-        let (engine, asked) = answers(|id| reply_error(Some(id), "a step runs", &[]));
+        let (engine, asked) = answers(|id| error_line(Some(id), "a step runs"));
         let pc = FakePc { others: vec![7], ..runs(ENGINE) };
         let stop = |pid: &str| {
             let argv = ["setup", "stop", "--watch", pid];
