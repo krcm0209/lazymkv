@@ -25,7 +25,7 @@ Nothing here touches the mini PC.
 
 ## What the trials showed
 
-Three trials on 2026-12-30, on a spare PC with Windows 11 Home 26H2 (26300), with the protection off and on. "The user" is the account that signs in, "the hidden account" the one Windows makes for its raised programs.
+Four trials on 2026-12-30, on a spare PC with Windows 11 Home 26H2 (26300), with the protection off and on. "The user" is the account that signs in, "the hidden account" the one Windows makes for its raised programs.
 
 | | With the protection on |
 |---|---|
@@ -34,7 +34,7 @@ Three trials on 2026-12-30, on a spare PC with Windows 11 Home 26H2 (26300), wit
 | Over SSH | A raised program is the user's own account, as without the protection |
 | A start task with highest rights | Made for the user, it starts by itself at sign-in, asks nothing, and runs as the hidden account. Made for the hidden account, it never starts |
 | Files | What a raised program makes belongs to Administrators, as before |
-| The desktop | A raised program may open the desktop's program and start a child of it. With variables made from that program's token, the child has the user's own folders |
+| The desktop | A raised program may open the desktop's program and start a child of it. With variables made from that program's token, the child has the user's own folders. It needs no `SeDebugPrivilege`: PowerShell, in which the trials ran, turns that on by itself, and the fourth trial turned it off first |
 | The show event | The user can signal an event whose rights name the user's SID |
 | Passwords, start task | It reads the user's store. It can neither store (1312) nor delete (1168). That is so without the protection too |
 | Passwords, a window raised by a question | It has a store of its own, not the user's |
@@ -362,7 +362,7 @@ fn passwords_that_stay_with_the_user_are_named() {
 With the owner at the PC. Each line is asked by name before it is done. The protection is on there.
 
 - [ ] **Step 1: Put it there.** The Setup file of this pull request's dry run, checked against its digest. MKVToolNix, unless the release has FFmpeg do its work by then.
-- [ ] **Step 2: Install.** Setup, started by a double click, names the user on its page, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front.
+- [ ] **Step 2: Install.** Setup, started by a double click, names the user on its page, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front. A link in the app opens in the user's own browser.
 - [ ] **Step 3: Self-test:** MakeMKV and the drive are fine, and the key is found. Then the key is changed to a wrong one in MakeMKV and back: the next check says so without a restart, and is fine again (Review Focus 2).
 - [ ] **Step 4: The NAS:** `share-login` in an ordinary window, then the self-test, a restart, and the self-test again. Only a test folder that the owner names is written to.
 - [ ] **Step 5: One disc,** from the tray to the library folder.
