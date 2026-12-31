@@ -556,7 +556,7 @@ Needs the owner's yes by name: the package on the mini PC, one disc, and the eng
 *Note of 2026-12-31:* step 1 was done with the package of `3ca60afc`, before the installer came in and `scripts/engine-task.ps1` went. A later package is installed with its Setup file.
 
 - [x] **Step 1:** Install the dry run's package as the last one was installed, with the `engine-task.ps1` of the same commit: an older one refuses a package without `resources\mkvmerge.exe` (stop the engine first; `ffmpeg.exe` and `ffprobe.exe` must be the new ones). `lazymkvctl selftest`: every line good, no `mkvmerge` line.
-- [ ] **Step 2:** One disc of the owner's choice goes through by itself and is filed. Note the times of the copy and of the check. The owner plays the file.
+- [x] **Step 2:** One disc of the owner's choice goes through by itself and is filed. Note the times of the copy and of the check. The owner plays the file. (2026-12-31: filed without a question, copy 45 minutes, check 56 seconds; the notes have the rest. The owner's look is written in the pull request.)
 - [ ] **Step 3:** A review of the whole branch. Ask for the merge. After it: tell the session of krcm0209/lazymkv#116 that it is not needed, and ask the owner whether to close it.
 
 ## Coverage of the report's five conditions

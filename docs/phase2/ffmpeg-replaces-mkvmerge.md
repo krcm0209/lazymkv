@@ -197,6 +197,21 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 - The owner's answer of 2026-12-27, that the libraries' sources are attached too, is no longer needed. The two licence questions about `mkvmerge.exe`, libdvdcss and OpenSSL beside the GPL 2, fall away with it.
 - A test on every system fails when the release's scripts, the installer's, the workflow or the gate name MKVToolNix or `mkvmerge` again, or when the manifest gets a `mkvtoolnix` block. It takes the place of the test that held the assembly to the list (MR4-E6).
 
+### One disc, start to finish
+
+On 2026-12-31 a 4K disc of the owner's went through the installed engine by itself, from the drive into the test library, without a question. The package was the dry run's of `3ca60afc`, which holds no `mkvmerge.exe`; its self-test had 17 good lines of 17. The film has Dolby Vision and TrueHD Atmos. The owner's settings leave extras out, so this run copied none.
+
+| Step | Time |
+|---|---|
+| The rip: 64.7 GiB, 8 picture and sound tracks, 9 subtitle tracks, 16 chapters | 69 min |
+| The measuring of the sound tracks | 36 min |
+| FFmpeg's copy: 4 tracks, 61.6 GiB | 45 min |
+| The quick check: the header, the counts and three pieces | 56 s |
+
+The copy ran at 1.4 GiB a minute, about as fast as the 4K film of the first pull request's proof (1.3). The check found no difference: 10.3 million packets were read and written, as many as MakeMKV had counted.
+
+The filed film was then compared with the rip from another computer. Three jumps land on the same pictures. At four places the sound was decoded from both, two seconds each: all samples are equal, 383,808 in all, and the place where a jump cuts the sound differs by 0.8 to 1.3 ms, also near the end, so nothing drifts. What the owner says of the picture and the sound is in the pull request.
+
 ### What stayed
 
 - What the second pull request says under "Where mkvmerge is still named" holds, but for the release.
