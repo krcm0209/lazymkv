@@ -14,7 +14,7 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Point, Role, ScrollHandle, SharedString, Stateful,
+    IntoElement, ParentElement as _, Point, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Text, Window, div,
 };
 use lazymkv_app_model::layout;
@@ -307,7 +307,7 @@ impl Review {
             let field = self.fields.entry(key.clone()).or_insert_with(|| {
                 let state = new_field(label, false, window, cx);
                 let key = key.clone();
-                let _heard = cx.subscribe(&state, move |main, state, event, cx| {
+                let _heard = cx.subscribe(&state, move |main, state, event: &InputEvent, cx| {
                     main.review.heard(&key, &state, event, cx);
                 });
                 Field { state, text: FieldText::default(), _heard }
@@ -661,7 +661,7 @@ fn text_of(id: &'static str, texts: &[String]) -> Option<Div> {
 }
 
 /// What the answers so far come to, in a box of its own. Nothing says by itself that it changed.
-fn your_answer(said: &str, skin: &Skin) -> Stateful<Div> {
+fn your_answer(said: &str, skin: &Skin) -> impl IntoElement {
     let palette = &skin.look.palette;
     // The words before the colon are always the same.
     let (name, answer) = said.split_once(": ").map_or((None, said), |(name, answer)| (Some(name), answer));
