@@ -255,14 +255,15 @@ impl MainPage {
             .h_full()
             .pl(rem(side))
             .child(self.name(skin));
+        let high = bar_height(width);
         if !layout::pages_in_bar(width) {
-            return bar(ROW, row, skin, window).debug_selector(|| "bar".into());
+            return bar(high, row, skin, window).debug_selector(|| "bar".into());
         }
         // The buttons keep the mouse from the bar behind them, or Windows would move the window by them.
         let ways = self.ways(skin, cx).into_iter().map(|button| button.occlude()).collect();
         let runs = layout::running_in_bar(width).then(|| running(self.shown.status().running, skin));
         let row = row.pr(rem(beside_the_buttons(width, side, skin.factor()))).child(at_both_ends(ways, runs));
-        bar(BAR, row, skin, window).debug_selector(|| "bar".into())
+        bar(high, row, skin, window).debug_selector(|| "bar".into())
     }
 
     /// The row below the bar where that has no room for the pages' buttons. It scrolls with the page. Here the buttons
@@ -516,8 +517,7 @@ impl Render for MainPage {
             .children(two_rows.then(|| self.second_row(side, &skin, window, cx)))
             .child(self.main(review, width, side, &skin, window));
         // The page has all of the window but the bar.
-        let bar = skin.whole(if two_rows { ROW } else { BAR });
-        let view = size(window_size.width, window_size.height - bar);
+        let view = size(window_size.width, window_size.height - skin.whole(bar_height(width)));
         let carpet = skin.look.decorated.then_some(&self.carpet);
         let content = on_carpet(content, view, carpet, !self.lights_out(&skin));
         let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
@@ -548,6 +548,11 @@ impl Render for MainPage {
 /// into its place while the mouse holds it down, that one would take the press for its own.
 fn id_of(press: &Press) -> SharedString {
     SharedString::from(format!("{press:?}"))
+}
+
+/// How high the bar is in a window this wide, both in pixels at 100%.
+fn bar_height(width: f32) -> f32 {
+    if layout::pages_in_bar(width) { BAR } else { ROW }
 }
 
 /// The room to the right of Help in the bar, in pixels at 100%. The window's buttons are in the window's corner, which
