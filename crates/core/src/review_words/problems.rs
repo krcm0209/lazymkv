@@ -137,7 +137,7 @@ fn own_sound(doc: &ReviewDoc) -> String {
 pub fn refusal(doc: &ReviewDoc, code: RefusalCode, about: Option<&str>) -> Option<String> {
     let said = match code {
         RefusalCode::AnsweredAlready => "This disc was answered already.",
-        RefusalCode::OutOfDate => "This disc changed. Here are its questions as they are now.",
+        RefusalCode::OutOfDate => "Something changed on this disc.",
         RefusalCode::Busy => "One moment",
         RefusalCode::NoJob => "lazymkv does not know this disc any more.",
         RefusalCode::NotWaiting => "There is nothing to answer for this disc now.",

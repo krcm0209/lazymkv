@@ -4344,7 +4344,8 @@ pub(crate) mod tests {
         &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "2")];
     pub(crate) const ENG_PGS: &[(u32, &str)] =
         &[(1, "Subtitles"), (3, "eng"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
-    const FRA_PGS: &[(u32, &str)] = &[(1, "Subtitles"), (3, "fra"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
+    pub(crate) const FRA_PGS: &[(u32, &str)] =
+        &[(1, "Subtitles"), (3, "fra"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
 
     /// A synthetic UHD Blu-ray whose scan title 2 (playlist 00801) has video 0, English TrueHD Atmos 7.1 at 1, English
     /// stereo Dolby Digital at 8, English PGS at 9, 10 and 33, and French PGS at 11.

@@ -48,11 +48,11 @@ const USE: &str = "use";
 const ANOTHER_MOVIE: &str = "another_movie";
 const DELETE: &str = "delete";
 const KEEP_OLD: &str = "keep_old";
-const AS_IT_IS: &str = "as_it_is";
+pub(crate) const AS_IT_IS: &str = "as_it_is";
 
-/// The sheet's words for sound that the rules here speak of.
-const KEEP: &str = "keep";
-const DEFAULT: &str = "default";
+/// The sheet's words for sound that the rules here and `review_words::filed` speak of.
+pub(crate) const KEEP: &str = "keep";
+pub(crate) const DEFAULT: &str = "default";
 
 /// Who gave an answer. A later rip of the disc treats the two differently (KP3-E1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +87,16 @@ pub struct Flow {
     own_season: Option<u32>,
 }
 
+/// What the answers are for (`Flow::answered_for`): an answer that depends on one of these goes when it changes.
+#[derive(Clone, Copy)]
+struct AnsweredFor {
+    /// The movie or show answered, else the job's own.
+    work: Option<TmdbIdentity>,
+    season: Option<u32>,
+    /// The movie or show that is shown as chosen, which can also be one that the list proposes.
+    shown: Option<TmdbIdentity>,
+}
+
 impl Flow {
     /// A review of `doc`, the job's own sheet, without an answer.
     pub fn new(doc: ReviewDoc) -> Flow {
@@ -114,13 +124,14 @@ impl Flow {
     /// or show both the list's proposal and the job's own can be passed, whichever of them is shown as chosen.
     ///
     /// A few answers change another one. Another movie or show takes back what was only proposed for the season and the
-    /// first episode, and that the copy is deleted and the movie or show remembered; another season takes back what was
-    /// proposed for the first episode. A second sound track that plays first takes that from the one before it, which
-    /// stays kept. An answer about a file in the way is forgotten once its video goes to another place (RF-R17), and
-    /// one that comes after that is not kept, so the question is open again if the video comes back. "The old one" is
-    /// forgotten too once the user keeps that video by a later answer. The answer about damage is forgotten once a
-    /// damaged video is kept that it was not given for. And the copy is deleted for the movie or show that is shown as
-    /// chosen: without an answer to that question, that one counts as passed.
+    /// first episode; another season takes back what was proposed for the first episode. Once another movie or show is
+    /// shown as chosen, the answer about the copy goes, since "delete it and remember the movie" named the one before.
+    /// A second sound track that plays first takes that from the one before it, which stays kept. An answer about a
+    /// file in the way is forgotten once its video goes to another place (RF-R17), and one that comes after that is not
+    /// kept, so the question is open again if the video comes back. "The old one" is forgotten too once the user keeps
+    /// that video by a later answer. The answer about damage is forgotten once a damaged video is kept that it was not
+    /// given for. And the copy is deleted for the movie or show that is shown as chosen: without an answer to that
+    /// question, that one counts as passed.
     pub fn answer(&mut self, field: &str, word: &str, by: By) -> Result<(), Refusal> {
         let mut word = self.read(field, word.trim())?;
         if by == By::Proposal {
@@ -165,7 +176,7 @@ impl Flow {
     /// Next or Enter on `field`: its proposal becomes the answer. An answer that is there already stays. Refused where
     /// nothing is proposed, but where the field can stay open: the first episode, a title that lazymkv decides on, and
     /// one that takes no answer. Also for a field that must be chosen (`Field.must_choose`), as `lazymkvctl` takes
-    /// Enter there; the page asks for a choice instead.
+    /// Enter there; `missing` still names it, and the page asks for a choice instead.
     ///
     /// The movie or show can be accepted without its question too, since the answers after a copy of the whole disc
     /// carry it (RF-R16). Where the sheet of such a disc does not ask for it, neither does `missing`, so the program
@@ -299,8 +310,8 @@ impl Flow {
         self.given.get(field)?.word.parse().ok()
     }
 
-    /// The movie or show, and the season, that the answers are for (`forget_what_was_of_another`).
-    fn answered_for(&self) -> (Option<TmdbIdentity>, Option<u32>) {
+    /// What the answers are for now (`forget_what_was_of_another`).
+    fn answered_for(&self) -> AnsweredFor {
         let is_own = self.identity() == self.doc.identity.tmdb;
         let without_an_answer = match self.asked.season {
             // The sheet in hand was made with a season that is not answered any more, so it does not say which one the
@@ -308,7 +319,8 @@ impl Flow {
             Some(_) => self.own_season.filter(|_| is_own),
             None => self.doc.show.as_ref().and_then(|show| show.season),
         };
-        (self.identity(), self.number(SEASON_ID).or(without_an_answer))
+        let season = self.number(SEASON_ID).or(without_an_answer);
+        AnsweredFor { work: self.identity(), season, shown: self.shown_identity() }
     }
 
     /// The season that a number without one is of.
@@ -522,15 +534,17 @@ impl Flow {
 
     /// Forgets what was only proposed, or said, for another movie, show or season than the answers are for now: each
     /// answer, and each one that is taken back, comes through here with what they were for `before` (`answered_for`).
-    fn forget_what_was_of_another(&mut self, before: (Option<TmdbIdentity>, Option<u32>)) {
+    fn forget_what_was_of_another(&mut self, before: AnsweredFor) {
         let now = self.answered_for();
-        if now.0 != before.0 {
+        if now.work != before.work {
             self.drop_proposal(SEASON_ID);
-            // It was said of the other one, which would no longer be the one that is remembered.
-            self.given.remove(COPIED_ID);
         }
-        if now != before {
+        if (now.work, now.season) != (before.work, before.season) {
             self.drop_proposal(FIRST_ID);
+        }
+        // Its words named the one that was shown, which would no longer be the one that is remembered.
+        if now.shown != before.shown {
+            self.given.remove(COPIED_ID);
         }
     }
 

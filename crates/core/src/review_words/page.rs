@@ -21,7 +21,7 @@ use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
 
 pub(super) const MOVIE: &str = "Seven Quiet Kettles";
-const SHOW: &str = "Marmalade Station";
+pub(super) const SHOW: &str = "Marmalade Station";
 /// 5 January of a made-up year.
 pub(super) const DAY: u64 = 1_799_150_400;
 
@@ -63,7 +63,7 @@ pub(super) fn show(points: Value, titles: Value) -> Value {
 }
 
 /// `doc` with each key of `changes` in place of its own.
-fn with(mut doc: Value, changes: Value) -> Value {
+pub(super) fn with(mut doc: Value, changes: Value) -> Value {
     let (Some(all), Value::Object(changes)) = (doc.as_object_mut(), changes) else { panic!("not an object") };
     all.extend(changes);
     doc
@@ -172,7 +172,7 @@ pub(super) fn with_sound(tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc
 }
 
 /// Two subtitle tracks that were compared and do not match.
-fn two_that_differ(facts: Value) -> ReviewDoc {
+pub(super) fn two_that_differ(facts: Value) -> ReviewDoc {
     let two = [(9, 1224), (10, 1410)].map(|(place, lines)| subtitles(1, place, "regular", lines, "alignment"));
     with_tracks("subtitles", two.to_vec(), facts)
 }
@@ -239,7 +239,7 @@ fn with_extras(mut doc: ReviewDoc, sure: u32, asked: bool) -> ReviewDoc {
 }
 
 /// A sheet whose only point takes no answer, so that what it says stands on the last page.
-fn unasked(kind: &str, facts: Value) -> Value {
+pub(super) fn unasked(kind: &str, facts: Value) -> Value {
     with(point(kind, None, &[], facts), json!({"answerable": false}))
 }
 
@@ -265,7 +265,7 @@ pub(super) fn picked(kind: &str, count: u32) -> ReviewDoc {
     read(with(doc, json!({"not_ripped": count})))
 }
 
-fn unknown_disc() -> ReviewDoc {
+pub(super) fn unknown_disc() -> ReviewDoc {
     let mut doc = movie(json!([point("identity", None, &["identity"], json!(["identity_unknown"]))]), json!([]));
     doc["identity"]["tmdb"] = json!(null);
     doc["identity"]["candidates"] = json!([
@@ -278,7 +278,7 @@ fn unknown_disc() -> ReviewDoc {
 }
 
 /// A movie that is longer than what the disc holds, picked in place of the job's own.
-fn too_long_for_the_disc() -> ReviewDoc {
+pub(super) fn too_long_for_the_disc() -> ReviewDoc {
     let held = json!({"seconds": 6360, "runtime_min": 179});
     let short = json!([{"what": "short_movie", "held": held}]);
     let mut doc = movie(json!([point("identity", None, &["identity"], short)]), json!([]));
@@ -286,7 +286,7 @@ fn too_long_for_the_disc() -> ReviewDoc {
     read(doc)
 }
 
-fn folders(changes: Value, facts: Value) -> ReviewDoc {
+pub(super) fn folders(changes: Value, facts: Value) -> ReviewDoc {
     let folder = with(json!({"new": format!("{MOVIE} (1994)")}), changes);
     read(with(movie(json!([point("folder", None, &["folder"], facts)]), json!([])), json!({"folder": folder})))
 }
@@ -303,7 +303,7 @@ pub(super) fn file_there(others: u32, second: Option<&str>, until: Option<u64>) 
     read(with(movie(points, json!(titles)), json!({"aside_until_unix": until})))
 }
 
-fn damaged(videos: u32, facts: Value) -> ReviewDoc {
+pub(super) fn damaged(videos: u32, facts: Value) -> ReviewDoc {
     let titles: Vec<Value> = (1..=videos).map(|number| video(number, 6360, "feature", json!([]))).collect();
     read(movie(json!([point("rip", Some(videos), &[], facts)]), json!(titles)))
 }

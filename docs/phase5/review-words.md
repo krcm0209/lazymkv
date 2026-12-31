@@ -537,7 +537,7 @@ video.
 | What it says | When |
 | - | - |
 | This disc was answered already. | somebody answered it in another window |
-| This disc changed. Here are its questions as they are now. | lazymkv found out more about the disc while you answered |
+| Something changed on this disc. | lazymkv found out more about the disc while you answered |
 | One moment | lazymkv has too much to do; the app asks again by itself |
 | lazymkv does not know this disc any more. | the disc is not in lazymkv's list any more |
 | There is nothing to answer for this disc now. | the disc goes on already, or was stopped |

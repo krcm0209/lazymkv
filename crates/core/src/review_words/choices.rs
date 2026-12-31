@@ -2,7 +2,9 @@
 
 use crate::lookup::tmdb::TmdbKind;
 use crate::remembered::TitleRole;
-use crate::review_doc::{capitalised, shown_text, DocShow, Item, ItemKind, ReviewDoc, SEASON_ID};
+use crate::review_doc::{
+    capitalised, shown_text, DocShow, IdentityCandidate, Item, ItemKind, ReviewDoc, SEASON_ID,
+};
 use crate::review_facts::Became;
 use crate::review_flow::{By, Choice, Does, Field, Flow};
 use crate::review_tv;
@@ -96,27 +98,31 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
     }
 }
 
-/// A movie or show of the list: its name, then its year and which of the two it is.
-fn this_one(doc: &ReviewDoc, word: &str) -> ChoiceText {
-    let is_it = |kind: TmdbKind, id: i64| format!("{} {id}", kind.as_str()) == word;
-    let Some(found) = doc.identity.candidates.iter().find(|each| is_it(each.kind, each.id)) else {
-        return ChoiceText { head: "This one.".to_string(), more: None };
-    };
-    let kind = match found.kind {
+/// A movie or show in words: its name, then its year and which of the two it is. It is one of the document's list, or
+/// one that a search found. Def: the plan for the review page of a movie, task 2. Use: `choice`, the desktop app.
+pub fn found(movie: &IdentityCandidate) -> ChoiceText {
+    let kind = match movie.kind {
         TmdbKind::Movie => "movie",
         TmdbKind::Tv => "TV show",
     };
-    let mut more = match found.year {
+    let mut more = match movie.year {
         Some(year) => format!("{year}, {kind}."),
         None => format!("{}.", capitalised(kind)),
     };
-    if found.last_filed {
+    if movie.last_filed {
         more.push_str(" You added a disc of this show last.");
     }
-    if found.by_label {
+    if movie.by_label {
         more.push_str(" Found by the disc's label.");
     }
-    ChoiceText { head: shown_text(&found.title), more: Some(more) }
+    ChoiceText { head: shown_text(&movie.title), more: Some(more) }
+}
+
+/// The movie or show of the list that `word` picks.
+fn this_one(doc: &ReviewDoc, word: &str) -> ChoiceText {
+    let is_it = |kind: TmdbKind, id: i64| format!("{} {id}", kind.as_str()) == word;
+    let listed = doc.identity.candidates.iter().find(|each| is_it(each.kind, each.id));
+    listed.map_or_else(|| ChoiceText { head: "This one.".to_string(), more: None }, found)
 }
 
 /// A folder of the list, by its place there.

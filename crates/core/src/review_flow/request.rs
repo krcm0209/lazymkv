@@ -46,9 +46,10 @@ pub enum Missing {
     FileInTheWay(String),
     /// This title would have no sound of the movie's own.
     OwnSound(String),
-    /// What this field, by its ID, may have wrong is not answered (`Field.must_choose`), and nothing else here is about
-    /// it: a number that TMDb does not have or whose length is far off, a movie that is too short, a damaged copy.
-    /// Nothing is refused for it. The page asks for it, since it shows nothing as chosen there (RF-R15).
+    /// What this field, by its ID, may have wrong is not answered by the user, or only passed by Next or Enter
+    /// (`Field.must_choose`), and nothing else here is about it: a number that TMDb does not have or whose length is
+    /// far off, a movie that is too short, a damaged copy. Nothing is refused for it. The page asks for it, since it
+    /// shows nothing as chosen there (RF-R15).
     Choice(String),
 }
 
@@ -72,9 +73,9 @@ impl Words {
 
 impl Flow {
     /// What has to be answered before an approval does more than hold the job again, in the order of the questions.
-    /// What stands counts, but where it may be bad (`Field.must_choose`), and what is only proposed does not until it
-    /// is accepted. It is about the sheet in hand, so while another one is wanted (`wants`) that comes first. Empty for
-    /// a copy that is deleted.
+    /// What stands counts, and what is only proposed does not until it is accepted. Where it may be bad
+    /// (`Field.must_choose`) neither counts, only the user's own word. It is about the sheet in hand, so while another
+    /// one is wanted (`wants`) that comes first. Empty for a copy that is deleted.
     pub fn missing(&self) -> Vec<Missing> {
         if self.deletes() {
             return Vec::new();
@@ -123,10 +124,11 @@ impl Flow {
         !changing.is_empty() && !answers_of(&self.doc, &changing).is_ok_and(nothing)
     }
 
-    /// The movie or show to remember for the disc, when that is chosen with the deletion of its copy.
+    /// The movie or show to remember for the disc, when that is chosen with the deletion of its copy: the one that is
+    /// shown as chosen, which is the one that the words of that answer name.
     pub fn remembers(&self) -> Option<TmdbIdentity> {
         let chosen = self.asks_what_was_copied() && self.says(COPIED_ID, DELETE_AND_REMEMBER);
-        self.identity().filter(|_| chosen)
+        self.shown_identity().filter(|_| chosen)
     }
 
     /// Whether the answers delete the copy: by a word, or since the only title that is kept gives way to the file that
@@ -312,7 +314,7 @@ impl Flow {
 
     /// The answer that the track `item` of `title` has, and whether its title is one of a group: its own, else the
     /// one of the group's first title at its place, unless the titles are asked one by one.
-    pub(super) fn track_answer(&self, title: &DocTitle, item: &Item) -> (Option<&Given>, bool) {
+    pub(crate) fn track_answer(&self, title: &DocTitle, item: &Item) -> (Option<&Given>, bool) {
         let kind = if item.kind == ItemKind::Audio { PointKind::Audio } else { PointKind::Subtitles };
         let mut points = self.doc.points.iter().filter(|point| point.kind == kind && point.group.len() > 1);
         let group = points.find(|point| members(point).contains(&title.key));
@@ -459,8 +461,8 @@ impl Flow {
         missing.extend(alike(roles.len(), same, |at| roles[at].0.key.clone()));
     }
 
-    /// The fields of `question` that have to be chosen (RF-R15) and are not, but for a title that `missing` names
-    /// already or that gives way to the file that is there, and for one that offers no answer.
+    /// The fields of `question` that have to be chosen (RF-R15) and are not by the user, but for a title that `missing`
+    /// names already or that gives way to the file that is there, and for one that offers no answer.
     fn choices_missing(&self, question: Option<Question>, missing: &mut Vec<Missing>) {
         let is_settled = |id: &str| {
             let Some((title, _)) = self.item(id) else { return false };
@@ -472,7 +474,8 @@ impl Flow {
                 })
         };
         let open = question.into_iter().flat_map(|question| question.fields).filter(|field| {
-            field.must_choose && field.given.is_none() && !field.choices.is_empty() && !is_settled(&field.id)
+            let is_chosen = field.given.as_ref().is_some_and(|given| given.by == By::User);
+            field.must_choose && !is_chosen && !field.choices.is_empty() && !is_settled(&field.id)
         });
         let choices: Vec<Missing> = open.map(|field| Missing::Choice(field.id)).collect();
         missing.extend(choices);

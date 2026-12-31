@@ -1,0 +1,501 @@
+{
+  "format": "lazymkv review document v3",
+  "job": "job-1",
+  "held": "gate",
+  "since_unix": 1799150400,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "tmdb": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "candidates": [
+      {
+        "kind": "movie",
+        "id": 900001,
+        "title": "Seven Quiet Kettles",
+        "year": 1994
+      }
+    ],
+    "searched": true
+  },
+  "reasons": [
+    "title_ambiguous",
+    "path_collision"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "titles",
+      "reasons": [
+        "title_ambiguous",
+        "path_collision"
+      ],
+      "title_key": null,
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 title",
+        "t02-00802 title",
+        "t03-00803 title",
+        "t04-00804 title"
+      ],
+      "facts": [
+        {
+          "what": "reason",
+          "reason": "title_ambiguous"
+        },
+        {
+          "what": "reason",
+          "reason": "path_collision"
+        },
+        {
+          "what": "one_name",
+          "titles": [
+            "t01-00801",
+            "t02-00802",
+            "t03-00803"
+          ]
+        }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t01-00801",
+      "scan_title": 1,
+      "seconds": 7920,
+      "chapters": 12,
+      "bytes": 65835000000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t01-00801\\title_t01.mkv",
+      "sound_not_listed": true,
+      "final_path": "\\\\homeserver\\media\\Movies\\Seven Quiet Kettles (1994) {tmdb-900001}\\Seven Quiet Kettles (1994) {tmdb-900001} - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t01-00801 title",
+          "kind": "title",
+          "title": 1,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t01-00801\\title_t01.mkv",
+          "describe": "",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "proposed": "feature",
+          "tmdb_diff": {
+            "minutes": 0,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        },
+        {
+          "id": "t01-00801 audio 1",
+          "kind": "audio",
+          "title": 1,
+          "stream": 1,
+          "path": null,
+          "describe": "",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 3",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 3,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        }
+      ],
+      "tracks": [
+        {
+          "stream": 1,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "TrueHD",
+          "channels": 8,
+          "became": {
+            "as": "kept_sound"
+          },
+          "first": true,
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 2,
+          "kind": "audio",
+          "language": "fra",
+          "codec": "Dolby Digital",
+          "channels": 6,
+          "became": {
+            "as": "left_out_sound",
+            "why": {
+              "why": "unwanted_language"
+            },
+            "by_rules": true
+          },
+          "order": 2,
+          "place": 2
+        },
+        {
+          "stream": 3,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1224,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "count",
+            "by_rules": true
+          },
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 4,
+          "kind": "subtitles",
+          "language": "fra",
+          "codec": "PGS",
+          "became": {
+            "as": "left_out_subtitles",
+            "why": {
+              "why": "other_language"
+            },
+            "by_rules": true
+          },
+          "place": 2
+        }
+      ]
+    },
+    {
+      "key": "t02-00802",
+      "scan_title": 2,
+      "seconds": 8760,
+      "chapters": 12,
+      "bytes": 72817500000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t02-00802\\title_t02.mkv",
+      "sound_not_listed": true,
+      "final_path": "\\\\homeserver\\media\\Movies\\Seven Quiet Kettles (1994) {tmdb-900001}\\Seven Quiet Kettles (1994) {tmdb-900001} - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t02-00802 title",
+          "kind": "title",
+          "title": 2,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t02-00802\\title_t02.mkv",
+          "describe": "",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "proposed": "cut",
+          "tmdb_diff": {
+            "minutes": 14,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        },
+        {
+          "id": "t02-00802 audio 1",
+          "kind": "audio",
+          "title": 2,
+          "stream": 1,
+          "path": null,
+          "describe": "",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t02-00802 sub 3",
+          "kind": "subtitle",
+          "title": 2,
+          "stream": 3,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        }
+      ],
+      "tracks": [
+        {
+          "stream": 1,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "TrueHD",
+          "channels": 8,
+          "became": {
+            "as": "kept_sound"
+          },
+          "first": true,
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 2,
+          "kind": "audio",
+          "language": "fra",
+          "codec": "Dolby Digital",
+          "channels": 6,
+          "became": {
+            "as": "left_out_sound",
+            "why": {
+              "why": "unwanted_language"
+            },
+            "by_rules": true
+          },
+          "order": 2,
+          "place": 2
+        },
+        {
+          "stream": 3,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1224,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "count",
+            "by_rules": true
+          },
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 4,
+          "kind": "subtitles",
+          "language": "fra",
+          "codec": "PGS",
+          "became": {
+            "as": "left_out_subtitles",
+            "why": {
+              "why": "other_language"
+            },
+            "by_rules": true
+          },
+          "place": 2
+        }
+      ]
+    },
+    {
+      "key": "t03-00803",
+      "scan_title": 3,
+      "seconds": 7080,
+      "chapters": 12,
+      "bytes": 58852500000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t03-00803\\title_t03.mkv",
+      "sound_not_listed": true,
+      "final_path": "\\\\homeserver\\media\\Movies\\Seven Quiet Kettles (1994) {tmdb-900001}\\Seven Quiet Kettles (1994) {tmdb-900001} - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t03-00803 title",
+          "kind": "title",
+          "title": 3,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\extract\\t03-00803\\title_t03.mkv",
+          "describe": "",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "proposed": "cut",
+          "tmdb_diff": {
+            "minutes": -14,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        },
+        {
+          "id": "t03-00803 audio 1",
+          "kind": "audio",
+          "title": 3,
+          "stream": 1,
+          "path": null,
+          "describe": "",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t03-00803 sub 3",
+          "kind": "subtitle",
+          "title": 3,
+          "stream": 3,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        }
+      ],
+      "tracks": [
+        {
+          "stream": 1,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "TrueHD",
+          "channels": 8,
+          "became": {
+            "as": "kept_sound"
+          },
+          "first": true,
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 2,
+          "kind": "audio",
+          "language": "fra",
+          "codec": "Dolby Digital",
+          "channels": 6,
+          "became": {
+            "as": "left_out_sound",
+            "why": {
+              "why": "unwanted_language"
+            },
+            "by_rules": true
+          },
+          "order": 2,
+          "place": 2
+        },
+        {
+          "stream": 3,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1224,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "count",
+            "by_rules": true
+          },
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 4,
+          "kind": "subtitles",
+          "language": "fra",
+          "codec": "PGS",
+          "became": {
+            "as": "left_out_subtitles",
+            "why": {
+              "why": "other_language"
+            },
+            "by_rules": true
+          },
+          "place": 2
+        }
+      ]
+    },
+    {
+      "key": "t04-00804",
+      "scan_title": 4,
+      "seconds": 6000,
+      "chapters": 12,
+      "bytes": 49875000000,
+      "staged_path": null,
+      "not_extracted": true,
+      "final_path": null,
+      "role": "not_wanted",
+      "items": [
+        {
+          "id": "t04-00804 title",
+          "kind": "title",
+          "title": 4,
+          "stream": null,
+          "path": null,
+          "describe": "",
+          "stands": "not_wanted",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "in_doubt": true
+        }
+      ]
+    }
+  ],
+  "with_choices": true,
+  "stamp": "5e7e00000000000b-199400000000000b",
+  "built_for": {
+    "identity": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "another": false,
+    "all": false
+  },
+  "disc_name": "SEVEN_QUIET_KETTLES"
+}

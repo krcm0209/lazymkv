@@ -1,0 +1,253 @@
+{
+  "format": "lazymkv review document v3",
+  "job": "job-1",
+  "held": "after_copy",
+  "since_unix": 1799150400,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "tmdb": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "candidates": [
+      {
+        "kind": "movie",
+        "id": 900001,
+        "title": "Seven Quiet Kettles",
+        "year": 1994
+      }
+    ],
+    "searched": true
+  },
+  "reasons": [
+    "title_ambiguous",
+    "copy_hash_errors"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "titles",
+      "reasons": [
+        "title_ambiguous",
+        "copy_hash_errors"
+      ],
+      "title_key": null,
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 title",
+        "t02-00802 title",
+        "t03-00803 title",
+        "t04-00804 title",
+        "t05-00805 title"
+      ],
+      "facts": [
+        {
+          "what": "reason",
+          "reason": "title_ambiguous"
+        },
+        {
+          "what": "reason",
+          "reason": "copy_hash_errors"
+        },
+        {
+          "what": "copied_whole"
+        }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t01-00801",
+      "scan_title": 1,
+      "seconds": 7920,
+      "chapters": 12,
+      "bytes": 65835000000,
+      "segments": "10,11",
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00010.m2ts",
+      "final_path": null,
+      "role": "",
+      "items": [
+        {
+          "id": "t01-00801 title",
+          "kind": "title",
+          "title": 1,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00010.m2ts",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "tmdb_diff": {
+            "minutes": 0,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        }
+      ]
+    },
+    {
+      "key": "t02-00802",
+      "scan_title": 2,
+      "seconds": 8760,
+      "chapters": 12,
+      "bytes": 72817500000,
+      "segments": "20,21",
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00020.m2ts",
+      "final_path": null,
+      "role": "",
+      "items": [
+        {
+          "id": "t02-00802 title",
+          "kind": "title",
+          "title": 2,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00020.m2ts",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "tmdb_diff": {
+            "minutes": 14,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        }
+      ]
+    },
+    {
+      "key": "t03-00803",
+      "scan_title": 3,
+      "seconds": 1500,
+      "chapters": 12,
+      "bytes": 12468750000,
+      "segments": "30,31",
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00030.m2ts",
+      "final_path": null,
+      "role": "",
+      "items": [
+        {
+          "id": "t03-00803 title",
+          "kind": "title",
+          "title": 3,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00030.m2ts",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "tmdb_diff": {
+            "minutes": -107,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        }
+      ]
+    },
+    {
+      "key": "t04-00804",
+      "scan_title": 4,
+      "seconds": 1200,
+      "chapters": 12,
+      "bytes": 9975000000,
+      "segments": "40,41",
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00040.m2ts",
+      "final_path": null,
+      "role": "",
+      "items": [
+        {
+          "id": "t04-00804 title",
+          "kind": "title",
+          "title": 4,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\backup\\BDMV\\STREAM\\00040.m2ts",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "tmdb_diff": {
+            "minutes": -112,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        }
+      ]
+    },
+    {
+      "key": "t05-00805",
+      "scan_title": 5,
+      "seconds": 900,
+      "chapters": 12,
+      "bytes": 7481250000,
+      "segments": "50,51",
+      "staged_path": null,
+      "missing_from_copy": true,
+      "final_path": null,
+      "role": "",
+      "items": [
+        {
+          "id": "t05-00805 title",
+          "kind": "title",
+          "title": 5,
+          "stream": null,
+          "path": null,
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": [
+            {
+              "kind": "note",
+              "text": "not in the copy's scan"
+            }
+          ],
+          "tmdb_diff": {
+            "minutes": -117,
+            "tmdb_minutes": 132
+          },
+          "in_doubt": true
+        }
+      ]
+    }
+  ],
+  "with_choices": true,
+  "stamp": "5e7e00000000000e-199400000000000e",
+  "built_for": {
+    "identity": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "another": false,
+    "all": false
+  },
+  "disc_name": "SEVEN_QUIET_KETTLES"
+}
