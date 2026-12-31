@@ -9,18 +9,20 @@ use std::time::Duration;
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_core::lang::bibliographic;
-use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::files::FileHeader;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 
+use crate::copy_check::TrackPair;
 use crate::ffmpeg::ceiling_passed;
 use crate::record::{Keep, LineAction, RunResult, ToolCtx};
 use crate::run::{
-    code_text, cut_short_in, first_said, mark_and_text, not_read_to_its_end, run_paused, run_while_moving, Moving,
+    code_text, cut_short_in, error_in, first_said, mark_and_text, not_read_to_its_end, run_paused, run_while_moving,
+    Moving,
 };
 
 /// The message of a final file's copy killed because its size had not grown for `limits.no_line` (FM-R13). Def: FM-4.
-/// Use: FM-4, FM-13.
+/// Use: FM-4, FM-12.
 pub const COPY_STALLED: &str = "ffmpeg wrote nothing for stall_timeout_s and was killed";
 
 /// How both copies begin, up to the rip's path. `-y`, since FFmpeg otherwise leaves an old file as it is and ends with
@@ -63,36 +65,36 @@ fn copy_args(raw: &Path, ids: &[i64], chapters: bool, options: Vec<String>, to: 
     args
 }
 
+/// The tracks of `layout` in the rip and in the finished file, in the layout's order. `staged` maps each layout stream
+/// to the raw file's track (S60); `Err` when a stream has none. Def: FM-13. Use: FM-13.
+pub fn track_pairs(layout: &Layout, staged: &VerifyReport) -> Result<Vec<TrackPair>, String> {
+    let pair = |(finished, track): (u32, &OutputTrack)| {
+        let raw = staged.pairs.iter().find(|(stream, _)| *stream == track.stream).and_then(|(_, id)| *id);
+        let rip = raw.and_then(|id| u32::try_from(id).ok());
+        let rip = rip.ok_or_else(|| format!("stream {} has no track in the staged file", track.stream))?;
+        Ok(TrackPair { rip, finished, kind: track.kind })
+    };
+    (0..).zip(&layout.tracks).map(pair).collect()
+}
+
 /// The arguments of the copy of one staged title into its finished file (design part 5.7 step 13; spec 8.10): the
 /// layout's tracks in the layout's order, each with its language in the form that Matroska asks for (FM-R2), its name
 /// and all its marks, so that nothing MakeMKV wrote is left over (FM-R8), and the chapters when the layout keeps them.
-/// `staged` maps each layout stream to the raw file's track (S60); it gives `Err` when its tracks did not match the
-/// scan title or a layout stream has no track. `header` is the rip's: its video track's codec decides on `-bsf:v`, see
-/// `keeps_vc1` (FM-R12). Def: FM-4. Use: FM-6, FM-13.
+/// `staged` gives each layout stream's track in the raw file (`track_pairs`); it gives `Err` when its tracks did not
+/// match the scan title or a layout stream has no track. `header` is the rip's: it says which video tracks get
+/// `DECODING_ORDER`, see `order_filters` (FM-R12). Def: FM-4. Changed: FM-12. Use: FM-6, FM-12.
 pub fn final_args(
     partial: &Path,
     layout: &Layout,
     staged: &VerifyReport,
-    header: &MkvmergeIdent,
+    header: &FileHeader,
     raw: &Path,
 ) -> Result<Vec<String>, String> {
     if !staged.tracks_ok {
         return Err("the staged file's tracks did not match its scan title, so no track ID is known".to_string());
     }
-    let mut ids = Vec::new();
-    for track in &layout.tracks {
-        let id = staged
-            .pairs
-            .iter()
-            .find(|(stream, _)| *stream == track.stream)
-            .and_then(|(_, id)| *id)
-            .ok_or_else(|| format!("stream {} has no track in the staged file", track.stream))?;
-        ids.push(id);
-    }
-    let mut options = Vec::new();
-    if !keeps_vc1(layout, &ids, header)? {
-        options.extend(["-bsf:v".to_string(), DECODING_ORDER.to_string()]);
-    }
+    let ids: Vec<i64> = track_pairs(layout, staged)?.iter().map(|pair| pair.rip.into()).collect();
+    let mut options = order_filters(layout, &ids, header)?;
     for (place, track) in layout.tracks.iter().enumerate() {
         options.extend([
             format!("-metadata:s:{place}"),
@@ -106,23 +108,23 @@ pub fn final_args(
     Ok(copy_args(raw, &ids, layout.chapters_kept, options, partial))
 }
 
-/// Whether a video track of the layout is VC-1, by the rip's header; `ids` are the layout's tracks in the rip. FFmpeg
-/// takes the times of such a track for decoding times. With `DECODING_ORDER` it would write wrong ones and end as if
-/// all were well; without it they come out as they are, or the copy fails (FM-R12). `-bsf:v` reaches every video track,
-/// so one that is VC-1 decides for all. `Err` when the header does not name a video track of the layout, or the layout
-/// has none: the answer is not guessed.
-fn keeps_vc1(layout: &Layout, ids: &[i64], header: &MkvmergeIdent) -> Result<bool, String> {
-    let mut codecs = Vec::new();
-    for (_, id) in layout.tracks.iter().zip(ids).filter(|(track, _)| track.kind == StreamKind::Video) {
-        let track = header.tracks.iter().find(|track| track.id == *id && track.r#type == "video");
-        codecs.push(track.map(|track| track.codec.as_str()).ok_or_else(|| {
+/// `DECODING_ORDER` for each video track of the layout that is not VC-1 by the rip's header (FM-R12, FM-R26); `ids` are
+/// the layout's tracks in the rip. FFmpeg takes the times of a VC-1 track for decoding times. With the filter it would
+/// write wrong ones and end as if all were well; without it they come out as they are, or the copy fails. The number
+/// behind `-bsf:v:` counts the video tracks of the new file: an extra is kept whole, so it can hold several, or none.
+/// `Err` when the header does not name a video track of the layout: the answer is not guessed.
+fn order_filters(layout: &Layout, ids: &[i64], header: &FileHeader) -> Result<Vec<String>, String> {
+    let videos = layout.tracks.iter().zip(ids).filter(|(track, _)| track.kind == StreamKind::Video);
+    let mut options = Vec::new();
+    for (place, (_, id)) in videos.enumerate() {
+        let track = header.tracks.iter().find(|track| track.id == *id && track.r#type == "video").ok_or_else(|| {
             format!("the rip's header names no video track {id}, so it is not known how to copy its times")
-        })?);
+        })?;
+        if track.codec != "VC-1" {
+            options.extend([format!("-bsf:v:{place}"), DECODING_ORDER.to_string()]);
+        }
     }
-    if codecs.is_empty() {
-        return Err("the layout keeps no video track".to_string());
-    }
-    Ok(codecs.contains(&"VC-1"))
+    Ok(options)
 }
 
 /// The track's marks as `-disposition` takes them, `0` for none. The last two are a sound track's alone (the
@@ -164,8 +166,8 @@ pub fn copied_bytes(line: &str) -> Option<u64> {
 /// new file has grown, its size over `raw_bytes`, at most 1, goes to `ctx.on_progress`; none does when `raw_bytes` is
 /// 0 (FM-R11). `Err` holds, in this order: `CANCELLED`; `COPY_STALLED` when the file has not grown for
 /// `limits.no_line` (FM-R13); for any exit code but 0 `ffmpeg exited with code <c>`, and behind it ` (<text>)` when the
-/// errors name a reason, see `copied_whole`; the sentence of `not_read_to_its_end` for the rip (FM-R9); and `ffmpeg
-/// changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-13.
+/// errors name a reason, or the sentence of a full disk, see `copied_whole`; the sentence of `not_read_to_its_end` for
+/// the rip (FM-R9); and `ffmpeg changed times while it copied (<text>)` (FM-R17). Def: FM-4. Use: FM-6, FM-12.
 pub fn copy_final(
     ctx: &ToolCtx,
     program: &Path,
@@ -222,9 +224,14 @@ pub fn copy_subtitles(
 /// What both copies ask of a run that ended by itself: exit code 0, and that the rip, the argument after `-i`, was read
 /// to its end. Behind any other exit code stands the first reason in the record of errors, a read that stopped early
 /// (FM-R9) or a changed time (FM-R17): `ffmpeg exited with code 234 (Non-monotonic DTS)`. That is FFmpeg's -22, and
-/// Windows shows it as -22. Without a reason, or without the record, the code stands alone.
+/// Windows shows it as -22. Without a reason, or without the record, the code stands alone. A full disk has a sentence
+/// of its own, wherever `NO_ROOM` stands among the errors.
 fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), String> {
     if run.exit_code != Some(0) {
+        let no_room = |line: &str| error_in(line).filter(|text| text.contains(NO_ROOM)).map(|_| NO_ROOM);
+        if let Ok(Some(_)) = first_said(out, no_room) {
+            return Err("there was no room left where ffmpeg was writing the new file".to_string());
+        }
         let failed = format!("ffmpeg exited with code {}", code_text(run.exit_code));
         return Err(match first_said(out, |line| cut_short_in(line).or_else(|| changed_time_in(line))) {
             Ok(Some(said)) => format!("{failed} ({said})"),
@@ -234,6 +241,9 @@ fn copied_whole(run: &RunResult, args: &[String], out: &Path) -> Result<(), Stri
     let raw = args.iter().skip_while(|arg| *arg != "-i").nth(1).map_or(Path::new(""), Path::new);
     not_read_to_its_end("ffmpeg", raw, out).map_or(Ok(()), Err)
 }
+
+/// What FFmpeg says of a full disk, in several lines of errors.
+const NO_ROOM: &str = "No space left on device";
 
 /// What FFmpeg writes when it changes a time (FM-R17), as in `Invalid DTS: 82 PTS: 42, replacing by guess` and in
 /// `Non-monotonic DTS; previous: 875, current: 873; changing to 875`. With `-xerror` the second ends the run with an
@@ -275,15 +285,31 @@ mod tests {
     }
 
     /// The rip's header with these tracks: number, kind, codec.
-    fn header(tracks: &[(i64, &str, &str)]) -> MkvmergeIdent {
+    fn header(tracks: &[(i64, &str, &str)]) -> FileHeader {
         let track = |(id, kind, codec): &(i64, &str, &str)| MkvTrack {
             id: *id, r#type: kind.to_string(), codec: codec.to_string(), properties: Default::default(),
         };
-        MkvmergeIdent { tracks: tracks.iter().map(track).collect(), chapters: vec![], container: Default::default() }
+        FileHeader { tracks: tracks.iter().map(track).collect(), chapters: vec![], container: Default::default() }
     }
 
-    fn args_of(layout: &Layout, staged: &VerifyReport, header: &MkvmergeIdent) -> Result<Vec<String>, String> {
+    fn args_of(layout: &Layout, staged: &VerifyReport, header: &FileHeader) -> Result<Vec<String>, String> {
         final_args(Path::new("film.mkv.partial"), layout, staged, header, Path::new("raw.mkv"))
+    }
+
+    /// The check after the copy and the copy's arguments take the tracks from one place.
+    #[test]
+    fn each_kept_track_has_its_number_in_both_files() {
+        let tracks = vec![track(0, StreamKind::Video, None, None), track(5, StreamKind::Subtitles, None, None),
+            track(2, StreamKind::Audio, None, None)];
+        let layout = Layout { tracks, chapters_kept: true };
+        let pair = |rip: u32, finished: u32, kind: StreamKind| TrackPair { rip, finished, kind };
+        let film = [(0, Some(0)), (1, Some(1)), (2, Some(3)), (3, None), (5, Some(4))];
+        assert_eq!(track_pairs(&layout, &staged(&film, true)),
+            Ok(vec![pair(0, 0, StreamKind::Video), pair(4, 1, StreamKind::Subtitles), pair(3, 2, StreamKind::Audio)]));
+        for lacking in [&[(0, Some(0)), (2, Some(3))][..], &[(0, Some(0)), (2, Some(3)), (5, None)]] {
+            let refused = track_pairs(&layout, &staged(lacking, true)).unwrap_err();
+            assert_eq!(refused, "stream 5 has no track in the staged file");
+        }
     }
 
     #[test]
@@ -316,7 +342,7 @@ mod tests {
             "-map", "0:0", "-map", "0:2", "-map", "0:1", "-map", "0:3",
             "-c", "copy", "-copyinkf", "-copyts", "-avoid_negative_ts", "disabled",
             "-default_mode", "passthrough", "-map_chapters", "0",
-            "-bsf:v", "setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\\,PTS-500\\,max(PREV_OUTDTS+1\\,PTS-500))",
+            "-bsf:v:0", "setts=pts=PTS:dts=if(isnan(PREV_OUTDTS)\\,PTS-500\\,max(PREV_OUTDTS+1\\,PTS-500))",
             "-metadata:s:0", "language=und", "-metadata:s:0", "title=", "-disposition:0", "default",
             "-metadata:s:1", "language=fre", "-metadata:s:1", "title=DTS-HD MA 5.1",
             "-disposition:1", "default+original",
@@ -350,31 +376,65 @@ mod tests {
         assert_eq!(after("-metadata:s:1"), ["language=und", "title="]);
     }
 
+    /// The filters among `args`, by the pictures' place in the new file.
+    fn filters(args: &[String]) -> Vec<(&str, &str)> {
+        let pairs = args.windows(2).filter(|pair| pair[0].starts_with("-bsf"));
+        pairs.map(|pair| (pair[0].as_str(), pair[1].as_str())).collect()
+    }
+
     /// FM-R12: with the filter FFmpeg would write wrong times for VC-1 and end as if all were well.
     #[test]
     fn vc1_is_copied_without_the_filter() {
-        let video = |streams: &[u32]| Layout {
-            tracks: streams.iter().map(|stream| track(*stream, StreamKind::Video, None, None)).collect(),
-            chapters_kept: true,
-        };
+        let layout = Layout { tracks: vec![track(0, StreamKind::Video, None, None)], chapters_kept: true };
         let staged = staged(&[(0, Some(0)), (1, Some(1))], true);
-        let args = |streams: &[u32], first: &str, second: &str| {
-            args_of(&video(streams), &staged, &header(&[(0, "video", first), (1, "video", second)])).unwrap()
+        let args = |first: &str, second: &str| {
+            args_of(&layout, &staged, &header(&[(0, "video", first), (1, "video", second)])).unwrap()
         };
-        let mut without = args(&[0], "MPEG-1/2", "MPEG-1/2");
-        let at = without.iter().position(|arg| arg == "-bsf:v").unwrap();
+        let mut without = args("MPEG-1/2", "MPEG-1/2");
+        let at = without.iter().position(|arg| arg == "-bsf:v:0").unwrap();
         without.drain(at..at + 2);
-        assert_eq!(args(&[0], "VC-1", "MPEG-1/2"), without, "nothing else differs");
-        let filtered = |args: Vec<String>| args.iter().any(|arg| arg == "-bsf:v");
-        assert!(filtered(args(&[0], "MPEG-1/2", "VC-1")), "a VC-1 track that is not kept does not matter");
-        assert!(!filtered(args(&[0, 1], "MPEG-1/2", "VC-1")), "the filter would reach the second track too");
+        assert_eq!(args("VC-1", "MPEG-1/2"), without, "nothing else differs");
+        let film = args("MPEG-1/2", "VC-1");
+        assert_eq!(filters(&film), [("-bsf:v:0", DECODING_ORDER)], "a VC-1 track that is not kept does not matter");
+    }
+
+    /// FM-R26: an extra keeps every track of its rip, so it can hold two kinds of picture. The number behind `-bsf:v:`
+    /// counts the pictures of the new file, whatever stands between them.
+    #[test]
+    fn each_picture_track_has_its_own_filter() {
+        let layout = |streams: &[u32]| {
+            let kind = |stream: u32| if stream == 1 { StreamKind::Audio } else { StreamKind::Video };
+            let tracks = streams.iter().map(|stream| track(*stream, kind(*stream), None, None)).collect();
+            Layout { tracks, chapters_kept: true }
+        };
+        let staged = staged(&[(0, Some(0)), (1, Some(1)), (2, Some(2))], true);
+        let args = |streams: &[u32], first: &str, second: &str| {
+            let header = header(&[(0, "video", first), (1, "audio", "AC-3"), (2, "video", second)]);
+            args_of(&layout(streams), &staged, &header).unwrap()
+        };
+        let h264 = "AVC/H.264/MPEG-4p10";
+        assert_eq!(filters(&args(&[0, 1, 2], h264, "MPEG-1/2")),
+            [("-bsf:v:0", DECODING_ORDER), ("-bsf:v:1", DECODING_ORDER)]);
+        assert_eq!(filters(&args(&[0, 1, 2], "VC-1", h264)), [("-bsf:v:1", DECODING_ORDER)]);
+        assert_eq!(filters(&args(&[0, 1, 2], h264, "VC-1")), [("-bsf:v:0", DECODING_ORDER)]);
+        assert_eq!(filters(&args(&[1, 2, 0], h264, "VC-1")), [("-bsf:v:1", DECODING_ORDER)]);
+        assert_eq!(filters(&args(&[0, 1, 2], "VC-1", "VC-1")), []);
+    }
+
+    /// FM-R26: sound alone has no pictures whose times could change.
+    #[test]
+    fn a_title_without_pictures_is_copied_without_the_filter() {
+        let layout = Layout { tracks: vec![track(1, StreamKind::Audio, None, None)], chapters_kept: true };
+        let args = args_of(&layout, &staged(&[(1, Some(0))], true), &header(&[(0, "audio", "FLAC")])).unwrap();
+        assert_eq!(filters(&args), []);
+        assert!(args.windows(2).any(|pair| pair == ["-map", "0:0"]), "{args:?}");
     }
 
     #[test]
     fn a_stream_without_a_track_is_refused() {
         let layout = |kind: StreamKind| Layout { tracks: vec![track(2, kind, None, None)], chapters_kept: true };
         let film = header(&[(0, "video", "MPEG-1/2"), (2, "audio", "VC-1")]);
-        let refused = |kind: StreamKind, id: Option<i64>, tracks_ok: bool, header: &MkvmergeIdent| {
+        let refused = |kind: StreamKind, id: Option<i64>, tracks_ok: bool, header: &FileHeader| {
             args_of(&layout(kind), &staged(&[(2, id)], tracks_ok), header).unwrap_err()
         };
         assert_eq!(refused(StreamKind::Audio, None, true, &film), "stream 2 has no track in the staged file");
@@ -384,7 +444,6 @@ mod tests {
         let unknown = "the rip's header names no video track 2, so it is not known how to copy its times";
         assert_eq!(refused(StreamKind::Video, Some(2), true, &film), unknown);
         assert_eq!(refused(StreamKind::Video, Some(2), true, &header(&[])), unknown);
-        assert_eq!(refused(StreamKind::Audio, Some(2), true, &film), "the layout keeps no video track");
     }
 
     #[test]

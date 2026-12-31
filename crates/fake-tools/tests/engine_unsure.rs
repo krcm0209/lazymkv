@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{held, refiling_end, remuxes_of, rivals_mkvmerge, title, Client};
+use common::{held, refiling_end, remux_of, remuxes_of, rivals, title, Client};
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, Held, NotifyEvent, State};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -266,11 +266,7 @@ fn a_rival_marked_not_wanted_is_not_remuxed_and_its_rip_stays() {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
     filed(&h, &id);
     assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
-    });
-    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
-    assert!(remuxed.is_empty(), "{remuxed:?}");
+    assert_eq!(["t00-00800", "t01-00801"].map(|key| remuxes_of(&h, key)), [1, 0]);
     assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
     let record = h.record(&id);
     assert_eq!(title(&record, "t01-00801").decision, None);
@@ -344,11 +340,8 @@ fn a_restart_after_the_decision_does_not_remux_the_title_not_wanted() {
     filed(&h, &id);
     assert_eq!(plan_of(&h, &id), made_again);
     assert_eq!(film_folder(&h), ["Synthetic Movie (2001) {tmdb-900001} - 1080p.mkv"]);
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "-o")
-    });
-    let remuxed: Vec<_> = remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains("t01-00801"))).collect();
-    assert!(remuxed.is_empty(), "{remuxed:?}");
+    // The film's first remux was done, and only its end was not saved.
+    assert_eq!(["t00-00800", "t01-00801"].map(|key| remuxes_of(&h, key)), [2, 0]);
     assert!(ripped(&h, &id, "t01-00801", "title_t01.mkv"));
 }
 
@@ -550,7 +543,7 @@ const THEATRICAL: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Theatrica
 /// The file of the cut "Extended Cut".
 const EXTENDED: &str = "Synthetic Movie (2001) {tmdb-900001} - 1080p Extended Cut.mkv";
 
-/// The bytes the stand-in remux writes for the title `key` once `common::rivals_mkvmerge` ran. The two titles' bytes
+/// The bytes the stand-in remux writes for the title `key` once `common::rivals` ran. The two titles' bytes
 /// differ and have one size, so a test tells by the bytes which title's remux is at a path, and the size alone tells
 /// nothing.
 fn refiled(key: &str) -> Vec<u8> {
@@ -560,7 +553,7 @@ fn refiled(key: &str) -> Vec<u8> {
 /// Sends `refinalise` for the filed job `id` with `overrides`, the stand-in remux writing `refiled` bytes per title,
 /// and waits until it is filed again.
 fn refinalised(h: &Harness, id: &str, overrides: serde_json::Value) {
-    rivals_mkvmerge(h, None);
+    rivals(h, None);
     let mut c = Client::open(h);
     c.snapshot();
     c.ok("review_action", json!({"job": id, "action": "refinalise", "overrides": overrides}));
@@ -643,7 +636,7 @@ fn a_changed_file_of_a_title_no_longer_wanted_is_left_with_a_note() {
 fn the_film_and_a_title_not_wanted_trade_places_and_no_file_is_lost() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     // Both filings write files of one size, so only the guard of T34-R15 keeps the new file when the seconds match.
-    rivals_mkvmerge(&h, None);
+    rivals(&h, None);
     let id = approved(&h, film_and_not_wanted());
     filed(&h, &id);
     assert_eq!(film_folder(&h), [PLAIN]);
@@ -670,7 +663,7 @@ fn the_film_and_a_title_not_wanted_trade_places_and_no_file_is_lost() {
 fn the_film_and_a_cut_trade_names_and_both_files_are_there() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     // Both filings write files of one size, so only the guard of T34-R15 keeps the new files when the seconds match.
-    rivals_mkvmerge(&h, None);
+    rivals(&h, None);
     let id = approved(&h, film_and_cut());
     filed(&h, &id);
     assert_two_editions(&h, &id);
@@ -1298,7 +1291,7 @@ fn a_two_title_job_held_at_filing_meets_its_own_first_file() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
     let extended = in_film_folder(&h, EXTENDED);
     let late = extended.clone();
-    h.on_spawn(&["--gui-mode", "-o", "t01-00801"], move || {
+    h.on_spawn(&remux_of("t01-00801"), move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"the owner's own cut").unwrap();
     });
@@ -1328,7 +1321,7 @@ fn a_two_title_job_held_at_filing_meets_its_own_first_file() {
     assert_eq!(cut.map(|shown| shown.key.as_str()), Some("t01-00801"));
     let words = [(collisions[0].id.clone(), "keep_both".to_string())];
     let answers = lazymkv_core::review_doc::answers_of(&doc, &words).unwrap_or_else(|message| panic!("{message}"));
-    rivals_mkvmerge(&h, None);
+    rivals(&h, None);
     let overrides = serde_json::to_value(&answers.overrides).unwrap();
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
     filed(&h, &id);
@@ -1395,7 +1388,7 @@ fn title_mut<'a>(record: &'a mut JobRecord, key: &str) -> &'a mut lazymkv_core::
 #[test]
 fn a_wanted_title_without_a_decision_fails_file_before_the_library_is_touched() {
     let h = harness(&["movie-direct", "movie-direct-rivals"]);
-    rivals_mkvmerge(&h, None);
+    rivals(&h, None);
     h.refuse_persists(|_, transition| {
         transition.event == Some(Event::FileVerified) || matches!(transition.new, State::Failed { .. })
     });
@@ -1437,7 +1430,7 @@ fn a_title_filed_before_in_library_existed_keeps_its_file_and_job_log_names_it()
         title_mut(record, "t01-00801").in_library = None;
     });
     h.restart();
-    rivals_mkvmerge(&h, None);
+    rivals(&h, None);
     let mut c = Client::open(&h);
     c.snapshot();
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": film_and_not_wanted()}));
@@ -1669,4 +1662,33 @@ fn three_alike_titles_planned_while_the_record_was_late_are_answered_as_the_film
     let again = plan_of(&h, &id);
     assert_eq!((again.kind, again.kind_source), (Kind::Movie, KindSource::Owner));
     assert_eq!((again.evidence.kind_lookup_pending, again.evidence.kind_match_fit), (false, false));
+}
+
+/// FM-9, FM-11: the review sheet's subtitle lines are read for a title whose header `mkvmerge` wrote, as in a job from
+/// before `ffprobe` read the rips. The files are swapped while the job waits.
+#[test]
+fn the_sheet_has_the_subtitle_lines_of_a_title_with_mkvmerges_header() {
+    let settings = json!({"keep_tuning_evidence": false, "drive_settle_s": 0, "drive_ready_timeout_s": 1});
+    let scenarios = ["movie-direct", "movie-direct-two-subs"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, settings);
+    // A file at the final path holds the job once its subtitles are read.
+    let target = h.library().join(common::FINAL);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"owner's").unwrap();
+    h.insert("tok0", "movie-direct");
+    h.run_until("NeedsReview");
+    let id = format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase());
+    common::swap_header(&h, &id, "t00-00800");
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let doc: ReviewDoc = serde_json::from_value(c.ok("review", json!({"job": id}))).expect("a review document");
+    let items: Vec<_> = doc.titles[0].items.iter().filter(|item| item.kind == ItemKind::Subtitle).collect();
+    assert_eq!(items.len(), 2, "{doc:?}");
+    for item in items {
+        let item = serde_json::to_value(item).unwrap();
+        let kinds: Vec<&str> =
+            item["evidence"].as_array().unwrap().iter().filter_map(|e| e["kind"].as_str()).collect();
+        assert!(kinds.contains(&"lines") && !kinds.contains(&"unread"), "{item}");
+    }
 }

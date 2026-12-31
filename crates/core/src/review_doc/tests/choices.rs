@@ -1475,11 +1475,11 @@ fn short_of(job: &JobRecord) -> Option<ShortFilm> {
 fn the_sheet_of_a_short_film_counts_a_version_left_out() {
     let film = film_of(300);
     for (other, line) in [
-        (None, "this disc holds 3 h 14 min of a film that runs 5 h. It may be one of two discs."),
+        (None, "this disc holds 3 h 14 min of a movie that runs 5 h. It may be one of two discs."),
         (
             Some("4:00:00"),
-            "the title filed as the film runs 2 h 24 min, and the film runs 5 h. Another title on this disc is long \
-             enough to be the film.",
+            "the title filed as the movie runs 2 h 24 min, and the movie runs 5 h. Another title on this disc is long \
+             enough to be the movie.",
         ),
     ] {
         let two = TwoVersions::beside(other);
@@ -1524,8 +1524,8 @@ fn a_version_left_out_is_not_got_at_by_remembering_the_film() {
     let doc = two.sheet(&job, &film, ReviewWith::default());
     assert_eq!(
         titles_point(&doc).sentence,
-        "Titles: the title filed as the film runs 2 h 24 min, and the film runs 3 h 14 min. Another title on this disc \
-         is long enough to be the film. Approving files it as it stands."
+        "Titles: the title filed as the movie runs 2 h 24 min, and the movie runs 3 h 14 min. Another title on this \
+         disc is long enough to be the movie. Approving files it as it stands."
     );
     assert_eq!(doc.not_ripped, 0);
 }

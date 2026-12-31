@@ -26,9 +26,9 @@ use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
     error_line, is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential,
-    ChannelResult, ClientKind, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification,
-    OutputStream, Overview, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason, Stopping, Tried,
-    CANCELLED, SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
+    ChannelResult, ClientKind, DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate,
+    Notification, OutputStream, Overview, Plain, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason,
+    Stopping, Tried, CANCELLED, SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -349,8 +349,9 @@ pub(crate) enum Msg {
     WaitCheck { job: String, round: u64 },
     /// A lookup round of the job ended (design part 8.3): `book.pending()`, or why the round could not run.
     RoundDone { job: String, pending: Result<(bool, bool), String> },
-    /// The eject of an already-ripped disc returned.
-    Ejected { drive: String },
+    /// The eject of an already-ripped disc returned. `stuck` is the job that ripped the disc, when the drive did not
+    /// let it go.
+    Ejected { drive: String, stuck: Option<String> },
     /// A client the serve thread accepted (design part 9.2).
     Connect(IpcStream),
     /// A client's request, with the request's id (design part 9.3).
@@ -2325,6 +2326,9 @@ struct Owner {
     slots: SlotQueue,
     /// What the expected times are made of.
     paces: Paces,
+    /// Where the clients were last told that the disc of a job is, and its drive; nothing of a job whose disc is in no
+    /// drive. It is kept without a client too: the snapshot tells the next one all of it.
+    told_places: BTreeMap<String, (DiscPlace, String)>,
     /// The jobs whose lookup round for their current Ejected entry has run and left nothing pending (R24.1).
     rounds_done: BTreeSet<String>,
     /// The jobs with a lookup round running (design part 8.3).
@@ -2455,9 +2459,13 @@ struct Owner {
     /// The rows of the folders that were closed at the first look after the start, until the second begins. Kept in
     /// memory only: a stop between the two ends it. Def: the desktop app's engine part, task 13.
     closed_folders: Vec<String>,
-    /// The messages kept until the desktop app says `hello`, in their order (WR-R10, WR-R11), in memory only. Def: the
-    /// installer's watcher, task 3. Use: the same.
+    /// The messages kept until a desktop app of the engine's own version says `hello`, in their order (WR-R10, WR-R11,
+    /// SP-E96), in memory only. Def: the installer's watcher, task 3. Use: the same.
     for_app: Vec<Notification>,
+    /// The connected apps that show what the engine tells: those of its own version (SP-E96). One of another version
+    /// passes over all of it, as an old one that is still open after an update by hand. Def and use: the desktop app's
+    /// status page, task 12.
+    apps_of_this_version: BTreeSet<u64>,
     /// What version-check.json holds, as far as it could be written; left as it is while `Parts::own_version` is None.
     /// Def: the notice about new versions, task 3. Use: the same.
     version_check: VersionCheck,
@@ -2567,6 +2575,7 @@ impl Owner {
             token: DiscToken::default(),
             slots,
             paces,
+            told_places: BTreeMap::new(),
             rounds_done: BTreeSet::new(),
             rounds_running: BTreeSet::new(),
             workers: Vec::new(),
@@ -2618,6 +2627,7 @@ impl Owner {
             app_start: None,
             closed_folders: Vec::new(),
             for_app: Vec::new(),
+            apps_of_this_version: BTreeSet::new(),
             version_check,
         };
         owner.tell_news();
@@ -2917,18 +2927,12 @@ impl Owner {
     fn run(mut self, inbox: Receiver<Msg>) {
         let mut reason = StopReason::Stop;
         if self.parts.restarted {
-            self.send_and_keep(Notification {
-                event: NotifyEvent::EngineRestarted,
-                job_id: None,
-                fingerprint: None,
-                title: None,
-                drive: None,
-                message: words::RESTARTED.to_string(),
-                time: self.parts.host.now_unix(),
-            });
+            self.send_and_keep(self.of_no_disc(NotifyEvent::EngineRestarted, &words::About::default()));
         }
         self.start_version_look(VERSION_FIRST_LOOK_MINUTES);
         self.makemkv_changed();
+        // No client is there yet, so this only notes where the discs are.
+        self.tell_moved();
         if self.parts.folders_at_start && !self.stopping {
             self.queue_check(NO_CLIENT, None, CheckWork::Folders { second: false });
         }
@@ -3081,7 +3085,7 @@ impl Owner {
             Msg::Refeed { job } => self.on_refeed(&job),
             Msg::WaitCheck { job, round } => self.on_wait_check(&job, round),
             Msg::RoundDone { job, pending } => self.on_round_done(&job, pending),
-            Msg::Ejected { drive } => self.on_ejected(&drive),
+            Msg::Ejected { drive, stuck } => self.on_ejected(&drive, stuck.as_deref()),
             Msg::Connect(stream) => self.on_connect(stream),
             Msg::Request { client, id, request } => self.on_request(client, id, request),
             Msg::Checked { client, id, outcome } => self.on_checked(client, id, outcome),
@@ -3097,6 +3101,7 @@ impl Owner {
             Msg::Gone { client } => {
                 self.kill_command_of(client);
                 self.keeper.gone(client, Instant::now());
+                self.apps_of_this_version.remove(&client);
             }
             Msg::Cleanup => self.start_cleanup(),
             Msg::CleanupDone => self.cleanup_ended(),
@@ -3141,7 +3146,7 @@ impl Owner {
                 self.on_progress(job, generation, step, title, fraction)
             }
             Msg::Pace { job, news, .. } => self.keep_speed(&job, &news),
-            Msg::Ejected { drive } => self.on_ejected(&drive),
+            Msg::Ejected { drive, stuck } => self.on_ejected(&drive, stuck.as_deref()),
             Msg::RoundDone { job, .. } => {
                 self.rounds_running.remove(&job);
                 self.retry_rounds.remove(&job);
@@ -3545,10 +3550,14 @@ impl Owner {
         }
     }
 
-    /// The eject of an already-ripped disc returned.
-    fn on_ejected(&mut self, drive: &str) {
+    /// The eject of an already-ripped disc returned. One that the drive did not let go is told of like one that was
+    /// just ripped: `already_ripped` has said that the disc comes out (SP-E106).
+    fn on_ejected(&mut self, drive: &str, stuck: Option<&str>) {
         self.ejects = self.ejects.saturating_sub(1);
         self.drive(drive).ejecting = false;
+        if let Some(id) = stuck {
+            self.notify_of_disc(id, &NotifyEvent::EjectFailed, drive);
+        }
     }
 
     /// After the restart sequence and after each message: finished threads dropped, KeepAwake held or released, and
@@ -3661,7 +3670,8 @@ impl Owner {
     /// Tells of what an update changed about what is kept, once (the what-to-keep design, part 9.7): a notification of
     /// no job while `Keep::news` has something to say and drives.json does not yet hold this set of questions as told,
     /// which it is then made to. Where drives.json was refused that cannot be written, so the snapshot alone says it
-    /// (`Overview::keep_news`). Def: what-to-keep plan 6, Task 8.
+    /// (`Overview::keep_news`). The engine mostly tells it as it starts, before the desktop app is there, so it is kept
+    /// for that one. Def: what-to-keep plan 6, Task 8.
     fn tell_news(&mut self) {
         let told = self.drive_records.told_questions.is_some_and(|set| set >= SET);
         if told || !self.drives_writable {
@@ -3670,10 +3680,13 @@ impl Owner {
         let Some(news) = news_of(&self.store.settings().0) else {
             return;
         };
-        let event = NotifyEvent::NewQuestion;
-        let message = words::message(&event, &words::About { news: Some(news), ..words::About::default() });
-        let time = self.parts.host.now_unix();
-        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
+        let about = words::About { news: Some(news), ..words::About::default() };
+        let notification = self.of_no_disc(NotifyEvent::NewQuestion, &about);
+        if !self.apps_of_this_version.is_empty() {
+            self.send(notification);
+        } else {
+            self.send_and_keep(notification);
+        }
         self.drive_records.told_questions = Some(SET);
         self.write_drives();
     }
@@ -3738,14 +3751,16 @@ impl Owner {
                     slot.waits = None;
                 }
                 let failed = NotifyEvent::Failed { class: FailureClass::Unknown };
+                let (message, plain) = words::arrival(&drive, &failure);
                 self.send(Notification {
                     event: failed,
                     job_id: None,
                     fingerprint: None,
                     title: None,
-                    message: words::arrival_message(&drive, &failure),
                     drive: Some(drive),
+                    message,
                     time: self.parts.host.now_unix(),
+                    plain: Some(plain),
                 });
             }
             Ok(arrival) if !self.is_current(&arrival) => {
@@ -3776,14 +3791,16 @@ impl Owner {
             slot.told |= tell;
             slot.waits = Some(DiscWaiting { drive: drive.clone(), label, reason });
             if tell {
+                let (message, plain) = words::answers_wait(&drive);
                 self.send(Notification {
                     event: NotifyEvent::Waiting { reason: WaitReason::Answers },
                     job_id: None,
                     fingerprint,
                     title: None,
-                    message: words::answers_wait(&drive),
                     drive: Some(drive),
+                    message,
                     time: self.parts.host.now_unix(),
+                    plain: Some(plain),
                 });
             }
         }
@@ -3902,36 +3919,25 @@ impl Owner {
     }
 
     /// `already_ripped` with the job's fields, and the eject on its own thread, outside the reducer (design part 5.4
-    /// step 3). An eject error is only logged.
+    /// step 3). An eject error is logged, and `on_ejected` tells of it.
     fn already_ripped(&mut self, id: &str, drive: &str, fingerprint: String) {
-        if let Some(job) = self.jobs.get(id) {
-            let event = NotifyEvent::AlreadyRipped;
-            self.send(Notification {
-                message: self.job_message(&event, job, drive),
-                event,
-                job_id: Some(id.to_string()),
-                fingerprint: Some(job.record.fingerprint.clone()),
-                title: title_of(&job.record),
-                drive: Some(drive.to_string()),
-                time: self.parts.host.now_unix(),
-            });
-        }
+        self.notify_of_disc(id, &NotifyEvent::AlreadyRipped, drive);
         self.drive(drive).ejecting = true;
         self.ejects += 1;
         let (ejector, store, sender) = (Arc::clone(&self.parts.ejector), Arc::clone(&self.store), self.sender.clone());
         let (drive_id, job) = (drive.to_string(), id.to_string());
         self.threads.push(thread::spawn(move || {
-            match panic::catch_unwind(AssertUnwindSafe(|| ejector.eject(&drive_id))) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    store.log(&format!("{drive_id}: the eject of an already ripped disc failed: {error}"));
+            let failed = match panic::catch_unwind(AssertUnwindSafe(|| ejector.eject(&drive_id))) {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("the eject of an already ripped disc failed: {error}")),
+                Err(payload) => {
+                    Some(format!("the eject of the disc of job {job} panicked: {}", panic_text(&*payload)))
                 }
-                Err(payload) => store.log(&format!(
-                    "{drive_id}: the eject of the disc of job {job} panicked: {}",
-                    panic_text(&*payload)
-                )),
+            };
+            if let Some(failed) = &failed {
+                store.log(&format!("{drive_id}: {failed}"));
             }
-            let _ = sender.send(Msg::Ejected { drive: drive_id });
+            let _ = sender.send(Msg::Ejected { drive: drive_id, stuck: failed.map(|_| job) });
         }));
         self.record_drive(drive, Some(fingerprint), true);
     }
@@ -4653,26 +4659,43 @@ impl Owner {
 
     /// A job's notification (design part 8.6, S42).
     fn notify_job(&self, id: &str, event: &NotifyEvent) {
+        if let Some(job) = self.jobs.get(id) {
+            self.notify_of_disc(id, event, &job.record.drive);
+        }
+    }
+
+    /// The same about the disc of `id` in `drive`, which can be another one than the record's.
+    fn notify_of_disc(&self, id: &str, event: &NotifyEvent, drive: &str) {
         let Some(job) = self.jobs.get(id) else {
             return;
         };
+        let (message, plain) = self.job_message(event, job, drive);
         self.send(Notification {
             event: event.clone(),
             job_id: Some(id.to_string()),
             fingerprint: Some(job.record.fingerprint.clone()),
             title: title_of(&job.record),
-            drive: Some(job.record.drive.clone()),
-            message: self.job_message(event, job, &job.record.drive),
+            drive: Some(drive.to_string()),
+            message,
             time: self.parts.host.now_unix(),
+            plain: Some(plain),
         });
     }
 
-    /// The words of a job's notification about the disc in `drive`, with what they need from the job folder: for a
-    /// `folder_found` hold, from its folder.json, whether a library folder that was picked is gone, and from its local
-    /// files: the disc's own name when the plan gives no sure title, and the line on the film's length for a
-    /// `film_too_short` hold. And from the job: whether its disc is in no drive, and, at the disposition gate, whether
-    /// its settings have no library folder for its kind and the engine's have one by now.
-    fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> String {
+    /// A notification of no job and no drive, with the message and the parts that `about` gives. Def: the desktop
+    /// app's status page, task 10. Use: `run`, `tell_news`, `on_version_answer`, `test_message`, `folders_looked_at`.
+    fn of_no_disc(&self, event: NotifyEvent, about: &words::About<'_>) -> Notification {
+        let (message, plain) = (words::message(&event, about), Some(words::plain(&event, about)));
+        let time = self.parts.host.now_unix();
+        Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time, plain }
+    }
+
+    /// The words of a job's notification about the disc in `drive`, whole and in their parts, with what they need from
+    /// the job folder: for a `folder_found` hold, from its folder.json, whether a library folder that was picked is
+    /// gone, and from its local files: the disc's own name when the plan gives no sure title, and the line on the
+    /// film's length for a `film_too_short` hold. And from the job: whether its disc is in no drive, and, at the
+    /// disposition gate, whether its settings have no library folder for its kind and the engine's have one by now.
+    fn job_message(&self, event: &NotifyEvent, job: &Job, drive: &str) -> (String, Plain) {
         let record = &job.record;
         let job_dir = self.store.job_dir(&record.id);
         let unsure = words::sure_title(record).is_none();
@@ -4697,8 +4720,9 @@ impl Owner {
             no_folder,
             folders: &[],
             news: None,
+            own_version: None,
         };
-        words::message(event, &about)
+        (words::message(event, &about), words::plain(event, &about))
     }
 
     /// Tells every client of a notification, whatever the settings say, since only the desktop app shows Windows'
@@ -4711,25 +4735,31 @@ impl Owner {
 
     /// Hands a notification to the notifier thread at once and keeps it for the desktop app (`send_kept`), and sends it
     /// to no client now (WR-R10, WR-R11). An app that is already connected therefore does not get it. Def: the
-    /// installer's watcher, task 3. Use: the same; the notice about new versions, task 3.
+    /// installer's watcher, task 3. Use: the same; the notice about new versions, task 3; `tell_news`.
     fn send_and_keep(&mut self, notification: Notification) {
         let _ = self.notifications.send(notification.clone());
         self.for_app.push(notification);
     }
 
-    /// Sends `client`, when it is the desktop app, the kept messages, each once. One about a new version goes only
-    /// while the overview names that version: the release may be taken back or the notice switched off by now (VN-E2).
-    /// Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
+    /// Sends `client`, when it is an app of the engine's own version (SP-E96), the kept messages, each once. One about
+    /// a new version goes only while the overview names that version: the release may be taken back or the notice
+    /// switched off by now (VN-E2). One about what is new in what to keep goes only while the overview has the same
+    /// news. Def: the installer's watcher, task 3. Use: `on_request`, after the `ok` of a `hello`.
     fn send_kept(&mut self, client: u64) {
-        if !self.keeper.is_app(client) {
+        if !self.apps_of_this_version.contains(&client) {
             return;
         }
-        let out = self.version_out(&self.store.settings().0);
+        let settings = self.store.settings().0;
+        let (out, news) = (self.version_out(&settings), news_of(&settings).map(KeepNews::text));
         for notification in std::mem::take(&mut self.for_app) {
-            if matches!(&notification.event, NotifyEvent::NewVersion { version } if out.as_ref() != Some(version)) {
-                continue;
+            let still_true = match &notification.event {
+                NotifyEvent::NewVersion { version } => out.as_ref() == Some(version),
+                NotifyEvent::NewQuestion => news.as_ref() == Some(&notification.message),
+                _ => true,
+            };
+            if still_true {
+                self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
             }
-            self.parts.clients.send(client, push_line(&Push::Notice(notification), None));
         }
     }
 
@@ -4786,9 +4816,9 @@ impl Owner {
     }
 
     /// `Msg::VersionAnswer`: notes the version, and tells of one that is newer than this engine and was not told
-    /// before. The desktop app gets the message now when it is connected, else once it says hello, and then only the
-    /// one about the newest version (VN-R13). An answer that comes after the user switched the notice off is dropped.
-    /// Def: the notice about new versions, task 3.
+    /// before. A desktop app of the engine's own version gets the message now when it is connected, else once it says
+    /// hello, and then only the one about the newest version (VN-R13). An answer that comes after the user switched the
+    /// notice off is dropped. Def: the notice about new versions, task 3.
     fn on_version_answer(&mut self, answer: Result<String, String>) {
         let Some(own) = self.parts.own_version.as_ref().filter(|_| self.wants_versions()) else {
             return;
@@ -4798,7 +4828,8 @@ impl Owner {
             Err(reason) => return self.store.log(&format!("GitHub gave no version number: {reason}")),
         };
         let tell = self.version_check.answered(&version, own);
-        let message = words::new_version(&version, own.text());
+        let about = words::About { own_version: Some(own.text()), ..words::About::default() };
+        let notification = self.of_no_disc(NotifyEvent::NewVersion { version }, &about);
         if let Err(error) = self.store.write_version_check(&self.version_check) {
             self.store.log(&format!("version-check.json could not be written: {error}"));
         }
@@ -4806,11 +4837,7 @@ impl Owner {
         if !tell {
             return;
         }
-        let event = NotifyEvent::NewVersion { version };
-        let time = self.parts.host.now_unix();
-        let notification =
-            Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time };
-        if self.keeper.has_app() {
+        if !self.apps_of_this_version.is_empty() {
             return self.send(notification);
         }
         self.for_app.retain(|kept| !matches!(kept.event, NotifyEvent::NewVersion { .. }));
@@ -5188,15 +5215,7 @@ impl Owner {
         if let Err(busy) = self.review_room() {
             return self.reply(client, id, Err(busy));
         }
-        let message = Notification {
-            event: NotifyEvent::Test,
-            job_id: None,
-            fingerprint: None,
-            title: None,
-            drive: None,
-            message: words::TEST.to_string(),
-            time: self.parts.host.now_unix(),
-        };
+        let message = self.of_no_disc(NotifyEvent::Test, &words::About::default());
         let sender = self.sender.clone();
         let answer = move |sent: Result<Vec<ChannelResult>, String>| {
             let answer = sent.map(|channels| json!({ "channels": channels }));
@@ -5650,7 +5669,12 @@ impl Owner {
             return;
         }
         match news {
-            News::Began(work) => self.paces.watch.began(id, work, self.parts.host.now_ms()),
+            News::Began(work) => {
+                self.paces.watch.began(id, work, self.parts.host.now_ms());
+                if let Some(line) = self.copied_before(id) {
+                    self.parts.clients.broadcast(&line);
+                }
+            }
             News::Done { work, .. } => self.paces.watch.ended(id, &work),
         }
         self.paces.due = true;
@@ -5690,8 +5714,7 @@ impl Owner {
     }
 
     /// What is expected of each job that is not over. This is the one place that works it out. A job that waits for
-    /// its place in the file phase with an answer counts as in the state it goes on in. A disc that the job's own
-    /// Eject step gives out counts as in the drive until the step is done, whatever the drive says before.
+    /// its place in the file phase with an answer counts as in the state it goes on in.
     fn expected(&mut self) -> BTreeMap<String, Expected> {
         let now_ms = self.parts.host.now_ms();
         let (mut lines, mut lost, mut just_out) = (Vec::new(), Vec::new(), Vec::new());
@@ -5701,10 +5724,8 @@ impl Owner {
             let (record, id) = (&job.record, &job.record.id);
             let answered = self.slot_events.get(id).and_then(|event| reduce(&record.state, event).ok());
             let state = answered.map_or_else(|| record.state.clone(), |(state, _)| state);
-            let ejects = |worker: &Worker| worker.job == *id && worker.eject_drive.is_some();
-            let disc_in = job.disc.is_some() || self.workers.iter().any(ejects);
-            let in_line = self.placed.contains(id) || self.disc_in_line(record);
-            let waits = match stage_of(&state, disc_in, in_line) {
+            let in_line = self.placed.contains(id) || self.disc_in_line(record).is_some();
+            let waits = match stage_of(&state, self.has_disc(job), in_line) {
                 None => continue,
                 Some(stage) => matches!(stage, Stage::Waits(_)).then_some(stage),
             };
@@ -5730,16 +5751,46 @@ impl Owner {
         expected
     }
 
-    /// Whether the disc of a job in its disc phase was put in again and waits in the token's queue, with an arrival
-    /// that will resume the job when its turn comes: the disc is still in its drive (`route_queue`), and no newer job
-    /// of the disc takes it (`start_or_wait`).
-    fn disc_in_line(&self, record: &JobRecord) -> bool {
-        let is_its = |arrival: &Arrival| {
-            arrival.meta.fingerprint.as_deref().unwrap_or_default() == record.fingerprint
+    /// Whether the disc of `job` is in a drive. One that the job's own Eject step gives out counts as in until the step
+    /// is done, whatever the drive says before: the job does not wait for it.
+    fn has_disc(&self, job: &Job) -> bool {
+        let ejects = |worker: &Worker| worker.job == job.record.id && worker.eject_drive.is_some();
+        job.disc.is_some() || self.workers.iter().any(ejects)
+    }
+
+    /// The drive in which the disc of a job was put in again and waits in the token's queue, with an arrival that will
+    /// resume the job when its turn comes: the disc is still in its drive (`route_queue`), and no newer job of the disc
+    /// takes it (`start_or_wait`). So does the disc of a job that failed because it could not be read.
+    fn disc_in_line(&self, record: &JobRecord) -> Option<&str> {
+        let is_its = |arrival: &&Arrival| {
+            arrival.meta.fingerprint.as_deref().unwrap_or_default() == record.fingerprint && self.is_current(arrival)
         };
-        record.state.is_disc_phase()
-            && self.token.arrivals().any(|arrival| is_its(arrival) && self.is_current(arrival))
-            && self.job_of_disc(&record.fingerprint) == JobLookup::Resume(record.id.clone())
+        let arrival = self.token.arrivals().find(is_its)?;
+        let resumes = self.job_of_disc(&record.fingerprint) == JobLookup::Resume(record.id.clone());
+        resumes.then_some(arrival.drive.as_str())
+    }
+
+    /// Where the disc of `job` is, and its drive: the one that holds it, or the one in which it waits in line, on which
+    /// the job goes on. After an engine start a disc whose copy is done can be in another drive than its record's. None
+    /// while it is in no drive.
+    fn place_of(&self, job: &Job) -> Option<(DiscPlace, String)> {
+        if self.has_disc(job) {
+            // Without a drive the disc comes out of the record's right now (`has_disc`).
+            let drive = job.disc.as_ref().unwrap_or(&job.record.drive);
+            return Some((DiscPlace::In, drive.clone()));
+        }
+        self.disc_in_line(&job.record).map(|drive| (DiscPlace::InLine, drive.to_string()))
+    }
+
+    /// The jobs whose disc is somewhere else than the clients were told last, which from now on count as told. A disc
+    /// comes, goes, and joins or leaves the token's queue without a transition of its job, and a job can be over or
+    /// new: whatever it was, this one look after each message finds it.
+    fn moved_discs(&mut self) -> BTreeSet<String> {
+        let places: BTreeMap<String, (DiscPlace, String)> =
+            self.jobs.iter().filter_map(|(id, job)| Some((id.clone(), self.place_of(job)?))).collect();
+        let moved = self.jobs.keys().filter(|id| places.get(*id) != self.told_places.get(*id)).cloned().collect();
+        self.told_places = places;
+        moved
     }
 
     /// `expected` for the snapshot of a client that is new. What it shows is kept as sent only of a job of which
@@ -5786,20 +5837,23 @@ impl Owner {
         }
     }
 
-    /// Sends a `job_update` of each job of which the clients were told something else than what is expected now, when
-    /// something happened that can move a time. It runs once at the end of a message, since the places of the file
-    /// phase are settled only then: `commit` sends the update of a job that is filed or held before `file_slot` frees
-    /// its place, and the times of the jobs behind it are wrong until that is done.
+    /// Sends a `job_update` of each job whose disc is somewhere else than the clients were told (`moved_discs`), and,
+    /// when something happened that can move a time, of each of which they were told something else than what is
+    /// expected now. It runs once at the end of a message, since the places of the file phase are settled only then:
+    /// `commit` sends the update of a job that is filed or held before `file_slot` frees its place, and the times of
+    /// the jobs behind it are wrong until that is done.
     fn tell_moved(&mut self) {
         let is_due = std::mem::take(&mut self.paces.due);
-        if !is_due || self.stopping || self.parts.clients.count() == 0 {
+        let discs = self.moved_discs();
+        if !is_due && discs.is_empty() || self.stopping || self.parts.clients.count() == 0 {
             return;
         }
         let expected = self.expected();
-        let tells = |id: &&String| match (self.paces.sent.get(*id), expected.get(*id)) {
+        let has_other_times = |id: &String| match (self.paces.sent.get(id), expected.get(id)) {
             (Some(sent), Some(now)) => moved(sent, now),
             (sent, now) => sent.is_some() != now.is_some(),
         };
+        let tells = |id: &&String| discs.contains(*id) || is_due && has_other_times(id);
         let told: Vec<String> = self.jobs.keys().filter(tells).cloned().collect();
         for id in told {
             self.publish_with(&id, &expected);
@@ -5824,26 +5878,37 @@ impl Owner {
         let collisions = held.then(|| record.collisions.clone());
         let summary = JobSummary { struggling: self.struggling.has(id), ..job_summary(record) };
         let summary = self.with_expected(self.with_sentence(summary), expected);
+        let place = summary.disc.map(|disc| (disc, summary.drive.clone()));
         let update = JobUpdate { summary, plan: record.plan.clone(), collisions };
         clients.broadcast(&push_line(&Push::JobUpdate(update), None));
+        match place {
+            Some(place) => self.told_places.insert(id.to_string(), place),
+            None => self.told_places.remove(id),
+        };
         match expected.get(id) {
             Some(expected) => self.paces.sent.insert(id.to_string(), *expected),
             None => self.paces.sent.remove(id),
         };
     }
 
-    /// `summary` with the `sentence` of its job: the message of the notification that tells of the job's state
-    /// (`words::event_of`), made by the same function from the record as it is now. So it can differ from the message
-    /// that was sent in three cases (S84): a file that was there already, or a library folder that was gone, at filing;
-    /// a lookup that is still pending an hour later for another reason; and a library folder that was set after the
-    /// message. Every summary that goes to a client passes here. Def: the desktop app's engine part, task 14. Use:
-    /// `publish`, the snapshot and `history`.
+    /// `summary` with the `sentence` of its job and its parts (`plain`): the message of the notification that tells of
+    /// the job's state (`words::event_of`), made by the same function from the record as it is now. So it can differ
+    /// from the message that was sent in three cases (S84): a file that was there already, or a library folder that was
+    /// gone, at filing; a lookup that is still pending an hour later for another reason; and a library folder that was
+    /// set after the message. And the parts of a failed copy ask for its disc only while that is out (SP-E87). Where
+    /// the disc is (`place_of`) comes with them, since the record does not hold that either; a message that calls the
+    /// disc by its drive then has the summary's. Every summary that goes to a client passes here. Def: the desktop
+    /// app's engine part, task 14. Use: `publish`, the snapshot and `history`.
     fn with_sentence(&self, summary: JobSummary) -> JobSummary {
-        let sentence = self.jobs.get(&summary.id).and_then(|job| {
-            let event = words::event_of(&job.record.state, &job.record)?;
-            Some(self.job_message(&event, job, &job.record.drive))
-        });
-        JobSummary { sentence, answered: self.waits_with_answer(&summary.id), ..summary }
+        let Some(job) = self.jobs.get(&summary.id) else {
+            return summary;
+        };
+        let (disc, drive) = self.place_of(job).unzip();
+        let drive = drive.unwrap_or(summary.drive);
+        let event = words::event_of(&job.record.state, &job.record);
+        let (sentence, plain) = event.map(|event| self.job_message(&event, job, &drive)).unzip();
+        let answered = self.waits_with_answer(&job.record.id);
+        JobSummary { sentence, plain, disc, answered, drive, ..summary }
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -5902,9 +5967,24 @@ impl Owner {
         self.parts.clients.broadcast(&push_line(&Push::Progress(progress), None));
     }
 
+    /// The `progress` of a job whose disc MakeMKV opens for a later title: the share of the disc that the titles before
+    /// it make. The opening itself is not told on and can take more than a minute, so a client without a share would
+    /// say meanwhile that the copy has just started (SP-E111). None when nothing is copied yet, since that is true
+    /// then. It is no fraction of MakeMKV's: the expected times do not count it, and it goes past the gate of
+    /// `on_progress`, which would hold back the first share of the copy.
+    fn copied_before(&self, id: &str) -> Option<String> {
+        let title = self.paces.watch.opening(id)?.title.clone();
+        let (step, fraction) = ("RipTitle".to_string(), 0.0);
+        let overall = progress::overall(&self.jobs.get(id)?.record, &step, title.as_deref(), fraction);
+        let overall = Some(overall.filter(|share| *share > 0.0)?);
+        let progress = Progress { job: id.to_string(), step, title, fraction, overall, part: None, limit_s: None };
+        Some(push_line(&Push::Progress(progress), None))
+    }
+
     /// A client the serve thread accepted (design part 9.2): added to the clients and sent the snapshot before
-    /// anything else, then read by its own reader thread. The clients already there get the snapshot's overview first,
-    /// if it is news to them: it counts as the one that went out last, so they would not hear of it later (EP-R2).
+    /// anything else, with what is copied of a disc that is being opened again (`copied_before`), then read by its own
+    /// reader thread. The clients already there get the snapshot's overview first, if it is news to them: it counts as
+    /// the one that went out last, so they would not hear of it later (EP-R2).
     fn on_connect(&mut self, stream: IpcStream) {
         let IpcStream { reader, writer } = stream;
         let clients = Arc::clone(&self.parts.clients);
@@ -5915,6 +5995,9 @@ impl Owner {
         let jobs = jobs.into_iter().map(|summary| self.with_expected(self.with_sentence(summary), &expected)).collect();
         let client = clients.add(writer);
         clients.send(client, push_line(&Push::Snapshot(Snapshot { jobs, overview }), None));
+        for line in self.jobs.keys().filter_map(|id| self.copied_before(id)) {
+            clients.send(client, line);
+        }
         spawn_reader(client, reader, clients, self.sender.clone());
     }
 
@@ -5935,7 +6018,7 @@ impl Owner {
         let secrets = secret_states(self.parts.secrets.as_ref(), &self.share_secrets);
         let (keep_open, discs_waiting) = (open_questions(&settings), self.discs_waiting());
         let (selftest, engine, drives) = (self.selftest.clone(), self.engine_info(), self.drive_summaries());
-        let keep_news = news_of(&settings).map(|news| news.text().to_string());
+        let keep_news = news_of(&settings).map(KeepNews::text);
         let new_version = self.version_out(&settings);
         Overview {
             settings,
@@ -5965,6 +6048,9 @@ impl Owner {
             let version: String = version.chars().filter(|c| !c.is_control()).take(HELLO_VERSION_CHARS).collect();
             self.store.log(&format!("the desktop app said hello ({version})"));
         }
+        if kind == ClientKind::App && version == lazymkv_core::VERSION {
+            self.apps_of_this_version.insert(client);
+        }
         serde_json::to_value(self.engine_info()).unwrap_or(Value::Null)
     }
 
@@ -5980,7 +6066,8 @@ impl Owner {
     }
 
     /// Every optical drive the host lists and every drive a disc is in, sorted by ID (EP-R4). A disc's drive that the
-    /// host does not list is shown all the same. Def: the desktop app's engine part, task 2.
+    /// host does not list is shown all the same. Whether its disc waits in the token's queue changes only where a disc
+    /// comes, goes or is routed, and each of them marks the overview. Def: the desktop app's engine part, task 2.
     fn drive_summaries(&self) -> Vec<DriveSummary> {
         let with_disc = self.drives.iter().filter(|(_, slot)| slot.root.is_some()).map(|(drive, _)| drive);
         let ids: BTreeSet<&String> = self.optical.iter().chain(with_disc).collect();
@@ -5990,7 +6077,9 @@ impl Owner {
                     Some(slot) => (slot.state, slot.label.clone()),
                     None => (DriveState::Empty, None),
                 };
-                DriveSummary { drive: id.clone(), name: self.parts.env.makemkv.drive_name(id), state, label }
+                let name = self.parts.env.makemkv.drive_name(id);
+                let in_line = self.token.arrivals().any(|arrival| arrival.drive == *id && self.is_current(arrival));
+                DriveSummary { drive: id.clone(), name, state, label, in_line }
             })
             .collect()
     }
@@ -7609,10 +7698,8 @@ impl Owner {
             );
             return;
         }
-        let event = NotifyEvent::FoldersClosed { folders };
-        let message = words::message(&event, &words::About { folders: &rows, ..words::About::default() });
-        let time = self.parts.host.now_unix();
-        self.send(Notification { event, job_id: None, fingerprint: None, title: None, drive: None, message, time });
+        let about = words::About { folders: &rows, ..words::About::default() };
+        self.send(self.of_no_disc(NotifyEvent::FoldersClosed { folders }, &about));
     }
 
     /// A timed check of `id` ended (T35-R18, T35-R19). A check that panicked writes the engine.log line `a check

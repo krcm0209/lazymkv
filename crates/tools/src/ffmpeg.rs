@@ -10,9 +10,10 @@ use lazymkv_platform::{seconds_text, Spawn};
 use crate::record::{run_recorded_in, LineAction, Limits, RunResult, ToolCtx};
 use crate::run::code_text;
 
-/// The ceiling of each run of step 10a and of step 10's packet listing for a title of `title_seconds`: the longer of
-/// `limits.exit_wait` and the title's own running time, so a pass slower than the film plays is taken as stuck
-/// (T35-R11, T35-E13). A title without a running time gives 0, so the exit wait. Def: T35-8. Use: T35-8.
+/// The ceiling of each run of step 10a, and of step 10's subtitle copy and packet listings, for a title of
+/// `title_seconds`: the longer of `limits.exit_wait` and the title's own running time, so a pass slower than the film
+/// plays is taken as stuck (T35-R11, T35-E13). A title without a running time gives 0, so the exit wait. Def: T35-8.
+/// Use: T35-8.
 pub fn pass_ceiling(limits: &Limits, title_seconds: u64) -> Duration {
     limits.exit_wait.max(Duration::from_secs(title_seconds))
 }

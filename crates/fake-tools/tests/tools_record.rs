@@ -120,7 +120,7 @@ fn a_header_call_past_its_limit_is_killed_and_reported_timed_out() {
     let dir = Scratch::new("rec-limit");
     let tool = stand_in(&dir, r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","hang_after_line":0}]}"#);
     dir.write("out.txt", "never\n");
-    let out = dir.0.join("mkvmerge.json");
+    let out = dir.0.join("header.json");
 
     let (result, _) = run(&tool, &out, Some(Duration::from_millis(200)), watchdog(), &mut |_| LineAction::Continue).unwrap();
 

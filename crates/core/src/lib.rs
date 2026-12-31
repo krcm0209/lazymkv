@@ -8,6 +8,7 @@ pub mod codec;
 pub mod data_folder;
 pub mod decision;
 pub mod disc;
+pub mod ffmpeg_log;
 pub mod fingerprint;
 pub mod folders;
 pub mod ipc;

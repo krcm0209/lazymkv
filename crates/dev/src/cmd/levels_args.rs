@@ -104,7 +104,7 @@ mod tests {
         let (code, out, err) = call(&tmp.0, &["some-film", "share-drop"]);
         assert_eq!((code, out.as_str()), (2, ""));
         assert!(err.ends_with(concat!(
-            "share-drop: no ffprobe-streams.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\n",
+            "share-drop: no ffprobe-streams.json, header.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\n",
             "scripts/phase0/job.sh probe-title.ps1 probe-share-drop -Slug some-film -Label share-drop -SkipRemux\n",
             "scripts/phase0/wait.sh probe-share-drop\n",
         )), "{err}");

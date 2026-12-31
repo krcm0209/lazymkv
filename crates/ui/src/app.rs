@@ -26,7 +26,7 @@ use lazymkv_app_model::start::Said;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::{kept, session, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
-use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcon, TrayIcons, TrayMessage, TrayView, TrayWords, within};
+use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcons, TrayMessage, TrayView, TrayWords, within};
 
 use crate::build::{self, Connection, Probe};
 use crate::skin::Skin;
@@ -251,16 +251,20 @@ struct Running {
     /// The window that opened last, with its page. `Shell` knows whether it is still there.
     window: Option<(AnyWindowHandle, WeakEntity<MainPage>)>,
     tray: WinTray,
+    /// What the icon shows.
+    shown: TrayView,
     /// None when Windows refuses the watch: a new text size then shows after the next start.
     text_size: Option<TextSizeWatch>,
     /// None while a new app is started in place of this one, which needs the names.
     instance: Option<AppInstance>,
     refusal: Refusal,
-    /// The one timer of the session. A new one takes its place, and ends it by that.
+    /// The timer of the session's next tick or of its end. A new one takes its place, and ends it by that.
     timer: Option<Task<()>>,
-    /// The icon's state, which "Next icon" changes.
+    /// The timer of the messages that wait, beside the other.
+    messages_timer: Option<Task<()>>,
+    /// The picture that "Next icon" chose last, which counts over what the session says.
     #[cfg(feature = "demo")]
-    icon: TrayIcon,
+    icon: Option<lazymkv_platform::TrayIcon>,
 }
 
 impl Running {
@@ -279,10 +283,15 @@ impl Running {
             records.could_not_start();
             format!("{error:#}")
         })?;
+        let pipe_tells = sender.clone();
+        let connection = Connection::new(move |event| {
+            put(&pipe_tells, Happened::Session(session::Event::Pipe(event)));
+        });
         let words = TrayWords { open: words::MENU_OPEN.into(), close: words::MENU_CLOSE.into() };
         let icon_tells = sender.clone();
         let events = Box::new(move |event| put(&icon_tells, Happened::Icon(event)));
-        let tray = WinTray::new(words, ICONS, view(TrayIcon::Ready), events).map_err(|error| {
+        let shown = connection.tray();
+        let tray = WinTray::new(words, ICONS, shown.clone(), events).map_err(|error| {
             records.could_not_start();
             error.to_string()
         })?;
@@ -307,10 +316,6 @@ impl Running {
         .detach();
         let shell = Shell::new(records.folder().is_some_and(kept::closed_once));
         records.happened("started");
-        let pipe_tells = sender.clone();
-        let connection = Connection::new(move |event| {
-            put(&pipe_tells, Happened::Session(session::Event::Pipe(event)));
-        });
         let mut running = Running {
             shell,
             connection,
@@ -318,12 +323,14 @@ impl Running {
             records,
             window: None,
             tray,
+            shown,
             text_size,
             instance: Some(instance),
             refusal,
             timer: None,
+            messages_timer: None,
             #[cfg(feature = "demo")]
-            icon: TrayIcon::Ready,
+            icon: None,
         };
         #[cfg(feature = "demo")]
         running.start_trial(cx);
@@ -409,8 +416,15 @@ impl Running {
         self.carry_out(commands, cx) && self.tell_session(session::Event::Window(self.shell.is_open()), cx)
     }
 
-    /// Has the page show what the session makes of it now. An equal page draws nothing.
-    fn show(&self, cx: &mut App) {
+    /// Has the icon and the page show what the session makes of them now. Equal ones draw nothing.
+    fn show(&mut self, cx: &mut App) {
+        let view = self.connection.tray();
+        #[cfg(feature = "demo")]
+        let view = TrayView { icon: self.icon.unwrap_or(view.icon), ..view };
+        if view != self.shown {
+            self.tray.show(&view);
+            self.shown = view;
+        }
         if let Some((_, page)) = self.window.as_ref().filter(|_| self.shell.is_open()) {
             self.connection.show(page, cx);
         }
@@ -425,6 +439,18 @@ impl Running {
                     if let Some((window, _)) = &self.window {
                         // An error means that it was closed in this moment, which the channel tells of next.
                         let _ = window.update(cx, |_, window, _| window.activate_window());
+                    }
+                }
+                Command::LeadTo(job) => {
+                    if let Some((window, page)) = &self.window {
+                        // The page may be older than the message, and only the newest one tells where the job is.
+                        self.connection.show(page, cx);
+                        // A key that the page does not have shows it from its top.
+                        let key = self.connection.key_of(&job).unwrap_or(job);
+                        // Errors mean the same as above.
+                        let _ = window.update(cx, |_, window, cx| {
+                            page.update(cx, |page, cx| page.lead_to(&key, window, cx))
+                        });
                     }
                 }
                 Command::AskClose => threads::ask_close(&self.sender),
@@ -467,8 +493,12 @@ impl Running {
                         return false;
                     }
                 }
-                session::Command::TickIn(wait) => self.set_timer(wait, session::Event::Tick, cx),
-                session::Command::TimeUpIn(wait) => self.set_timer(wait, session::Event::TimeUp, cx),
+                session::Command::TickIn(wait) => self.timer = Some(self.after(wait, session::Event::Tick, cx)),
+                session::Command::TimeUpIn(wait) => self.timer = Some(self.after(wait, session::Event::TimeUp, cx)),
+                session::Command::Message(message) => self.tray.message(&message),
+                session::Command::MessagesDueIn(wait) => {
+                    self.messages_timer = Some(self.after(wait, session::Event::MessagesDue, cx));
+                }
                 session::Command::Log(state) => self.records.line(state),
                 session::Command::End => return false,
             }
@@ -476,13 +506,13 @@ impl Running {
         true
     }
 
-    /// Tells the session `event` after `wait`, unless another timer is set before that.
-    fn set_timer(&mut self, wait: Duration, event: session::Event, cx: &App) {
+    /// Tells the session `event` after `wait`, unless the task is dropped before that.
+    fn after(&self, wait: Duration, event: session::Event, cx: &App) -> Task<()> {
         let sender = self.sender.clone();
-        self.timer = Some(cx.spawn(async move |cx| {
+        cx.spawn(async move |cx| {
             cx.background_executor().timer(wait).await;
             put(&sender, Happened::Session(event));
-        }));
+        })
     }
 
     /// Makes room for a new app. The log is that app's as soon as it has the names, so nothing is written from here on.
@@ -507,9 +537,9 @@ impl Running {
         }
     }
 
-    /// Shows `text` as a message from the icon.
+    /// Shows `text`, which is the app's own, as a message from the icon.
     fn message(&self, text: &str) {
-        // No tag: a click on any message opens the window, so there is nothing yet to tell them apart for.
+        // It is about no job, so a click on it only opens the window.
         self.tray.message(&TrayMessage { title: words::NAME.into(), text: text.into(), tag: String::new() });
     }
 
@@ -591,11 +621,6 @@ fn keep_zoom(records: Records, cx: &mut App) {
     cx.observe_global::<Skin>(keep).detach();
 }
 
-/// What the icon shows: `icon`, and the program's name when the mouse is over it.
-fn view(icon: TrayIcon) -> TrayView {
-    TrayView { icon, tooltip: words::NAME.into(), lines: Vec::new() }
-}
-
 /// What the trial's card asks for, and the icon's line in the probe file.
 #[cfg(feature = "demo")]
 impl Running {
@@ -626,10 +651,8 @@ impl Running {
 
         match wish {
             Wish::Message => self.message(trial::MESSAGE),
-            Wish::NextIcon => {
-                self.icon = crate::demo::icon_after(self.icon);
-                self.tray.show(&view(self.icon));
-            }
+            // It is shown after this, as after everything that happens.
+            Wish::NextIcon => self.icon = Some(crate::demo::icon_after(self.shown.icon)),
             // On a thread of its own: Windows starts a program for it, and a box may follow. An address that was not
             // opened, as with User Account Control switched off, is shown instead.
             Wish::WebPage => {

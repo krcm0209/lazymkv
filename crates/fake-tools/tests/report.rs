@@ -337,9 +337,20 @@ fn extras() -> Vec<Job> {
     fs::write(trailers.join("The first teaser.mkv"), b"another trailer").unwrap();
     let id = film_in(&h, "Filed");
     assert!(trailers.join("The first teaser (2).mkv").is_file());
-    let job = folders.read(&h, "extras", &id);
+    let mut job = folders.read(&h, "extras", &id);
     let has = |name: &str| job.files.files.iter().any(|(file, _)| file == name);
-    assert!(has("filing.json") && has("t02-00902/found-mkvmerge.json"));
+    assert!(has("filing.json") && has("t02-00902/found-header.json"));
+    // The first extra is one that an older engine filed: `mkvmerge` read the headers of its rip and of its new file.
+    for (file, bytes) in &mut job.files.files {
+        for (new, old) in [("header.json", "mkvmerge.json"), ("partial-header.json", "partial-mkvmerge.json")] {
+            let Some(rest) = file.strip_prefix(&format!("t01-00901/{new}")) else { continue };
+            if rest.is_empty() {
+                *bytes = common::mkvmerges_header(bytes).into_bytes();
+            }
+            *file = format!("t01-00901/{old}{rest}");
+            break;
+        }
+    }
     vec![job]
 }
 
@@ -521,6 +532,19 @@ fn no_tools() -> Vec<Job> {
     let h = film_harness(&folders, &["movie-direct-old-tools"], main_movie(), json!({}));
     let id = film_in(&h, "AwaitingTool");
     vec![folders.read(&h, "no-tools", &id)]
+}
+
+/// FM-15: a copy that failed gives what FFmpeg said went wrong.
+#[test]
+fn a_failed_copy_gives_ffmpegs_own_lines() {
+    let job = job("no-remux");
+    let made = full_report(&job.files, &job.pc, VERSION).unwrap();
+    assert_eq!(made.left_out, Vec::<String>::new());
+    let said = made.report.sections.iter().find(|part| part.name.ends_with("/remux-ffmpeg.txt.stderr"));
+    let said = &said.expect("the failed copy's part").text;
+    let wrong = "[out#0/matroska @ 0x1] [error] Error writing trailer: Input/output error\n\
+                 [fatal] Conversion failed!\n";
+    assert_eq!(said, wrong);
 }
 
 // ---------------------------------------------------------------------- the rulings
@@ -783,6 +807,22 @@ fn planted_text(text: &str, plant: Plant, place: Place) -> String {
     }
 }
 
+/// What FFmpeg wrote of a copy, with the plant in FFmpeg's own forms: in errors and warnings, which go in, and in the
+/// lines that stay out. A line without a shape stands in the second only, since FFmpeg's errors and warnings are its
+/// own sentences, which lazymkv lets pass (PR-R8).
+fn planted_copy_lines(text: &str, plant: Plant) -> String {
+    let value = plant.text();
+    let mut out = text.to_string();
+    if !matches!(plant, Plant::Line(_)) {
+        out += &format!(
+            "[in#0/matroska,webm @ 0x1] [warning] could not read {value}\n[error] {value}: Input/output error\n\
+             [fatal] stream \"{value}\" failed\n"
+        );
+    }
+    out += &format!("{value}\n[info]     title           : {value}\n");
+    out + &format!("[verbose]   Input stream #0:1 (audio): {value} packets read (1 bytes); \n")
+}
+
 /// A JSON value with the plant in it; `table` is None for a file that stays out, or that is no record.
 fn planted_value(value: &Value, table: Option<&Table>, plant: Plant, place: Place) -> Value {
     let mut out = value.clone();
@@ -839,6 +879,9 @@ fn planted(name: &str, bytes: &[u8], plant: Plant, place: Place) -> Vec<u8> {
         return bytes.to_vec();
     }
     let text = String::from_utf8_lossy(bytes);
+    if name.ends_with("/remux-ffmpeg.txt.stderr") {
+        return planted_copy_lines(&text, plant).into_bytes();
+    }
     if !name.ends_with(".json") && name != "transitions.jsonl" {
         return planted_text(&text, plant, place).into_bytes();
     }
@@ -882,12 +925,9 @@ fn plants_of(job: &Job) -> impl Iterator<Item = Plant> {
 fn nothing_planted_comes_through() {
     let mut runs = Vec::new();
     for job in JOBS.iter() {
-        // The stand-in of this job's scenario gives no version. Else no part may be missing from a clean job's report.
-        let no_version = "mkvmerge-version.txt was left out: it gives no version that lazymkv can read.";
-        let left_out = if job.name == "no-remux" { vec![no_version] } else { Vec::new() };
         for made in [full_report(&job.files, &job.pc, VERSION), small_report(&job.files, &job.pc, VERSION)] {
             let made = made.unwrap();
-            assert_eq!(made.left_out, left_out, "{}", job.name);
+            assert_eq!(made.left_out, Vec::<String>::new(), "a clean job's report lacks a part: {}", job.name);
             let text = write(&made.report);
             assert!(!holds_zq(&text) && !text.contains("engine-harness"), "{}: {:?}", job.name, lines_with_zq(&text));
         }
@@ -1223,6 +1263,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /*/titles/*/comment /*/titles/*/chapters/*/title /*/titles/*/tracks/*/name /*/titles/*/tracks/*/audio_type \
          /*/titles/*/tracks/*/language /*/titles/*/tracks/*/description /*/titles/*/file_name /*/titles/*/item/title",
     ),
+    ("header.json", Pass::Disc, "/streams/*/tags/title"),
     ("mkvmerge.json", Pass::Disc, "/tracks/*/properties/track_name"),
     ("ffprobe-streams.json", Pass::Disc, "/streams/*/tags/title"),
     ("subs/index.json", Pass::Disc, "/*/track_name"),
@@ -1253,6 +1294,7 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /audio/*/candidates/*/peer/measures/error /audio/*/candidates/*/peer/measures/rev_error \
          /decision/decision/subtitles/set_aside/*/1 /passes/levels /passes/checksums /passes/subtitles",
     ),
+    ("copy-check.json", Pass::Rule, "/differences/*"),
     ("passes.json", Pass::Rule, "/levels/why /checksums/why /subtitles/why /menu_map/why"),
     (
         "passes.json",
@@ -1381,6 +1423,13 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /*/titles/*/item/type /*/titles/*/item/season /*/titles/*/item/episode",
     ),
     ("rip-summary.json", Pass::Word, "/ok /result /slug /label /profile"),
+    (
+        "header.json",
+        Pass::Word,
+        "/streams/*/codec_type /streams/*/codec_name /streams/*/profile /streams/*/channel_layout \
+         /streams/*/tags/language /streams/*/tags/NUMBER_OF_BYTES /streams/*/tags/NUMBER_OF_BYTES-eng \
+         /streams/*/tags/NUMBER_OF_FRAMES /streams/*/tags/NUMBER_OF_FRAMES-eng",
+    ),
     (
         "mkvmerge.json",
         Pass::Word,
@@ -1550,6 +1599,23 @@ fn no_recorded_job_has_an_attribute_that_no_list_names() {
 /// a plan, a decision or a check reads it. Then it needs a row of its own, or a replay goes by another file than the
 /// engine did. Each line is a file, a place in it, and the fields there.
 const UNREAD: &[(&str, &str, &str)] = &[
+    ("header.json", "/", "programs stream_groups"),
+    (
+        "header.json", "/format/",
+        "bit_rate filename format_long_name format_name nb_programs nb_stream_groups nb_streams probe_score size \
+         start_time",
+    ),
+    // The title is the film's name, as `ffprobe` gives it.
+    ("header.json", "/format/tags/", "creation_time encoder title"),
+    ("header.json", "/chapters/*/", "end end_time start start_time time_base"),
+    ("header.json", "/chapters/*/tags/", "title"),
+    ("header.json", "/streams/*/", FFPROBE_STREAM),
+    (
+        "header.json", "/streams/*/disposition/",
+        "captions clean_effects dependent descriptions dub karaoke lyrics metadata multilayer non_diegetic \
+         still_image timed_thumbnails",
+    ),
+    ("header.json", "/streams/*/side_data_list/*/", FFPROBE_SIDE_DATA),
     (
         "mkvmerge.json", "/",
         "attachments errors file_name global_tags identification_format_version track_tags warnings",
@@ -1572,29 +1638,29 @@ const UNREAD: &[(&str, &str, &str)] = &[
          probe_score size start_time",
     ),
     ("ffprobe-streams.json", "/format/tags/", "creation_time encoder title"),
-    (
-        "ffprobe-streams.json", "/streams/*/",
-        "avg_frame_rate bit_rate bits_per_raw_sample bits_per_sample codec_long_name codec_tag codec_tag_string \
-         display_aspect_ratio dmix_mode duration duration_ts extradata_size has_b_frames height initial_padding \
-         level loro_cmixlev loro_surmixlev ltrt_cmixlev ltrt_surmixlev mime_codec_string r_frame_rate \
-         sample_aspect_ratio sample_fmt sample_rate start_pts start_time time_base width",
-    ),
+    ("ffprobe-streams.json", "/streams/*/", FFPROBE_STREAM),
     (
         "ffprobe-streams.json", "/streams/*/disposition/",
         "attached_pic captions clean_effects comment default dependent descriptions dub forced hearing_impaired \
          karaoke lyrics metadata multilayer non_diegetic original still_image timed_thumbnails visual_impaired",
     ),
-    (
-        "ffprobe-streams.json", "/streams/*/side_data_list/*/",
-        "bl_present_flag dv_bl_signal_compatibility_id dv_level dv_md_compression dv_profile dv_version_major \
-         dv_version_minor el_present_flag rpu_present_flag side_data_type",
-    ),
+    ("ffprobe-streams.json", "/streams/*/side_data_list/*/", FFPROBE_SIDE_DATA),
     (
         "ffprobe-streams.json", "/streams/*/tags/",
         "BPS-eng DURATION-eng NUMBER_OF_BYTES-eng NUMBER_OF_FRAMES-eng SOURCE_ID-eng _STATISTICS_TAGS-eng \
          _STATISTICS_WRITING_APP-eng _STATISTICS_WRITING_DATE_UTC-eng",
     ),
 ];
+
+/// The fields of a stream in `ffprobe`'s answers that `UNREAD` has, and those of the data beside a stream.
+const FFPROBE_STREAM: &str = "\
+    avg_frame_rate bit_rate bits_per_raw_sample bits_per_sample codec_long_name codec_tag codec_tag_string \
+    display_aspect_ratio dmix_mode duration duration_ts extradata_size has_b_frames height initial_padding \
+    level loro_cmixlev loro_surmixlev ltrt_cmixlev ltrt_surmixlev mime_codec_string r_frame_rate \
+    sample_aspect_ratio sample_fmt sample_rate start_pts start_time time_base width";
+const FFPROBE_SIDE_DATA: &str = "\
+    bl_present_flag dv_bl_signal_compatibility_id dv_level dv_md_compression dv_profile dv_version_major \
+    dv_version_minor el_present_flag rpu_present_flag side_data_type";
 
 /// Whether `UNREAD` has the field; `path` begins with the name of its file.
 fn is_known_unread(path: &str) -> bool {
@@ -1796,18 +1862,21 @@ fn counted() -> Job {
         json!({"id": id, "type": "subtitles", "codec": "HDMV PGS", "properties": properties})
     };
     let with_german = |file: &str, tracks: [Value; 2]| {
-        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(file)).unwrap()).unwrap();
+        let mut ident = common::ident_of(&h.tools().join(file));
         ident["tracks"].as_array_mut().unwrap().extend(tracks);
         ident
     };
     let frames = |frames: &str| json!({"tag_number_of_frames": frames});
-    let mut raw = with_german("ident-raw.json", [german(3, frames("3000")), german(4, frames("60"))]);
+    let mut raw = with_german(common::RAW_HEADER, [german(3, frames("3000")), german(4, frames("60"))]);
     raw["tracks"][2]["properties"]["tag_number_of_bytes"] = json!("1900000000");
     let short = json!({"track_name": "German (Forced)", "forced_track": true});
-    let made = with_german("partial-ident.json", [german(3, short), german(4, json!({"track_name": "German"}))]);
-    for (file, ident) in [("ident-raw.json", raw), ("partial-ident.json", made)] {
-        fs::write(h.tools().join(file), ident.to_string()).unwrap();
-    }
+    let made = with_german(common::PARTIAL_HEADER, [german(3, short), german(4, json!({"track_name": "German"}))]);
+    common::write_header(&h, common::RAW_HEADER, &raw);
+    common::write_header(&h, common::PARTIAL_HEADER, &made);
+    // The rip's numbers, and the finished file's in its order, where the forced subtitles come first.
+    let track = (1000, 4_000_000);
+    let report = common::copy_report(&[track, track, (1000, 1_900_000_000), (3000, 4000), (60, 900)], &[0, 1, 2, 4, 3]);
+    fs::write(h.tools().join("copy-report.txt"), report).unwrap();
     let mut scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
     for stream in [3, 4] {
         for (field, text) in [
@@ -2095,6 +2164,29 @@ fn what_a_replay_gives_for_each_stand_in_job() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// FM-11: a job whose rip `mkvmerge` still checked has that header in its report, and it is decided again from it.
+#[test]
+fn a_job_from_before_ffprobe_checked_the_rip_replays_the_same() {
+    let job = job("two-subs");
+    let old = include_str!("old-job/mkvmerge.json");
+    let mut files = job.files.files.clone();
+    files.retain(|(name, _)| !name.starts_with("t00-00800/header.json"));
+    files.push(("t00-00800/mkvmerge.json".to_string(), old.as_bytes().to_vec()));
+    let made = full_report(&JobFiles { files, unreadable: Vec::new() }, &job.pc, VERSION).unwrap();
+    assert_eq!(made.left_out, Vec::<String>::new());
+    let ran = replay(&write(&made.report), &tmdb_for(job));
+    assert_eq!((ran.code, ran.out.lines().last()), (0, Some(SAME)), "{}{}", ran.out, ran.err);
+}
+
+/// The replay's line for a title whose `part` is not in the report.
+fn cannot_be_decided(t: &str, part: &str) -> String {
+    let lacking = match part {
+        "header.json" => format!("neither {t}/header.json nor {t}/mkvmerge.json is here"),
+        _ => format!("{t}/{part} is not here"),
+    };
+    format!("{t} cannot be decided again: {lacking}.\n")
+}
+
 /// A title that the engine decided and the replay cannot decide is no success, whatever else is the same: today's code
 /// may be what no longer reads the report.
 #[test]
@@ -2102,10 +2194,10 @@ fn a_title_that_cannot_be_decided_again_is_never_the_same() {
     let film = "The plan is the same as in the report. 1 title could not be decided again.";
     let last = |ran: &Ran| ran.out.lines().last().unwrap_or_default().to_string();
     let (t, text) = ("t00-00800", report_of(job("two-subs")));
-    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
+    for part in ["header.json", "rip-summary.json", "decide.json"] {
         let ran = replay(&without_parts(&text, |name| name == format!("{t}/{part}")), &tmdb(film_record()));
         assert_eq!((ran.code, last(&ran).as_str()), (1, film), "{part}: {}{}", ran.out, ran.err);
-        assert!(ran.out.contains(&format!("{t} cannot be decided again: {t}/{part} is not here.\n")), "{}", ran.out);
+        assert!(ran.out.contains(&cannot_be_decided(t, part)), "{}", ran.out);
     }
     // A recorded part that today's code does not read.
     for (part, value) in [("/audio", json!("changed")), ("/subtitles", json!(["changed"]))] {
@@ -2298,8 +2390,8 @@ fn a_report_with_a_section_deleted_says_what_it_lacks() {
     says(&format!("{t}/ffprobe-streams.json"), 1, &used("ffprobe-streams.json"));
     says(&format!("{t}/subs/"), 1, &used("subs/index.json"));
     // A title without these cannot be decided again; the plan is still compared.
-    for part in ["mkvmerge.json", "rip-summary.json", "decide.json"] {
-        says(&format!("{t}/{part}"), 1, &format!("{t} cannot be decided again: {t}/{part} is not here."));
+    for part in ["header.json", "rip-summary.json", "decide.json"] {
+        says(&format!("{t}/{part}"), 1, cannot_be_decided(t, part).trim_end());
     }
     // A list of packets with a line that a hand has changed is no list any more, and the report still opens.
     let mut changed = read(&text).unwrap();

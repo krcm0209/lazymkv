@@ -192,9 +192,6 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
   sound tracks of the movie's own and simpler copies kept. Older than this work.
 - The number that a left-out sound track would get can be one too small when a commentary and its simpler copy are both
   kept.
-- "Answered. It goes on in a moment." is the app's sentence for an answered disc (RC-14 of the design). It is not
-  built yet. The wait can be long while another disc is worked on, so the words go to the owner with the second half's
-  list.
 - For a group of episodes, the sentence about the subtitle tracks in doubt counts those of the first episode only, since
   episodes with other tracks in doubt still form one group.
 - A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
@@ -280,10 +277,8 @@ sentence that did not change.
 | which film this is (named as not answered) | which movie this is |
 | "identity" for the film (in the help for `--answer`) | "identity" for the movie |
 
-Two lines still say "film". The status page's branch changes them:
-
-- "This disc holds … of a film that runs …. It may be one of two discs."
-- "The title filed as the film runs …, and the film runs …. Another title on this disc is long enough to be the film."
+Two more lines said "film". krcm0209/lazymkv#157 changed them in the same way: "This disc holds … of a movie that runs
+….", and "The title filed as the movie runs …, and the movie runs ….".
 
 ### New in the terminal
 

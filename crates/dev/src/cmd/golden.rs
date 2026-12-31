@@ -21,8 +21,9 @@ use lazymkv_core::audio::report::{folder_json, report_lines};
 use lazymkv_core::audio::rule::{results, Plain, Rule};
 use lazymkv_core::audio::titles::titles_report;
 use lazymkv_core::reconcile::{reconcile, RipLog, RIP_LOG_NAMES};
-use lazymkv_core::recording::files::{rip_labels, MkvmergeIdent, RipLabel};
-use lazymkv_core::recording::{py_repr_str, read_json, read_text, sha1_hex, Encoding, Errors, PathKey, Tree};
+use lazymkv_core::recording::files::{rip_labels, RipLabel};
+use lazymkv_core::recording::header::read_header;
+use lazymkv_core::recording::{py_repr_str, read_text, sha1_hex, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::robot::{parse, scan_json};
 use lazymkv_core::subtitle::align::align_subs_dir;
 use lazymkv_core::subtitle::labels::{READING, TEXT_HINT};
@@ -302,12 +303,12 @@ fn labels_golden(ctx: &Ctx, tree: &dyn Tree, rec: &PathKey) -> Production {
 }
 
 /// reconcile.json: the rip against the scan, its selection and title from the summary, its rip log (rip.txt, else
-/// extract.txt) found beside mkvmerge.json, as compare_tracks.main finds it.
+/// extract.txt) found beside the header, as compare_tracks.main finds it.
 fn reconcile_golden(tree: &dyn Tree, rec: &PathKey, rip: &RipLabel) -> Production {
     let text = read_text(tree, &rec.join("scan.txt"), Encoding::Utf8, Errors::Replace).map_err(NotProduced::Failed)?;
     let scan = parse(&text);
     let label_dir = rec.join(&rip.label);
-    let ident: MkvmergeIdent = read_json(tree, &label_dir.join("mkvmerge.json")).map_err(NotProduced::Failed)?;
+    let ident = read_header(tree, &label_dir).map_err(NotProduced::Failed)?;
     let log = RIP_LOG_NAMES.iter().map(|name| label_dir.join(name)).find(|path| tree.exists(path));
     let log_text = match &log {
         Some(path) => Some(read_text(tree, path, Encoding::Utf8, Errors::Replace).map_err(NotProduced::Failed)?),

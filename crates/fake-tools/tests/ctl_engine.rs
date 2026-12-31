@@ -160,7 +160,7 @@ fn selftest_sends_run_selftest_and_prints_the_result() {
     let result = json_of(&out);
     let checks = result["checks"].as_array().unwrap();
     let names: Vec<&str> = checks.iter().map(|check| check["name"].as_str().unwrap()).collect();
-    for tool in ["makemkvcon", "mkvmerge", "ffprobe"] {
+    for tool in ["makemkvcon", "ffprobe", "ffmpeg"] {
         assert!(names.contains(&tool), "{names:?}");
     }
     let makemkvcon = checks.iter().find(|check| check["name"] == "makemkvcon").unwrap();
@@ -631,7 +631,7 @@ fn review_over_the_test_pipe_says_a_picked_film_is_too_long_for_the_disc() {
     harness.http().answer(&lazymkv_clients::record_url(film), 200, record.to_string().as_bytes());
     let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"movie 900011\nn\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
-    let line = "This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs.\n";
+    let line = "This disc holds 1 h 59 min of a movie that runs 2 h 59 min. It may be one of two discs.\n";
     let after_the_question = out.split("[Enter = leave it as it is]\n").nth(1).unwrap_or("");
     let said = after_the_question.lines().next().unwrap_or("");
     assert!(said.starts_with("Which movie: ") && format!("{said}\n").ends_with(line), "{out}");

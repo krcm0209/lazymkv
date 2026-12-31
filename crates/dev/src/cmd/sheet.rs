@@ -32,7 +32,8 @@ use lazymkv_core::record::{check_format, JobRecord, JOB_FORMAT};
 use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{self, DocInputs, ReviewWith, RipCheck};
 use lazymkv_core::robot::parse;
-use lazymkv_core::recording::files::{read_jsonl, rip_label, MkvmergeIdent};
+use lazymkv_core::recording::files::{read_jsonl, rip_label};
+use lazymkv_core::recording::header::read_header;
 use lazymkv_core::recording::{read_text, text_mode, Encoding, Errors, Tree};
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::settings::Settings;
@@ -281,7 +282,7 @@ pub fn subtitle_lines(
 }
 
 /// The scan stream of each `n` of `<label>/subs/index.json` (phase 3 design, part 6.2): the label's title and
-/// selection from its rip label (`rip_label`), `verify::verify_rip` of the scan title against `<label>/mkvmerge.json`
+/// selection from its rip label (`rip_label`), `verify::verify_rip` of the scan title against the header of `<label>`
 /// with the rip log, as decide's decision section verifies it, then `verify::subs_streams`. Empty when the label has no
 /// `subs/index.json`; Err with the reader's sentence for a file that cannot be read. Def: P3-T9. Use: P3-T13, P3-T14,
 /// P3-T16.
@@ -298,9 +299,7 @@ pub fn scan_streams(rec: &Recording, label: &str) -> Result<BTreeMap<i64, u32>, 
     let typed = disc(&scan)?;
     let scanned = typed.title(number)?;
     let selection = selected_streams(&scan, number, rip.selection)?;
-    let ident_path = label_dir.join("mkvmerge.json");
-    let ident: MkvmergeIdent = serde_json::from_str(&read_text(tree, &ident_path, Encoding::Utf8Sig, Errors::Strict)?)
-        .map_err(|error| format!("{}: {error}", tree.display(&ident_path)))?;
+    let ident = read_header(tree, &label_dir)?;
     let rip_log = match RIP_LOG_NAMES.iter().map(|name| label_dir.join(name)).find(|path| tree.exists(path)) {
         Some(path) => Some(text_mode(&read_text(tree, &path, Encoding::Utf8, Errors::Replace)?)),
         None => None,
@@ -392,6 +391,19 @@ SINFO:0,3,6,0,"PGS"
         ]);
         assert_eq!(lines, expected);
         assert_eq!(scan_streams(&rec, &label).unwrap(), BTreeMap::from([(0, 3), (1, 2)]));
+    }
+
+    #[test]
+    fn a_rip_with_ffprobes_header_gives_the_same_stream_numbers() {
+        let tmp = Scratch::new("sheet-header");
+        let (rec, label) = recording(&tmp.0);
+        let folder = tmp.0.join("recs/disc-s").join(&label);
+        let old = std::fs::read_to_string(folder.join("mkvmerge.json")).unwrap();
+        write(&folder.join("header.json"), lazymkv_core::testsupport::header_json(&old));
+        std::fs::remove_file(folder.join("mkvmerge.json")).unwrap();
+        let (new, _) = recording_without_writing(&tmp.0);
+        assert_eq!(scan_streams(&new, &label).unwrap(), BTreeMap::from([(0, 3), (1, 2)]));
+        drop(rec);
     }
 
     #[test]

@@ -36,12 +36,11 @@ pub struct ToolLocation {
     pub found: Found,
 }
 
-/// The program file name of `tool` on this operating system, such as `mkvmerge.exe` on Windows (design part 3.6).
+/// The program file name of `tool` on this operating system, such as `ffprobe.exe` on Windows (design part 3.6).
 /// MakeMKV's is `makemkvcon64`. Def: T11. Use: T13, T14, T23.
 pub fn exe_name(tool: Tool) -> String {
     let stem = match tool {
         Tool::Makemkvcon => "makemkvcon64",
-        Tool::Mkvmerge => "mkvmerge",
         Tool::Ffprobe => "ffprobe",
         Tool::Ffmpeg => "ffmpeg",
         Tool::Java => "java",
@@ -74,7 +73,6 @@ pub fn find_tool(
     let paths = &settings.tool_paths;
     let named = match tool {
         Tool::Makemkvcon => &paths.makemkvcon,
-        Tool::Mkvmerge => &paths.mkvmerge,
         Tool::Ffprobe => &paths.ffprobe,
         Tool::Ffmpeg => &paths.ffmpeg,
         Tool::Java => &paths.java,
@@ -137,14 +135,14 @@ mod tests {
     }
 
     fn named(path: &str) -> Settings {
-        Settings { tool_paths: ToolPaths { mkvmerge: Some(path.to_string()), ..ToolPaths::default() }, ..Settings::default() }
+        Settings { tool_paths: ToolPaths { ffprobe: Some(path.to_string()), ..ToolPaths::default() }, ..Settings::default() }
     }
 
-    /// Writes mkvmerge's file name into `root/<folder>` and returns (folder, file).
+    /// Writes ffprobe's file name into `root/<folder>` and returns (folder, file).
     fn place(root: &Path, folder: &str) -> (PathBuf, PathBuf) {
         let dir = root.join(folder);
         fs::create_dir_all(&dir).unwrap();
-        let file = dir.join(exe_name(Tool::Mkvmerge));
+        let file = dir.join(exe_name(Tool::Ffprobe));
         fs::write(&file, b"x").unwrap();
         (dir, file)
     }
@@ -153,7 +151,6 @@ mod tests {
     fn exe_names_carry_the_platform_suffix() {
         let suffix = std::env::consts::EXE_SUFFIX;
         assert_eq!(exe_name(Tool::Makemkvcon), format!("makemkvcon64{suffix}"));
-        assert_eq!(exe_name(Tool::Mkvmerge), format!("mkvmerge{suffix}"));
         assert_eq!(exe_name(Tool::Ffprobe), format!("ffprobe{suffix}"));
         assert_eq!(exe_name(Tool::Ffmpeg), format!("ffmpeg{suffix}"));
         assert_eq!(exe_name(Tool::Java), format!("java{suffix}"));
@@ -161,10 +158,10 @@ mod tests {
 
     #[test]
     fn the_settings_path_is_taken_as_given() {
-        let found = find_tool(Tool::Mkvmerge, &named(r"C:\Tools\mkvmerge.exe"), None, &TestHost(None, vec![]), None);
+        let found = find_tool(Tool::Ffprobe, &named(r"C:\Tools\ffprobe.exe"), None, &TestHost(None, vec![]), None);
         assert_eq!(
             found,
-            Some(ToolLocation { tool: Tool::Mkvmerge, path: PathBuf::from(r"C:\Tools\mkvmerge.exe"), found: Found::Settings })
+            Some(ToolLocation { tool: Tool::Ffprobe, path: PathBuf::from(r"C:\Tools\ffprobe.exe"), found: Found::Settings })
         );
     }
 
@@ -178,7 +175,7 @@ mod tests {
         let (on_path, in_path) = place(&root, "path");
         let path_var = std::env::join_paths([root.join("empty"), on_path]).unwrap();
         let find = |settings: &Settings, resources: Option<&Path>, host: &TestHost| {
-            find_tool(Tool::Mkvmerge, settings, resources, host, Some(path_var.as_os_str())).map(|l| (l.path, l.found))
+            find_tool(Tool::Ffprobe, settings, resources, host, Some(path_var.as_os_str())).map(|l| (l.path, l.found))
         };
         let host = TestHost(Some(install.clone()), vec![]);
         let default = Settings::default();
@@ -196,7 +193,7 @@ mod tests {
         let (on_path, file) = place(&root, "path");
         let path_var = std::env::join_paths([PathBuf::new(), PathBuf::from("relative"), on_path.clone()]).unwrap();
         assert_eq!(path_folders(Some(path_var.as_os_str())), vec![on_path]);
-        let found = find_tool(Tool::Mkvmerge, &Settings::default(), None, &TestHost(None, vec![]), Some(path_var.as_os_str()));
+        let found = find_tool(Tool::Ffprobe, &Settings::default(), None, &TestHost(None, vec![]), Some(path_var.as_os_str()));
         assert_eq!(found.map(|l| (l.path, l.found)), Some((file, Found::Path)));
     }
 
@@ -207,10 +204,10 @@ mod tests {
         let (second, file) = place(&root, "second");
         let host = TestHost(None, vec![first.clone()]);
         let both = std::env::join_paths([&first, &second]).unwrap();
-        let found = find_tool(Tool::Mkvmerge, &Settings::default(), None, &host, Some(both.as_os_str()));
+        let found = find_tool(Tool::Ffprobe, &Settings::default(), None, &host, Some(both.as_os_str()));
         assert_eq!(found.map(|l| (l.path, l.found)), Some((file, Found::Path)));
         let only_first = std::env::join_paths([&first]).unwrap();
-        assert_eq!(find_tool(Tool::Mkvmerge, &Settings::default(), None, &host, Some(only_first.as_os_str())), None);
+        assert_eq!(find_tool(Tool::Ffprobe, &Settings::default(), None, &host, Some(only_first.as_os_str())), None);
     }
 
     #[test]
@@ -220,7 +217,7 @@ mod tests {
         let (second, file) = place(&root, "second");
         let host = TestHost(None, vec![first_file]);
         let both = std::env::join_paths([&first, &second]).unwrap();
-        let found = find_tool(Tool::Mkvmerge, &Settings::default(), None, &host, Some(both.as_os_str()));
+        let found = find_tool(Tool::Ffprobe, &Settings::default(), None, &host, Some(both.as_os_str()));
         assert_eq!(found.map(|l| (l.path, l.found)), Some((file, Found::Path)));
     }
 
@@ -231,9 +228,9 @@ mod tests {
         let (on_path, file) = place(&root, "path");
         let host = TestHost(None, vec![resources.clone()]);
         let path_var = std::env::join_paths([&on_path]).unwrap();
-        let found = find_tool(Tool::Mkvmerge, &Settings::default(), Some(&resources), &host, Some(path_var.as_os_str()));
+        let found = find_tool(Tool::Ffprobe, &Settings::default(), Some(&resources), &host, Some(path_var.as_os_str()));
         assert_eq!(found.map(|l| (l.path, l.found)), Some((file, Found::Path)));
-        assert_eq!(find_tool(Tool::Mkvmerge, &Settings::default(), Some(&resources), &host, None), None);
+        assert_eq!(find_tool(Tool::Ffprobe, &Settings::default(), Some(&resources), &host, None), None);
     }
 
     /// A protected resources folder can hold a program file a non-elevated process can rewrite: it is skipped for the
@@ -246,7 +243,7 @@ mod tests {
         let (on_path, in_path) = place(&root, "path");
         let path_var = std::env::join_paths([&on_path]).unwrap();
         let find = |host: &TestHost| {
-            find_tool(Tool::Mkvmerge, &Settings::default(), Some(&resources), host, Some(path_var.as_os_str()))
+            find_tool(Tool::Ffprobe, &Settings::default(), Some(&resources), host, Some(path_var.as_os_str()))
                 .map(|l| (l.path, l.found))
         };
         assert_eq!(find(&TestHost(Some(install.clone()), vec![in_resources.clone()])), Some((install, Found::InstallFolder)));
@@ -260,8 +257,8 @@ mod tests {
         let root = temp_dir("lookup-writable-settings");
         let (folder, file) = place(&root, "named");
         let host = TestHost(None, vec![folder, file.clone()]);
-        let found = find_tool(Tool::Mkvmerge, &named(file.to_str().unwrap()), None, &host, None);
-        assert_eq!(found, Some(ToolLocation { tool: Tool::Mkvmerge, path: file, found: Found::Settings }));
+        let found = find_tool(Tool::Ffprobe, &named(file.to_str().unwrap()), None, &host, None);
+        assert_eq!(found, Some(ToolLocation { tool: Tool::Ffprobe, path: file, found: Found::Settings }));
     }
 
     #[test]
@@ -269,14 +266,14 @@ mod tests {
         let root = temp_dir("lookup-suffix");
         let (folder, file) = place(&root, "named");
         let host = TestHost(None, vec![]);
-        // Windows: `<folder>\mkvmerge` finds `mkvmerge.exe`. Elsewhere EXE_SUFFIX is empty and the given path is the file.
-        let given = folder.join("mkvmerge");
-        let found = find_tool(Tool::Mkvmerge, &named(given.to_str().unwrap()), None, &host, None);
+        // Windows: `<folder>\ffprobe` finds `ffprobe.exe`. Elsewhere EXE_SUFFIX is empty and the given path is the file.
+        let given = folder.join("ffprobe");
+        let found = find_tool(Tool::Ffprobe, &named(given.to_str().unwrap()), None, &host, None);
         assert_eq!(found.map(|l| (l.path, l.found)), Some((file, Found::Settings)));
         // Neither the path nor the path with the suffix is a file: the given path, which the callers' is_file filter
         // then counts as missing (design part 3.7).
         let absent = folder.join("absent");
-        let found = find_tool(Tool::Mkvmerge, &named(absent.to_str().unwrap()), None, &host, None);
+        let found = find_tool(Tool::Ffprobe, &named(absent.to_str().unwrap()), None, &host, None);
         assert_eq!(found.map(|l| l.path), Some(absent));
     }
 
@@ -286,13 +283,13 @@ mod tests {
         fs::create_dir_all(root.join("resources")).unwrap();
         fs::write(root.join("resources").join(exe_name(Tool::Ffprobe)), b"x").unwrap();
         let path_var = std::env::join_paths([root.join("path")]).unwrap();
-        let host = TestHost(Some(root.join("nowhere").join(exe_name(Tool::Mkvmerge))), vec![]);
+        let host = TestHost(Some(root.join("nowhere").join(exe_name(Tool::Ffmpeg))), vec![]);
 
         let found =
-            find_tool(Tool::Mkvmerge, &Settings::default(), Some(&root.join("resources")), &host, Some(path_var.as_os_str()));
+            find_tool(Tool::Ffmpeg, &Settings::default(), Some(&root.join("resources")), &host, Some(path_var.as_os_str()));
 
         assert_eq!(found, None);
-        assert_eq!(find_tool(Tool::Mkvmerge, &Settings::default(), None, &TestHost(None, vec![]), None), None);
+        assert_eq!(find_tool(Tool::Ffmpeg, &Settings::default(), None, &TestHost(None, vec![]), None), None);
     }
 
     #[test]
