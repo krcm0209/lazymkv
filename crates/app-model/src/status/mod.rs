@@ -18,7 +18,7 @@ pub(crate) use waiting::followed_by;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use lazymkv_core::ipc::{DriveState, DriveSummary, Overview, CANCELLED};
+use lazymkv_core::ipc::{waits_for_makemkv_to_end, DriveState, DriveSummary, Overview, CANCELLED};
 use lazymkv_core::job::{State, WaitReason};
 
 use crate::checks::{title_of_problem, Verdict};
@@ -631,9 +631,10 @@ fn copied_before(job: Option<&KnownJob>) -> (&'static str, &'static str) {
     }
 }
 
-/// What a job waits for.
-fn waits_for(reason: WaitReason) -> &'static str {
+/// What `job` waits for, by the reason of its state. A MakeMKV that has not ended is no missing program (T35-R33).
+fn waits_for(job: &KnownJob, reason: WaitReason) -> &'static str {
     match reason {
+        WaitReason::Tool if waits_for_makemkv_to_end(job.summary.message.as_deref()) => words::WAITS_FOR_MAKEMKV,
         WaitReason::Space => words::WAITS_FOR_SPACE,
         WaitReason::Share => words::WAITS_FOR_SHARE,
         WaitReason::Makemkv => words::WAITS_FOR_MAKEMKV,

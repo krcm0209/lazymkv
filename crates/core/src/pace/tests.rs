@@ -594,7 +594,7 @@ fn the_sentences() {
         (Expected::Waits(Wait::Makemkv), "No time while it waits for MakeMKV: its licence or its version."),
         (Expected::Waits(Wait::Network), "No time while it waits for the internet: the disc needs a key."),
         (Expected::Waits(Wait::Lookup), "No time while it waits for an answer about its title."),
-        (Expected::Waits(Wait::Tool), "No time while it waits for a program that is missing."),
+        (Expected::Waits(Wait::Tool), "No time while it waits for a program that is missing or still busy."),
         (Expected::Waits(Wait::Answers), "No time while it waits for your answers."),
         (Expected::Waits(Wait::Disc), "No time while it waits for the disc in the drive."),
         (Expected::Waits(Wait::OwnDisc), "No time while it waits for its disc: put it in again."),
