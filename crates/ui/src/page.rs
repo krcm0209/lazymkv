@@ -27,6 +27,7 @@ use crate::parts::{
     ButtonKind, GLOW_REACH, Live, Picture, RING, SCROLLBAR, Scrollbar, bar, button, button_row, can_have_focus, card,
     carpet, checks, entry, paragraph, running, sign, steps, ticket, typing, waiting_button,
 };
+use crate::review::Review;
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
 /// The greatest width of all but the carpet, in pixels at 100%. In a wider window it stands in the middle, since the
@@ -47,7 +48,7 @@ const BEFORE_HELP: f32 = 33.0;
 const BETWEEN_PAGES: f32 = 22.0;
 
 /// How round the corners of the sign and of a card are, in pixels at 100%.
-const SIGN_CORNER: f32 = 16.0;
+pub(crate) const SIGN_CORNER: f32 = 16.0;
 const CARD_CORNER: f32 = 12.0;
 
 /// The name's file at the size it has on the page, in pixels at 100% (assets/README.md): its width and height, and
@@ -62,8 +63,10 @@ pub struct MainPage {
     shown: Shown,
     /// Hears of a press on a button of the status page.
     on_press: Rc<dyn Fn(Press)>,
-    /// What stands on the page about one disc. None as long as no disc is asked about.
-    review: Option<ReviewPage>,
+    /// The page about one disc.
+    pub(crate) review: Review,
+    /// Hears each time another page is shown.
+    on_page: Rc<dyn Fn(Page)>,
     /// Of the pages' buttons, in the order of `Page::ALL`. The kit's button would make its own for the place where it
     /// is, and lose it in the other layout, where the button is in another part of the window.
     focus: [FocusHandle; Page::ALL.len()],
@@ -86,15 +89,15 @@ pub struct MainPage {
 }
 
 impl MainPage {
-    /// The page as it is when the window opens. A press on a button of the status page goes to `on_press`, and the page
-    /// changes only through [`show_status`](MainPage::show_status). Nothing goes to the other two yet: `on_review` is
-    /// for what the user does on the page about a disc, and `on_page` for each time another page is shown.
-    /// [`crate::register`] ran before.
+    /// The page as it is when the window opens. A press on a button of the status page goes to `on_press`, and what the
+    /// user does on the page about a disc goes to `on_review`. The two change only through
+    /// [`show_status`](MainPage::show_status) and [`show_review`](MainPage::show_review). `on_page` hears each time
+    /// another page is shown, whether the user or the app asked for it. [`crate::register`] ran before.
     pub fn new(
         status: Status,
         on_press: impl Fn(Press) + 'static,
-        _on_review: impl Fn(Did) + 'static,
-        _on_page: impl Fn(Page) + 'static,
+        on_review: impl Fn(Did) + 'static,
+        on_page: impl Fn(Page) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -115,7 +118,8 @@ impl MainPage {
             page: Page::Status,
             shown: Shown::new(status),
             on_press: Rc::new(on_press),
-            review: None,
+            review: Review::new(on_review, &scroll, cx),
+            on_page: Rc::new(on_page),
             focus: Page::ALL.map(|_| cx.focus_handle()),
             places: BTreeMap::new(),
             in_view: InView::new(&scroll),
@@ -147,27 +151,50 @@ impl MainPage {
         let focus = self.places.entry(place.clone()).or_insert_with(|| cx.focus_handle()).clone();
         focus.focus(window, cx);
         self.led_to = Some(place);
-        self.page = Page::Status;
+        self.turn_to(Page::Status);
         self.lead = true;
         cx.notify();
     }
 
     /// Has this stand on the page about a disc, None if no disc is asked about any more. Which page the window shows
-    /// does not change by it.
+    /// does not change by it. One that is equal to what is there draws nothing.
     pub fn show_review(&mut self, page: Option<ReviewPage>, cx: &mut Context<Self>) {
-        self.review = page;
-        cx.notify();
+        if self.review.show(page) {
+            cx.notify();
+        }
     }
 
-    /// Shows this page from its top, for the app.
-    pub fn show_page(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
+    /// Shows this page from its top, for the app. What had the focus may be on the page that goes. Then the sign of the
+    /// new one gets it: at once on the status page, and on the page about a disc when that has something to show.
+    pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page == self.page {
+            return;
+        }
+        let in_the_bar = self.focus.iter().any(|focus| focus.is_focused(window));
+        if page == Page::Status && !in_the_bar {
+            let sign = self.places.entry(Place::Sign).or_insert_with(|| cx.focus_handle()).clone();
+            sign.focus(window, cx);
+        }
         self.show(page, cx);
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
+        self.turn_to(page);
         self.scroll.set_offset(Point::default());
         cx.notify();
+    }
+
+    /// The window shows this page from now on.
+    fn turn_to(&mut self, page: Page) {
+        if mem::replace(&mut self.page, page) == page {
+            return;
+        }
+        if page == Page::Review {
+            self.review.opens();
+        } else {
+            self.review.closes();
+        }
+        (self.on_page)(page);
     }
 
     /// The page is drawn: takes the news since the last drawing, and gives every part of the status page that can have
@@ -299,11 +326,17 @@ impl MainPage {
         )
     }
 
-    fn main(&self, width: f32, side: f32, skin: &Skin, window: &Window) -> Div {
+    /// What stands between the bar and the carpet. `review` is what the page about a disc shows.
+    fn main(&self, review: Option<Stateful<Div>>, width: f32, side: f32, skin: &Skin, window: &Window) -> Div {
         let beside = layout::cards_beside(width);
+        let sign_is_first = match self.page {
+            Page::Status => true,
+            Page::Review => layout::list_beside(width),
+            Page::Help => false,
+        };
         // The page is cut off at the bar, so the sign's glow needs all of its room below that. Where there are two rows
         // the second one belongs to the page, and is room enough.
-        let above = if self.page == Page::Status && layout::pages_in_bar(width) { GLOW_REACH } else { ABOVE };
+        let above = if sign_is_first && layout::pages_in_bar(width) { GLOW_REACH } else { ABOVE };
         let main = in_the_middle()
             .debug_selector(|| "main".into())
             .flex()
@@ -324,8 +357,12 @@ impl MainPage {
                 let main = main.child(self.trial.card(skin));
                 main
             }
-            // Its title alone, as long as nothing leads there.
-            Page::Review => main.children(self.review.as_ref().map(|page| paragraph("title", &page.sign.title))),
+            Page::Review => {
+                let main = main.children(review);
+                #[cfg(feature = "demo")]
+                let main = main.children(self.trial.asks.then(|| self.trial.card(skin)));
+                main
+            }
             Page::Help => {
                 let help = card("help-text", 1, words::PAGE_HELP, false, skin);
                 main.child(cards(beside, vec![help.child(paragraph("paragraph", words::HELP_TEXT))]))
@@ -434,7 +471,8 @@ impl MainPage {
 impl Render for MainPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let given = self.settle(window, cx);
-        self.in_view.begin(mem::take(&mut self.lead), given, window, cx);
+        let led = self.review.settle(window, cx);
+        self.in_view.begin(mem::take(&mut self.lead) || led, given, window, cx);
         let skin = Skin::now(window, cx);
         // Before anything is laid out: every size on the page is in rems, so it grows with the text.
         window.set_rem_size(px(16.0 * skin.factor()));
@@ -442,13 +480,15 @@ impl Render for MainPage {
         let side = (width * 0.025).clamp(14.0, 32.0);
         let palette = &skin.look.palette;
         let two_rows = !layout::pages_in_bar(width);
+        let asks = self.page == Page::Review;
+        let review = asks.then(|| self.review.drawn(width, &self.in_view, &skin, window, cx)).flatten();
         let content = div()
             .flex()
             .flex_col()
             .w_full()
             .min_h_full()
             .children(two_rows.then(|| self.second_row(side, &skin, window, cx)))
-            .child(self.main(width, side, &skin, window))
+            .child(self.main(review, width, side, &skin, window))
             .when(skin.look.decorated, |page| page.child(carpet(&self.carpet, !self.lights_out(&skin))));
         let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
         // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
@@ -467,7 +507,9 @@ impl Render for MainPage {
             .line_height(relative(1.45))
             .child(self.bar(width, side, &skin, window, cx))
             .child(page.child(Scrollbar::new(&self.scroll, &skin)))
-            // On every page and in no part that scrolls, since a screen reader may skip what is scrolled out of view.
+            // These are in no part that scrolls, since a screen reader may skip what is scrolled out of view.
+            .children(self.review.said().map(|said| Live::unseen("said-of-the-disc", said)))
+            // On every page.
             .child(Live::unseen("said", self.shown.said().to_owned()))
     }
 }

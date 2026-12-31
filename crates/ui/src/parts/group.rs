@@ -15,7 +15,7 @@ use lazymkv_app_model::review::{AnswerLine, Folded, Group, Press, TextLine};
 use lazymkv_app_model::words::review as text;
 
 use super::answers::{Shown, answers_beside, row_button};
-use super::around::{Around, paragraphs, warned};
+use super::around::{Around, paragraphs, problem};
 use super::button::{ButtonKind, RING, button};
 use super::card::{card_heading, frame, paragraph};
 use super::field::field;
@@ -50,10 +50,7 @@ pub fn group(
     let play = group.play.as_ref().map(|play| play_line(&group.field, play, around, on_press.clone()));
     let answers = (!group.answers.is_empty()).then(|| choices(group, around, &on_press));
     let typed = group.text.as_ref().zip(typed).map(|(line, state)| typed_text(&group.field, line, state, around));
-    let problem = group.problem.as_ref().map(|problem| {
-        let said = div().font_weight(FontWeight::SEMIBOLD).text_color(color(palette.coral));
-        warned(said.child(paragraph("problem", problem)), skin)
-    });
+    let problem = group.problem.as_ref().map(|text| problem("problem", text, skin));
     let card = frame("card", false, skin)
         .children(top)
         .children(lines)
@@ -66,7 +63,10 @@ pub fn group(
         .role(Role::Group)
         .aria_label(SharedString::from(&group.name))
         .when_some(group.problem.as_ref(), |group, problem| group.aria_description(SharedString::from(problem)))
-        .child(card)
+        .flex()
+        .flex_col()
+        // It is as high as the highest one beside it.
+        .child(card.flex_grow_1())
 }
 
 /// Lines of a track's subtitles, in a box of their own. Each is a text of its own: one that is read from the right to
@@ -191,6 +191,17 @@ pub fn folded(
     around: &Around,
     on_press: impl Fn(Press, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
+    folded_while_said(folded, None, around, on_press)
+}
+
+/// The same while a screen reader says the problem of the group `said` by itself. That group does not have it as its
+/// description then, or it would be said twice.
+pub(crate) fn folded_while_said(
+    folded: &Folded,
+    said: Option<&str>,
+    around: &Around,
+    on_press: impl Fn(Press, &mut Window, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
     let (skin, is_open) = (around.skin, folded.is_open);
     let palette = &skin.look.palette;
     let name = SharedString::from(&folded.name);
@@ -207,7 +218,10 @@ pub fn folded(
         );
     let row = around.control("folded", &Press::Fold, row);
     let groups = is_open.then(|| {
-        let groups = folded.groups.iter().map(|each| group(each, None, around, on_press.clone()));
+        let groups = folded.groups.iter().map(|each| {
+            let is_said = said == Some(each.field.as_str());
+            group(each, None, around, on_press.clone()).when(is_said, |group| group.aria_description(""))
+        });
         div().flex().flex_col().gap(rem(16.0)).children(groups)
     });
     div()

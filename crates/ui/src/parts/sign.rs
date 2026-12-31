@@ -36,7 +36,8 @@ pub struct Sign {
 }
 
 /// The sign over the page: its letters, the digits beside or below them, and under both the bulbs and a note. The title
-/// is the page's first heading. An empty line below the title is not there, and neither are digits that say nothing.
+/// is the page's first heading. An empty line above or below the title is not there, and neither are digits that say
+/// nothing.
 pub fn sign(text: &SignText, digits: &Digits, bulbs: Option<&Bulbs>, note: Option<&str>, skin: &Skin) -> Sign {
     Sign {
         text: text.clone(),
@@ -138,7 +139,7 @@ fn letters(text: &SignText, width: f32, skin: &Skin) -> Div {
         .py(rem(14.0))
         .line_height(relative(1.08))
         .child(Fitted::new(title.clone(), layout::TITLE).test_text(title));
-    let has_line = !text.line.is_empty();
+    let (has_small, has_line) = (!text.small.is_empty(), !text.line.is_empty());
     div()
         .debug_selector(|| "sign-panel".into())
         .rounded(rem(4.0))
@@ -148,14 +149,14 @@ fn letters(text: &SignText, width: f32, skin: &Skin) -> Div {
         .pb(rem(14.0))
         .font_family(SIGN_FONT)
         .text_color(color(palette.ink))
-        .child(
+        .children(has_small.then(|| {
             line("sign-small", &text.small)
                 .pt(rem(4.0))
                 .pb(rem(8.0))
                 .border_b(rem(2.0))
                 .border_color(rule)
-                .text_color(color(small_ink)),
-        )
+                .text_color(color(small_ink))
+        }))
         .child(title.when(has_line, |title| title.border_b(rem(2.0)).border_color(rule)))
         .children(has_line.then(|| line("sign-line", &text.line).pt(rem(10.0))))
 }

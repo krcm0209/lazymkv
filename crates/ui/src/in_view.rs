@@ -57,6 +57,13 @@ impl InView {
         *last = focus.map(|focus| Last { focus, offset, seen: true });
     }
 
+    /// The page moved the focus in the middle of a drawing, since what had it is no longer there. The drawing goes on
+    /// as it began: it goes to what has the focus now only if it followed what had it.
+    pub(crate) fn moved(&self, window: &Window, cx: &App) {
+        let offset = self.scroll.offset().y;
+        *self.last.borrow_mut() = window.focused(cx).map(|focus| Last { focus, offset, seen: true });
+    }
+
     /// `part`, which has the focus ring and this handle. When it has the focus, the page goes to it or remembers
     /// whether it is seen.
     pub fn watched<T: ParentElement>(&self, part: T, focus: &FocusHandle, skin: &Skin, window: &Window) -> T {

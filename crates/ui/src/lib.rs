@@ -19,6 +19,7 @@ mod page;
 pub mod parts;
 #[cfg(all(windows, not(feature = "demo")))]
 mod release;
+mod review;
 mod skin;
 #[cfg(windows)]
 mod start;

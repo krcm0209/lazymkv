@@ -37,7 +37,7 @@ pub(super) fn frame(id: impl Into<ElementId>, calls: bool, skin: &Skin) -> State
 }
 
 /// The heading of a card, of this level. Beside something else it is not wider than the room, so a long one wraps.
-pub(super) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
+pub(crate) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
     let heading = SharedString::from(heading);
     div()
         .id("heading")
