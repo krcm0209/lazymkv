@@ -1547,18 +1547,26 @@ fn a_listing_shorter_than_the_copy_decides_nothing() {
     }
 }
 
-/// The subtitle track `n` of `TWO_SUBS` has no packet: the subtitle copy's report says so, of the rip and of the new
-/// file, `ffprobe` lists none, and the worker has nothing to read.
+/// `copy_only` of no packet at all.
 fn copy_none_of(h: &Harness, n: usize) {
+    copy_only(h, n, 0);
+}
+
+/// Of the subtitle track `n` of `TWO_SUBS` only `packets` could be read, and no picture is among them: the subtitle
+/// copy's report says so, of the rip and of the new file, `ffprobe` lists as many, and the worker finds no event.
+fn copy_only(h: &Harness, n: usize, packets: usize) {
     let path = h.tools().join("evidence-report.txt");
     let mut report = fs::read_to_string(&path).unwrap();
     for (stream, done) in [(n + 2, "read"), (n, "muxed")] {
         let full = format!("#0:{stream} (subtitle): 3 packets {done} (12000 bytes)");
         assert_eq!(report.matches(&full).count(), 1, "{full}: {report}");
-        report = report.replace(&full, &format!("#0:{stream} (subtitle): 0 packets {done} (0 bytes)"));
+        let bytes = 50 * packets;
+        report = report.replace(&full, &format!("#0:{stream} (subtitle): {packets} packets {done} ({bytes} bytes)"));
     }
     fs::write(&path, report).unwrap();
-    fs::write(h.tools().join(format!("packets-s{n}.json")), r#"{"packets": []}"#).unwrap();
+    let packet = json!({"pts_time": "4.000000", "duration_time": "1.500000", "size": "50"});
+    let listing = json!({"packets": vec![packet; packets]});
+    fs::write(h.tools().join(format!("packets-s{n}.json")), listing.to_string()).unwrap();
     fs::write(h.tools().join(format!("records-s{n}.txt")), "").unwrap();
     let path = h.tools().join(format!("run-s{n}.json"));
     let mut run = json_of(&path);
@@ -1631,36 +1639,45 @@ fn an_empty_subtitle_track_beside_a_full_one_is_an_empty_one() {
     }
 }
 
-/// FM-R36: a track of which MakeMKV wrote packets and FFmpeg read none is one that the rip has lost, and no empty one,
-/// also beside a full one. The title fails before anything is listed or decided. The share may have cut the read
-/// short, so a Retry can mend it.
+/// FM-R36: a track of which FFmpeg read fewer packets than MakeMKV wrote is one that the rip has lost, wholly or in
+/// part, and no empty one, also beside a full one. The title fails before anything is listed or decided. The share may
+/// have cut the read short, so a Retry can mend it.
 #[test]
 fn a_subtitle_track_that_the_rip_has_lost_fails_the_title() {
     let lacks = |n: usize, wrote: u64| {
         format!("subtitle stream s:{n}: MakeMKV wrote {wrote} packets, ffmpeg could read 0")
     };
-    for (lost, numbers, told) in [
-        (vec![0, 1], [Some(1200), Some(40)], format!("{}; {}", lacks(0, 1200), lacks(1, 40))),
+    let lost_picture = "a part of subtitle stream s:1: MakeMKV wrote 2 packets, ffmpeg could read 1";
+    // What could be read of each track: 3 packets are a full one.
+    for (read, numbers, told) in [
+        ([0, 0], [Some(3), Some(2)], format!("{}; {}", lacks(0, 3), lacks(1, 2))),
         // The one without a number may be empty. The other is lost.
-        (vec![0, 1], [None, Some(40)], lacks(1, 40)),
-        (vec![1], [Some(3), Some(3)], lacks(1, 3)),
-        (vec![0], [Some(1200), Some(3)], lacks(0, 1200)),
+        ([0, 0], [None, Some(3)], lacks(1, 3)),
+        ([3, 0], [Some(3), Some(3)], lacks(1, 3)),
+        ([0, 3], [Some(3), Some(3)], lacks(0, 3)),
+        // A forced track of one picture and the packet that clears it. Without the picture it reads as empty.
+        ([3, 1], [Some(3), Some(2)], lost_picture.to_string()),
     ] {
         let h = harness(&[TWO_SUBS], json!({}));
         makemkv_wrote(&h, numbers);
-        let names = |n: &usize| [format!("packets-s{n}.json"), format!("records-s{n}.txt"), format!("run-s{n}.json")];
-        let names = lost.iter().flat_map(names).chain(["evidence-report.txt", "ffprobe.json"].map(String::from));
+        let names = |n| [format!("packets-s{n}.json"), format!("records-s{n}.txt"), format!("run-s{n}.json")];
+        let names = (0..2).flat_map(names).chain(["evidence-report.txt", "ffprobe.json"].map(String::from));
         let whole: Vec<_> = names.map(|name| h.tools().join(name)).map(|f| (fs::read(&f).unwrap(), f)).collect();
-        if lost.len() == 2 { copy_nothing(&h) } else { copy_none_of(&h, lost[0]) }
+        if read == [0, 0] {
+            copy_nothing(&h);
+        } else {
+            (0..2).filter(|n| read[*n] < 3).for_each(|n| copy_only(&h, n, read[n]));
+        }
         let id = until_decided(&h);
         let record = h.record(&id);
         let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
-        assert_eq!(record.state, failed, "{numbers:?}, lost {lost:?}");
+        assert_eq!(record.state, failed, "{numbers:?}, read {read:?}");
         assert_eq!(record.message, Some(format!("the rip lacks {told}{RETRY_ONCE}")));
         assert!(spawns_with(&h, "-select_streams").is_empty(), "ffprobe was asked for a listing");
         assert!(!is_decided(&h, &id) && !h.job_dir(&id).join(KEY).join("subs").join("index.json").exists());
         assert!(files_under(h.library()).is_empty());
 
+        // The next copy reads 3 packets of each track, for a track of 2 more than MakeMKV says, which is no fault here.
         for (bytes, file) in whole {
             fs::write(file, bytes).unwrap();
         }

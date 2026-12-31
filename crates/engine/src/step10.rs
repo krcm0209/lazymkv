@@ -83,7 +83,7 @@ struct Summary {
 /// each packet listing run under `ceiling` (`pass_ceiling`, T35-R11, FM-R14). A listing that does not hold as many
 /// packets as the copy wrote fails the title: `ffprobe` can end with 0 after a read error and say nothing (FM-R9).
 /// Where FFmpeg itself says that no track has a packet, each listing is an empty one and `ffprobe` is not run. A track
-/// of which MakeMKV wrote packets and FFmpeg read none fails the title before that (`lost_tracks`, FM-R36).
+/// of which FFmpeg read fewer packets than MakeMKV wrote fails the title before that (`lost_tracks`, FM-R36).
 /// Def: T5-14. Use: T5-14, T5-18. Changed: FM-12.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract(
@@ -205,7 +205,7 @@ fn extract_into(
     let said = fs::read(&report).map_err(|error| UnitError::Failed(shown(&report, error)))?;
     let said = String::from_utf8_lossy(&said);
     let counts = copy_counts(&said);
-    // Before anything is listed: a listing of such a track would call it an empty one.
+    // Before anything is listed: by its listing such a track can look like an empty one.
     if let Some(lacks) = lost_tracks(&tracks, &counts) {
         return Err(UnitError::Failed(lacks + RETRY_ONCE));
     }
@@ -292,14 +292,18 @@ fn no_packet_was_there(said: &str, ids: &[i64]) -> bool {
     !met_a_hole(said) && (0..).zip(ids).all(of_track)
 }
 
-/// The sentence about the subtitle tracks `tracks` of the rip that it has lost, by the counts of their copy's report:
-/// MakeMKV's tags say more than 0 packets of the track, and FFmpeg read none (FM-R36). None when no track is such a
-/// one; a track without MakeMKV's number never is. Def: FM-R36. Use: `extract_into`.
+/// The sentence about the subtitle tracks `tracks` of the rip that it has lost, wholly or in part, by the counts of
+/// their copy's report: FFmpeg read fewer packets of the track than MakeMKV's tags say (FM-R36). One packet is enough:
+/// a forced track can hold one picture and the packet that clears it, and without the picture it looks empty. None when
+/// no track is such a one; a track without MakeMKV's number, or without FFmpeg's, never is. Def: FM-R36. Use:
+/// `extract_into`.
 fn lost_tracks(tracks: &[&MkvTrack], counts: &CopyCounts) -> Option<String> {
     let lost = tracks.iter().enumerate().filter_map(|(n, track)| {
-        let wrote = makemkv_count(track).packets.filter(|wrote| *wrote > 0)?;
+        let wrote = makemkv_count(track).packets?;
         let read = counts.read.get(&u32::try_from(track.id).ok()?)?.packets;
-        (read == 0).then(|| format!("subtitle stream s:{n}: MakeMKV wrote {wrote} packets, ffmpeg could read 0"))
+        let part = if read == 0 { "" } else { "a part of " };
+        let lacks = || format!("{part}subtitle stream s:{n}: MakeMKV wrote {wrote} packets, ffmpeg could read {read}");
+        (read < wrote).then(lacks)
     });
     let lost: Vec<String> = lost.collect();
     (!lost.is_empty()).then(|| format!("the rip lacks {}", lost.join("; ")))
@@ -646,9 +650,12 @@ mod tests {
         assert_eq!(said([Some("1200"), None, Some("40")], [0, 5, 0]).as_deref(), Some(all));
         let one = "the rip lacks subtitle stream s:1: MakeMKV wrote 7 packets, ffmpeg could read 0";
         assert_eq!(said([Some("9"), Some("7"), Some("9")], [9, 0, 9]).as_deref(), Some(one));
-        // Empty from the start, not told by MakeMKV, not a number, and only fewer.
+        let parts = "the rip lacks a part of subtitle stream s:1: MakeMKV wrote 9 packets, ffmpeg could read 8; \
+            a part of subtitle stream s:2: MakeMKV wrote 2 packets, ffmpeg could read 1";
+        assert_eq!(said([Some("9"), Some("9"), Some("2")], [9, 8, 1]).as_deref(), Some(parts));
+        // Empty from the start, not told by MakeMKV, not a number, and more than MakeMKV says.
         assert_eq!(said([Some("0"), None, Some("many")], [0, 0, 0]), None);
-        assert_eq!(said([Some("9"), Some("9"), Some("9")], [9, 8, 1]), None);
+        assert_eq!(said([Some("9"), Some("0"), None], [10, 1, 1]), None);
         // A track that the report does not name is not one that FFmpeg read nothing of.
         assert_eq!(lost_tracks(&[&track(3, Some("9"))], &CopyCounts::default()), None);
     }
