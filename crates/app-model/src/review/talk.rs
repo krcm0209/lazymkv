@@ -11,14 +11,16 @@
 //!
 //! - `review`, the document:
 //!   - The page of a disc opens, for the first time, after the job changed, while the one that was asked for has not
-//!     come, or where the one in hand names a file that is in the way.
+//!     come, or where the one in hand names a file that is in the way. One for a pick is not asked for again here: it
+//!     was called off when the page was left.
 //!   - The job's line differs from the one that the document was made with, or a connection is new. That is counted: at
 //!     most [`BY_ITSELF`] times until the user presses something. While the page is hidden or somebody types it waits
 //!     for the next press.
 //!   - A press, while the document is an old one.
 //!   - Next, a later line of the list, or the button that sends, when an answer needs another document. A document
-//!     that the engine did not make is asked for once. Where the press waited for one document, and the guess that it
-//!     takes then needs another one, that is counted as above.
+//!     that the engine did not make is asked for once, and once more where the app asked for one by itself since then
+//!     (RP-E77). Where the press waited for one document, and the guess that it takes then needs another one, that is
+//!     counted as above.
 //!   - The button that sends, or "Replace it" at the question that came after it, where the answers replace a file: is
 //!     it still the one that the page showed?
 //!   - The answers or the deletion were refused with `out_of_date`.

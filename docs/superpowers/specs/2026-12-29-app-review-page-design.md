@@ -258,7 +258,7 @@ For a disc that was copied whole and whose videos are not chosen yet, this is a 
 
 ### 6.9 There is no folder for movies yet
 
-When the job has no library folder of its kind and none is set. The page says so on "Look it over" with a button to the folder step of the set-up. After that, "Put it in my library" works. An approval takes the folder that is set by then, as today.
+When the job has no library folder of its kind and none is set. The page says so on "Look it over" with a button to the folder step of the set-up. After that, "Put it in my library" works. An approval takes the folder that is set by then, as today. *Added 2026-12-31 (RP-E78):* until the set-up has that step, the sentence stands there without the button.
 
 ## 7. Look it over
 

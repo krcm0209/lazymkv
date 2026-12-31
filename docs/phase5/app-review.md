@@ -102,8 +102,8 @@ such problem (RP-E81). The sign is a new part for each question, so a screen rea
 already.
 
 **What a screen reader hears by itself** is one text outside of what scrolls: a new notice, a new problem at an answer,
-or what the search has to say, as that nothing was found. It is said once. While it is said, the group itself, or the
-search field, does not have it as its description too.
+or what the search has to say, as that nothing was found. It is said once. While it is said because the focus was led
+there, the group itself, or the search field, does not have it as its description too.
 
 **Wide and narrow.** The list of the questions stands at the left from 980 px on, and two tracks stand beside each other
 from 1150 px on. Both are widths at 100%, so larger letters count as a narrower window.
@@ -353,11 +353,12 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   disc, a click on a message, "Try again", Next and the other ways forward on the page. **A document belongs to the
   press that waits for it until the user does something else: then one for what is only picked is called off, and any
   other counts as one that the app asked for by itself.** Something else is an answer, a typed text, "Search", a way
-  back, "Keep it" or "Go back", and "Answer later". Play, and folding a list out, are not. What becomes of a document
-  that was called off is not said, and the next Next asks anew. The app asks for a document by itself after the job
-  changed, after a new connection, or when an answer was refused because the disc had changed. If one that nobody waits
-  for is a show's, the status page opens, where "Answer" stands, and no text window. That can be hours after the last
-  press. The page does not say why it went, since there is no sentence for it.
+  back, "Keep it" or "Go back", and leaving the page in any way: "Answer later", another page, another disc's page, or
+  a closed window. Play, and folding a list out, are not. What becomes of a document that was called off is not said,
+  and the next Next asks anew. The app asks for a document by itself after the job changed, after a new connection, or
+  when an answer was refused because the disc had changed. If one that nobody waits for is a show's, the status page
+  opens, where "Answer" stands, and no text window. That can be hours after the last press. The page does not say why
+  it went, since there is no sentence for it.
 
 **The page in the window**
 
@@ -478,9 +479,12 @@ them fail.
 | 21c8f622 | all checks of the pull request, with the tests of the trial program and the start of both programs |
 | 5ec9f8f9, with Play and the way out | the same |
 | 800bb051, with the tests of a change before it | in `ui` all but the one test that was to fail |
-| the head | **TO FILL IN: the run and its numbers** |
+| 63fa3df3, with "Answer", the messages, and main as it was then | all checks of the pull request, as at 21c8f622 |
+| 210a60a7, with the tests of the last fixes before the fixes | in `ui` all but the seven that were to fail |
 
-At 800bb051 `ui` had 59 tests in its library, 50 for the window's pages, 28 for the parts and 28 for this page.
+The head's own run stands at krcm0209/lazymkv#169. It is not merged before all of its checks have passed.
+
+At 210a60a7 `ui` had 60 tests in its library, 52 for the window's pages, 31 for the parts and 29 for this page.
 
 **Of the pictures that CI draws** these were looked at: the questions about the movie, the subtitles, a file in the way,
 a version and a missing folder, the question before a deletion, a wait, Play with its path and "Copied", the line of
@@ -582,6 +586,11 @@ the real disc.
 - A notice that answers a press may not come into view where another page came between the press and the notice. A
   screen reader says it all the same.
 - The text fields of each disc are kept until the window is closed, also after the page of that disc has ended.
+- Without a movie to pick from, Next can be pressed while a search is on its way. The focus then goes to what the search
+  found when it comes, also where the user has gone on with Tab by then. Nothing is chosen or sent by it.
+- Where a file could not be opened, a second try brings the two lines back at once, and they go again if that fails too.
+- "Try again" after a text was typed asks for the disc's own document, and not for the movie whose document had failed.
+  Next asks for that one.
 - In a line that is read from the right, a word that is wider than the line is still broken by the toolkit.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
@@ -627,8 +636,9 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 **What waits for the set-up's page.** "Choose a folder for movies" is not drawn until there is a folder step to lead to
 (RP-R23, RP-E78). `Lacks.folders` says where it belongs, and `Press::ToFolders` and `Wants::ToFolders` are there. That
 pull request draws the button in `missing` in `parts/blocks.rs`, opens the step in `fulfill` in `app.rs`, and changes
-`change_leads_to_its_question` and `told_of_the_end` in the tests of `ui`. The parts `answers`, `step_list` and `field`
-know nothing of a review, so that page can have them too.
+`change_leads_to_its_question` and `told_of_the_end` in the tests of `ui`. Until then somebody who goes through the page
+with Tab and a screen reader does not come past the sentence "There is no folder for movies yet.", since "Put it in my
+library" is off. The parts `answers`, `step_list` and `field` know nothing of a review, so that page can have them too.
 
 **For the messages that stay in Windows' list.** A click on one goes through the shell as `Event::OpenAt(job)`, with the
 job's ID and nothing else, and not straight into the session as `Event::OpenReview`. The shell opens the window or
