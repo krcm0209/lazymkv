@@ -14,10 +14,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    answer_number, approve_titles, change_answer, collision_item, ctl_as, episodes, extracted_keys, files_under, held,
-    held_after_copy, hold_without_watchdogs, job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, put,
-    refiling_end, remuxes_of, rips, run_job, samples, seen, times, title, wait_filed, wait_taken, with_pace, Client,
-    ProbeHold, FINAL, WAIT,
+    answer_first, answer_number, approve_titles, change_answer, collision_item, copy_report, ctl_as, episodes,
+    extracted_keys, files_under, final_args_of, header_answer, held, held_after_copy, hold_without_watchdogs, ident_of,
+    job_log, job_of, limits, logged_state, lose_at_spawn, not_wanted, pieces_listed, put, refiling_end, remux_of,
+    remuxes_of, remuxes_run, rips, run_job, samples, seen, swap_header_in, times, title, wait_filed, wait_taken,
+    with_pace, Client, ProbeHold, FINAL, WAIT,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport, TransportError};
 use lazymkv_core::ipc::{Notification, CANCELLED};
@@ -31,8 +32,8 @@ use lazymkv_core::record::{FiledFile, TitleRecord};
 use lazymkv_core::review::Note;
 use lazymkv_core::review_doc::{answers_of, ReviewDoc};
 use lazymkv_engine::testkit::{ci_factor, Harness};
-use lazymkv_engine::SHARE_CHECK_MINUTES;
-use lazymkv_platform::Reach;
+use lazymkv_engine::{SHARE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
+use lazymkv_platform::{Reach, Spawn};
 use lazymkv_tools::exe_name;
 use serde_json::{json, Value};
 
@@ -152,19 +153,25 @@ fn the_passes_and_decide_see_the_film_alone() {
     assert_eq!(left_out(&h, &id), []);
     let spawns = h.spawns();
     let names = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
-    let is_check = |args: &[String]| names(args, "-J") && names(args, "title_t03.mkv");
+    let is_check = |args: &[String]| names(args, "stream_disposition") && names(args, "title_t03.mkv");
     let checked = spawns.iter().rposition(|spawn| is_check(&spawn.args)).expect("the last rip's check");
     let after = &spawns[checked + 1..];
     let of_an_extra = |args: &[String]| EXTRAS.iter().any(|key| names(args, key));
     let (of_the_film, of_extras) =
         after.split_at(after.iter().position(|spawn| of_an_extra(&spawn.args)).expect("a run on an extra"));
-    for needle in ["-show_streams", "--gui-mode", ".partial"] {
+    for needle in ["-show_streams", "pipe:1", ".partial"] {
         assert!(of_the_film.iter().any(|spawn| names(&spawn.args, needle)), "no {needle}: {of_the_film:?}");
     }
-    // Each extra is remuxed and its new file is checked, and nothing else runs.
-    let runs: Vec<&str> =
-        of_extras.iter().map(|spawn| if names(&spawn.args, "--gui-mode") { "remux" } else { "check" }).collect();
-    assert_eq!(runs, ["remux", "check"].repeat(3), "{of_extras:?}");
+    // Each extra is remuxed, its new file's header is read, and the two files are compared, three pieces of each, or
+    // the whole of a short one. Nothing else runs.
+    let run = |spawn: &Spawn| match () {
+        _ if names(&spawn.args, "pipe:1") => "remux",
+        _ if names(&spawn.args, "-show_data_hash") => "piece",
+        _ => "header",
+    };
+    let runs: Vec<&str> = of_extras.iter().map(run).collect();
+    let checked = |pieces: usize| [vec!["remux", "header"], vec!["piece"; 2 * pieces]].concat();
+    assert_eq!(runs, [checked(3), checked(1), checked(3)].concat(), "{of_extras:?}");
     assert!(of_extras.iter().all(|spawn| of_an_extra(&spawn.args)), "{of_extras:?}");
     assert!(h.job_dir(&id).join(FILM).join("decide.json").is_file());
     let record = h.record(&id);
@@ -221,7 +228,7 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 
     // Title 2's file is four times as long as the title.
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t02.mkv"], |ident| ident["stdout"] = json!("ident-01.json"));
+    header_answer(&h, "title_t02.mkv", |header| header["stdout"] = json!("header-01.json"));
     let id = run_job(&h, "tok0", DISC);
     film_is_filed(&h, &id);
     assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[1], EXTRAS[2]]);
@@ -234,7 +241,7 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 
     // The header of title 2's file cannot be read. job.log says so once.
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t02.mkv"], |ident| ident["exit_code"] = json!(2));
+    header_answer(&h, "title_t02.mkv", |header| header["exit_code"] = json!(1));
     let id = run_job(&h, "tok0", DISC);
     film_is_filed(&h, &id);
     assert_eq!(left_out(&h, &id), because(&[EXTRAS[1]], "reading it failed"));
@@ -250,8 +257,8 @@ fn a_drive_fault_or_a_second_failed_check_leaves_out_that_extra() {
 #[test]
 fn an_extra_s_failed_file_does_not_count_against_its_second_rip() {
     let h = keeping_extras();
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t01.mkv"], |ident| ident["stdout"] = json!("ident-02.json"));
-    let check = ProbeHold::on(&h, &["-J", "title_t01.mkv"]);
+    header_answer(&h, "title_t01.mkv", |header| header["stdout"] = json!("header-02.json"));
+    let check = ProbeHold::on(&h, &["stream_disposition", "title_t01.mkv"]);
     h.stop_at_event(|event| *event == Event::TitleVerified { last: true });
     h.insert("tok0", DISC);
     h.deliver();
@@ -335,7 +342,7 @@ fn a_share_lost_on_an_extra_waits_as_today() {
     // Lost before the extra's rip starts, when its room is asked for.
     let h = keeping_extras();
     let staging = h.staging().to_str().unwrap().to_string();
-    let check = ProbeHold::on(&h, &["-J", "title_t00.mkv"]);
+    let check = ProbeHold::on(&h, &["stream_disposition", "title_t00.mkv"]);
     h.insert("tok0", DISC);
     h.deliver();
     assert!(check.wait_reached(), "the film was never checked");
@@ -559,6 +566,20 @@ fn scan_of(known: &str, titles: &[u32]) -> String {
     text
 }
 
+/// Writes the header `ident`, which is in `mkvmerge`'s form, in `ffprobe`'s, and gives that file's name.
+fn as_header(h: &Harness, ident: &str) -> String {
+    let name = format!("header-of-{ident}");
+    let header = lazymkv_core::testsupport::header_json(&fs::read_to_string(h.tools().join(ident)).unwrap());
+    put(&h.tools().join(&name), header.as_bytes());
+    name
+}
+
+/// The next new file whose name ends with `file` has the header `ident`, which is in `mkvmerge`'s form.
+fn new_file_is(h: &Harness, file: &str, ident: &str) {
+    let header = as_header(h, ident);
+    header_answer(h, file, |answer| answer["stdout"] = json!(header));
+}
+
 /// The disc of `movie-extras`, which no database knows, with a title 4 beside its film and its three extras: as the
 /// film, but `time` long and from another part of the disc. The scan of the disc's whole copy lists the titles
 /// `listed`. Each title can be ripped from the disc, and from the copy when it is listed there.
@@ -613,25 +634,27 @@ fn copied_whole(settings: Value, time: &str, listed: &[u32]) -> Harness {
     let seconds = minutes.by_ref().fold(0, |all, part| all * 60 + part);
     // The new file of title 4 as an extra, whose sound track has no name, and as the film or a version of it.
     for (from, to) in [
-        ("ident-raw.json", "ident-04.json"),
-        ("partial-ident-01.json", "partial-ident-04.json"),
-        ("partial-ident.json", "partial-ident-04-film.json"),
+        ("header-raw.json", "raw-04.json"),
+        ("header-partial-01.json", "partial-04.json"),
+        ("header-partial.json", "partial-04-film.json"),
     ] {
-        let mut ident: Value = serde_json::from_str(&read(from)).unwrap();
+        let mut ident = ident_of(&tool(from));
         ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
         ident["chapters"][0]["num_entries"] = json!(12);
         put(&tool(to), ident.to_string().as_bytes());
     }
-    let mut mkvmerge = of_the_disc("mkvmerge.json");
-    let answers = mkvmerge["responses"].as_array_mut().unwrap();
-    let remux = answers.iter().find(|answer| answer["args_contain"][2] == "-00800").unwrap().clone();
-    let of_title_4 = [
-        json!({"args_contain": ["-J", "title_t04.mkv"], "stdout": "ident-04.json"}),
-        json!({"args_contain": ["--gui-mode", "-o", "-00801"], "stdout": remux["stdout"], "creates": remux["creates"]}),
-        json!({"args_contain": ["-J", "-00801.mkv.partial"], "stdout": "partial-ident-04.json"}),
-    ];
-    answers.splice(0..0, of_title_4);
-    put(&tool("mkvmerge.json"), &serde_json::to_vec(&mkvmerge).unwrap());
+    let mut ffprobe = of_the_disc("ffprobe-files.json");
+    for (file, ident) in [("title_t04.mkv", "raw-04.json"), ("-00801.mkv.partial", "partial-04.json")] {
+        let answer = json!({"args_contain": ["stream_disposition", file], "stdout": as_header(&h, ident)});
+        ffprobe["responses"].as_array_mut().unwrap().insert(0, answer);
+    }
+    put(&tool("ffprobe-files.json"), &serde_json::to_vec(&ffprobe).unwrap());
+    let mut ffmpeg = of_the_disc("ffmpeg-files.json");
+    let answers = ffmpeg["responses"].as_array_mut().unwrap();
+    let mut remux = answers.iter().find(|answer| answer["args_contain"] == json!(remux_of("-00800"))).unwrap().clone();
+    remux["args_contain"] = json!(remux_of("-00801"));
+    answers.insert(0, remux);
+    put(&tool("ffmpeg-files.json"), &serde_json::to_vec(&ffmpeg).unwrap());
     h
 }
 
@@ -808,7 +831,7 @@ fn filed_words(h: &Harness) -> String {
 
 /// Makes the first remux of `key` go as `change` says, and every later one well again.
 fn first_remux(h: &Harness, key: &str, change: impl FnOnce(&mut Value)) {
-    first_answer(h, "mkvmerge.json", &["--gui-mode", "-o", key], change);
+    first_answer(h, "ffmpeg-files.json", &remux_of(key), change);
 }
 
 /// Changes the first answer to `needles` in the scenario file `file`, and leaves the later ones as they are.
@@ -833,11 +856,11 @@ fn hang_the_first_remux(h: &Harness, key: &str) {
     });
 }
 
-/// Gives `mkvmerge -J` of a file whose path has `file` in it the header `ident`.
-fn header_of(h: &Harness, file: &str, ident: &str) {
-    let path = h.tools().join("mkvmerge.json");
+/// Gives a file whose path has `file` in it, and of which the scenario knows nothing, the header `header`.
+fn header_of(h: &Harness, file: &str, header: &str) {
+    let path = h.tools().join("ffprobe-files.json");
     let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let answer = json!({"args_contain": ["-J", file], "stdout": ident});
+    let answer = json!({"args_contain": ["stream_disposition", file], "stdout": header});
     scenario["responses"].as_array_mut().unwrap().push(answer);
     put(&path, &serde_json::to_vec(&scenario).unwrap());
 }
@@ -948,10 +971,11 @@ fn extras_are_filed_beside_the_film() {
     let kept: Vec<String> = filing(&h, &id).as_object().unwrap().keys().cloned().collect();
     assert_eq!(kept, [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
     // The new files have no track names, and the first sound track plays.
-    let remux = h.spawns().into_iter().rfind(|spawn| spawn.args.iter().any(|arg| arg == "--gui-mode")).unwrap().args;
-    assert!(remux.iter().any(|arg| arg == "1:eng"), "{remux:?}");
-    let names = remux.iter().zip(&remux[1..]).filter(|(arg, _)| *arg == "--track-name").map(|(_, name)| name);
-    assert!(names.clone().all(|name| name.ends_with(':')), "{:?}", names.collect::<Vec<_>>());
+    let remux = remuxes_run(&h).pop().unwrap().args;
+    let given = |option: &str, value: &str| remux.windows(2).any(|pair| pair[0] == option && pair[1] == value);
+    assert!(given("-metadata:s:1", "language=eng") && given("-disposition:1", "default"), "{remux:?}");
+    let names: Vec<&String> = remux.iter().filter(|arg| arg.starts_with("title=")).collect();
+    assert_eq!(names, ["title="; 2], "{remux:?}");
 
     let h = answering("leave_out");
     let id = run_job(&h, "tok0", DISC);
@@ -963,16 +987,30 @@ fn extras_are_filed_beside_the_film() {
     assert!(!job_log(&h, &id).contains("extra"), "{}", job_log(&h, &id));
 }
 
+/// FM-R25: each extra is copied as the film is, with `final_args`.
 #[test]
-fn an_extra_that_fails_to_remux_leaves_the_film_filed() {
+fn an_extra_is_copied_by_ffmpeg() {
+    let h = keeping_extras();
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    let copies = remuxes_run(&h);
+    assert_eq!(copies.len(), 4, "{copies:?}");
+    for (copy, key) in copies.iter().zip([FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]) {
+        assert_eq!(copy.args, final_args_of(&h, &id, key, copy), "{key}");
+        assert!(h.job_dir(&id).join(key).join("remux-ffmpeg.txt").is_file(), "{key}");
+    }
+}
+
+/// The copy fails with exit code 1, or gives a file that is not what the title is. The film is filed already.
+#[test]
+fn an_extra_whose_copy_fails_is_left_out() {
     let troubles: [(&str, &dyn Fn(&Harness)); 2] = [
-        ("mkvmerge", &|h| {
-            change_answer(h, "mkvmerge.json", &["--gui-mode", "-o", EXTRAS[1]], |remux| remux["exit_code"] = json!(2))
+        ("ffmpeg exited with code 1", &|h| {
+            change_answer(h, "ffmpeg-files.json", &remux_of(EXTRAS[1]), |remux| remux["exit_code"] = json!(1))
         }),
         // The new file is four times as long as the title.
         ("duration: expected 180 s, file 720.0 s", &|h| {
-            let needles = ["-J", "t02-00902.mkv.partial"];
-            change_answer(h, "mkvmerge.json", &needles, |ident| ident["stdout"] = json!("partial-ident-01.json"));
+            header_answer(h, "t02-00902.mkv.partial", |header| header["stdout"] = json!("header-partial-01.json"));
         }),
     ];
     for (why, trouble) in troubles {
@@ -987,11 +1025,262 @@ fn an_extra_that_fails_to_remux_leaves_the_film_filed() {
         assert!(note.starts_with("t02-00902: left out: ") && note.contains(why), "{note}");
         let log = job_log(&h, &id);
         assert_eq!(log.lines().filter(|line| line.ends_with(note.as_str())).count(), 1, "{log}");
+        assert!(!partial_of(&h, &id, EXTRAS[1]).exists());
         // It has its rip, so filing the job again tries it again.
         assert_eq!(title(&h.record(&id), EXTRAS[1]).left_out, None);
         assert!(has_rip(&h, &id, EXTRAS[1]));
         assert!(filed_words(&h).contains("it is in the library, with 2 extras."), "{}", filed_words(&h));
     }
+}
+
+/// Puts an answer to the next listing of `file`, a rip or a new file, before the scenario's: `packets.csv` as there,
+/// but for what `change` says. Every later listing has the scenario's.
+fn next_listing(h: &Harness, file: &str, change: impl FnOnce(&mut Value)) {
+    let mut answer = json!({"args_contain": ["-show_data_hash", file], "stdout": "packets.csv"});
+    change(&mut answer);
+    answer_first(h, "ffprobe-files.json", answer);
+}
+
+/// Checks that the job filed the film and every extra but the second one, whose copy was made, and gives why.
+fn second_is_left_out(h: &Harness, id: &str) -> String {
+    assert_eq!(h.state_of(id), "Filed", "{:?}", h.record(id).message);
+    assert_eq!(in_library(h), beside(FOLDER, &[MAKING, UNNAMED]));
+    recorded(h, id, FOLDER, [Some(MAKING), None, Some(UNNAMED)]);
+    assert_eq!(remuxes(h), [1, 1, 1, 1]);
+    assert!(!partial_of(h, id, EXTRAS[1]).exists());
+    // It has its rip, so filing the job again tries it again.
+    assert_eq!(title(&h.record(id), EXTRAS[1]).left_out, None);
+    assert!(has_rip(h, id, EXTRAS[1]));
+    let [note] = &notes(h, id)[..] else { panic!("{:?}", notes(h, id)) };
+    let log = job_log(h, id);
+    assert_eq!(log.lines().filter(|line| line.ends_with(note.as_str())).count(), 1, "{log}");
+    note.strip_prefix("t02-00902: left out: ").unwrap_or_else(|| panic!("{note}")).to_string()
+}
+
+/// FM-R20, FM-R25: no extra is filed that differs from its rip, by the packets that FFmpeg counted or by what is in
+/// them, or whose rip lacks a part (FM-R35), of which the note says nothing of Retry. The film and the other extras
+/// stay, and filing the job again brings this one.
+#[test]
+fn an_extra_that_differs_is_left_out_and_the_film_stays() {
+    let differs = |h: &Harness| {
+        let listing = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+        let line = listing.lines().nth(1).unwrap();
+        let other = format!("{}2", line.strip_suffix('1').unwrap());
+        fs::write(h.tools().join("differs.csv"), listing.replacen(line, &other, 1)).unwrap();
+        next_listing(h, "t02-00902.mkv.partial", |listing| listing["stdout"] = json!("differs.csv"));
+    };
+    let lacks_one = |h: &Harness, done: &[&str]| {
+        common::with_makemkvs_numbers(h, "header-02.json", 2, 8000);
+        let mut report = fs::read_to_string(h.tools().join("copy-report-short.txt")).unwrap();
+        for done in done {
+            let whole = format!("#0:1 (audio): 2 packets {done} (8000 bytes)");
+            assert_eq!(report.matches(&whole).count(), 1, "{report}");
+            report = report.replace(&whole, &format!("#0:1 (audio): 1 packets {done} (4000 bytes)"));
+        }
+        fs::write(h.tools().join("lacks-one.txt"), report).unwrap();
+        first_remux(h, EXTRAS[1], |remux| remux["stderr"] = json!("lacks-one.txt"));
+    };
+    let file_lacks_one = |h: &Harness| lacks_one(h, &["muxed"]);
+    let rip_lacks_one = |h: &Harness| lacks_one(h, &["read", "muxed"]);
+    let of_file = "the finished file differs from the rip: ";
+    let copies: [(&dyn Fn(&Harness), &str, &str, u32); 3] = [
+        (&differs, of_file, "track 2 (audio): the packets at 0:00:00 differ", 1),
+        (&file_lacks_one, of_file, "track 2 (audio): 2 packets in the rip, 1 in the file", 0),
+        (
+            &rip_lacks_one,
+            "",
+            "the rip lacks a part of track 2 (audio): MakeMKV wrote 2 packets, ffmpeg could read 1",
+            0,
+        ),
+    ];
+    for (copy, fault, difference, pieces) in copies {
+        let h = keeping_extras();
+        copy(&h);
+        let id = run_job(&h, "tok0", DISC);
+        assert_eq!(second_is_left_out(&h, &id), format!("{fault}{difference}"));
+        let check = |key: &str| -> Value {
+            serde_json::from_slice(&fs::read(h.job_dir(&id).join(key).join("copy-check.json")).unwrap()).unwrap()
+        };
+        let found = check(EXTRAS[1]);
+        assert_eq!((&found["pieces"], &found["differences"]), (&json!(pieces), &json!([difference])));
+        for (key, pieces) in [(EXTRAS[0], 3), (EXTRAS[2], 3)] {
+            let found = check(key);
+            assert_eq!((&found["pieces"], &found["differences"]), (&json!(pieces), &json!([])), "{key}");
+        }
+
+        review(&h, &id, "refinalise", another_film(&h));
+        assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(in_library(&h), beside(ANOTHER_FOLDER, &ALL_AGAIN), "{:?}", notes(&h, &id));
+        assert_eq!(check(EXTRAS[1])["differences"], json!([]));
+    }
+}
+
+/// FM-R34 among them: `ffprobe` can stop without a word, and only the number of the packets shows it.
+#[test]
+fn an_extra_whose_check_cannot_read_a_file_is_left_out() {
+    let fails = |answer: &mut Value| answer["exit_code"] = json!(1);
+    let stops = |answer: &mut Value| answer["stdout"] = json!("cut-short.csv");
+    let reads: [(&str, &dyn Fn(&mut Value), &str); 4] = [
+        ("title_t02.mkv", &fails, "the rip: ffprobe exited with code 1"),
+        ("t02-00902.mkv.partial", &fails, "the finished file: ffprobe exited with code 1"),
+        ("title_t02.mkv", &stops, "ffprobe listed 1 packets of track 1 (video) in the rip, and ffmpeg read 2"),
+        (
+            "t02-00902.mkv.partial",
+            &stops,
+            "ffprobe listed 1 packets of track 1 (video) in the finished file, and ffmpeg wrote 2",
+        ),
+    ];
+    for (file, read, why) in reads {
+        let h = keeping_extras();
+        let listing = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+        let first: String = listing.lines().take(6).map(|line| format!("{line}\n")).collect();
+        fs::write(h.tools().join("cut-short.csv"), first).unwrap();
+        next_listing(&h, file, read);
+        let id = run_job(&h, "tok0", DISC);
+        let said = second_is_left_out(&h, &id);
+        assert!(said.contains(why), "{file}: {said}");
+        assert!(!h.job_dir(&id).join(EXTRAS[1]).join("copy-check.json").exists(), "{file}");
+    }
+}
+
+/// FM-R16: nothing but FFmpeg's line shows a hole in a rip whose header lacks MakeMKV's numbers. The film's sentence
+/// speaks of Retry too, which is not for an extra: the job is filed, and only the extra is missing.
+#[test]
+fn a_hole_in_an_extra_s_rip_without_makemkvs_numbers_leaves_it_out() {
+    let h = keeping_extras();
+    let hole = "invalid as first byte of an EBML number";
+    let report = fs::read_to_string(h.tools().join("copy-report-short.txt")).unwrap();
+    let report = format!("[matroska,webm @ 0x1] [error] 0x00 at pos 123456 (0x1e240) {hole}\n{report}");
+    fs::write(h.tools().join("hole.txt"), report).unwrap();
+    first_remux(&h, EXTRAS[1], |remux| remux["stderr"] = json!("hole.txt"));
+    let id = run_job(&h, "tok0", DISC);
+    let said = format!(
+        "ffmpeg could not read a part of the rip ({hole}), and the rip's header lacks MakeMKV's numbers, which would \
+         show what is missing. The disc has to be ripped again"
+    );
+    assert_eq!(second_is_left_out(&h, &id), said);
+    assert!(!h.job_dir(&id).join(EXTRAS[1]).join("copy-check.json").exists(), "nothing was compared");
+}
+
+/// The files that the check of the second extra reads, each with the needles of its run: the new file's header, a piece
+/// of the rip and one of the new file.
+const CHECK_RUNS: [[&str; 2]; 3] = [
+    ["stream_disposition", "t02-00902.mkv.partial"],
+    ["-show_data_hash", "title_t02.mkv"],
+    ["-show_data_hash", "t02-00902.mkv.partial"],
+];
+
+/// Makes the first run with the needles `run`, one of `CHECK_RUNS`, go as `change` says.
+fn check_goes_as(h: &Harness, run: [&str; 2], change: impl FnOnce(&mut Value)) {
+    match run {
+        ["-show_data_hash", file] => next_listing(h, file, change),
+        header => first_answer(h, "ffprobe-files.json", &header, change),
+    }
+}
+
+/// A job whose second extra is being checked, in the run with the needles `run`, which hangs: the job's ID, once that
+/// run has taken the answer that makes it hang. A restart before that would leave the answer to the next engine's run.
+fn hanging_in_the_second_extra_s_check(h: &Harness, run: [&str; 2]) -> String {
+    hold_without_watchdogs(h);
+    check_goes_as(h, run, |answer| answer["hang_after_line"] = json!(0));
+    h.insert("tok0", DISC);
+    common::wait_answered(h, "ffprobe-files", &common::answer_place(h, "ffprobe-files", &run));
+    job_of(h, DISC)
+}
+
+/// FM-R31, KP6-R7: the cancel ends the run, and what the run says then is not why the extra is left out.
+#[test]
+fn a_cancel_in_an_extra_s_check_leaves_it_out() {
+    for run in CHECK_RUNS {
+        let h = keeping_extras();
+        let id = hanging_in_the_second_extra_s_check(&h, run);
+        let mut c = Client::open(&h);
+        c.snapshot();
+        assert_eq!(c.ok("cancel", json!({"job": id})), Value::Null);
+        assert_eq!(h.state_of(&id), "Filed", "{run:?}: {:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING]), "{run:?}");
+        recorded(&h, &id, FOLDER, [Some(MAKING), None, None]);
+        let stopped = [EXTRAS[1], EXTRAS[2]].map(|key| format!("{key}: left out: it was stopped"));
+        assert_eq!(notes(&h, &id), stopped, "{run:?}");
+        assert!(!partial_of(&h, &id, EXTRAS[1]).exists(), "{run:?}");
+        assert_eq!(remuxes(&h), [1, 1, 1, 0], "{run:?}");
+    }
+}
+
+/// What was not checked to its end is not filed: the extra is made and checked again.
+#[test]
+fn a_stop_or_a_lost_share_in_an_extra_s_check_checks_it_again() {
+    for run in CHECK_RUNS {
+        let h = keeping_extras();
+        let id = hanging_in_the_second_extra_s_check(&h, run);
+        h.restart();
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]), "{run:?}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 2, 1], vec![]), "{run:?}");
+
+        // Either share holds the job, whichever of the two files was being read.
+        let h = keeping_extras();
+        check_goes_as(&h, run, |answer| answer["exit_code"] = json!(1));
+        let root = if run[1] == "title_t02.mkv" { h.staging() } else { h.library() }.to_str().unwrap().to_string();
+        let lost = lose_at_spawn(&h, &run);
+        h.insert("tok0", DISC);
+        h.deliver();
+        lost.lose(&h, &root);
+        let id = job_of(&h, DISC);
+        h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+        h.settle();
+        let message = h.record(&id).message.unwrap_or_default();
+        assert!(message.starts_with("t02-00902: ") && message.contains(&root), "{run:?}: {message}");
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING]), "{run:?}");
+        h.shares().set_reach(&root, Reach::Reachable);
+        h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]), "{run:?}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 2, 1], vec![]), "{run:?}");
+    }
+}
+
+/// FM-R33: an extra without pictures, as a song or an interview on the radio, has no times to find a piece by. Its two
+/// files are compared whole, however long it is, and a packet of it needs no time.
+#[test]
+fn an_extra_of_sound_alone_is_checked_and_filed() {
+    let h = keeping_extras();
+    let scan = fs::read_to_string(h.tools().join("scan.txt")).unwrap();
+    let sound: String = scan
+        .lines()
+        .filter(|line| !line.starts_with("SINFO:3,0,"))
+        .map(|line| format!("{line}\n").replacen("SINFO:3,1,", "SINFO:3,0,", 1))
+        .collect();
+    put(&h.tools().join("scan.txt"), sound.as_bytes());
+    for name in ["header-03.json", "header-partial-03.json"] {
+        let mut header: Value = serde_json::from_slice(&fs::read(h.tools().join(name)).unwrap()).unwrap();
+        let streams = header["streams"].as_array_mut().unwrap();
+        streams.remove(0);
+        streams[0]["index"] = json!(0);
+        put(&h.tools().join(name), &serde_json::to_vec(&header).unwrap());
+    }
+    fs::write(h.tools().join("sound-report.txt"), copy_report(&[(2, 8000)], &[0])).unwrap();
+    change_answer(&h, "ffmpeg-files.json", &remux_of(EXTRAS[2]), |remux| remux["stderr"] = json!("sound-report.txt"));
+    fs::write(h.tools().join("sound.csv"), "0,N/A,N/A,40,4000,K__,murmur3:1\n".repeat(2)).unwrap();
+    for file in ["title_t03.mkv", "t03-00903.mkv.partial"] {
+        next_listing(&h, file, |listing| listing["stdout"] = json!("sound.csv"));
+    }
+    let id = run_job(&h, "tok0", DISC);
+    film_is_filed(&h, &id);
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]), "{:?}", notes(&h, &id));
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), Some(UNNAMED)]);
+    let folder = h.job_dir(&id).join(EXTRAS[2]);
+    let check: Value = serde_json::from_slice(&fs::read(folder.join("copy-check.json")).unwrap()).unwrap();
+    let track = json!({"rip": 0, "file": 0, "packets": 2, "bytes": 8000});
+    assert_eq!(check, json!({"tracks": [track], "pieces": 1, "differences": []}));
+    let of_it = |spawn: &Spawn| spawn.args.iter().any(|arg| arg.contains(EXTRAS[2]));
+    let listed: Vec<Spawn> = pieces_listed(&h).into_iter().filter(of_it).collect();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().all(|spawn| !spawn.args.iter().any(|arg| arg == "-read_intervals")), "{listed:?}");
 }
 
 /// The rip of title 2 has 400 bytes, so its new file needs 420, where 100 are free. The others need 17 each.
@@ -1002,7 +1291,7 @@ fn an_extra_without_room_in_the_library_is_left_out() {
     change_answer(&h, "makemkvcon64.json", &["mkv", "disc:0", EXTRAS[1]], |rip| {
         rip["creates"][0]["copy_from"] = json!("larger.mkv");
     });
-    let film = ProbeHold::on(&h, &["--gui-mode", "-o", FILM]);
+    let film = ProbeHold::on(&h, &remux_of(FILM));
     h.insert("tok0", DISC);
     h.deliver();
     assert!(film.wait_reached(), "the film's remux never started");
@@ -1022,7 +1311,7 @@ fn an_extra_without_room_in_the_library_is_left_out() {
 fn extras_make_no_second_folder_for_a_film_that_was_moved() {
     let h = keeping_extras();
     let (old, new) = (h.library().join(FOLDER), h.library().join("Watched already"));
-    h.on_spawn(&["--gui-mode", "-o", EXTRAS[0]], move || fs::rename(&old, &new).unwrap());
+    h.on_spawn(&remux_of(EXTRAS[0]), move || fs::rename(&old, &new).unwrap());
     let id = run_job(&h, "tok0", DISC);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
     assert_eq!(in_library(&h), [format!("Watched already/{FOLDER} - 1080p.mkv")].into());
@@ -1036,15 +1325,20 @@ fn extras_make_no_second_folder_for_a_film_that_was_moved() {
     assert_eq!(remuxes(&h), [1, 1, 0, 0]);
 }
 
-/// Review Focus 2: a file that is not this extra keeps its name and its bytes, also one that mkvmerge cannot read.
+/// Review Focus 2: a file that is not this extra keeps its name and its bytes, also one that `ffprobe` cannot read,
+/// which ends by itself then and says why (FM-R27).
 #[test]
 fn an_extra_never_replaces_a_file_it_finds() {
-    let longer = |ident: &mut Value| ident["stdout"] = json!("partial-ident-01.json");
-    let unreadable = |ident: &mut Value| ident["exit_code"] = json!(2);
+    let longer = |header: &mut Value| header["stdout"] = json!("header-partial-01.json");
+    let unreadable = |header: &mut Value| {
+        header["stderr"] = json!("header-error.txt");
+        header["exit_code"] = json!(1);
+    };
     let finds: [&dyn Fn(&mut Value); 2] = [&longer, &unreadable];
     for find in finds {
         let h = keeping_extras();
-        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], find);
+        put(&h.tools().join("header-error.txt"), b"[error] Teaser.mkv: Invalid data found when processing input\n");
+        header_answer(&h, "Teaser.mkv", find);
         let theirs = h.library().join(FOLDER).join(TEASER);
         fs::create_dir_all(theirs.parent().unwrap()).unwrap();
         fs::write(&theirs, THEIRS).unwrap();
@@ -1055,7 +1349,7 @@ fn an_extra_never_replaces_a_file_it_finds() {
         assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
         recorded(&h, &id, FOLDER, [Some(MAKING), Some(second), Some(UNNAMED)]);
         assert_eq!(notes(&h, &id), Vec::<String>::new());
-        assert!(h.job_dir(&id).join(EXTRAS[1]).join("found-mkvmerge.json").is_file());
+        assert!(h.job_dir(&id).join(EXTRAS[1]).join("found-header.json").is_file());
     }
 }
 
@@ -1064,8 +1358,7 @@ fn a_name_taken_while_filing_gives_the_next_one() {
     for times in [1, 3] {
         let h = keeping_extras();
         // Another length than the teaser's, so what stands there is not this extra.
-        let other = |ident: &mut Value| ident["stdout"] = json!("partial-ident-01.json");
-        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], other);
+        header_answer(&h, "Teaser.mkv", |header| header["stdout"] = json!("header-partial-01.json"));
         let put_there = AtomicUsize::new(0);
         h.file_rename_with(move |_, to| {
             if to.to_string_lossy().contains("Teaser") && put_there.fetch_add(1, Ordering::SeqCst) < times {
@@ -1076,7 +1369,7 @@ fn a_name_taken_while_filing_gives_the_next_one() {
         let id = run_job(&h, "tok0", DISC);
         assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
         assert_eq!(remuxes(&h), [1, 1, 1, 1]);
-        let is_look = |args: &[String]| args[0] == "-J" && args[1].ends_with("Teaser.mkv");
+        let is_look = |args: &[String]| args.last().is_some_and(|file| file.ends_with("Teaser.mkv"));
         assert_eq!(h.spawns().iter().filter(|spawn| is_look(&spawn.args)).count(), 1, "one look at each file");
         let [second, third] = ["Trailers/Teaser (2).mkv", "Trailers/Teaser (3).mkv"];
         if times == 1 {
@@ -1093,22 +1386,22 @@ fn a_name_taken_while_filing_gives_the_next_one() {
     }
 }
 
-/// KP6-E15: a file that is not read in time could be this extra, so there is no second one beside it. The second run
-/// ends as one that Windows has killed does, with the code 1 and without a whole header.
+/// KP6-E15, FM-R27: a file that is not read in time could be this extra, so there is no second one beside it. The
+/// second run ends as one that Windows has killed does, with the code 1 and without a word. The third one was read to a
+/// place where the share gave an error, and `ffprobe` ends with the code 0 then.
 #[test]
 fn an_extra_is_left_out_when_a_found_file_is_not_read_in_time() {
-    let hangs = |ident: &mut Value| ident["hang_after_line"] = json!(0);
-    let cut_short = |ident: &mut Value| {
-        ident["stdout"] = json!("remux-mkvmerge.txt");
-        ident["exit_code"] = json!(1);
-    };
-    let runs: [(&dyn Fn(&mut Value), &str); 2] =
-        [(&hangs, "did not finish within"), (&cut_short, "found-mkvmerge.json")];
+    let hangs = |header: &mut Value| header["hang_after_line"] = json!(0);
+    let killed = |header: &mut Value| header["exit_code"] = json!(1);
+    let cut_short = |header: &mut Value| header["stderr"] = json!("read-error.txt");
+    let runs: [(&dyn Fn(&mut Value), &str); 3] =
+        [(&hangs, "did not finish within"), (&killed, "exited with code 1"), (&cut_short, "Read error")];
     for (run, says) in runs {
         let h = keeping_extras();
         h.set_limits(limits(|limits| limits.header = Duration::from_secs(2) * ci_factor()));
         h.restart();
-        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], run);
+        put(&h.tools().join("read-error.txt"), b"[matroska,webm @ 0x1] [error] Read error\n");
+        header_answer(&h, "Teaser.mkv", run);
         let theirs = h.library().join(FOLDER).join(TEASER);
         fs::create_dir_all(theirs.parent().unwrap()).unwrap();
         fs::write(&theirs, THEIRS).unwrap();
@@ -1128,8 +1421,8 @@ fn an_extra_is_left_out_when_a_found_file_is_not_read_in_time() {
 fn a_file_that_was_replaced_is_read_again() {
     for of_another_size in [false, true] {
         let h = keeping_extras();
-        let header = |ident: &'static str| move |answer: &mut Value| answer["stdout"] = json!(ident);
-        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], header("partial-ident-01.json"));
+        let header = |file: &'static str| move |answer: &mut Value| answer["stdout"] = json!(file);
+        header_answer(&h, "Teaser.mkv", header("header-partial-01.json"));
         let theirs = h.library().join(FOLDER).join(TEASER);
         fs::create_dir_all(theirs.parent().unwrap()).unwrap();
         fs::write(&theirs, THEIRS).unwrap();
@@ -1138,7 +1431,7 @@ fn a_file_that_was_replaced_is_read_again() {
         h.insert("tok0", DISC);
         h.deliver();
         rename.wait_reached();
-        change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], header("partial-ident-02.json"));
+        header_answer(&h, "Teaser.mkv", header("header-partial-02.json"));
         let (bytes, at) = match of_another_size {
             true => (&THEIRS[1..], written),
             false => (THEIRS, written + Duration::from_secs(60)),
@@ -1185,9 +1478,8 @@ fn an_old_partial_file_goes_before_the_room_is_asked_for() {
     let theirs = h.library().join(FOLDER).join(TEASER);
     fs::create_dir_all(theirs.parent().unwrap()).unwrap();
     fs::write(&theirs, THEIRS).unwrap();
-    let other = |ident: &mut Value| ident["stdout"] = json!("partial-ident-01.json");
-    change_answer(&h, "mkvmerge.json", &["-J", "Teaser.mkv"], other);
-    let found = ProbeHold::on(&h, &["-J", "Teaser.mkv"]);
+    header_answer(&h, "Teaser.mkv", |header| header["stdout"] = json!("header-partial-01.json"));
+    let found = ProbeHold::on(&h, &["stream_disposition", "Teaser.mkv"]);
     h.restart();
     assert!(found.wait_reached(), "the file was never read");
     assert!(partial.exists());
@@ -1380,9 +1672,9 @@ fn a_stop_among_the_extras_files_nothing_twice() {
 #[test]
 fn a_share_lost_among_the_extras_goes_on_later() {
     let h = keeping_extras();
-    first_remux(&h, EXTRAS[1], |remux| remux["exit_code"] = json!(2));
+    first_remux(&h, EXTRAS[1], |remux| remux["exit_code"] = json!(1));
     let library = h.library().to_str().unwrap().to_string();
-    let lost = lose_at_spawn(&h, &["--gui-mode", "-o", EXTRAS[1]]);
+    let lost = lose_at_spawn(&h, &remux_of(EXTRAS[1]));
     h.insert("tok0", DISC);
     h.deliver();
     lost.lose(&h, &library);
@@ -1485,7 +1777,7 @@ fn a_share_lost_while_an_entry_is_read_files_the_extra_once() {
     let id = stopped_before_the_filing(&h);
     let placed = h.library().join(FOLDER).join(TEASER);
     about_to_be_placed(&h, &id, EXTRAS[1], &placed, b"placed before the stop");
-    let check = ProbeHold::on(&h, &["-J", "t01-00901.mkv.partial"]);
+    let check = ProbeHold::on(&h, &["stream_disposition", "t01-00901.mkv.partial"]);
     h.restart();
     assert!(check.wait_reached(), "the first extra was never checked");
     // The share answers once more, when the second extra's turn comes, and then no longer.
@@ -1550,11 +1842,11 @@ fn an_extra_is_left_out_when_filing_json_cannot_be_written() {
     let id = stopped_before_the_filing(&h);
     let path = h.job_dir(&id).join("filing.json");
     let (closed, open) = (path.clone(), path);
-    h.on_spawn(&["-J", "t01-00901.mkv.partial"], move || {
+    h.on_spawn(&["stream_disposition", "t01-00901.mkv.partial"], move || {
         fs::remove_file(&closed).unwrap();
         fs::create_dir(&closed).unwrap();
     });
-    h.on_spawn(&["--gui-mode", "-o", EXTRAS[1]], move || fs::remove_dir(&open).unwrap());
+    h.on_spawn(&remux_of(EXTRAS[1]), move || fs::remove_dir(&open).unwrap());
     h.restart();
     wait_filed(&h, &id);
     h.settle();
@@ -1595,19 +1887,176 @@ fn a_share_lost_at_the_rename_files_the_extra_once() {
     assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 1, 1], vec![]));
 }
 
-/// A program that is gone once the film is filed holds the job for no extra.
+/// A program that is gone once the film is filed holds the job for no extra, and nothing is copied that could not be
+/// checked then. When an older engine has ripped the extras, a half header that it left goes before `ffprobe` is looked
+/// for. Once the program is back, filing the job again brings the extras.
 #[test]
-fn without_mkvmerge_the_extras_are_left_out() {
+fn without_a_tool_the_extras_are_left_out() {
+    for (tool, old_job) in [("ffmpeg", false), ("ffprobe", false), ("ffprobe", true)] {
+        let h = keeping_extras();
+        let program = h.tools().join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+        let gone = program.with_extension("gone");
+        let job = h.job_dir(&job_of(&h, DISC));
+        h.file_rename_with({
+            let (program, gone) = (program.clone(), gone.clone());
+            move |_, _| {
+                fs::rename(&program, &gone).unwrap();
+                if old_job {
+                    EXTRAS.iter().for_each(|key| swap_header_in(&job.join(key)));
+                    fs::write(job.join(EXTRAS[1]).join("header.json"), "{ \"streams\": [").unwrap();
+                }
+                None
+            }
+        });
+        let id = run_job(&h, "tok0", DISC);
+        assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+        assert_eq!(in_library(&h), beside(FOLDER, &[]), "{tool}");
+        assert_eq!(notes(&h, &id), EXTRAS.map(|key| format!("{key}: left out: {tool} was not found")));
+        assert_eq!(remuxes(&h), [1, 0, 0, 0], "{tool}");
+        let header = h.job_dir(&id).join(EXTRAS[1]).join("header.json");
+        assert_eq!(header.exists(), !old_job, "{tool}");
+
+        h.file_rename_with(|_, _| None);
+        fs::rename(&gone, &program).unwrap();
+        review(&h, &id, "refinalise", another_film(&h));
+        assert_eq!(refiling_end(&h, &id, 1), "Filed", "{tool}: {:?}", h.record(&id).message);
+        h.settle();
+        assert_eq!(in_library(&h), beside(ANOTHER_FOLDER, &ALL_AGAIN), "{tool}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([2, 1, 1, 1], vec![]), "{tool}");
+    }
+}
+
+/// FM-R3, FM-R28: an older engine has ripped the job, and `mkvmerge` has made the file of its third extra, which has no
+/// name, for an older job of the disc. It calls the sound track "AC-3 Dolby Surround EX", where `ffprobe` says AC-3.
+/// `ffprobe` reads the rip again and the library's file, with the numbers that `mkvmerge` writes into one, or the extra
+/// would be filed a second time.
+#[test]
+fn an_old_job_s_extra_is_not_filed_twice() {
     let h = keeping_extras();
-    let mkvmerge = h.tools().join(format!("mkvmerge{}", std::env::consts::EXE_SUFFIX));
-    h.file_rename_with(move |_, _| {
-        fs::rename(&mkvmerge, mkvmerge.with_extension("gone")).unwrap();
-        None
-    });
-    let id = run_job(&h, "tok0", DISC);
-    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
-    assert_eq!(in_library(&h), beside(FOLDER, &[]));
-    assert_eq!(notes(&h, &id), EXTRAS.map(|key| format!("{key}: left out: mkvmerge was not found")));
+    let change = |name: &str, of_old: &[(&str, &str)]| {
+        let mut text = fs::read_to_string(h.tools().join(name)).unwrap();
+        for (old, new) in of_old {
+            assert!(text.contains(old), "{name}: {old}");
+            text = text.replace(old, new);
+        }
+        fs::write(h.tools().join(name), text).unwrap();
+    };
+    let sound = |field: &str, value: &str| format!(r#"SINFO:3,1,{field},0,"{value}""#);
+    let of_dts = [sound("5", "A_DTS"), sound("6", "DTS-HD MA"), sound("7", "DTS-HD Master Audio")];
+    let of_ac3 = [sound("5", "A_AC3"), sound("6", "DD"), sound("7", "Dolby Digital")];
+    let fields: Vec<(&str, &str)> = of_dts.iter().map(String::as_str).zip(of_ac3.iter().map(String::as_str)).collect();
+    change("scan.txt", &fields);
+    change("header-03.json", &[(r#""codec_name":"dts","profile":"DTS-HD MA""#, r#""codec_name":"ac3""#)]);
+    let numbers = r#""tags":{"DURATION":"00:05:00.032000000","NUMBER_OF_FRAMES":"9376","language":"eng""#;
+    let of_the_library = [
+        (r#""codec_name":"dts","profile":"DTS-HD MA""#, r#""codec_name":"ac3""#),
+        (r#""tags":{"language":"eng""#, numbers),
+        ("300.000000", "300.032000"),
+    ];
+    change("header-partial-03.json", &of_the_library);
+
+    let id = stopped_before_the_filing(&h);
+    let folder = h.job_dir(&id).join(EXTRAS[2]);
+    swap_header_in(&folder);
+    let old = fs::read_to_string(folder.join("mkvmerge.json")).unwrap();
+    assert!(old.contains(r#""AC-3""#), "{old}");
+    put(&folder.join("mkvmerge.json"), old.replace(r#""AC-3""#, r#""AC-3 Dolby Surround EX""#).as_bytes());
+    let theirs = h.library().join(FOLDER).join(UNNAMED);
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, THEIRS).unwrap();
+    h.restart();
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
+    assert_eq!(fs::read(&theirs).unwrap(), THEIRS);
+    recorded(&h, &id, FOLDER, [Some(MAKING), Some(TEASER), None]);
+    let [note] = &notes(&h, &id)[..] else { panic!("{:?}", notes(&h, &id)) };
+    assert!(note.starts_with("t03-00903: left out: ") && note.ends_with(THERE), "{note}");
+    assert_eq!(remuxes(&h), [1, 1, 1, 0]);
+    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
+}
+
+/// FM-R28, FM-R31: an extra that an older engine ripped and that cannot be read now is left out as one whose copy
+/// fails. The rips are read before the first extra is filed, since they may repeat each other, so a cancel meanwhile
+/// leaves out every extra. In both cases no half header stays, which would be taken for the rip's from then on.
+#[test]
+fn an_old_extra_that_cannot_be_read_is_left_out() {
+    for cancelled in [false, true] {
+        let h = keeping_extras();
+        hold_without_watchdogs(&h);
+        let id = stopped_before_the_filing(&h);
+        let folder = h.job_dir(&id).join(EXTRAS[1]);
+        swap_header_in(&folder);
+        header_answer(&h, "title_t02.mkv", |header| match cancelled {
+            true => header["hang_after_line"] = json!(0),
+            false => header["exit_code"] = json!(1),
+        });
+        h.restart();
+        if cancelled {
+            // The first run was the check of the rip.
+            let read = |spawn: &Spawn| {
+                let holds = |needle: &str| spawn.args.iter().any(|arg| arg.contains(needle));
+                holds("stream_disposition") && holds("title_t02.mkv")
+            };
+            h.wait("the rip is read again", |h| h.spawns().iter().filter(|spawn| read(spawn)).count() == 2);
+            let mut c = Client::open(&h);
+            c.snapshot();
+            assert_eq!(c.ok("cancel", json!({"job": id})), Value::Null);
+        }
+        wait_filed(&h, &id);
+        h.settle();
+        let (left, why): (&[&str], &str) = match cancelled {
+            true => (&EXTRAS, "it was stopped"),
+            false => (&EXTRAS[1..2], "the rip: ffprobe exited with code 1"),
+        };
+        let said: Vec<String> = left.iter().map(|key| format!("{key}: left out: {why}")).collect();
+        assert_eq!(notes(&h, &id), said);
+        let there: &[&str] = if cancelled { &[] } else { &[MAKING, UNNAMED] };
+        assert_eq!(in_library(&h), beside(FOLDER, there));
+        assert!(!folder.join("header.json").exists() && folder.join("mkvmerge.json").is_file(), "{cancelled}");
+    }
+}
+
+/// FM-R28: a share that is lost while the header of an old job's extra is read holds the job, and an engine that stops
+/// meanwhile reads it again. Either way every extra is filed in the end, and only once.
+#[test]
+fn an_old_extra_is_read_again_after_a_lost_share_or_a_stop() {
+    for stopped in [false, true] {
+        let h = keeping_extras();
+        hold_without_watchdogs(&h);
+        let id = stopped_before_the_filing(&h);
+        let folder = h.job_dir(&id).join(EXTRAS[1]);
+        swap_header_in(&folder);
+        fs::remove_file(h.tools().join("ffprobe-files.calls.json")).unwrap();
+        let needles = ["stream_disposition", "title_t02.mkv"];
+        first_answer(&h, "ffprobe-files.json", &needles, |header| match stopped {
+            true => header["hang_after_line"] = json!(0),
+            false => header["exit_code"] = json!(1),
+        });
+        if stopped {
+            h.restart();
+            common::wait_answered(&h, "ffprobe-files", &common::answer_place(&h, "ffprobe-files", &needles));
+            h.restart();
+        } else {
+            let staging = h.staging().to_str().unwrap().to_string();
+            let lost = lose_at_spawn(&h, &needles);
+            h.restart();
+            lost.lose(&h, &staging);
+            h.wait("the job waits for the share", |h| logged_state(h, &id) == "AwaitingShare");
+            h.settle();
+            let message = h.record(&id).message.unwrap_or_default();
+            assert!(message.starts_with("t02-00902: ") && message.contains(&staging), "{message}");
+            assert!(!folder.join("header.json").exists());
+            assert_eq!(in_library(&h), beside(FOLDER, &[]));
+            h.shares().set_reach(&staging, Reach::Reachable);
+            h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+        }
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]), "{stopped}");
+        assert_eq!((remuxes(&h), notes(&h, &id)), ([1, 1, 1, 1], vec![]), "{stopped}");
+        assert!(folder.join("header.json").is_file(), "{stopped}");
+    }
 }
 
 /// KP6-R7: once the film is filed, a cancel leaves out the extras that are left.
@@ -1859,17 +2308,15 @@ fn an_extra_left_in_another_folder_brings_no_forgotten_folder_back() {
     assert_eq!(after, file);
 }
 
-/// What `mkvmerge -J` says of the new files once title 0 of `copied_whole` is an extra, which keeps its sound track
+/// The headers of the new files once title 0 of `copied_whole` is an extra, which keeps its sound track
 /// without a name, and title 4 is the film.
 fn the_film_and_the_long_one_change_places(h: &Harness) {
-    let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join("partial-ident-01.json")).unwrap()).unwrap();
+    let mut ident = ident_of(&h.tools().join("header-partial-01.json"));
     ident["container"]["properties"]["duration"] = json!(7150_u64 * 1_000_000_000);
     ident["chapters"][0]["num_entries"] = json!(12);
     put(&h.tools().join("as-an-extra.json"), ident.to_string().as_bytes());
-    for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-ident-04-film.json")] {
-        change_answer(h, "mkvmerge.json", &["-J", &format!("{file}.mkv.partial")], |answer| {
-            answer["stdout"] = json!(ident);
-        });
+    for (file, ident) in [("-00800", "as-an-extra.json"), ("-00801", "partial-04-film.json")] {
+        new_file_is(h, &format!("{file}.mkv.partial"), ident);
     }
 }
 
@@ -1912,11 +2359,11 @@ fn a_film_and_an_extra_that_change_places_are_both_there() {
     let long = key_of(&h, &id, 4);
     the_film_and_the_long_one_change_places(&h);
     // Each remux of the second filing writes its title's file on the disc.
-    let path = h.tools().join("mkvmerge.json");
+    let path = h.tools().join("ffmpeg-files.json");
     let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     for answer in scenario["responses"].as_array_mut().unwrap() {
         let needles = answer["args_contain"].clone();
-        if needles[0] == "--gui-mode" {
+        if needles[1] == ".partial" {
             let file = needles[2].as_str().unwrap();
             fs::write(h.tools().join(file), format!("title {file}")).unwrap();
             answer["creates"][0]["copy_from"] = json!(file);
@@ -1951,7 +2398,7 @@ fn an_old_extra_goes_when_the_library_holds_it_already() {
     fs::create_dir_all(theirs.parent().unwrap()).unwrap();
     fs::write(&theirs, THEIRS).unwrap();
     // It has the length and the tracks of the title, and a number says no more than that.
-    header_of(&h, "Extra 02 (3 min).mkv", "partial-ident-02.json");
+    header_of(&h, "Extra 02 (3 min).mkv", "header-partial-02.json");
     let old = title(&h.record(&id), EXTRAS[1]).in_library.clone().unwrap().path;
     review(&h, &id, "refinalise", another_film(&h));
     assert_eq!(refiling_end(&h, &id, 1), "Filed", "{:?}", h.record(&id).message);
@@ -2027,7 +2474,7 @@ fn a_name_in_letters_of_another_case_is_the_extra_s_own_file() {
         let h = keeping_extras();
         first_extra_called(&h, "\u{e9}", "Trailer");
         // The same length as the extra's: what the user has changed is still that extra.
-        header_of(&h, "\u{e9}.mkv", "partial-ident-01.json");
+        header_of(&h, "\u{e9}.mkv", "header-partial-01.json");
         let id = run_job(&h, "tok0", DISC);
         recorded(&h, &id, FOLDER, [Some(new_name), Some(TEASER), Some(UNNAMED)]);
         stopped_before_the_next_filing(&h, &id, the_film_again());
@@ -2242,30 +2689,21 @@ fn an_episode_and_an_extra_change_places(h: &Harness, trouble: impl FnOnce(&Harn
     let id = run_job(h, "tok0", DISC);
     assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
     // Each remux of the second filing writes its title's key.
-    let path = h.tools().join("mkvmerge.json");
-    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let keys = ["t00-00801", "t01-00802", "t02-00803", "t03-00810", "t04-00811", "t05-00812"];
-    for answer in scenario["responses"].as_array_mut().unwrap() {
-        let Some(key) = keys.into_iter().find(|key| answer["args_contain"][2] == json!(key)) else { continue };
+    for key in ["t00-00801", "t01-00802", "t02-00803", "t03-00810", "t04-00811", "t05-00812"] {
         fs::write(h.tools().join(key), format!("title {key}")).unwrap();
-        answer["creates"][0]["copy_from"] = json!(key);
+        change_answer(h, "ffmpeg-files.json", &remux_of(key), |remux| remux["creates"][0]["copy_from"] = json!(key));
     }
-    let needles = json!(["-J", "t00-00801.mkv.partial"]);
-    let answers = scenario["responses"].as_array_mut().unwrap();
     // As an extra title 0 keeps its sound track without a name; as an episode title 4 has one.
     let ident = |name: &str, seconds: u64, chapters: u32| {
-        let mut ident: Value = serde_json::from_slice(&fs::read(h.tools().join(name)).unwrap()).unwrap();
+        let mut ident = ident_of(&h.tools().join(name));
         ident["container"]["properties"]["duration"] = json!(seconds * 1_000_000_000);
         ident["chapters"][0]["num_entries"] = json!(chapters);
         ident.to_string()
     };
-    fs::write(h.tools().join("as-an-extra.json"), ident("partial-ident-t04.json", 2640, 5)).unwrap();
-    fs::write(h.tools().join("as-an-episode.json"), ident("partial-ident-44.json", 1620, 3)).unwrap();
-    answers.iter_mut().find(|answer| answer["args_contain"] == needles).unwrap()["stdout"] = json!("as-an-extra.json");
-    let needles = json!(["-J", "t03-00810.mkv.partial"]);
-    let episode = answers.iter_mut().find(|answer| answer["args_contain"] == needles).unwrap();
-    episode["stdout"] = json!("as-an-episode.json");
-    put(&path, &serde_json::to_vec(&scenario).unwrap());
+    fs::write(h.tools().join("as-an-extra.json"), ident("header-partial-t04.json", 2640, 5)).unwrap();
+    fs::write(h.tools().join("as-an-episode.json"), ident("header-partial-44.json", 1620, 3)).unwrap();
+    new_file_is(h, "t00-00801.mkv.partial", "as-an-extra.json");
+    new_file_is(h, "t03-00810.mkv.partial", "as-an-episode.json");
     let extra = |title: u32| json!({"title": title, "role": "extra"});
     let titles = json!([extra(0), episodes(1, 1, &[2, 3]), episodes(2, 1, &[4]), episodes(4, 1, &[1]), extra(5),
                         extra(6)]);
@@ -2304,7 +2742,7 @@ fn an_episode_and_an_extra_that_change_places_are_both_there() {
 fn a_left_out_extra_whose_name_went_to_an_episode_has_no_file() {
     let h = a_show_with_extras();
     let id = an_episode_and_an_extra_change_places(&h, |h| {
-        change_answer(h, "mkvmerge.json", &["--gui-mode", "-o", "t00-00801"], |remux| remux["exit_code"] = json!(2));
+        change_answer(h, "ffmpeg-files.json", &remux_of("t00-00801"), |remux| remux["exit_code"] = json!(1));
     });
     let files = [FIRST, SECOND_AND_THIRD, FOURTH, GAG_REEL, SHOWS_UNNAMED];
     assert_eq!(files_under(&h.shows()), of_the_show(&files), "{}", job_log(&h, &id));
@@ -2489,6 +2927,38 @@ fn a_missing_ffprobe_while_a_named_extra_is_read_waits_for_the_tool() {
     assert_eq!(files_under(&h.shows()), three_episodes());
 }
 
+/// The check of a waiting job looks for all the tools that this step needs, `ffprobe` and `ffmpeg` too. While one of
+/// them is missing the job waits where it is, and does not go on and come back at every check.
+#[test]
+fn a_named_extra_waits_for_its_tool_and_does_not_start_again_at_each_check() {
+    for tool in [Tool::Ffprobe, Tool::Ffmpeg] {
+        // With the tuning evidence kept each title that is read has a pass of ffmpeg's.
+        let h = an_unmapped_show_with(json!({"keep": {"extras": "keep"}, "keep_tuning_evidence": true}));
+        let id = held(&h, DISC);
+        h.settle();
+        let program = h.tools().join(exe_name(tool));
+        let away = program.with_extension("away");
+        fs::rename(&program, &away).unwrap();
+        review(&h, &id, "approve", the_short_one_is_the_first());
+        h.wait("the job waits for the tool", |h| logged_state(h, &id) == "AwaitingTool");
+        h.settle();
+        let states = |h: &Harness| h.transitions(&id).into_iter().map(|line| line.new).collect::<Vec<State>>();
+        let waiting = states(&h);
+        for _ in 0..2 {
+            h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+            h.settle();
+        }
+        let since = states(&h).split_off(waiting.len());
+        assert!(since.is_empty(), "{tool:?}: {since:?}");
+
+        fs::rename(&away, &program).unwrap();
+        h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(files_under(&h.shows()), three_episodes(), "{tool:?}");
+    }
+}
+
 /// An extra that could not be read from the disc has no file, so it cannot be named an episode. Nothing tries to read
 /// it, and the job is filed without it.
 #[test]
@@ -2659,7 +3129,7 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
     let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
     let news = News::ExtrasByEverything.text();
     h.settle();
-    assert_eq!(told(&h), [news]);
+    assert_eq!(told(&h), [news.as_str()]);
     let mut c = Client::open(&h);
     assert_eq!(c.snapshot()["keep_news"], news);
     drop(c);
@@ -2668,7 +3138,50 @@ fn a_user_who_keeps_everything_is_told_that_extras_are_kept_now() {
     assert_eq!(in_library(&h), beside(FOLDER, &[MAKING, TEASER, UNNAMED]));
     h.restart();
     h.settle();
-    assert_eq!(told(&h), [news]);
+    assert_eq!(told(&h), [news.as_str()]);
+}
+
+/// The engine tells the news as it starts, when no desktop app is there yet, so it keeps them for the first one that
+/// comes. Who keeps everything finds them nowhere else in the app.
+#[test]
+fn the_desktop_app_is_told_what_is_new_once_it_comes() {
+    let h = from_before(json!({"asked": 1, "extras": null, "scope": "everything"}));
+    let hello = |client: &str| json!({"client": client, "version": lazymkv_core::VERSION});
+    // Another client does not use it up.
+    let mut other = Client::open(&h);
+    other.ok("hello", hello("else"));
+    let mut app = Client::open(&h);
+    app.ok("hello", hello("app"));
+    let notice = app.next_notice();
+    let said = News::ExtrasByEverything.text();
+    assert_eq!((&notice["event"], &notice["plain"]["said"]), (&json!("new_question"), &json!(said)));
+    app.ok("hello", hello("app"));
+    h.restart();
+    for client in [&mut other, &mut app] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+    // It was told, so not after the next start either.
+    let mut later = Client::open(&h);
+    later.ok("hello", hello("app"));
+    h.restart();
+    let (_, news) = later.to_the_end();
+    assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    assert_eq!(told(&h), [said]);
+}
+
+/// "Until you say what you want" is no longer true for whoever has said it in the console before the app came.
+#[test]
+fn the_desktop_app_is_not_told_of_a_question_that_was_answered() {
+    let h = from_before(json!({"asked": 1, "extras": null}));
+    let mut console = Client::open(&h);
+    console.ok("settings_set", json!({"keep": {"extras": "keep"}}));
+    let mut app = Client::open(&h);
+    app.ok("hello", json!({"client": "app", "version": lazymkv_core::VERSION}));
+    h.restart();
+    let (_, news) = app.to_the_end();
+    assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    assert_eq!(told(&h).len(), 1);
 }
 
 /// settings.json can become one from before the question while the engine runs, as when an old copy of it is put back.
@@ -2811,9 +3324,7 @@ fn a_long_extra_of_a_copied_disc_can_be_named_a_version_later() {
     let h = copied_whole(held_after_its_copy(), "1:50:00", &[0, 1, 2, 3, 4]);
     let (id, long) = with_a_long_extra(&h);
     assert!(title(&h.record(&id), &long).decision.is_none());
-    change_answer(&h, "mkvmerge.json", &["-J", "-00801.mkv.partial"], |ident| {
-        ident["stdout"] = json!("partial-ident-04-film.json");
-    });
+    new_file_is(&h, "-00801.mkv.partial", "partial-04-film.json");
     answered(&h, &id, &format!("{long} title=cut Extended Cut"), 1);
     let versions = ["Theatrical Cut", "Extended Cut"].map(|cut| format!("{FOLDER} - 1080p {cut}.mkv"));
     let files = versions.iter().map(String::as_str).chain(WITHOUT_THE_LONG_ONE);
@@ -2957,7 +3468,7 @@ fn a_job_with_extras_has_its_times_until_the_last_extra_is_filed() {
     let h = with_two_extras();
     with_pace(&h);
     let rip = ProbeHold::on(&h, &["mkv", "disc:0", EXTRAS[0]]);
-    let filing = ProbeHold::on(&h, &["--gui-mode", "-o", EXTRAS[0]]);
+    let filing = ProbeHold::on(&h, &remux_of(EXTRAS[0]));
     let id = insert_and_say(&h, &[("drive-list.txt", 10), ("scan.txt", 20)]);
     assert!(rip.wait_reached(), "the first extra's rip never started");
     let disc = (30 + 1800) + (30 + 450);
@@ -2976,10 +3487,10 @@ fn a_job_with_extras_has_its_times_until_the_last_extra_is_filed() {
     let h = with_two_extras();
     with_pace(&h);
     first_remux(&h, EXTRAS[0], |remux| {
-        remux["exit_code"] = json!(2);
+        remux["exit_code"] = json!(1);
         remux.as_object_mut().unwrap().remove("creates");
     });
-    let filing = ProbeHold::on(&h, &["--gui-mode", "-o", EXTRAS[1]]);
+    let filing = ProbeHold::on(&h, &remux_of(EXTRAS[1]));
     h.insert("tok0", DISC);
     h.deliver();
     assert!(filing.wait_reached(), "the second extra's remux never started");

@@ -547,7 +547,7 @@ pub(crate) mod tests {
         assert_eq!((out.as_str(), err.as_str()), ("", ""));
     }
 
-    /// Spec 4.3 and design part 5.3: `mkvmerge`, `ffprobe`, `ffmpeg` and the optical character recognition (OCR) worker
+    /// Spec 4.3 and design part 5.3: `ffprobe`, `ffmpeg` and the optical character recognition (OCR) worker
     /// run below normal, and what they start inherits it. Without the flag the child gets the class Windows gives any
     /// child of this process: normal, unless this process itself runs idle or below normal.
     #[test]

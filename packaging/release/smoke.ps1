@@ -10,24 +10,36 @@
 # an earlier start on this machine was refused), since an engine already running would answer this script's status and
 # selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
 # with its standard error to a file, waits up to 60 s for bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe
-# selftest and reads its JSON (JavaScript Object Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in
-# resources, at the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
+# selftest and reads its JSON (JavaScript Object Notation). ffprobe and ffmpeg must each be ok, found in resources, at
+# the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
 # about agent mode's menu runtime, each of which must be there once. -Data is fresh, so agent mode is off and these rows
 # pass either way; what they found is read (MR4-R12): menu_runtime must have found resources, have the tree's own
 # menu-runtime\runtime.json as its path (compared as full paths, ignoring case) and the detail "agent mode is off;
 # found, files unchanged", and menu_launcher the detail "agent mode is off; beside the engine". menu_access and
 # menu_java are printed and not judged. When a row misses, the access lists of the tree's tools, of bin\ and the menu
-# launcher and of menu-runtime\ are printed. The expected versions are -Mkvmerge and -Ffmpeg when given; when one is
-# not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
-# packaging\tools.json, before it extracts the zip, and fails like any other failure if the manifest is missing, cannot
-# be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
-# came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
+# launcher and of menu-runtime\ are printed. The expected version is -Ffmpeg when given; when it is not, the script
+# reads it from the manifest one folder up, ffmpeg.version of packaging\tools.json, before it extracts the zip, and
+# fails like any other failure if the manifest is missing, cannot be read or has no such version (the review of pull
+# request #21 (X7)). It prints the expected version and where it came from. Then bin\lazymkvctl.exe stop, a wait of up
+# to 30 s for the engine to exit, and a kill if it has not.
 #
 # Then the watcher (the installer design, part 6.2): the engine is started once more, with --no-window, so the process
 # that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
 # is ended from outside and status is waited for once more, up to 60 s: the process that was started must still run and
 # have one new child, and <Data>\engine.log must say that the engine before ended by itself. Then lazymkvctl stop, and
-# the process that was started must exit 0 within 30 s. The engine takes its notification addresses from the user's
+# the process that was started must exit 0 within 30 s.
+#
+# The desktop app. An engine that runs with --no-window starts the bin\lazymkv.exe of its tree at once, unless an app
+# runs already, so the second start above starts it, and lazymkvctl stop leaves it running. Once the new engine answers,
+# the script waits up to 30 s for the tree's app and prints how long that took, with the lines of engine.log about the
+# desktop app. None within that time fails the run where no lazymkv.exe ran before the watcher was started, as on
+# GitHub's runner. Where one ran, from whatever folder, it is only printed (SP-E104). What the app then does is not
+# judged: app.yml tries the program itself. After the watcher and its engine are gone, also after a failure, the script
+# ends the lazymkv.exe that runs from this tree, told apart by its full path, and no other. The app keeps its log in the
+# folder lazymkv-app of Windows' ProgramData, whatever -Data says. The script removes that folder when it was not there
+# before; on a PC where it was, the app's log there stays, with this run's lines.
+#
+# The engine takes its notification addresses from the user's
 # Credential Manager whatever -Data says, so on a PC with stored addresses this trial sends the real message about a
 # restart.
 #
@@ -42,25 +54,26 @@
 # whether every file took it. Then Get-Acl reads the result back, and the script fails unless -Root's list is
 # protected and holds exactly those two entries and every item of the tree is owned by Administrators.
 #
-# Whatever happens, no process that the script started is left running (the watcher is ended before its engine), -Data
-# and the engine's standard error file are removed, and the last line is exactly "SMOKE-DONE status=ok" (exit 0) or
-# "SMOKE-DONE status=error" (exit 1). -Root is left for the caller. The script prints no account name and no host
-# name: access lists are printed in SDDL (Security Descriptor Definition Language) form with every S-1-5-21-... SID
-# (security identifier) written <sid>, the engine's and lazymkvctl's messages with the account, host and domain names
-# written <account>, <host> and <domain>, and the only paths printed are the ones given as parameters and the names
-# under them.
+# Whatever happens, no process that the script started is left running (the watcher is ended before its engine, and the
+# desktop app after both), -Data and the engine's standard error file are removed, and the last line is exactly
+# "SMOKE-DONE status=ok" (exit 0) or "SMOKE-DONE status=error" (exit 1). -Root is left for the caller. The script prints
+# no account name and no host name: access lists are printed in SDDL (Security Descriptor Definition Language) form with
+# every S-1-5-21-... SID (security identifier) written <sid>, the engine's and lazymkvctl's messages with the account,
+# host and domain names written <account>, <host> and <domain>, and the only paths printed are the ones given as
+# parameters and the names under them.
 #
 # For Windows PowerShell 5.1 (the mini PC, Task 6) and PowerShell 7 (release.yml's package job), run elevated.
-# -Root and -Data must not exist; their parent folders must.
+# -Root and -Data must not exist; their parent folders must. Give -Root a name of its own directly below %ProgramFiles%:
+# the engine starts no desktop app when an ordinary program could change a folder above it (SH-R13), as one can in the
+# user's own folders and mostly in a folder that was made by hand in a drive's root.
 # Usage: powershell -NoProfile -File packaging/release/smoke.ps1 -Zip <file> -Root <folder> -Data <folder>
-#            [-Mkvmerge <version>] [-Ffmpeg <version>]
-# Either version, when left out, is the manifest's (packaging\tools.json, one folder up from this script).
+#            [-Ffmpeg <version>]
+# The version, when left out, is the manifest's (packaging\tools.json, one folder up from this script).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Zip,
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Data,
-    [string]$Mkvmerge = '',
     [string]$Ffmpeg = ''
 )
 
@@ -194,6 +207,38 @@ function Get-ChildEngines([System.Diagnostics.Process]$Parent, $Since) {
     }
 }
 
+# The desktop apps that run from the file $Program, as process objects that hold their handles. The paths are compared
+# whole, ignoring case, so an app of another folder is not among them.
+function Get-Apps([string]$Program) {
+    foreach ($app in @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue)) {
+        try { $null = $app.Handle; $path = $app.Path } catch { continue }
+        if ($path -ine $Program -or $app.HasExited) { continue }
+        Write-Output $app
+    }
+}
+
+# Ends each desktop app that runs from $Program, waits up to 30 s for each, and fails if one still runs then.
+function Stop-Apps([string]$Program) {
+    foreach ($app in @(Get-Apps $Program)) {
+        # An app that ended in the meantime cannot be killed, and need not be.
+        try { $app.Kill() } catch { if (-not $app.HasExited) { throw } }
+        if (-not $app.WaitForExit(30000)) { throw "the desktop app $Program did not exit within 30 s of the kill" }
+        Write-Line "ended the desktop app $Program"
+    }
+    if (@(Get-Apps $Program).Count -gt 0) { throw "a desktop app $Program still runs" }
+}
+
+# Waits up to $Seconds for a desktop app that runs from the file $Program. Returns the whole seconds that took, or -1
+# when none came.
+function Wait-App([string]$Program, [int]$Seconds) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (@(Get-Apps $Program).Count -eq 0) {
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) { return -1 }
+        Start-Sleep -Milliseconds 500
+    }
+    return [int]$clock.Elapsed.TotalSeconds
+}
+
 $status = 'error'
 $ctl = $null
 $engine = $null
@@ -202,6 +247,9 @@ $watcherStarted = $null
 $engineErr = $null
 $mayRemove = $false
 $tree = $null
+$appExe = $null
+$appData = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv-app'
+$appDataMade = $false
 try {
     $Zip = Get-FullPath $Zip
     $Root = Get-FullPath $Root
@@ -216,28 +264,20 @@ try {
     # From here on -Data and the standard error file are this run's, so the cleanup may remove them.
     $mayRemove = $true
 
-    # The expected versions: a value given on the command line wins and then needs no manifest; otherwise the manifest
+    # The expected version: a value given on the command line wins and then needs no manifest; otherwise the manifest
     # one folder up from this script gives it (the review of pull request #21 (X7)). Only its name is printed.
     $manifestName = 'packaging\tools.json'
     $manifest = $null
-    if ($Mkvmerge -eq '' -or $Ffmpeg -eq '') {
+    if ($Ffmpeg -eq '') {
         $manifestPath = Join-Path $PSScriptRoot '..\tools.json'
         if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-            throw "the manifest $manifestName is missing, and -Mkvmerge or -Ffmpeg was not given"
+            throw "the manifest $manifestName is missing, and -Ffmpeg was not given"
         }
         try {
             $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
         } catch {
-            throw "the manifest $manifestName cannot be read or is not JSON, and -Mkvmerge or -Ffmpeg was not given"
+            throw "the manifest $manifestName cannot be read or is not JSON, and -Ffmpeg was not given"
         }
-    }
-    $mkvmergeFrom = 'the command line'
-    if ($Mkvmerge -eq '') {
-        if ($null -ne $manifest -and $null -ne $manifest.mkvtoolnix -and $manifest.mkvtoolnix.version -is [string]) {
-            $Mkvmerge = $manifest.mkvtoolnix.version
-        }
-        if ($Mkvmerge -eq '') { throw "the manifest $manifestName has no mkvtoolnix.version" }
-        $mkvmergeFrom = "the manifest $manifestName"
     }
     $ffmpegFrom = 'the command line'
     if ($Ffmpeg -eq '') {
@@ -247,7 +287,6 @@ try {
         if ($Ffmpeg -eq '') { throw "the manifest $manifestName has no ffmpeg.version" }
         $ffmpegFrom = "the manifest $manifestName"
     }
-    Write-Line "expected mkvmerge version $Mkvmerge (from $mkvmergeFrom)"
     Write-Line "expected ffprobe and ffmpeg version $Ffmpeg (from $ffmpegFrom)"
 
     Expand-Archive -LiteralPath $Zip -DestinationPath $Root
@@ -260,7 +299,8 @@ try {
     $engineExe = Join-Path $tree 'bin\lazymkv-engine.exe'
     $ctl = Join-Path $tree 'bin\lazymkvctl.exe'
     $launcher = Join-Path $tree 'bin\lazymkv-menu-launch.exe'
-    foreach ($program in @($engineExe, $ctl, $launcher)) {
+    $appExe = Join-Path $tree 'bin\lazymkv.exe'
+    foreach ($program in @($engineExe, $ctl, $launcher, $appExe)) {
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "the tree has no $program" }
     }
 
@@ -334,7 +374,6 @@ try {
     if ($selftest.Code -ne 0) { throw "lazymkvctl selftest exited $($selftest.Code): $($selftest.Err.Trim())" }
     $checks = @(($selftest.Out | ConvertFrom-Json).checks)
     $expected = @(
-        [pscustomobject]@{ Name = 'mkvmerge'; Version = $Mkvmerge },
         [pscustomobject]@{ Name = 'ffprobe'; Version = $Ffmpeg },
         [pscustomobject]@{ Name = 'ffmpeg'; Version = $Ffmpeg }
     )
@@ -399,6 +438,10 @@ try {
     if ($engine.ExitCode -ne 0) { throw "the engine exited $($engine.ExitCode) after lazymkvctl stop" }
     Write-Line 'the engine stopped and exited 0'
 
+    # Looked at before anything can start the app, which makes the folder.
+    $appDataMade = -not (Test-Path -LiteralPath $appData)
+    # While an app runs, also one of another folder, the engine starts none.
+    $appBefore = @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue).Count -gt 0
     $watcher = Start-Process -FilePath $engineExe -ArgumentList ('--no-window --data "' + $Data + '"') `
         -WindowStyle Hidden -RedirectStandardError $engineErr -PassThru
     $null = $watcher.Handle
@@ -418,6 +461,19 @@ try {
     $log = Get-Content -LiteralPath (Join-Path $Data 'engine.log') -Raw
     if (-not $log.Contains('ended by itself with the code')) {
         throw 'engine.log does not say that the engine before ended by itself'
+    }
+    # Either engine can have started it: the first one before it was ended, or the one that came after.
+    $appSeconds = Wait-App $appExe 30
+    $log = Get-Content -LiteralPath (Join-Path $Data 'engine.log') -Raw -Encoding UTF8
+    $appLines = @($log -split '\r?\n' | Where-Object { $_.Contains('the desktop app') })
+    Write-Line "engine.log about the desktop app, $($appLines.Count) lines:"
+    foreach ($line in $appLines) { Write-Line "  $line" }
+    if ($appSeconds -ge 0) {
+        Write-Line "the tree's desktop app ran $appSeconds s after the engine answered again"
+    } elseif ($appBefore) {
+        Write-Line "the tree's desktop app did not run within 30 s; not judged, since a lazymkv.exe ran before"
+    } else {
+        throw "the engine did not start the tree's desktop app within 30 s"
     }
 
     $stop = Invoke-Program $ctl 'stop' 60
@@ -491,6 +547,22 @@ try {
             $status = 'error'
         }
         if ($status -ne 'ok') { Write-EngineErr $engineErr }
+    }
+    # Only now, when no engine of this run is left to start the app again.
+    if ($null -ne $appExe) {
+        try {
+            Stop-Apps $appExe
+        } catch {
+            Write-Line "could not end the desktop app: $($_.Exception.Message)"
+            $status = 'error'
+        }
+    }
+    if ($appDataMade -and (Test-Path -LiteralPath $appData)) {
+        try {
+            Remove-Item -LiteralPath $appData -Recurse -Force
+        } catch {
+            Write-Line "could not remove $($appData): $($_.Exception.Message)"
+        }
     }
     # -Data must go; the standard error file is only this script's record, so failing to remove it is noted only.
     if ($mayRemove -and (Test-Path -LiteralPath $Data)) {

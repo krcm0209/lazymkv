@@ -1,4 +1,4 @@
-//! `lazymkv-dev reconcile <scan> <title> <mkvmerge_json> [--selection all|eng] [--rip-log FILE]`:
+//! `lazymkv-dev reconcile <scan> <title> <header> [--selection all|eng] [--rip-log FILE]`:
 //! `scripts/phase0/compare_tracks.py`'s command line (port spec 3.4). The files are read here; the comparison and
 //! the report lines are `lazymkv_core::reconcile`'s. Exit 0 when every verdict is yes, 1 when one is no; 2 for an
 //! argument error (argparse's) and where the Python crashed (deliberate: its traceback exited 1), with one line on
@@ -7,7 +7,8 @@
 use std::io::Write;
 use std::path::Path;
 
-use lazymkv_core::recording::files::{MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{FileHeader, Selection};
+use lazymkv_core::recording::header::file_header;
 use lazymkv_core::recording::{
     pathlib_str, pathlib_str_beside, py_int, py_repr_str, text_mode, Encoding, Errors,
 };
@@ -19,21 +20,21 @@ use crate::{usage_error, Args};
 /// The command's name as typed.
 const NAME: &str = "reconcile";
 /// argparse's usage line of compare_tracks.py, under the command's name.
-const USAGE: &str = "reconcile [-h] [--selection {all,eng}] [--rip-log RIP_LOG] scan title mkvmerge_json";
+const USAGE: &str = "reconcile [-h] [--selection {all,eng}] [--rip-log RIP_LOG] scan title header";
 /// What -h prints after the usage line: argparse's help of compare_tracks.py.
 const HELP: &str = "
 positional arguments:
   scan
   title
-  mkvmerge_json
+  header
 
 optional arguments:
   -h, --help            show this help message and exit
   --selection {all,eng}
-  --rip-log RIP_LOG     MakeMKV's log of the rip; default: rip.txt or extract.txt beside the mkvmerge json
+  --rip-log RIP_LOG     MakeMKV's log of the rip; default: rip.txt or extract.txt beside the header
 ";
 /// The positional arguments in order, as argparse names them.
-const POSITIONALS: [&str; 3] = ["scan", "title", "mkvmerge_json"];
+const POSITIONALS: [&str; 3] = ["scan", "title", "header"];
 // argparse's error sentences, verbatim.
 const REQUIRED: &str = "the following arguments are required: ";
 const INVALID_INT: &str = "argument title: invalid int value: ";
@@ -103,7 +104,7 @@ pub fn run(ctx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write)
     }
 }
 
-/// Reads the scan, mkvmerge.json and the rip log as compare_tracks.main does, and returns the report's lines and its
+/// Reads the scan, the header and the rip log as compare_tracks.main does, and returns the report's lines and its
 /// exit code; Err where the Python crashed.
 fn compare(
     ctx: &Ctx,
@@ -118,9 +119,9 @@ fn compare(
     let json_shown = shown(json_arg);
     let json_path = ctx.abs(&json_shown);
     let json_text = read_file_text(&json_path, &json_shown, Encoding::Utf8Sig, Errors::Strict)?;
-    let ident: MkvmergeIdent = serde_json::from_str(&json_text).map_err(|e| format!("{json_shown}: {e}"))?;
+    let ident = read_ident(&json_text).map_err(|e| format!("{json_shown}: {e}"))?;
     // `Path(args.rip_log) if args.rip_log else next(...)`: an empty --rip-log is falsy, so the log is looked for
-    // beside mkvmerge.json, rip.txt first; Path.exists is true for a file or a folder.
+    // beside the header, rip.txt first; Path.exists is true for a file or a folder.
     let rip_found = match rip_log.filter(|given| !given.is_empty()) {
         Some(given) => {
             let given_shown = shown(given);
@@ -145,6 +146,16 @@ fn compare(
     let rip = rip_found.zip(rip_text.as_deref()).map(|((_, path_shown), text)| RipLog { shown: path_shown, text });
     let report = reconcile(&scan, title, &ident, selection, rip)?;
     Ok((report_lines(&report), report.exit_code))
+}
+
+/// `ffprobe`'s answer, which has a `streams` key, or else the header as `mkvmerge -J` writes it. Def: FM-9.
+/// Use: FM-9.
+fn read_ident(text: &str) -> Result<FileHeader, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if value.get("streams").is_some() {
+        return file_header(text.as_bytes());
+    }
+    serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
 /// str(Path(text)): how compare_tracks printed (and opened) a path it was given.
@@ -434,6 +445,17 @@ MSG:5014,0,2,"Saving 1 titles into directory x","Saving %1 titles into directory
     }
 
     #[test]
+    fn ffprobes_header_gives_the_same_output_as_mkvmerges() {
+        let dir = TempDir::new("new-header");
+        dir.write("scan.txt", SCAN_A);
+        dir.write("header.json", &lazymkv_core::testsupport::header_json(IDENT_A));
+        dir.write("rip.txt", RIP_A);
+        let (code, out, err) = run_in(&dir.0, &["scan.txt", "0", "header.json"]);
+        assert_eq!((code, err.as_str()), (1, ""));
+        assert_eq!(out, printed(&OUTPUT_A));
+    }
+
+    #[test]
     fn line_ends_are_read_as_python_text_mode_reads_them() {
         // Path.read_text turns "\r\n" and a lone "\r" into "\n" before robot.parse splits on "\n": the Python printed
         // OUTPUT_A for SCAN_A written with lone "\r" line ends and RIP_A with "\r\n" (checked while planning).
@@ -498,7 +520,7 @@ MSG:5014,0,2,"Saving 1 titles into directory x","Saving %1 titles into directory
     fn argument_errors_exit_2_with_argparses_messages() {
         let dir = TempDir::new("arguments");
         let cases: [(&[&str], &str); 4] = [
-            (&["scan.txt"], "the following arguments are required: title, mkvmerge_json"),
+            (&["scan.txt"], "the following arguments are required: title, header"),
             (&["scan.txt", "x", "y"], "argument title: invalid int value: 'x'"),
             (
                 &["scan.txt", "0", "y", "--selection", "fr"],

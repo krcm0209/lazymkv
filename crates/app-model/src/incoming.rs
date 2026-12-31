@@ -166,6 +166,8 @@ mod tests {
             expected_disc_out_unix: None,
             expected_in_library_unix: None,
             expected: None,
+            plain: None,
+            disc: None,
             answered: false,
         }
     }
@@ -292,6 +294,7 @@ mod tests {
             drive: None,
             message: "The Paper Lighthouse is in the library.".into(),
             time: 8,
+            plain: None,
         };
         let expects = JobSummary { expected_disc_out_unix: Some(100), ..job("a", State::Ripping) };
         let snapshot = snapshot(OWN, vec![expects.clone(), job("b", State::Filed)]);

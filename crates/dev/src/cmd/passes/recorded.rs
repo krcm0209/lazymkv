@@ -21,7 +21,8 @@ use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::menu::FILE_NAME as MENU_MAP;
 use lazymkv_core::plan::{Plan, PlannedRole, PlannedTitle};
-use lazymkv_core::recording::files::{rip_label, MkvTrack, MkvmergeIdent, Selection};
+use lazymkv_core::recording::files::{rip_label, FileHeader, MkvTrack, Selection};
+use lazymkv_core::recording::header::{HEADER, OLD_HEADER};
 use lazymkv_core::remembered::AudioOverride;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::REVIEW_FILE;
@@ -89,14 +90,15 @@ fn count_pair(pairs: &mut Pairs, at: usize) {
 struct Place {
     /// The recording's folder: the one of a disc, or of a job.
     recording: PathBuf,
-    /// The title's folder in it, which has the `mkvmerge.json` of its file.
+    /// The title's folder in it, which has the header of its file.
     label: String,
     /// Where the text that was read from its subtitles lies.
     text: Option<PathBuf>,
 }
 
 /// Every title in the recordings under `root`, at any depth, by the paths of their folders: each folder with a
-/// `mkvmerge.json` is one. `text` is a tree with the text of subtitles, which goes before the text under `root`.
+/// header, header.json or mkvmerge.json, is one. `text` is a tree with the text of subtitles, which goes before the
+/// text under `root`.
 fn recorded_titles(root: &Path, text: Option<&Path>) -> Vec<Place> {
     let unreadable = "a folder of the recordings does not read";
     let (mut titles, mut texts) = (Vec::new(), Vec::new());
@@ -109,7 +111,7 @@ fn recorded_titles(root: &Path, text: Option<&Path>) -> Vec<Place> {
             if entry.file_type().expect(unreadable).is_dir() {
                 folders.extend((name != ".git" && name != "golden").then(|| entry.path()));
             } else {
-                is_title |= name == "mkvmerge.json";
+                is_title |= name == HEADER || name == OLD_HEADER;
                 is_text |= name.ends_with(".ocr.jsonl");
             }
         }
@@ -495,8 +497,8 @@ impl Found {
              count as by the measure, and {renamed} of them change between (Forced) and (Other); of {elsewhere} kept \
              subtitle tracks in another language than English {both} are counted and measured, {uncounted} have no \
              count, {by_count} are short by the count and not by the measure, {by_measure} by the measure and not by \
-             the count; titles with other tracks than the listing: {:?}; {} folders with a mkvmerge.json found = {} \
-             compared + {} not compared: {:?}",
+             the count; titles with other tracks than the listing: {:?}; {} folders with a header.json or \
+             mkvmerge.json found = {} compared + {} not compared: {:?}",
             self.titles,
             self.sound.line(),
             self.subtitles.line(),
@@ -522,7 +524,7 @@ fn listed(texts: Vec<String>) -> String {
 }
 
 /// What tells the file of a title from others: the kind, the language and the size of each track.
-fn file_of(ident: &MkvmergeIdent) -> String {
+fn file_of(ident: &FileHeader) -> String {
     let track = |track: &MkvTrack| {
         format!("{} {:?} {:?}\n", track.r#type, track.properties.get("language"), track.counts())
     };
@@ -1480,11 +1482,25 @@ fn every_shape_of_recording_is_found_and_accounted_for() {
     let planned = [found.due_of(Kind::Movie), found.due_of(Kind::Episode), found.due_of(Kind::NotPlanned)];
     assert_eq!(planned.map(|[titles, files]| [titles[0], files[0]]), [[3, 1], [0, 0], [1, 1]]);
     let line = found.line();
-    assert!(line.contains("; 8 folders with a mkvmerge.json found = 4 compared + 4 not compared: {"), "{line}");
+    let found = "; 8 folders with a header.json or mkvmerge.json found = 4 compared + 4 not compared: {";
+    assert!(line.contains(found), "{line}");
     let root = tree.0.display().to_string();
     for private in ["a-disc", "b-run", "job-", "t00", "x1", "Made Up", "4242", root.as_str()] {
         assert!(!line.contains(private), "{private} in {line}");
     }
+}
+
+/// A title's folder is found by either header, and one with `ffprobe`'s is compared like any other (FM-9).
+#[test]
+fn a_title_with_ffprobes_header_is_found_and_compared() {
+    let tree = tree();
+    let folder = tree.0.join("a-disc/all-tracks");
+    let old = std::fs::read_to_string(folder.join("mkvmerge.json")).unwrap();
+    write(&folder.join("header.json"), lazymkv_core::testsupport::header_json(&old));
+    std::fs::remove_file(folder.join("mkvmerge.json")).unwrap();
+    let found = prove(&recorded_titles(&tree.0, None), right);
+    assert_eq!(found.tally().failures(), [""; 0], "{}", found.line());
+    assert_eq!(found.titles, 4, "{}", found.line());
 }
 
 /// A job's title is read with what its job has: the film's own language, the plan, the settings and the text of its

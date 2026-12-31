@@ -428,8 +428,9 @@ fn an_end_of_another_piece_leaves_the_running_one() {
     assert_eq!(case.watch.running(JOB), None);
 }
 
-/// MakeMKV counts to the end while it opens the disc, and then again from nothing. Until the new count says something,
-/// the time of the opening stays counted as gone, since the time that such a piece takes has it too.
+/// A MakeMKV that names its opening of the disc by other numbers than the driver knows: it counts to the end there, and
+/// then again from nothing. Until the new count says something, the time of the opening stays counted as gone, since
+/// the time that such a piece takes has it too.
 #[test]
 fn a_rip_that_opens_the_disc_has_no_speed_yet() {
     let mut case = case("pace-opens", "movie-direct", settings(None, false));
@@ -441,6 +442,43 @@ fn a_rip_that_opens_the_disc_has_no_speed_yet() {
     }
     assert_eq!(case.running(211 * SECOND), (None, 0.0, 211 * SECOND));
     assert_eq!(case.running(212 * SECOND), (Some(0.1), 0.0, 120 * SECOND));
+}
+
+/// The driver says nothing of the opening, so a rip's first fraction comes when it begins to copy. The minutes before
+/// it are no part of its speed, but of the time that such a piece takes.
+#[test]
+fn the_opening_of_the_disc_is_no_part_of_a_rip_s_speed() {
+    let mut case = case("pace-copies", "movie-direct", settings(None, false));
+    let rip = case.piece(Rip, 0);
+    case.watch.began(JOB, rip, 0);
+    assert_eq!(case.running(89 * SECOND), (None, 0.0, 89 * SECOND));
+    case.watch.fraction(JOB, 0.0, 90 * SECOND);
+    case.watch.fraction(JOB, 0.09, 209 * SECOND);
+    assert_eq!(case.running(209 * SECOND), (None, 0.0, 209 * SECOND));
+    case.watch.fraction(JOB, 0.1, 210 * SECOND);
+    assert_eq!(case.running(210 * SECOND), (Some(0.1), 0.0, 120 * SECOND));
+
+    case.watch.fraction(JOB, 0.05, 300 * SECOND);
+    assert_eq!(case.running(419 * SECOND), (None, 0.05, 419 * SECOND));
+    assert_eq!(case.running(420 * SECOND), (Some(0.05), 0.05, 120 * SECOND));
+}
+
+/// All else works from its beginning on, however late it first says how far it is.
+#[test]
+fn only_what_makemkv_runs_counts_from_its_first_fraction() {
+    let mut case = case("pace-first", "movie-direct", settings(None, false));
+    for kind in [Rip, RipExtra, PaceKind::Copy, Extract, ExtractExtra] {
+        let work = case.piece(kind, 0);
+        case.watch.began(JOB, work, 0);
+        case.watch.fraction(JOB, 0.5, 600 * SECOND);
+        assert_eq!(case.running(720 * SECOND), (Some(0.5), 0.5, 120 * SECOND), "{kind:?}");
+    }
+    for kind in [Subtitles, Reading, Levels, Checksums, MenuMap, Remux] {
+        let work = case.piece(kind, 0);
+        case.watch.began(JOB, work, 0);
+        case.watch.fraction(JOB, 0.5, 600 * SECOND);
+        assert_eq!(case.running(720 * SECOND), (Some(0.5), 0.0, 720 * SECOND), "{kind:?}");
+    }
 }
 
 #[test]
@@ -472,9 +510,9 @@ fn odd_fractions_do_no_harm() {
     for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         case.watch.fraction(JOB, odd, 2 * SECOND);
     }
-    assert_eq!(case.running(200 * SECOND), (Some(0.25), 0.0, 200 * SECOND));
+    assert_eq!(case.running(200 * SECOND), (Some(0.25), 0.25, 199 * SECOND));
     case.watch.fraction(JOB, 7.0, 201 * SECOND);
-    assert_eq!(case.running(201 * SECOND), (Some(1.0), 0.0, 201 * SECOND));
+    assert_eq!(case.running(201 * SECOND), (Some(1.0), 0.25, 200 * SECOND));
     case.watch.fraction(JOB, -7.0, 202 * SECOND);
     assert_eq!(case.running(322 * SECOND), (Some(0.0), 0.0, 120 * SECOND));
 }

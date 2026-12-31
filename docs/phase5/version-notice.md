@@ -41,10 +41,11 @@ message, `new_version`, with the number in the field `version`:
 > lazymkv 0.2.0 is out. You have 0.1.0. You can download it from the lazymkv page on GitHub. Nothing is installed by
 > itself.
 
-The webhooks that are on get it at once. While the desktop app is connected, every client gets it as a `notice`, as
-with other messages. Otherwise it is kept for the app until its `hello`, and a newer one takes its place. A kept one is
-dropped at the `hello` when the overview no longer names that version. The `overview` and the `snapshot` hold the number
-as `new_version` for as long as it is newer, or `null`. `lazymkvctl status` prints it with the rest.
+The webhooks that are on get it at once. While a desktop app of the engine's own version is connected, every client gets
+it as a `notice`, as with other messages. Otherwise it is kept until such an app says `hello`, and a newer one takes its
+place ([SP-E96](app-status.md#rulings)). A kept one is dropped at the `hello` when the overview no longer names that
+version. The `overview` and the `snapshot` hold the number as `new_version` for as long as it is newer, or `null`.
+`lazymkvctl status` prints it with the rest.
 
 **An own version with an ending,** such as `0.1.0-rc.1`, counts as older than `0.1.0`.
 
@@ -92,5 +93,5 @@ These can't be checked before there is a release.
 | Who | What it takes from here |
 |---|---|
 | Pull request 4, the set-up commands | `version-check.json` belongs on the list of what the engine writes. The backup does not take it (VN-R15) |
-| The desktop app | `new_version` of the `overview` for the line in Help, the setting `version_check` for the switch, and the fixed address `https://github.com/krcm0209/lazymkv/releases/latest` for the link, never one from an answer (IC-21). Its `match` over the events needs an arm for `new_version`, and each `Overview` that it builds needs the field. Once it shows notices, `docs/privacy.md` and `SECURITY.md` have to name it beside the webhook: today they send a user without a webhook to `lazymkvctl status` |
+| The desktop app | `new_version` of the `overview` for the line in Help, the setting `version_check` for the switch, and the fixed address `https://github.com/krcm0209/lazymkv/releases/latest` for the link, never one from an answer (IC-21). Its `match` over the events needs an arm for `new_version`, and each `Overview` that it builds needs the field. Once it shows notices, `docs/privacy.md` and `SECURITY.md` have to name it beside the webhook: today they send a user without a webhook to `lazymkvctl status`. Done on 2026-12-30: it shows the notice as [a message of Windows](app-status.md#windows-messages), and both name it. The line in Help and the switch are open |
 | The first release | It has to be published as a full one. Nobody hears of a pre-release or a draft |

@@ -376,16 +376,20 @@ fn tool(output: &str) -> &'static str {
         "scan.txt" | "copy-scan.txt" => "makemkv scan",
         "rip.txt" | "extract.txt" => "makemkv rip",
         "backup.txt" => "makemkv copy",
+        "header.json" | "partial-header.json" | "found-header.json" => "ffprobe header",
         "mkvmerge.json" | "partial-mkvmerge.json" | "found-mkvmerge.json" => "mkvmerge identify",
+        "remux-ffmpeg.txt" => "ffmpeg remux",
         "remux-mkvmerge.txt" => "mkvmerge remux",
         "ffprobe-streams.json" => "ffprobe",
         "streamhash-ffmpeg.txt" | "extra-streamhash.txt" => "ffmpeg",
+        "evidence-ffmpeg.txt" => "ffmpeg evidence",
         "evidence-mkvmerge.txt" => "mkvmerge evidence",
         "mkvmerge-version.txt" => "mkvmerge version",
         "ffprobe-version.txt" => "ffprobe version",
         "ffmpeg-version.txt" => "ffmpeg version",
         _ if file.ends_with(".packets.json") => "ffprobe",
         _ if file == "drive-list.txt" || file.starts_with("drive-list-") => "makemkv drive list",
+        _ if file.starts_with("piece-") => "ffprobe piece",
         _ if file.starts_with("rescan-") || file.starts_with("copy-rescan-") => "makemkv scan",
         // The output of a run that the engine stopped, kept beside the last one.
         _ if file.starts_with("rip-stopped-") || file.starts_with("extract-stopped-") => "makemkv rip",
@@ -479,7 +483,7 @@ mod tests {
     use crate::verify::ReadError;
 
     const SETTINGS: &str = r#"{ "staging_root": "D:\\Zqstage", "movies_root": "\\\\zqnas\\zqshare\\films",
-        "minlength_s": 120, "auto_threshold": 0.9, "tool_paths": { "mkvmerge": "C:\\Zqtools\\mkvmerge.exe" },
+        "minlength_s": 120, "auto_threshold": 0.9, "tool_paths": { "ffmpeg": "C:\\Zqtools\\ffmpeg.exe" },
         "menu_agent_command": ["Zqagent", "--zqflag"], "menu_agent_env": [], "zqkey": "Zqvalue" }"#;
 
     /// A scan of an invented UHD disc with one title.
@@ -630,6 +634,7 @@ mod tests {
         all.files.extend(
             files(&[
                 (&format!("{folder}/rip.txt.exit.json"), &exit(0)),
+                (&format!("{folder}/header.json.exit.json"), &exit(1)),
                 (&format!("{folder}/mkvmerge.json.exit.json"), &exit(1)),
                 (&format!("{folder}/partial-mkvmerge.json.exit.json"), &exit(1)),
                 (&format!("{folder}/remux-mkvmerge.txt.exit.json"), &exit(2)),
@@ -691,11 +696,11 @@ mod tests {
                 "read_errors": "10 or more",
                 "makemkv_messages": { "1005": "1", "3025": "2 to 9", "5011": "1" },
                 "failed_calls": [
-                    { "tool": "ffprobe", "exit_code": 1 }, { "tool": "mkvmerge identify", "exit_code": 1 },
-                    { "tool": "mkvmerge remux", "exit_code": 2 }
+                    { "tool": "ffprobe", "exit_code": 1 }, { "tool": "ffprobe header", "exit_code": 1 },
+                    { "tool": "mkvmerge identify", "exit_code": 1 }, { "tool": "mkvmerge remux", "exit_code": 2 }
                 ],
                 "settings_changed": [
-                    "staging_root", "movies_root", "auto_threshold", "menu_agent_command", "tool_paths.mkvmerge"
+                    "staging_root", "movies_root", "auto_threshold", "menu_agent_command", "tool_paths.ffmpeg"
                 ],
                 "agent_mode": "on"
             })
@@ -896,7 +901,8 @@ mod tests {
             "makemkv_messages", "failed_calls", "settings_changed", "agent_mode", "tool", "exit_code",
             "0", "1", "2 to 9", "10 or more", "yes", "no", "on", "off", "bluray", "dvd", "unknown",
             "makemkv scan", "makemkv rip", "makemkv copy", "makemkv drive list", "mkvmerge identify",
-            "mkvmerge remux", "mkvmerge evidence", "mkvmerge version", "ffprobe version", "ffmpeg version", "other",
+            "mkvmerge remux", "mkvmerge evidence", "mkvmerge version", "ffprobe header", "ffprobe version",
+            "ffmpeg version", "other",
         ]
         .map(str::to_string)
         .into();
@@ -1061,7 +1067,7 @@ mod tests {
     }
 
     /// The rows of `RULINGS` whose file is no output of a call: no exit file stands beside it.
-    const NO_CALLS: [&str; 34] = [
+    const NO_CALLS: [&str; 35] = [
         "settings.json",
         "state.json",
         "transitions.jsonl",
@@ -1075,6 +1081,7 @@ mod tests {
         "sessions.json",
         "review.json",
         "<t>/rip-summary.json",
+        "<t>/copy-check.json",
         "<t>/passes.json",
         "<t>/decide.json",
         "<t>/subs/index.json",
@@ -1134,10 +1141,17 @@ mod tests {
             ("backup.txt", "makemkv copy"),
             ("drive-list.txt", "makemkv drive list"),
             ("drive-list-12.txt", "makemkv drive list"),
+            ("t00-00800/header.json", "ffprobe header"),
             ("t00-00800/mkvmerge.json", "mkvmerge identify"),
+            ("t00-00800/partial-header.json", "ffprobe header"),
+            ("t00-00800/piece-1-rip", "ffprobe piece"),
+            ("t00-00800/piece-3-file", "ffprobe piece"),
             ("t00-00800/partial-mkvmerge.json", "mkvmerge identify"),
+            ("t01-00901/found-header.json", "ffprobe header"),
             ("t01-00901/found-mkvmerge.json", "mkvmerge identify"),
+            ("t00-00800/remux-ffmpeg.txt", "ffmpeg remux"),
             ("t00-00800/remux-mkvmerge.txt", "mkvmerge remux"),
+            ("t00-00800/evidence-ffmpeg.txt", "ffmpeg evidence"),
             ("t00-00800/evidence-mkvmerge.txt", "mkvmerge evidence"),
             ("t00-00800/ffprobe-streams.json", "ffprobe"),
             ("t00-00800/subs/sub-3.packets.json", "ffprobe"),

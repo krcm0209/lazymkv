@@ -6,10 +6,12 @@ use lazymkv_platform::TrayEvent;
 use crate::words;
 
 /// What happened at the icon or the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The user wants the window: a click on the icon, its menu, or a second start.
+    /// The user wants the window: a click on the icon, its menu, a message about no disc, or a second start.
     Open,
+    /// The user clicked the message about this job, and wants to see it.
+    OpenAt(String),
     /// The window asked for is there.
     WindowOpened,
     /// The window asked for could not be made.
@@ -27,10 +29,11 @@ pub enum Event {
 }
 
 impl Event {
-    /// What an event of the icon is here: None for a new look of Windows, which changes only what is drawn. A click on
-    /// a message opens the window; there is no page yet that a message could lead to.
+    /// What an event of the icon is here: None for a new look of Windows, which changes only what is drawn. The tag of
+    /// a message is its job, and is empty for one that is about none.
     pub fn of_icon(event: &TrayEvent) -> Option<Event> {
         match event {
+            TrayEvent::MessageClicked(job) if !job.is_empty() => Some(Event::OpenAt(job.clone())),
             TrayEvent::Open | TrayEvent::MessageClicked(_) => Some(Event::Open),
             TrayEvent::CloseAsked => Some(Event::CloseAsked),
             TrayEvent::LookChanged => None,
@@ -39,12 +42,14 @@ impl Event {
 }
 
 /// What the caller is to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Make the window, and report [`Event::WindowOpened`] or [`Event::OpenFailed`].
     OpenWindow,
     /// Bring the window that is there to the front.
     FrontWindow,
+    /// Lead the page of the window that is there to what it shows of this job.
+    LeadTo(String),
     /// Ask [`words::CLOSE_QUESTION`], and report [`Event::CloseAnswered`].
     AskClose,
     /// End the app.
@@ -68,6 +73,8 @@ enum Window {
 #[derive(Debug)]
 pub struct Shell {
     window: Window,
+    /// The job of the message that was clicked last while the window opens.
+    leads_to: Option<String>,
     /// The window was closed at least once, so the user was told that the app stays.
     closed_once: bool,
     /// The close question is on screen.
@@ -81,7 +88,7 @@ pub struct Shell {
 impl Shell {
     /// `closed_once`: the window was closed in an earlier run.
     pub fn new(closed_once: bool) -> Shell {
-        Shell { window: Window::Closed, closed_once, asking: false, telling: false, quit: false }
+        Shell { window: Window::Closed, leads_to: None, closed_once, asking: false, telling: false, quit: false }
     }
 
     /// Whether the window is there, as far as the events tell.
@@ -108,15 +115,26 @@ impl Shell {
             // Lost on purpose: the window comes to the front as soon as it is there.
             (Event::Open, Window::Opening) => Vec::new(),
             (Event::Open, Window::Open) => vec![Command::FrontWindow],
+            (Event::OpenAt(job), _) => {
+                let mut commands = self.on(Event::Open);
+                if self.is_open() {
+                    commands.push(Command::LeadTo(job));
+                } else {
+                    self.leads_to = Some(job);
+                }
+                commands
+            }
             // A window opens only because the user asked for one, so it belongs in front. By itself it may open behind:
             // Windows does not give the front to a program that Task Scheduler started.
             (Event::WindowOpened, Window::Opening) => {
                 self.window = Window::Open;
-                vec![Command::FrontWindow]
+                let leads = self.leads_to.take().map(Command::LeadTo);
+                [Command::FrontWindow].into_iter().chain(leads).collect()
             }
             // Said once at a time: where no window can open, each click on the icon fails again.
             (Event::OpenFailed, Window::Opening) => {
                 self.window = Window::Closed;
+                self.leads_to = None;
                 if std::mem::replace(&mut self.telling, true) {
                     Vec::new()
                 } else {
@@ -134,6 +152,7 @@ impl Shell {
             // Gone before it was reported open: nobody saw it, so nothing is said.
             (Event::WindowClosed, Window::Opening) => {
                 self.window = Window::Closed;
+                self.leads_to = None;
                 Vec::new()
             }
             (Event::WindowClosed, Window::Open) => {
@@ -166,7 +185,9 @@ mod tests {
     #[test]
     fn the_icon_opens_and_closes_and_a_new_look_is_not_for_the_shell() {
         assert_eq!(Event::of_icon(&TrayEvent::Open), Some(Event::Open));
-        assert_eq!(Event::of_icon(&TrayEvent::MessageClicked("a tag".into())), Some(Event::Open));
+        assert_eq!(Event::of_icon(&TrayEvent::MessageClicked("a job".into())), Some(Event::OpenAt("a job".into())));
+        // A message about no disc, or the app's own.
+        assert_eq!(Event::of_icon(&TrayEvent::MessageClicked(String::new())), Some(Event::Open));
         assert_eq!(Event::of_icon(&TrayEvent::CloseAsked), Some(Event::CloseAsked));
         assert_eq!(Event::of_icon(&TrayEvent::LookChanged), None);
     }
@@ -183,6 +204,60 @@ mod tests {
         assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
     }
 
+    /// A click on the message about `job`.
+    fn at(job: &str) -> Event {
+        Event::OpenAt(job.into())
+    }
+
+    fn lead_to(job: &str) -> Command {
+        Command::LeadTo(job.into())
+    }
+
+    #[test]
+    fn a_click_on_a_message_leads_to_its_job() {
+        let mut shell = Shell::new(true);
+        shell.on(Event::Open);
+        shell.on(Event::WindowOpened);
+        assert_eq!(shell.on(at("kettles")), [Command::FrontWindow, lead_to("kettles")]);
+        // Once: the next click on the icon only wants the window.
+        assert_eq!(shell.on(Event::Open), [Command::FrontWindow]);
+    }
+
+    /// The place to lead to waits for the window.
+    #[test]
+    fn a_click_on_a_message_leads_there_also_when_the_window_is_made_first() {
+        let mut shell = Shell::new(true);
+        assert_eq!(shell.on(at("kettles")), [Command::OpenWindow]);
+        assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow, lead_to("kettles")]);
+        shell.on(Event::WindowClosed);
+        // It waits for one window and not for the next.
+        assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+        assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow]);
+    }
+
+    #[test]
+    fn while_the_window_opens_the_last_message_counts() {
+        let mut shell = Shell::new(true);
+        assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+        assert_eq!(shell.on(at("kettles")), []);
+        assert_eq!(shell.on(at("harbour")), []);
+        // A click on the icon wants no other place.
+        assert_eq!(shell.on(Event::Open), []);
+        assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow, lead_to("harbour")]);
+    }
+
+    /// The user would be led there out of nowhere, perhaps hours later.
+    #[test]
+    fn a_window_that_never_came_leaves_no_place_to_lead_to() {
+        for never in [Event::OpenFailed, Event::WindowClosed] {
+            let mut shell = Shell::new(true);
+            shell.on(at("kettles"));
+            shell.on(never.clone());
+            assert_eq!(shell.on(Event::Open), [Command::OpenWindow]);
+            assert_eq!(shell.on(Event::WindowOpened), [Command::FrontWindow], "{never:?}");
+        }
+    }
+
     #[test]
     fn it_knows_whether_there_is_a_window() {
         let mut shell = Shell::new(true);
@@ -197,7 +272,7 @@ mod tests {
             (Event::WindowClosed, false),
             (Event::WindowOpened, false),
         ] {
-            shell.on(event);
+            shell.on(event.clone());
             assert_eq!(shell.is_open(), open, "{event:?}");
         }
     }
@@ -264,12 +339,12 @@ mod tests {
         ];
         for before in states {
             let mut shell = Shell::new(false);
-            for &event in before {
-                shell.on(event);
+            for event in before {
+                shell.on(event.clone());
             }
             assert_eq!(shell.on(Event::EndAsked), [Command::Quit], "{before:?}");
             for event in [Event::WindowClosed, Event::Open, Event::CloseAnswered(true), Event::EndAsked] {
-                assert_eq!(shell.on(event), [], "{before:?} then {event:?}");
+                assert_eq!(shell.on(event.clone()), [], "{before:?} then {event:?}");
             }
         }
     }
@@ -285,12 +360,13 @@ mod tests {
         for event in [
             Event::WindowClosed,
             Event::Open,
+            at("kettles"),
             Event::WindowOpened,
             Event::OpenFailed,
             Event::CloseAsked,
             Event::CloseAnswered(true),
         ] {
-            assert_eq!(shell.on(event), [], "{event:?}");
+            assert_eq!(shell.on(event.clone()), [], "{event:?}");
         }
     }
 

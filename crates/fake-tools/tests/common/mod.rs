@@ -18,23 +18,30 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lazymkv_clients::{record_url, HttpTransport};
+use lazymkv_core::disc::disc;
 use lazymkv_core::ipc::{read_reply, Envelope, Reply};
 use lazymkv_core::job::{Event, Held, State};
+use lazymkv_core::keep::repeats::Copies;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::pace::{Pace, PaceKind, Sample};
 use lazymkv_core::plan::tv::{DiscFormat, SeasonSession};
 use lazymkv_core::plan::{Kind, KindSource, Mode, PlannedRole};
 use lazymkv_core::record::{JobRecord, TitleRecord};
+use lazymkv_core::recording::files::Selection;
+use lazymkv_core::recording::header::file_header;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{answers_of, Item, ItemKind, ReviewDoc};
+use lazymkv_core::robot::parse;
 use lazymkv_core::testsupport::Scratch;
+use lazymkv_core::tracks::layout::keep_all;
 use lazymkv_core::tracks::subtitle::SubtitleTrack;
 use lazymkv_core::tracks::SubtitleRole;
+use lazymkv_core::verify::{selected_streams, verify_rip};
 use lazymkv_ctl::{run, Env};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_engine::testkit::{ci_factor, patient_limits, retry_busy, Harness, NewsSeen};
 use lazymkv_platform::{IpcConnector, Reach, Spawn};
-use lazymkv_tools::Limits;
+use lazymkv_tools::{final_args, Limits};
 use serde_json::{json, Value};
 
 /// The tests' own waits: 20 s, times `ci_factor` wherever a test waits for something to happen (Rulings R29.c2,
@@ -414,6 +421,34 @@ pub fn approve_titles(c: &mut Client, id: &str, film: u32) {
     c.ok("review_action", json!({"job": id, "action": "approve", "overrides": overrides}));
 }
 
+/// Makes the title `key` in the job `id`'s folder one from before `ffprobe` read the rips: `mkvmerge.json`, the same
+/// header from `mkvmerge`, in place of header.json (FM-9, FM-11).
+pub fn swap_header(h: &Harness, id: &str, key: &str) {
+    swap_header_in(&h.job_dir(id).join(key));
+}
+
+/// `swap_header` over the title's folder itself, for a hook that runs while the harness is busy.
+pub fn swap_header_in(folder: &Path) {
+    let new = fs::read(folder.join("header.json")).expect("the title's header.json");
+    fs::write(folder.join("mkvmerge.json"), mkvmerges_header(&new)).expect("mkvmerge.json written");
+    fs::remove_file(folder.join("header.json")).expect("header.json removed");
+}
+
+/// What `ffprobe` says in `header`, as `mkvmerge -J` says it.
+pub fn mkvmerges_header(header: &[u8]) -> String {
+    let header = file_header(header).expect("a header of ffprobe's");
+    let tracks = header.tracks.iter().map(|track| {
+        json!({"id": track.id, "type": track.r#type, "codec": track.codec, "properties": track.properties})
+    });
+    let chapters = header.chapters.iter().map(|chapters| json!({"num_entries": chapters.num_entries}));
+    let duration = header.container.properties.duration;
+    json!({
+        "tracks": tracks.collect::<Vec<_>>(), "chapters": chapters.collect::<Vec<_>>(),
+        "container": {"properties": {"duration": duration}},
+    })
+    .to_string()
+}
+
 /// Inserts `movie-direct` (with `movie-direct-two-subs` among the harness's scenarios) after putting a file at its final
 /// path, and waits until the job is held at the disposition gate for that path_collision: the job's ID and the colliding
 /// file's path.
@@ -427,19 +462,50 @@ pub fn hold_two_subs(h: &Harness) -> (String, PathBuf) {
     (id, target)
 }
 
-/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and the second kept
-/// subtitle track of the held job's decision, as the file is once the first is dropped (the scenario's own lists none).
+/// The names of the headers that the stand-ins give: the finished file's, and the rip's.
+pub const PARTIAL_HEADER: &str = "header-partial.json";
+pub const RAW_HEADER: &str = "header-raw.json";
+
+/// The header in `file` in the form that lazymkv reads it into, which `mkvmerge -J` wrote and which names a track's
+/// properties: the form in which a test changes one.
+pub fn ident_of(file: &Path) -> Value {
+    let header = fs::read(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    serde_json::from_str(&mkvmerges_header(&header)).unwrap()
+}
+
+/// Writes `ident`, a header in that form, under the stand-ins' name `header`, as `ffprobe` says it.
+pub fn write_header(h: &Harness, header: &str, ident: &Value) {
+    write_header_in(&h.tools(), header, ident);
+}
+
+/// `write_header` over the tools' folder itself, for a hook that runs while the harness is busy.
+fn write_header_in(tools: &Path, header: &str, ident: &Value) {
+    fs::write(tools.join(header), lazymkv_core::testsupport::header_json(&ident.to_string())).unwrap();
+}
+
+/// Gives every track of the rip whose header is `header` MakeMKV's numbers, `packets` and `bytes`.
+pub fn with_makemkvs_numbers(h: &Harness, header: &str, packets: u64, bytes: u64) {
+    let mut rip = ident_of(&h.tools().join(header));
+    for track in rip["tracks"].as_array_mut().unwrap() {
+        track["properties"]["tag_number_of_frames"] = json!(packets.to_string());
+        track["properties"]["tag_number_of_bytes"] = json!(bytes.to_string());
+    }
+    write_header(h, header, &rip);
+}
+
+/// The stand-ins' headers of the finished file, made to hold the video, the audio and the second kept subtitle track of
+/// the held job's decision, as the file is once the first is dropped (the scenario's own list none).
 pub fn file_with_one_subtitle(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
     let other = &decision.subtitles.kept[1..2];
-    fs::write(h.tools().join("partial-ident.json"), ident_with(other).to_string()).unwrap();
+    write_header(h, PARTIAL_HEADER, &ident_with(other));
 }
 
-/// The stand-in mkvmerge's identification of a remuxed file holding the video and the audio of `movie-direct` and the
+/// A header, as `write_header` takes one, of a finished file holding the video and the audio of `movie-direct` and the
 /// subtitle tracks `kept`, in that order (the scenario's own lists none).
 fn ident_with(kept: &[SubtitleTrack]) -> Value {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/partial-ident.json");
-    let mut ident: Value = serde_json::from_str(&fs::read_to_string(base).unwrap()).unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct/header-partial.json");
+    let mut ident = ident_of(&base);
     for (n, track) in (2..).zip(kept) {
         let sdh = track.role == SubtitleRole::Sdh;
         ident["tracks"].as_array_mut().unwrap().push(json!({"id": n, "type": "subtitles", "codec": "HDMV PGS",
@@ -449,23 +515,23 @@ fn ident_with(kept: &[SubtitleTrack]) -> Value {
     ident
 }
 
-/// The stand-in mkvmerge's identification of the remuxed file, made to hold the video, the audio and both kept subtitle
-/// tracks of the held job's decision, as the file is when it is filed with no answer (the scenario's own lists none).
+/// The stand-ins' headers of the finished file, made to hold the video, the audio and both kept subtitle tracks of the
+/// held job's decision, as the file is when it is filed with no answer (the scenario's own list none).
 pub fn file_with_both_subtitles(h: &Harness, id: &str) {
     let decision = h.record(id).titles[0].decision.clone().unwrap();
-    fs::write(h.tools().join("partial-ident.json"), ident_with(&decision.subtitles.kept).to_string()).unwrap();
+    write_header(h, PARTIAL_HEADER, &ident_with(&decision.subtitles.kept));
 }
 
-/// Makes the stand-in mkvmerge's identification of the next remux's file from the job's decision as it is persisted
+/// Makes the stand-ins' headers of the next remux's file from the job's decision as it is persisted
 /// when that remux starts (`Harness::on_spawn`, once): the video, the audio and every kept subtitle track. A test whose
 /// answer changes a track's role or name uses it, since the new decision is made only after the answer is sent.
 pub fn ident_follows_the_next_remux(h: &Harness, id: &str) {
-    let (state, ident) = (h.job_dir(id).join("state.json"), h.tools().join("partial-ident.json"));
-    h.on_spawn(&["--track-order"], move || {
+    let (state, tools) = (h.job_dir(id).join("state.json"), h.tools().to_path_buf());
+    h.on_spawn(&REMUX, move || {
         let record: JobRecord = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         let decision = record.titles[0].decision.as_ref();
         let kept = decision.map(|decision| decision.subtitles.kept.clone()).unwrap_or_default();
-        fs::write(&ident, ident_with(&kept).to_string()).unwrap();
+        write_header_in(&tools, PARTIAL_HEADER, &ident_with(&kept));
     });
 }
 
@@ -530,19 +596,110 @@ pub fn first_kept_subtitle(h: &Harness, id: &str) -> u32 {
     h.record(id).titles[0].decision.clone().unwrap().subtitles.kept[0].stream
 }
 
-/// What each remux asked to keep (a remux is the mkvmerge run whose arguments hold `--track-order`; the subtitle
-/// extraction's hold none): the value after `--subtitle-tracks`, or "" when the arguments have none. One entry per
-/// remux, in order; a value with a comma keeps more than one subtitle track.
-pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && spawn.args.iter().any(|arg| arg == "--track-order")
+/// What only the arguments of a remux hold, FFmpeg's copy of a finished file: it tells its progress on standard output
+/// and writes a partial file. The copy of the subtitles writes an `.mks` file, and the sound's pass tells its progress
+/// into a file.
+pub const REMUX: [&str; 2] = ["pipe:1", ".partial"];
+
+/// `REMUX` for the title `key` alone, as the answers of a disc with extras have it.
+pub fn remux_of(key: &str) -> [&str; 3] {
+    [REMUX[0], REMUX[1], key]
+}
+
+/// What only the arguments of the check of a film's copy hold: `ffprobe`'s read of the finished file's header, and its
+/// listing of a piece of the rip and of the finished file (FM-R18). An extra's finished file has the needles of the
+/// film's.
+pub const FILE_HEADER: [&str; 2] = ["stream_disposition", ".partial"];
+pub const RIP_LISTED: [&str; 2] = ["-show_data_hash", "title_t00.mkv"];
+pub const FILE_LISTED: [&str; 2] = ["-show_data_hash", ".partial"];
+
+/// Each piece that was listed, of a rip or of a finished file, in order.
+pub fn pieces_listed(h: &Harness) -> Vec<Spawn> {
+    h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "-show_data_hash")).collect()
+}
+
+/// Puts `answer` before all others of the scenario `file` in the tools folder, before any program has run: the
+/// stand-in counts the runs by the place of an answer.
+pub fn answer_first(h: &Harness, file: &str, answer: Value) {
+    let path = h.tools().join(file);
+    let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    scenario["responses"].as_array_mut().unwrap().insert(0, answer);
+    put(&path, &serde_json::to_vec(&scenario).unwrap());
+}
+
+/// What `ffmpeg` says at the end of a copy: `tracks` are the packets and bytes of the rip's tracks, and `kept` their
+/// numbers in the order of the finished file (`copy-report.txt`).
+pub fn copy_report(tracks: &[(u64, u64)], kept: &[usize]) -> String {
+    let line = |head: &str, place: usize, done: &str, (packets, bytes): (u64, u64)| {
+        format!("{head} stream #0:{place} (audio): {packets} packets {done} ({bytes} bytes); \n")
+    };
+    let read = tracks.iter().enumerate().map(|(place, track)| {
+        line("[in#0/matroska,webm @ 0x1] [verbose]   Input", place, "read", *track)
     });
-    remuxes
-        .map(|spawn| match spawn.args.iter().position(|arg| arg == "--subtitle-tracks") {
-            Some(at) => spawn.args[at + 1].clone(),
-            None => String::new(),
-        })
-        .collect()
+    let written = kept.iter().enumerate().map(|(place, track)| {
+        line("[out#0/matroska @ 0x2] [verbose]   Output", place, "muxed", tracks[*track])
+    });
+    read.chain(written).collect()
+}
+
+/// Each remux that was started, in order (`REMUX`).
+pub fn remuxes_run(h: &Harness) -> Vec<Spawn> {
+    let is_remux = |spawn: &Spawn| {
+        let holds = |needle: &str| spawn.args.iter().any(|arg| arg.contains(needle));
+        spawn.program.file_stem().is_some_and(|stem| stem == "ffmpeg") && REMUX.into_iter().all(holds)
+    };
+    h.spawns().into_iter().filter(is_remux).collect()
+}
+
+/// The arguments that `final_args` gives for the title `key` of the job `id`, from what is in the job's folder: a main
+/// title with its decision's layout, an extra with all its tracks. The paths are those of `run`, the title's remux,
+/// after a check that they are its rip and its partial file.
+pub fn final_args_of(h: &Harness, id: &str, key: &str, run: &Spawn) -> Vec<String> {
+    let folder = h.job_dir(id).join(key);
+    let scan = parse(&fs::read_to_string(h.job_dir(id).join("scan.txt")).unwrap());
+    let typed = disc(&scan).unwrap();
+    let record = h.record(id);
+    let of_job = title(&record, key);
+    let number = of_job.scan_title;
+    let header = file_header(&fs::read(folder.join("header.json")).unwrap()).unwrap();
+    let selection = selected_streams(&scan, number, Selection::All).unwrap();
+    let log = fs::read_to_string(folder.join("rip.txt")).unwrap();
+    let planned = typed.title(number).unwrap();
+    let staged = verify_rip(planned, &header, &selection, Some(&log), typed.is_dvd);
+    let layout = of_job.decision.as_ref().map(|decision| decision.layout.clone());
+    let layout = layout.unwrap_or_else(|| keep_all(planned, &staged, &Copies::new()));
+    let raw = h.staging().join(id).join("rip").join(key).join(format!("title_t{number:02}.mkv"));
+    let partial = h.library().join(".lazymkv-partial").join(format!("{id}-{key}.mkv.partial"));
+    let input = &run.args[run.args.iter().position(|arg| arg == "-i").expect("an input") + 1];
+    let output = run.args.last().unwrap();
+    assert_eq!([Path::new(input), Path::new(output)], [raw.as_path(), partial.as_path()]);
+    final_args(Path::new(output), &layout, &staged, &header, Path::new(input)).unwrap()
+}
+
+/// The rip that each remux read, in order: the argument after `-i`.
+pub fn remux_inputs(h: &Harness) -> Vec<PathBuf> {
+    let input = |spawn: Spawn| {
+        let at = spawn.args.iter().position(|arg| arg == "-i").unwrap_or_else(|| panic!("no input: {spawn:?}"));
+        PathBuf::from(&spawn.args[at + 1])
+    };
+    remuxes_run(h).into_iter().map(input).collect()
+}
+
+/// The rip's subtitle tracks that each remux kept, in order: their numbers joined by commas, or "" for none. The
+/// stand-ins' header of the rip (`RAW_HEADER`) says which tracks are subtitles.
+pub fn remux_subtitle_tracks(h: &Harness) -> Vec<String> {
+    remuxes_run(h).iter().map(|remux| kept_tracks(h, remux, RAW_HEADER, "subtitles")).collect()
+}
+
+/// The tracks of `kind` (`video`, `audio`, `subtitles`) that `remux` took from its rip, in order: their numbers joined
+/// by commas, or "" for none. The stand-ins' file `rip` is the rip's header and says of which kind each track is.
+pub fn kept_tracks(h: &Harness, remux: &Spawn, rip: &str, kind: &str) -> String {
+    let header = file_header(&fs::read(h.tools().join(rip)).unwrap()).unwrap();
+    let of_the_kind = header.tracks.iter().filter(|track| track.r#type == kind);
+    let of_the_kind: Vec<String> = of_the_kind.map(|track| track.id.to_string()).collect();
+    let maps = remux.args.windows(2).filter(|pair| pair[0] == "-map");
+    let tracks = maps.filter_map(|pair| pair[1].strip_prefix("0:").map(str::to_string));
+    tracks.filter(|track| of_the_kind.contains(track)).collect::<Vec<_>>().join(",")
 }
 
 /// A hold on the next spawn whose arguments hold `-show_streams`, the stand-in ffprobe of a job's Probe, so that job
@@ -624,42 +781,62 @@ pub fn second_rip_holds_the_slot(h: &Harness, id: &str) -> (ProbeHold, String) {
     (hold, second)
 }
 
-/// The stand-in mkvmerge of the rivals, each title's remux writing `lazymkv-remux <key>`; with `hang`, the remux of
-/// that title writes its partial file and then hangs until it is killed. A second call leaves a title's file alone
-/// when it already holds those bytes: a hanging remux may still have it open for its copy, and Windows refuses a
-/// write to a file another process has open.
-pub fn rivals_mkvmerge(h: &Harness, hang: Option<&str>) {
-    let remux = |key: &str| {
+/// The stand-ins of the rivals: both titles' headers and the remuxes, each title's writing `lazymkv-remux <key>`; with
+/// `hang`, the remux of that title writes its partial file and then hangs until it is killed. A second call leaves a
+/// title's file alone when it already holds those bytes: a hanging remux may still have it open for its copy, and
+/// Windows refuses a write to a file another process has open.
+pub fn rivals(h: &Harness, hang: Option<&str>) {
+    // The scenario's one answer to a remux becomes the first title's, and the second title's comes last. A second call
+    // finds both in their places, since the stand-in counts runs by the place of an answer in the file.
+    let path = h.tools().join("ffmpeg-files.json");
+    let mut files: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let answers = files["responses"].as_array_mut().unwrap();
+    for key in ["t00-00800", "t01-00801"] {
         let file = format!("remux-{key}.mkv");
-        let (path, bytes) = (h.tools().join(&file), format!("lazymkv-remux {key}"));
-        if fs::read(&path).ok().as_deref() != Some(bytes.as_bytes()) {
-            fs::write(&path, &bytes).unwrap();
+        let (to, bytes) = (h.tools().join(&file), format!("lazymkv-remux {key}"));
+        if fs::read(&to).ok().as_deref() != Some(bytes.as_bytes()) {
+            fs::write(&to, &bytes).unwrap();
         }
-        let create = json!([{"arg_after": "-o", "copy_from": file}]);
+        let mut remux = json!({"args_contain": remux_of(key), "stdout": "copy-progress.txt",
+                               "stderr": "copy-report.txt"});
+        let made = json!([{"arg_after": "matroska", "copy_from": file}]);
         if hang == Some(key) {
-            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt",
-                   "creates_first": create, "hang_after_line": 0})
+            (remux["creates_first"], remux["hang_after_line"]) = (made, json!(0));
         } else {
-            json!({"args_contain": ["--gui-mode", "-o", key], "stdout": "remux-mkvmerge.txt", "creates": create})
+            remux["creates"] = made;
         }
-    };
-    let scenario = json!({"responses": [
-        {"args_contain": ["-J", "title_t00.mkv"], "stdout": "ident-raw.json"},
-        {"args_contain": ["-J", "title_t01.mkv"], "stdout": "ident-raw.json"},
-        remux("t00-00800"),
-        remux("t01-00801"),
-        {"args_contain": ["-J", ".partial"], "stdout": "partial-ident.json"},
-        {"args_contain": ["--version"], "stdout": "mkvmerge-version.txt"}]});
-    fs::write(h.tools().join("mkvmerge.json"), scenario.to_string()).unwrap();
+        let place = |needles: Value| answers.iter().position(|answer| answer["args_contain"] == needles);
+        match place(json!(remux_of(key))).or_else(|| place(json!(REMUX))) {
+            Some(at) => answers[at] = remux,
+            None => answers.push(remux),
+        }
+    }
+    fs::write(&path, files.to_string()).unwrap();
+    // The headers. Each answer stays in its place, since the stand-in counts runs by the place of an answer in the
+    // file.
+    let path = h.tools().join("ffprobe-files.json");
+    let mut files: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let answers = files["responses"].as_array_mut().unwrap();
+    let [raw, partial] = [RAW_HEADER, PARTIAL_HEADER];
+    let headers = [("title_t00.mkv", raw), ("title_t01.mkv", raw), (".partial", partial)];
+    answers.retain(|answer| {
+        answer["args_contain"][0] != "stream_disposition"
+            || headers.iter().any(|(file, _)| answer["args_contain"][1] == *file)
+    });
+    for (file, header) in headers {
+        let needles = json!(["stream_disposition", file]);
+        let answer = json!({"args_contain": needles, "stdout": header});
+        match answers.iter_mut().find(|answer| answer["args_contain"] == needles) {
+            Some(old) => *old = answer,
+            None => answers.push(answer),
+        }
+    }
+    fs::write(&path, files.to_string()).unwrap();
 }
 
 /// How many remuxes of the title `key` were spawned.
 pub fn remuxes_of(h: &Harness, key: &str) -> usize {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        let remux = spawn.args.iter().any(|arg| arg == "--gui-mode");
-        spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge") && remux
-    });
-    remuxes.filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
+    remuxes_run(h).iter().filter(|spawn| spawn.args.iter().any(|arg| arg.contains(key))).count()
 }
 
 /// The stand-in makemkvcon's answers with `hang_after_line` added to the response whose needles hold `needle`, so
@@ -770,16 +947,22 @@ impl LoseAtSpawn {
     }
 }
 
-/// Waits until the stand-in makemkvcon has taken its response `response` once: it counts a run only after it read its
-/// answers, so a run a test made hang does hang, and only then may the test put the answers back. The count file is
-/// read leniently, as the stand-in may be writing it.
+/// Waits until the stand-in makemkvcon has taken its response `response` once (`wait_answered`).
 pub fn wait_taken(h: &Harness, response: &str) {
-    let path = h.tools().join("makemkvcon64.calls.json");
+    wait_answered(h, "makemkvcon64", response);
+}
+
+/// Waits until a stand-in has taken the response `response` of its answer file `<name>.json` once: it counts a run only
+/// after it read its answers, so a run a test made hang does hang, and only then may the test put the answers back. The
+/// spawn alone does not show that, since the stand-in reads them after it. The count file is read leniently, as the
+/// stand-in may be writing it.
+pub fn wait_answered(h: &Harness, name: &str, response: &str) {
+    let path = h.tools().join(format!("{name}.calls.json"));
     let taken = |_: &Harness| {
         let counts = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         counts.is_some_and(|counts| counts[response].as_u64() == Some(1))
     };
-    h.wait(&format!("makemkvcon64 response {response}"), taken);
+    h.wait(&format!("{name} response {response}"), taken);
 }
 
 /// Sends `words` as a `command`, runs the words the relay gave the stand-in lazymkvctl through the real `lazymkv-dev`,
@@ -1089,14 +1272,25 @@ pub fn change_answer(h: &Harness, file: &str, needles: &[&str], change: impl FnO
     put(&path, &serde_json::to_vec(&scenario).unwrap());
 }
 
-/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`:
-/// its position in the file.
+/// `change_answer` for the header that `ffprobe` gives of a file whose path has `file` in it.
+pub fn header_answer(h: &Harness, file: &str, change: impl FnOnce(&mut Value)) {
+    change_answer(h, "ffprobe-files.json", &["stream_disposition", file], change);
+}
+
+/// The number by which `wait_taken` knows the answer of the stand-in makemkvcon's scenario whose needles are `needles`
+/// (`answer_place`).
 pub fn answer_number(h: &Harness, needles: &[&str]) -> String {
-    let path = h.tools().join("makemkvcon64.json");
+    answer_place(h, "makemkvcon64", needles)
+}
+
+/// The number by which `wait_answered` knows the answer of the file `<name>.json` whose needles are `needles`: the
+/// position in the file of the first one that has them.
+pub fn answer_place(h: &Harness, name: &str, needles: &[&str]) -> String {
+    let path = h.tools().join(format!("{name}.json"));
     let scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let mut answers = scenario["responses"].as_array().unwrap().iter();
     let position = answers.position(|answer| answer["args_contain"] == json!(needles));
-    position.unwrap_or_else(|| panic!("no answer for {needles:?}")).to_string()
+    position.unwrap_or_else(|| panic!("no answer for {needles:?} in {name}.json")).to_string()
 }
 
 /// Writes `bytes` to a file beside `path` that is then renamed over it. The engine may be running, and a stand-in that

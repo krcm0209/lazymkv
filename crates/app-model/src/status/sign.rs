@@ -6,7 +6,8 @@ use lazymkv_core::job::{wait_reason, State, WaitReason};
 
 use super::waiting::{key_of_aside, key_of_waiting};
 use super::{
-    copied_before, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, View, Work,
+    copied_before, is_earlier_try, is_read, job_of, was_stopped, waits_for, Bulbs, Digits, Now, Running, SignText, Told,
+    View, Work,
 };
 use crate::checks::free_space;
 use crate::link::Link;
@@ -28,11 +29,14 @@ pub(super) struct Front {
     pub(super) bulbs: Option<Bulbs>,
     pub(super) note: Option<String>,
     pub(super) running: Running,
-    pub(super) said: String,
+    /// As [`super::Status::said`].
+    pub(super) said: Told,
     /// As [`super::Status::about`].
     pub(super) about: Vec<String>,
     /// The sign names the first disc in work, so the first card need not.
     pub(super) shows_work: bool,
+    /// The drive in which the disc on the sign waits in line, while the sign tells of such a one.
+    pub(super) in_line: Option<String>,
 }
 
 impl Front {
@@ -44,9 +48,10 @@ impl Front {
             bulbs: None,
             note: None,
             running: Running::Yes,
-            said: new_state(title, line),
+            said: Told::of(title, line),
             about: Vec::new(),
             shows_work: false,
+            in_line: None,
         }
     }
 
@@ -58,7 +63,7 @@ impl Front {
 
     /// Has a screen reader say something else than the sign's own lines.
     fn saying(mut self, title: &str, state: &str) -> Front {
-        self.said = new_state(title, state);
+        self.said = Told::of(title, state);
         self
     }
 
@@ -67,10 +72,6 @@ impl Front {
         self.note = Some(words::NOTE_TROUBLE.into());
         self.saying(title, words::NOTE_TROUBLE)
     }
-}
-
-fn new_state(title: &str, state: &str) -> String {
-    filled(words::NEW_STATE, &[("title", title), ("state", state)])
 }
 
 /// The sign while the app is not connected. Its lights are off.
@@ -120,6 +121,8 @@ enum Scene<'a> {
     DiscAgain(&'a KnownJob),
     /// A disc without a job waits for the user.
     DiscWaits(&'a DiscWaiting),
+    /// The disc in this drive waits in line, and nothing else tells of it.
+    InLine(&'a DriveSummary),
     /// Nothing tells of the disc in this drive.
     Nothing(&'a DriveSummary),
     NoDisc,
@@ -137,8 +140,9 @@ impl Scene<'_> {
             Scene::Failed(job) | Scene::DiscOut(job) | Scene::Waits(job, _) | Scene::DiscAgain(job) => of_job(job),
             Scene::Aside(aside) => aside.job.iter().cloned().chain([key_of_aside(&aside.drive)]).collect(),
             Scene::DiscWaits(disc) => vec![key_of_waiting(&disc.drive)],
-            // Nothing tells of these discs yet.
-            Scene::Work(Work::Reading(_)) | Scene::Nothing(_) | Scene::SetUp | Scene::NoDisc => Vec::new(),
+            // No entry tells of these discs yet.
+            Scene::Work(Work::Reading(_)) | Scene::InLine(_) | Scene::Nothing(_) => Vec::new(),
+            Scene::SetUp | Scene::NoDisc => Vec::new(),
         }
     }
 }
@@ -148,6 +152,39 @@ pub(super) fn live<'a>(view: &View<'a>, work: &[Work<'a>]) -> Front {
     let scene = scene(view, work);
     let about = scene.about(view);
     Front { about, ..front(view, scene) }
+}
+
+/// What the icon says of the first of `work`, also while the sign tells of something else: how far it is, and the time
+/// at which its disc comes out where the page has one. The percentage stands where the page has the large one.
+pub(super) fn of_work<'a>(view: &View<'a>, work: &[Work<'a>]) -> Option<(Told, Option<String>)> {
+    let first = *work.first()?;
+    if let Work::Copy(job) = first {
+        // Asked for by the job, since the sign can tell of a newer disc.
+        let by_hand = |aside: &&Aside| aside.kind == AsideKind::ByHand && aside.job.as_ref() == Some(&job.summary.id);
+        if let Some(aside) = view.picture.aside().iter().find(by_hand) {
+            return Some((of_aside(view, aside).said, None));
+        }
+        return Some(match scene(view, work) {
+            Scene::DiscOut(job) => (Told::of(view.title(job), words::TITLE_DISC_OUT), None),
+            // Its disc has gone or comes out by itself, or nobody knows where it is, or the sign tells of another one.
+            _ => (Told::of(view.title(job), words::LINE_NO_DISC), None),
+        });
+    }
+    let Front { said, digits, bulbs, .. } = in_work(view, first);
+    let Work::Disc(job) = first else { return Some((said, None)) };
+    if bulbs.is_none() {
+        return Some((said, None));
+    }
+    let disc_out = if job.summary.struggling { None } else { view.clock.ahead(job.summary.expected_disc_out_unix) };
+    Some((Told { state: digits.large, ..said }, disc_out))
+}
+
+/// What the icon says while no disc is in work: what the sign tells of. None without a disc.
+pub(super) fn of_no_work(view: &View) -> Option<Told> {
+    match scene(view, &[]) {
+        Scene::NoDisc => None,
+        scene => Some(front(view, scene).said),
+    }
 }
 
 fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
@@ -177,11 +214,11 @@ fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
             let since = view.picture.drive_reading_since(&disc.drive);
             waits(view, label.unwrap_or(words::YOUR_DISC), &waiting_for(what), since)
         }
-        Scene::Nothing(drive) => {
-            let title = view.label(&drive.drive).unwrap_or(words::YOUR_DISC);
-            let front = Front::of([words::SMALL_WAITS, title, words::LINE_NOTHING], words::DIGITS_WAITS);
-            with_drive_and_space(view, front)
+        Scene::InLine(drive) => {
+            let front = only_in_its_drive(view, drive, words::LINE_IN_LINE);
+            Front { in_line: Some(drive.drive.clone()), ..front }
         }
+        Scene::Nothing(drive) => only_in_its_drive(view, drive, words::LINE_NOTHING),
         Scene::NoDisc => {
             let front = Front::of([words::SMALL_NEXT, words::TITLE_NO_DISC, words::LINE_NO_DISC], words::DIGITS_READY);
             with_drive_and_space(view, front)
@@ -203,8 +240,9 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     let just_left = |left: Option<u64>| left.is_some_and(|left| view.clock.unix <= left + SHOWN_AFTER_IT_LEFT_S);
     let in_drive = |id: &str| view.drive(id).is_some_and(|drive| drive.state != DriveState::Empty);
     let still = |aside: &&Aside| in_drive(&aside.drive) || just_left(picture.drive_empty_since(&aside.drive));
-    // One that failed after its copy was done is in the card only: nothing is wrong with its disc (SP-E72).
-    let failed = picture.jobs().filter(|job| failed_in_its_copy(job));
+    // One that failed after its copy was done is in the card only: nothing is wrong with its disc (SP-E72). So is an
+    // earlier try, since the younger job tells of the disc (SP-E103).
+    let failed = picture.jobs().filter(|job| failed_in_its_copy(job) && !is_earlier_try(job, picture));
     let failed = failed.filter(|job| picture.disc_in(job) || just_left(job.disc_left) && !job.next_disc_came);
     // A failed job whose disc has to be taken out by hand has both. Of equals the last one wins, the more useful here.
     let asides = picture.aside().iter().filter(still).map(|aside| (aside.at, Scene::Aside(aside)));
@@ -220,8 +258,9 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
         if let Some(reason) = wait_reason(&job.summary.state) {
             return Some((job.since, Scene::Waits(job, reason)));
         }
-        // No disc of a job in the disc phase is in its drive here, or it would be in work.
-        let without_disc = job.summary.state.is_disc_phase();
+        // No disc of a job in the disc phase is in its drive here, or it would be in work. One that waits in line needs
+        // nobody.
+        let without_disc = job.summary.state.is_disc_phase() && job.summary.disc.is_none();
         without_disc.then(|| (job.disc_left.unwrap_or(job.since), Scene::DiscAgain(job)))
     });
     let discs = view.overview.discs_waiting.iter().map(|disc| {
@@ -230,7 +269,10 @@ fn scene<'a>(view: &View<'a>, work: &[Work<'a>]) -> Scene<'a> {
     if let Some(scene) = newest(waiting.chain(discs)) {
         return scene;
     }
-    // Whatever tells of a disc has won before, so nothing tells of one that is still found here.
+    // Whatever else tells of a disc has won before.
+    if let Some(drive) = picture.in_line().first() {
+        return Scene::InLine(drive);
+    }
     let nothing = view.overview.drives.iter().find(|drive| drive.state != DriveState::Empty);
     nothing.map_or(Scene::NoDisc, Scene::Nothing)
 }
@@ -333,11 +375,17 @@ fn of_aside<'a>(view: &View<'a>, aside: &'a Aside) -> Front {
             Front::of([words::SMALL_NO_SHOW, title, words::LINE_BY_HAND], words::DIGITS_OUT)
         }
         AsideKind::ByHand => {
-            let lines = [words::SMALL_COPIED, words::TITLE_DISC_OUT, words::LINE_DRIVE_SHUT];
+            let lines = [words::SMALL_COPIED, words::TITLE_TAKE_OUT, words::LINE_DRIVE_SHUT];
             Front::of(lines, words::DIGITS_OUT).saying(title, words::LINE_DRIVE_SHUT)
         }
     };
     front.row(words::ROW_DRIVE, view.drive(&aside.drive).map(holds))
+}
+
+/// A disc of which only its drive tells, with `line` below its title.
+fn only_in_its_drive(view: &View, drive: &DriveSummary, line: &str) -> Front {
+    let front = Front::of([words::SMALL_WAITS, view.title_in_drive(&drive.drive), line], words::DIGITS_WAITS);
+    with_drive_and_space(view, front)
 }
 
 /// Something waits, since `since` if that is known.
