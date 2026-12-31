@@ -22,13 +22,13 @@ name: Release
 # runtime's three files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the
 # three parts (the FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written
 # as a warning.
-# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip, the Setup file and the other assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
 # resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). At its end
-# lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the source archives, the build
-# settings, the model files, their attribution and SHA256SUMS are uploaded as the artifact lazymkv-release-dry-run, kept
-# 14 days (call 14).
+# lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the Setup file, the source
+# archives, the build settings, the model files, their attribution and SHA256SUMS, twelve files, are uploaded as the
+# artifact lazymkv-release-dry-run, kept 14 days (call 14).
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
@@ -300,11 +300,12 @@ jobs:
             esac
           done
 
-      # assemble.ps1 takes MKVToolNix and the source archives from here when it can, and checks each one's SHA-256.
+      # assemble.ps1 takes MKVToolNix, the source archives and Inno Setup from here when it can, and checks each one's
+      # SHA-256.
       - name: Use main's kept downloads
         uses: ./.github/actions/kept-downloads
 
-      # Release steps 2 and 4 to 6, and the zip, the model files and SHA256SUMS of step 6.
+      # Release steps 2 and 4 to 6, and the zip, the Setup file, the model files and SHA256SUMS of step 6.
       - name: Assemble the release tree and its assets
         shell: pwsh
         run: |

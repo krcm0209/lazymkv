@@ -13,6 +13,9 @@
 //! `packaging/release/earlier.ps1`, which holds `packaging/release/retired.txt` against the earlier releases, is
 //! parsed on Windows, and the two functions it judges with, which `tree.ps1` has, are called there. That both files are
 //! there is checked on every system.
+//! `packaging/installer/lazymkv.iss`, the script of the Setup file, is read as text on every system; on Windows its
+//! folders are held against `tree.ps1`'s list. `packaging/installer/build.ps1`, which builds the Setup file, is parsed
+//! on Windows.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
 //! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
@@ -141,8 +144,9 @@ fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
 #[cfg(windows)]
 #[test]
 fn the_release_scripts_parse_without_errors() {
-    for name in ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1", "earlier.ps1"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\packaging\release").join(name);
+    let release = ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1", "earlier.ps1"].map(release_file);
+    for path in release.into_iter().chain([installer_file("build.ps1")]) {
+        let name = path.display();
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert!(text.is_ascii(), "{name}: PowerShell 5.1 reads a file with no byte order mark in the system code page");
         let errors = parse_errors(&path);
@@ -641,6 +645,11 @@ fn release_file(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packaging").join("release").join(name)
 }
 
+/// A file under `packaging/installer`.
+fn installer_file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packaging").join("installer").join(name)
+}
+
 /// The release's smoke test asks for rows of the self-test by name. A name the engine no longer gives would fail the
 /// release's dry run, on Windows, and no test of ours runs that script. Read on every system, as text.
 #[test]
@@ -1109,6 +1118,189 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     assert!(last_into_tree < checked, "the tree is checked before: {}", code[last_into_tree]);
     let zipped = at("the zip", &|line| line.starts_with("& 7z a -tzip "));
     assert!(checked < zipped, "the zip is made before the tree is checked");
+}
+
+/// The lines of `packaging/installer/lazymkv.iss` that are no comment, trimmed: a comment line starts with `;`, or with
+/// `//` in the script's code.
+fn setup_script() -> Vec<String> {
+    let path = installer_file("lazymkv.iss");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(text.is_ascii(), "Inno Setup reads a script with no byte order mark in the system code page");
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(';') && !line.starts_with("//"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lines of one section of the Setup script, wherever the section is opened.
+fn setup_section<'a>(script: &'a [String], name: &str) -> Vec<&'a str> {
+    let mut inside = false;
+    let mut lines = Vec::new();
+    for line in script {
+        if line.starts_with('[') && line.ends_with(']') {
+            inside = line.eq_ignore_ascii_case(&format!("[{name}]"));
+        } else if inside {
+            lines.push(line.as_str());
+        }
+    }
+    assert!(!lines.is_empty(), "the script has no section [{name}]");
+    lines
+}
+
+/// Setup and the removal delete only files they name: no section and no word of Inno Setup's that takes a whole folder,
+/// and no wildcard where something is deleted. The release's files are taken by one wildcard alone, since `tree.ps1`
+/// has their list. Textual, on every system.
+#[test]
+fn the_setup_script_deletes_nothing_by_a_wildcard() {
+    let script = setup_script();
+    let wild = |line: &&str| line.contains('*') || line.contains('?');
+    for line in &script {
+        let lower = line.to_lowercase();
+        for word in ["[uninstalldelete]", "[run]", "[uninstallrun]", "filesandordirs", "dirifempty", "deltree",
+                     "restartreplace"] {
+            assert!(!lower.contains(word), "{word}: {line}");
+        }
+        if lower.contains("deletefile") || lower.contains("removedir") {
+            assert!(!wild(&line.as_str()), "{line}");
+        }
+    }
+    let deleted: Vec<&str> = setup_section(&script, "InstallDelete").into_iter().filter(wild).collect();
+    assert!(deleted.is_empty(), "{deleted:?}");
+    let taken: Vec<&str> = setup_section(&script, "Files").into_iter().filter(wild).collect();
+    assert_eq!(taken.len(), 1, "{taken:?}");
+}
+
+/// Setup runs raised, and with Windows' "Administrator protection" its account may be a hidden one. So the script names
+/// no folder and no part of the registry that belongs to one account, and none that Inno Setup chooses by the account's
+/// rights. Textual, on every system.
+#[test]
+fn the_setup_script_uses_no_place_of_one_account() {
+    for line in setup_script() {
+        // {username} is a name and no folder.
+        let lower = line.to_lowercase().replace("{username}", "");
+        for place in ["{user", "{localappdata", "{auto", "hkcu", "hka", "hkey_current_user", "hkey_auto"] {
+            assert!(!lower.contains(place), "{place}: {line}");
+        }
+    }
+}
+
+/// IN-R27: a folder that Setup makes is removed again even if it was there before, so `[Dirs]` names each folder of the
+/// release and no other.
+#[cfg(windows)]
+#[test]
+fn the_setup_script_names_each_folder_of_the_release() {
+    let script = setup_script();
+    let named: Vec<&str> = setup_section(&script, "Dirs")
+        .into_iter()
+        .map(|line| {
+            line.strip_prefix("Name: \"")
+                .and_then(|rest| rest.strip_suffix("\"; Flags: uninsalwaysuninstall"))
+                .unwrap_or_else(|| panic!("not a folder that the removal takes: {line}"))
+        })
+        .collect();
+    let output = define_and_call(
+        &release_file("tree.ps1"),
+        &["Get-ReleaseFiles", "Get-RuntimeNames"],
+        "Get-ReleaseFiles '1.5.0'",
+    );
+    let mut wanted = std::collections::BTreeSet::from(["{app}".to_owned()]);
+    for file in output.lines().map(str::trim) {
+        for (at, _) in file.match_indices('\\') {
+            wanted.insert(format!(r"{{app}}\{}", &file[..at]));
+        }
+    }
+    assert!(wanted.contains(r"{app}\menu-runtime\java"), "{wanted:?}");
+    assert_eq!(named.iter().map(|name| (*name).to_owned()).collect::<std::collections::BTreeSet<_>>(), wanted);
+    assert_eq!(named.len(), wanted.len(), "a folder is named twice: {named:?}");
+}
+
+/// The settings and the sentences of Setup that the plan fixes, each there once: who may install, on what, where to,
+/// which pages show, and that Setup never closes a program or asks for a restart by itself. Textual, on every system.
+#[test]
+fn the_setup_script_has_the_settings_that_the_plan_fixes() {
+    let settings = [
+        "AppId=lazymkv",
+        "AppName=lazymkv",
+        "AppVersion={#Version}",
+        "AppVerName=lazymkv {#Version}",
+        "AppPublisher=lazymkv",
+        "AppPublisherURL=https://github.com/krcm0209/lazymkv",
+        "VersionInfoVersion={#Copy(Version, 1, Pos(\"-\", Version + \"-\") - 1)}",
+        "OutputBaseFilename=lazymkv-{#Version}-setup",
+        r"SetupIconFile=..\..\crates\ui\assets\icons\app.ico",
+        "UninstallDisplayName=lazymkv",
+        r"UninstallDisplayIcon={app}\bin\lazymkv.exe",
+        "SetupArchitecture=x64",
+        "ArchitecturesAllowed=x64os",
+        "ArchitecturesInstallIn64BitMode=x64os",
+        "MinVersion=10.0.22000",
+        "PrivilegesRequired=admin",
+        r"DefaultDirName={commonpf64}\lazymkv",
+        "UsePreviousAppDir=no",
+        "DisableWelcomePage=yes",
+        "DisableDirPage=yes",
+        "DisableProgramGroupPage=yes",
+        "DisableReadyPage=no",
+        "DisableReadyMemo=yes",
+        "DisableFinishedPage=no",
+        "AllowCancelDuringInstall=no",
+        "CloseApplications=no",
+        "RestartApplications=no",
+        "RestartIfNeededByRun=no",
+        r"SetupMutex=lazymkv-setup,Global\lazymkv-setup",
+        "SetupLogging=yes",
+        "UninstallLogging=yes",
+        "SolidCompression=yes",
+        "WizardStyle=modern dynamic",
+    ];
+    let messages = [
+        "WizardReady=Install lazymkv",
+        "FinishedHeadingLabel=lazymkv",
+        "ClickFinish=",
+        "ConfirmUninstall=Remove lazymkv from this PC?",
+        "WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel or AMD processor.",
+        "SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.",
+    ];
+    let script = setup_script();
+    for (section, wanted) in [("Setup", &settings[..]), ("Messages", &messages[..])] {
+        let lines = setup_section(&script, section);
+        for line in wanted {
+            let (name, _) = line.split_once('=').expect("a name and a value");
+            let have: Vec<&str> = lines
+                .iter()
+                .copied()
+                .filter(|have| have.split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(name)))
+                .collect();
+            assert_eq!(have, [*line], "[{section}]");
+        }
+    }
+    let icon = installer_file("../../crates/ui/assets/icons/app.ico");
+    assert!(icon.is_file(), "{} is not there", icon.display());
+}
+
+/// The assembly builds the Setup file from the tree it has checked, after the signing step, since the programs in the
+/// tree are signed before Setup takes them in; the file is one of the wanted assets and so in `SHA256SUMS`. Textual, on
+/// every system.
+#[test]
+fn the_setup_file_is_an_asset_of_the_release() {
+    let path = release_file("assemble.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    // The place of the one code line that `matches`.
+    let at = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
+        let found: Vec<usize> = (0..code.len()).filter(|at| matches(code[*at])).collect();
+        assert_eq!(found.len(), 1, "{what}: {found:?}");
+        found[0]
+    };
+    let signing = at("the signing step", &|line| line.starts_with("Write-Host 'signing: "));
+    let checked = at("the tree's check", &|line| line.contains("Get-ReleaseProblem $tree "));
+    let built = at("the call of build.ps1", &|line| line.contains(r"'..\installer\build.ps1'"));
+    let wanted = at("the wanted assets", &|line| line.starts_with("[string[]]$wanted = "));
+    let sums = at("the sums", &|line| line.starts_with("[IO.File]::WriteAllBytes((Join-Path $Out 'SHA256SUMS')"));
+    assert!(signing < checked && checked < built, "Setup is built before the tree is signed and checked");
+    assert!(built < wanted && wanted < sums, "Setup is built after the look at the assets");
+    assert!(code[wanted].contains("\"lazymkv-$version-setup.exe\""), "{}", code[wanted]);
 }
 
 /// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
