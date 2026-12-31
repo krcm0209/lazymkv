@@ -289,7 +289,7 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   opened with a new document, and a press that sends such answers asks for one more. If that one is the same, the
   answers go out. Any other one sends nothing. With another file the yes is gone and the question opens again, else the
   last page says that something changed. Where that document does not come, "Try again" goes on with sending, until the
-  user does something else.
+  user does something else. After that the engine looks once more (RP-E83).
 - **RP-E48.** The last page can open before "The new one" has its yes: the user chose it and went back, and then a new
   document took away the question that was open. The button that sends asks for the yes then. If another document came
   after that press, the yes leads to the last page, and the answers go out with the next press. Without this rule they
@@ -413,6 +413,20 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   "lazymkv could not open the file." away and does not bring the two back.
 - **RP-E81.** Next leads the focus only to what lacks an answer. "lazymkv could not open the file." lacks none. "Keep
   it" and "Go back" lead to the sign, whatever stands at an answer.
+
+**What an answer holds** (krcm0209/lazymkv#174, after the page was merged; the owner asked for both on 2026-12-31)
+
+- **RP-E82.** "Keep it." for a track that stands as kept already holds, whatever else is answered. Before, the engine
+  was not told of a word that says what stands, so another answer could still leave the track out. Such words are in
+  `Overrides.stays` now, beside the answers and not among them. As an answer, a word does more than hold its track: it
+  takes a place among the others, and it settles what the menu left open, so that other tracks go. So the decision is
+  made without these words first, and one counts only where its track became something else. That is so for every word
+  for a sound or subtitle track, "Leave it out." among them. A press of Next without a word holds nothing. Alone, such a
+  word is no change: a filed job is not filed again for it. A later answer for the same track ends it.
+- **RP-E83.** The answer "replace" carries the size and the time of the file that was shown (`CollisionAnswer.file`).
+  The engine compares both right before it moves that file aside. With another file at the path nothing is moved: the
+  job is held again, the answer is forgotten, and the sheet shows the file that is there now. An answer without them,
+  from an older program or for a file that could not be read, is for any file at the path, as before.
 
 ### Sentences that differ from the plan
 
@@ -594,9 +608,13 @@ the real disc.
 - In a line that is read from the right, a word that is wider than the line is still broken by the toolkit.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
-- Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
-  another file can still take its place (RP-E47). The engine compares only the path. That file is moved aside and kept
-  as any other one.
+- "Keep it as it is.", which a track for blind viewers has for example, is still not told to the engine: the word says
+  that the user gives no answer. Such a track can still go with the one that it belongs to.
+- Between the engine's last look at the file that is replaced and the move itself, another file can still take its
+  place (RP-E83). That is a moment and no longer the time that a copy waits. That file is moved aside and kept as any
+  other one.
+- Where a file that was moved aside is put back and the two folders are on different drives, the file gets a new time on
+  systems other than Windows. The next try then asks about it again.
 - `filed_is_what_the_decision_makes_of_the_answers`, which holds `filed` against the engine's decision, has no two
   tracks for equally many speakers.
 - `has_a_row` in `last.rs` repeats a rule of `core`'s `extras_without_a_row`.

@@ -286,8 +286,7 @@ fn in_the_way(inputs: &DocInputs<'_>, shares: &Arc<dyn ShareConnector>) -> InThe
                 Ok(_) => {}
             }
             if let Some(meta) = fs::metadata(&path).ok().filter(|meta| meta.is_file()) {
-                let file = FileThere { bytes: meta.len(), modified_unix: modified_unix(&meta).unwrap_or(0) };
-                found().files.insert(path.clone(), file);
+                found().files.insert(path.clone(), file_there(&meta));
             }
             taken.push((root, path, names));
         }
@@ -365,6 +364,12 @@ fn first_free<'a>(
 fn size_and_day(file: &FileThere) -> String {
     let (year, month, day) = civil_date(file.modified_unix);
     format!("{} bytes, {year:04}-{month:02}-{day:02}", file.bytes)
+}
+
+/// What tells the file with `meta` from another one at its path: on the sheet, and again when a "replace" is about to
+/// move it aside (`steps`, RP-E83). A time that can't be told is 0.
+pub(crate) fn file_there(meta: &fs::Metadata) -> FileThere {
+    FileThere { bytes: meta.len(), modified_unix: modified_unix(meta).unwrap_or(0) }
 }
 
 /// The modification time in Unix seconds; None when there is none, or one before 1970.
