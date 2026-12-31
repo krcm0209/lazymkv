@@ -35,8 +35,9 @@ with highest rights and without a question, and waits up to 15 seconds for that 
 asks its usual question.
 
 **The two tasks.** `lazymkv\engine` starts the engine 30 seconds after sign-in. `lazymkv\app` starts the app and has no
-trigger. `lazymkv.exe --install-tasks` makes both and `--remove-tasks` removes them; that is for the installer, and
-nothing calls it yet. An ordinary program may start the app's task and only read the engine's.
+trigger. `lazymkv.exe --install-tasks` makes both and `--remove-tasks` removes them; that is for the installer, which
+calls both since [its pull request 5](installer.md). An ordinary program may start the app's task and only read the
+engine's.
 
 **While it runs.** Clicks, a second start, the window's opening and closing and the answers of message boxes all go
 through one channel to one thread. There `Shell` in `app-model` says what to do next. So two quick clicks open one
@@ -338,8 +339,9 @@ So both files give our own crates the same version of every crate they name. The
 design `docs/superpowers/specs/2026-12-29-installer-design.md`, part 6.5):
 
 - the program's folder, and `--install-tasks` for real. Each step of it can take up to 30 seconds. Part 4 built `--quiet` and
-  the folder; the program's folder comes with pull request 5;
-- `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then. Pull request 5;
+  the folder; the program's folder came with pull request 5 ([notes](installer.md));
+- `scripts/engine-task.ps1` still makes the task `lazymkv-engine` and must stop doing so then. Done by pull request 5,
+  which deleted the script;
 - `--install-tasks` gives the engine's task only `--no-window`. A task that the script made with `-Data` also has
   `--data DIR`. That must be carried over or refused, or the engine looks for its data in the usual folder. Refused
   (TS-R3, TS-R7);

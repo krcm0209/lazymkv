@@ -124,7 +124,7 @@ map is kept with the job as evidence, for later decisions to build on.
   lazymkv decides as it always does.
 
 > [!NOTE]
-> **Agent mode works from the release zip,** which you [build yourself](#getting-started) until the first release is
+> **Agent mode works from the release,** which you [build yourself](#getting-started) until the first one is
 > published. It has been through one real disc from start to finish, twice with a real agent. Both times it mapped
 > **Play** and every audio and subtitle choice correctly, and settled a commentary that lazymkv would otherwise have
 > asked about.
@@ -180,17 +180,18 @@ name you type; this is tested on stand-in discs only.
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
 | TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature, or like a DVD's play-all of other titles, as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a DVD whose play-all is found by its length, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
-| Desktop app | **In the release zip, not yet tried on a real PC.** `bin\lazymkv.exe` is a status page and an icon beside the clock. It has no installer and no set-up yet, so settings are made with `lazymkvctl`. |
-| Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you build the release zip yourself (below). |
-| Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
-| Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release zip; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
+| Desktop app | **In the release, not yet tried on a real PC.** Setup installs `lazymkv.exe`, a status page and an icon beside the clock. It has no set-up page yet, so settings are made with `lazymkvctl`. |
+| Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you make the Setup file yourself (below). |
+| Start at sign-in | **Built, tried on GitHub's Windows only.** Setup sets it up. No real sign-in has been tried. |
+| Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
 | Linux and macOS | **Later.** The engine runs on Windows only. |
 
 ## Getting started
 
 You need:
 
-- A Windows PC with a Blu-ray or UHD drive that MakeMKV can read, and an administrator account. It does not need to be
+- A PC with Windows 11 on a 64-bit Intel or AMD processor, a Blu-ray or UHD drive that MakeMKV can read, and an
+  administrator account. It does not need to be
   fast: lazymkv was built on a four-core Celeron with 8 GB of memory.
 - [MakeMKV](https://www.makemkv.com/) 2.0.0 or later, installed and registered.
 - A free [TMDb](https://www.themoviedb.org/) account and its API read access token.
@@ -198,25 +199,22 @@ You need:
 
 Then:
 
-1. **Get the release zip.** Until the first release is published, make it yourself: fork this repository, run the
+1. **Get the Setup file.** Until the first release is published, make it yourself: fork this repository, run the
    **Release** workflow from the fork's Actions tab, and download its `lazymkv-release-dry-run` artifact, which holds
-   `lazymkv-<version>-windows-x64.zip`. Or [build from source](CONTRIBUTING.md#building-and-running-from-source).
+   `lazymkv-<version>-setup.exe`. The zip beside it is for people who want no installer, and does not set up the start
+   at sign-in. Or [build from source](CONTRIBUTING.md#building-and-running-from-source).
 
-2. **Extract it** into a folder only administrators can write, such as `C:\Program Files\lazymkv`. lazymkv refuses to
-   use bundled tools that another program could have replaced.
+2. **Run it.** Windows warns you first, since lazymkv is not signed, and asks whether it may make changes. Then click
+   **Install**. lazymkv runs from then on and starts when you sign in. To remove it, use "Installed apps" in Windows'
+   settings. That asks whether your settings, list of discs and passwords go too. Your movies and shows stay.
 
-3. **Start the engine** from an elevated PowerShell (Run as administrator), and leave that window open:
+3. **Tell it where things go.** In an elevated PowerShell (Run as administrator), go to lazymkv's `bin` folder, save
+   this as `my-settings.json` there with your own paths, and load it:
 
    ```powershell
-   cd 'C:\Program Files\lazymkv\lazymkv-<version>\bin'
-   .\lazymkv-engine.exe
+   cd 'C:\Program Files\lazymkv\bin'
+   notepad my-settings.json
    ```
-
-   An engine that you start like this does not start the desktop app. If you want it, open `lazymkv.exe` in the same
-   folder yourself.
-
-4. **Tell it where things go.** In a second elevated PowerShell, in the same `bin` folder, save this as
-   `my-settings.json` with your own paths, and load it:
 
    ```json
    {
@@ -234,14 +232,14 @@ Then:
    .\lazymkvctl.exe settings set my-settings.json
    ```
 
-5. **Say what you want to keep.** lazymkv asks up to 18 short questions, says your answers back, and saves them when you
+4. **Say what you want to keep.** lazymkv asks up to 18 short questions, says your answers back, and saves them when you
    say so. It starts no disc until every question is answered:
 
    ```powershell
    .\lazymkvctl.exe keep ask
    ```
 
-6. **Give it your TMDb token**, and a webhook if you want notifications. Each value is read from the prompt, never
+5. **Give it your TMDb token**, and a webhook if you want notifications. Each value is read from the prompt, never
    from the command line:
 
    ```powershell
@@ -249,9 +247,8 @@ Then:
    Read-Host 'Webhook URL' | .\lazymkvctl.exe secret set ha_webhook_url
    ```
 
-7. **Check the setup.** The self-test looks for MakeMKV, the disc drive and the bundled tools, tries each folder, and
-   tests the token and the webhook. Its last check, the start at sign-in, fails for now, since lazymkv does not set
-   that up yet:
+6. **Check the setup.** The self-test looks for MakeMKV, the disc drive and the bundled tools, tries each folder,
+   tests the token and the webhook, and looks at the start at sign-in:
 
    ```powershell
    .\lazymkvctl.exe selftest --plain
@@ -260,7 +257,7 @@ Then:
    After a change, check only what it concerns, by the name at the start of its line:
    `.\lazymkvctl.exe selftest --plain tmdb_token`.
 
-8. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
+7. **Insert a disc.** Follow along with `.\lazymkvctl.exe watch`, or walk away.
 
 ## Everyday commands
 
@@ -284,7 +281,7 @@ Then:
 | `lazymkvctl keep` | Say in plain words what is kept. `keep ask` asks the open questions, `keep ask --all` goes through all of them again |
 | `lazymkvctl settings get` | Show the settings |
 | `lazymkvctl selftest --plain` | Check the setup again and say the result in words. Add names, such as `tmdb_token movies_root`, to check only these; without `--plain` it prints JSON with every detail |
-| `lazymkvctl check-value NAME` | Try a folder, the TMDb token or a webhook's address before you save it, and say the result in words. NAME is as in the self-test, such as `movies_root`. The value is read from the prompt, as in step 6, and saved nowhere. For a folder with letters such as ü, first run `$OutputEncoding = [Text.UTF8Encoding]::new()` in the same window, because Windows PowerShell otherwise sends only plain English letters to a program |
+| `lazymkvctl check-value NAME` | Try a folder, the TMDb token or a webhook's address before you save it, and say the result in words. NAME is as in the self-test, such as `movies_root`. The value is read from the prompt, as in step 5, and saved nowhere. For a folder with letters such as ü, first run `$OutputEncoding = [Text.UTF8Encoding]::new()` in the same window, because Windows PowerShell otherwise sends only plain English letters to a program |
 | `lazymkvctl test-message` | Send one test message to each webhook that is set and switched on, and say whether it arrived |
 | `lazymkvctl stop` | Shut the engine down |
 
@@ -298,9 +295,9 @@ Then:
   the `bin` folder, run `.\lazymkvctl.exe share-login \\server\share`, and type the share's user name and password at
   its prompts. The engine uses that login whenever the share refuses its own access. Do it again after the password
   changes. (Running `net use \\server\share` in an elevated prompt after each sign-in also works.)
-- **The engine's window.** Closing it stops the engine at once, whatever it is doing. `lazymkvctl stop` is the safe
-  way: it refuses while a step is running unless you add `--force`. With `--wait` it lets the running step finish
-  first.
+- **Stopping the engine.** `lazymkvctl stop` is the safe way: it refuses while a step is running unless you add
+  `--force`. With `--wait` it lets the running step finish first. Setup runs the engine in the background. An engine
+  that you start by hand has a window, and closing it stops the engine at once, whatever it is doing.
 - **Whole-disc copies.** When lazymkv cannot narrow a film down to a few titles, or finds no title of a TV disc it can
   plan, it copies the whole disc and asks you afterwards; a DVD is not copied. Scanning such a copy needs MakeMKV 2.1.0
   or later.

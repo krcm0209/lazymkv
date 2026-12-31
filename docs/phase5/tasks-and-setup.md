@@ -5,7 +5,7 @@ These are the notes of the installer's fourth pull request (krcm0209/lazymkv#153
 `docs/superpowers/plans/2026-12-30-installer-pr4-tasks-and-setup.md` ("the plan"). The design is
 `docs/superpowers/specs/2026-12-29-installer-design.md` ("the design"), parts 5.3 to 5.7 and 6.5.
 
-It builds what Setup calls. There is no Setup yet.
+It builds what Setup calls. Setup itself came with pull request 5, and [its notes](installer.md) say what it does.
 
 ## What was built
 
@@ -56,9 +56,17 @@ and 15 seconds after the engine's end if the app still runs. A connection that b
 starts the 3 minutes anew. Without `--remove` the engine gets the reason `update`. With `--watch` it ends with code 1
 as soon as that program ends, and the engine takes a waiting stop back.
 
+Since pull request 5, `stop` also takes `--answer FILE`. It holds FILE open while it runs, and at the end writes the
+exit code, a line feed and the sentence into it. It looks four times a second for `FILE.end`, and ends with code 1 when
+that is there. FILE then stays empty. Setup uses this to wait beside its own window.
+
 **`start`** runs the engine's task and waits up to 3 minutes for an engine with this version's number. "lazymkv is still
 starting." is code 0. If no engine appears within 30 seconds, or one that ran ends, it fails, with the reason from
 `start-refused.json` if that is from this start.
+
+Since pull request 5 it asks for the start again every 5 seconds while no new engine was seen, since Windows takes a
+start of a task whose program has just ended and does nothing (IN-E1). An engine that ran before the start is the old
+one until it is gone.
 
 **`undo [--all]`** does nothing while the engine or the app runs. It starts `lazymkvctl menu-remove` with the user's
 ordinary rights (up to 2 minutes), then deletes the app's files by name. With `--all` it also starts
@@ -175,11 +183,13 @@ folder (TS-E14) came after it; its answer is the last run of the pull request.
   over the tasks of that account.
 - Setup that a deployment tool runs as SYSTEM in session 0 would make the tasks for SYSTEM.
 - The engine's own words, such as `(design part 3.5)`, and raw account numbers can reach the user through `setup check`
-  and a refused `--wait`. This is for pull request 5's window.
+  and a refused `--wait`. Pull request 5 did not change them.
 - An engine that stays up and drops each connection after its snapshot would keep `setup stop` going. No way to such an
   engine is known.
 
 ## What pull request 5 takes
+
+It took all of this. What it built is in [the installer's notes](installer.md).
 
 | Setup's step | Calls | On another code than 0 |
 |---|---|---|
@@ -198,8 +208,8 @@ folder (TS-E14) came after it; its answer is the last run of the pull request.
   back.
 - A stop with `--force` can take about 6 minutes 10 seconds at worst.
 - `retired.txt` has nothing to do with the lists of `data_folder.rs`.
-- Still to be built: the Inno script, `retired.txt`, the end of `scripts/engine-task.ps1`, the self-test's row for the
-  older task name, CI's install job and the README.
+- Pull request 5 built the rest: the Inno script, `retired.txt`, the end of `scripts/engine-task.ps1`, the self-test's
+  row for the older task name, CI's install job and the README.
 
 ## What only a real PC shows
 
@@ -211,6 +221,7 @@ For pull requests 5 and 6, since CI can't check it:
 - the event ending the app of another session;
 - `setup stop --watch` ending when Setup does, also when Setup is killed;
 - the engine's task starting after a real installation, and at sign-in;
-- whether Inno Setup reads what `lazymkv.exe --quiet` writes (the design, part 16).
+- whether Inno Setup reads what `lazymkv.exe --quiet` writes (the design, part 16). It does: tried on GitHub's Windows
+  by pull request 5.
 
-The whole sequence with real tasks and a real engine is pull request 5's install job (the design, 9.1).
+The whole sequence with real tasks and a real engine runs in pull request 5's install job (the design, 9.1).

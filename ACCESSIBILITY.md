@@ -105,11 +105,15 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
 - **Some commands say nothing when they worked,** such as `settings set`, `secret set`, `retry`, `cancel` and `stop`.
   Only the exit code tells you. `share-login` shows no sign for the letters of a password while you type it.
 - **The number of a job is long.** It has to be typed or pasted into `review`, `retry` and others.
-- **The engine's window has to stay open,** if you start it as the README says. Closing it stops the engine at once.
+- **An engine that you start by hand has a window that has to stay open.** Closing it stops the engine at once. Setup
+  starts the engine in the background. On a PC where Windows Terminal opens console windows, a minimised window may
+  still be there; do not close it.
+- **Setup and the uninstaller have not been tried with a screen reader.** A test on GitHub's Windows read their windows
+  through Windows' UI Automation and pressed their buttons with Tab, Enter, Esc and Alt+N.
 - **The review sheet at the command line is wide.** It sets subtitle lines beside each other, so with large text its
   lines break. `lazymkvctl review JOB --json` gives the same in a fixed form.
 - **The set-up is long.** It needs an administrator's window, a settings file written by hand and a token from TMDb.
-  The app's set-up and an installer are planned to replace it.
+  A set-up page in the app is planned to replace it.
 - **The app's own look is dark only.** If you read dark letters on a light ground better, choose a light contrast
   theme in Windows. The app follows it.
 - **"Answer" in the app opens a console window.** The questions there are those of the command line.
