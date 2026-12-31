@@ -1,7 +1,7 @@
 # What a release tree holds, and the text of its menu-runtime\runtime.json (notes of release step 4, MR4-R3 and
 # MR4-R7 to MR4-R9). It is for assemble.ps1: the runtime file it writes, and the list it holds the whole tree to, both
-# ways, before it makes the zip. The list's history is here too, for earlier.ps1: retired.txt names the files that an
-# earlier release had and this one does not, which Setup deletes at an update.
+# ways, before it makes the zip. The list's history is here too, for earlier.ps1 and packaging/installer/build.ps1:
+# retired.txt names the files that an earlier release had and this one does not, which Setup deletes at an update.
 #
 #   Get-RuntimeNames <version>          the menu runtime's three files, for libbluray's version, written with /.
 #   Get-RuntimeText <version> <hashes>  the text of runtime.json: <hashes> are the three files' SHA-256 (Secure Hash

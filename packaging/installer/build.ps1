@@ -6,7 +6,8 @@
 #      that leaves nothing elsewhere. When an earlier call with the same -Work did so, that copy is used again. The
 #      older Inno Setup of GitHub's image is never called, and ISCC.exe must say the pinned version.
 #   2. Checks the list of retired files with tree.ps1's Get-Retired.
-#   3. Compiles lazymkv.iss beside this script. A warning fails the build like an error, and both are printed.
+#   3. Compiles lazymkv.iss beside this script and prints each error and each warning. A warning fails the build like an
+#      error: any line on ISCC.exe's standard error does, after exit code 0 too.
 #   4. Prints the size of the file it made.
 #
 # -Tree is the release tree, whose folders bin, resources and so on lie directly below it. -Version is the release's,
@@ -76,7 +77,8 @@ $list = Join-Path $Work 'retired.txt'
 [IO.File]::WriteAllLines($list, $gone)
 Write-Host "retired files: $($gone.Count)"
 
-# With --messages-jsonl each error and each warning is one line of JSON (JavaScript Object Notation) on standard error.
+# With --messages-jsonl standard error holds the errors and the warnings and nothing else, each as one line of JSON
+# (JavaScript Object Notation). So after exit code 0 each line there is a warning, and none has to be read for that.
 # Start-Process gives the program the two files themselves, so PowerShell puts nothing of its own into them.
 $progress = Join-Path $Work 'iscc-output.txt'
 $messages = Join-Path $Work 'iscc-messages.jsonl'
@@ -85,11 +87,10 @@ $compile = Start-Process -FilePath $iscc -Wait -PassThru -NoNewWindow `
         '--messages-jsonl', '--no-ide-signtools', "--output-dir=`"$Out`"", "--define=Version=$Version",
         "--define=Tree=`"$Tree`"", "--define=Retired=`"$list`"", "`"$(Join-Path $PSScriptRoot 'lazymkv.iss')`"")
 Get-Content -LiteralPath $progress | Out-Host
-[string[]]$lines = @(Get-Content -LiteralPath $messages)
+[string[]]$lines = @(Get-Content -LiteralPath $messages | Where-Object { $_.Trim() -ne '' })
 $lines | Out-Host
 if ($compile.ExitCode -ne 0) { throw "ISCC.exe exited $($compile.ExitCode) on lazymkv.iss" }
-$warnings = @($lines | Where-Object { $_.Contains('"severity":"warning"') })
-if ($warnings.Count -ne 0) { throw "ISCC.exe has $($warnings.Count) warnings on lazymkv.iss" }
+if ($lines.Count -ne 0) { throw "ISCC.exe exited 0 on lazymkv.iss, but with $($lines.Count) warnings" }
 
 $made = Join-Path $Out "lazymkv-$Version-setup.exe"
 if (-not (Test-Path -LiteralPath $made -PathType Leaf)) { throw "ISCC.exe made no $made" }

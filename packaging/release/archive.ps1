@@ -3,7 +3,7 @@
 # mkvmerge.exe alone from the MKVToolNix portable archive that packaging/tools.json names. assemble.ps1 dot-sources it
 # for its steps 1 and 2, and ffmpeg.yml's smoke job dot-sources it for the mkvmerge.exe its layer 2 tests run, so the
 # two fetch and check that archive with the same code (the review of pull request #21 (X8)). ci.yml's Windows tests get
-# mkvmerge.exe and their FFmpeg with it too.
+# mkvmerge.exe and their FFmpeg with it too, and packaging/installer/build.ps1 gets Inno Setup.
 #
 #   Get-Sha256 <file>                         the file's SHA-256, lower-case hex.
 #   Get-UrlLeaf <url>                         the URL's last segment.

@@ -1125,7 +1125,7 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
 fn setup_script() -> Vec<String> {
     let path = installer_file("lazymkv.iss");
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    assert!(text.is_ascii(), "Inno Setup reads a script with no byte order mark in the system code page");
+    assert!(text.is_ascii(), "the script is plain ASCII, as the release's PowerShell files are held to");
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with(';') && !line.starts_with("//"))
@@ -1171,15 +1171,27 @@ fn the_setup_script_deletes_nothing_by_a_wildcard() {
     assert_eq!(taken.len(), 1, "{taken:?}");
 }
 
+/// Setup takes in the whole tree and replaces every file, whatever its version says: by Inno Setup's own rule an
+/// installed file with the same version number stays, `lazymkv.exe` among them, and nothing would say so. The program
+/// that Setup unpacks early stands first. Textual, on every system.
+#[test]
+fn the_setup_script_replaces_every_file_of_the_release() {
+    assert_eq!(setup_section(&setup_script(), "Files"), [
+        r#"Source: "{#Tree}\bin\lazymkvctl.exe"; Flags: dontcopy"#,
+        r#"Source: "{#Tree}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs"#,
+    ]);
+}
+
 /// Setup runs raised, and with Windows' "Administrator protection" its account may be a hidden one. So the script names
-/// no folder and no part of the registry that belongs to one account, and none that Inno Setup chooses by the account's
-/// rights. Textual, on every system.
+/// no folder and no part of the registry that belongs to one account, none that Inno Setup chooses by the account's
+/// rights, and no environment variable, which may lead to such a folder. Textual, on every system.
 #[test]
 fn the_setup_script_uses_no_place_of_one_account() {
     for line in setup_script() {
         // {username} is a name and no folder.
         let lower = line.to_lowercase().replace("{username}", "");
-        for place in ["{user", "{localappdata", "{auto", "hkcu", "hka", "hkey_current_user", "hkey_auto"] {
+        for place in ["{user", "{localappdata", "{auto", "{%", "getenv", "hkcu", "hka", "hkey_current_user",
+                      "hkey_auto"] {
             assert!(!lower.contains(place), "{place}: {line}");
         }
     }
