@@ -1,23 +1,29 @@
-# Tries lazymkv's Setup file on a Windows of its own (the installer design, part 9.1): it installs, repairs and updates
-# with it, brings about each failure and each refusal, and looks after each step at the exit code, at Setup's log and at
-# the PC. release.yml's job install runs each part on a fresh runner.
+# Tries lazymkv's Setup file and its uninstaller on a Windows of its own (the installer design, part 9.1): it installs,
+# repairs, updates and removes with them, brings about each failure and each refusal, and looks after each step at the
+# exit code, at the log and at the PC. release.yml's job install runs each part on a fresh runner.
 #
 #   update    Setup beside a stranger's task (100), the installation (0), the same version again (0), a file that is
-#             held open (5), an update whose engine does not start (101), the same update again (0). At the end the
-#             zip's lazymkvctl must say that no ordinary program can change what was installed.
+#             held open (5), an update whose engine does not start (101), the same update again (0). Then the zip's
+#             lazymkvctl must say that no ordinary program can change what was installed. Then the removal: without /ALL
+#             the settings stay, and Setup finds them again; with /ALL the settings and the stored passwords go too, but
+#             no file of a stranger, whether it is in the program's folder or in the data folder.
 #   refused   After an installation: another folder, an earlier task with a data folder of its own, a newer version that
 #             was here before, and an engine that works on a disc, also with an odd name of the temporary folder. Each
-#             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was.
+#             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was. The
+#             removal must do the same with 1 while the engine works on a disc, and when a program of lazymkv is
+#             missing. At the end Setup repairs lazymkv, and the removal with /ALL leaves nothing.
 #
-# It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and leaves
-# all that behind. So it runs on a hosted runner of GitHub alone, with administrator rights, and refuses a PC on which
-# lazymkv is or was.
+# It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
+# made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
+# administrator rights, and refuses a PC on which lazymkv is or was.
 #
 # -Setup is the release's Setup file, lazymkv-<version>-setup.exe, with the release's zip beside it. -Update is a second
 # one of the same version, which build.ps1 made from the same tree and a list of retired files with the one line
-# bin\retired-test.txt. -Out gets the log of each run of Setup, 01-setup.log and so on, and at the end lazymkv's own.
-# After a failure the script prints what is needed to understand it: Setup's last log, the program's files, the tasks,
-# the programs that run, the data folder with its owners, and the ends of lazymkv's logs. Then it fails.
+# bin\retired-test.txt. -Out gets the log of each run of the two, 01-setup.log, 02-remove.log and so on, and lazymkv's
+# own logs as they are before each removal, with that removal's number, and at the end.
+# After a failure the script prints what is needed to understand it: the last log of Setup or the uninstaller, the
+# program's files, the tasks, the programs that run, lazymkv's data folders with their owners, and the ends of lazymkv's
+# logs. Then it fails.
 #
 # PowerShell 7 on Windows. Nothing here names a tool of the release: they come from tree.ps1's list.
 # Usage: install-test.ps1 -Setup <exe> -Update <exe> -Part update|refused -Out <dir>
@@ -39,11 +45,13 @@ $app = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'lazymkv'
 $ctl = Join-Path $app 'bin\lazymkvctl.exe'
 $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv'
 $appData = "$data-app"
+$menuEntry = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'lazymkv.lnk'
+$listEntry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\lazymkv_is1'
 # The test's own files. The busy job names this folder.
 $ci = 'C:\lazymkv-ci'
 # The ID of the busy job.
 $job = '0000000000000000000000000000c1c1-1'
-# How many times Setup ran, the log of the last time, and whether that is printed already.
+# How many times Setup or the uninstaller ran, the log of the last time, and whether that is printed already.
 $script:runs = 0
 $script:log = ''
 $script:shown = $true
@@ -64,8 +72,9 @@ function Complete-Step {
     $script:clock.Restart()
 }
 
-# Runs a program of ours without a window, $Seconds at most: its exit code and what it wrote.
-function Invoke-Program([string]$File, [string]$Arguments, [int]$Seconds) {
+# Runs a program of ours without a window, $Seconds at most: its exit code and what it wrote. $In is what it reads from
+# its standard input, and is never printed.
+function Invoke-Program([string]$File, [string]$Arguments, [int]$Seconds, [string]$In = '') {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.Arguments = $Arguments
@@ -75,9 +84,17 @@ function Invoke-Program([string]$File, [string]$Arguments, [int]$Seconds) {
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
     $info.StandardErrorEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
+    if ($In -ne '') {
+        $info.RedirectStandardInput = $true
+        $info.StandardInputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
+    }
     $process = [System.Diagnostics.Process]::Start($info)
     $stderr = $process.StandardError.ReadToEndAsync()
     $stdout = $process.StandardOutput.ReadToEndAsync()
+    if ($In -ne '') {
+        $process.StandardInput.Write($In)
+        $process.StandardInput.Close()
+    }
     if (-not $process.WaitForExit($Seconds * 1000)) {
         $process.Kill($true)
         throw "$File $Arguments did not end within $Seconds s"
@@ -88,10 +105,10 @@ function Invoke-Program([string]$File, [string]$Arguments, [int]$Seconds) {
 
 # Runs lazymkvctl, the installed one when no other is named, and gives what it wrote. Another exit code than $Code is a
 # failure.
-function Invoke-Ctl([string]$Arguments, [int]$Code = 0, [string]$Program = $ctl) {
-    $ran = Invoke-Program $Program $Arguments 300
-    # The others say one sentence. These two print pages.
-    if ($Arguments -notin @('status', 'selftest')) {
+function Invoke-Ctl([string]$Arguments, [int]$Code = 0, [string]$Program = $ctl, [string]$In = '') {
+    $ran = Invoke-Program $Program $Arguments 300 $In
+    # The others say one sentence. These print pages.
+    if ($Arguments -notin @('status', 'selftest', 'settings get')) {
         Write-Host "  lazymkvctl $Arguments ended with $($ran.Code): $($ran.Out.Trim()) $($ran.Err.Trim())"
     }
     if ($ran.Code -ne $Code) {
@@ -116,25 +133,25 @@ function Get-Sha256Of([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
-# Prints the log of Setup's last run, once.
-function Write-SetupLog {
+# Prints the log of the last run of Setup or the uninstaller, once.
+function Write-LastLog {
     if ($script:shown) { return }
     $script:shown = $true
     Write-Host "--- $($script:log)"
     if (Test-Path -LiteralPath $script:log -PathType Leaf) {
         Get-Content -LiteralPath $script:log -Encoding UTF8 | Out-Host
     } else {
-        Write-Host 'Setup wrote no log'
+        Write-Host 'it was not written'
     }
 }
 
-# Runs the Setup file $Exe silently, 10 minutes at most, with the switches $More after the usual ones, and gives its
-# log. Another exit code than $Code is a failure, for which the log is printed.
-function Invoke-Setup([string]$Exe, [int]$Code, [string[]]$More = @()) {
+# Runs Setup or the uninstaller, $Exe, silently and 10 minutes at most, with the switches $More after the usual ones,
+# and gives its exit code. The name of its log has the number of the run and $Name.
+function Invoke-Silent([string]$Exe, [string]$Name, [string[]]$More) {
     $script:runs++
-    $script:log = Join-Path $Out ('{0:d2}-setup.log' -f $script:runs)
+    $script:log = Join-Path $Out ('{0:d2}-{1}.log' -f $script:runs, $Name)
     $script:shown = $false
-    $switches = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$($script:log)`"") + $More
+    $switches = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$($script:log)`"") + $More
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Exe
     $info.Arguments = $switches -join ' '
@@ -144,22 +161,57 @@ function Invoke-Setup([string]$Exe, [int]$Code, [string[]]$More = @()) {
     $process = [System.Diagnostics.Process]::Start($info)
     if (-not $process.WaitForExit(600000)) {
         $process.Kill($true)
-        Write-SetupLog
+        Write-LastLog
         throw "$Exe $($info.Arguments) did not end within 10 minutes"
     }
     Write-Host "  $Exe $($info.Arguments) ended with $($process.ExitCode) after $([int]$clock.Elapsed.TotalSeconds) s"
-    if ($process.ExitCode -ne $Code) {
-        Write-SetupLog
-        throw "Setup ended with the code $($process.ExitCode), not $Code"
+    return $process.ExitCode
+}
+
+# The log of the last run, which ended with $Ended. Another code than $Code is a failure, for which the log is printed.
+function Get-LastLog([int]$Ended, [int]$Code) {
+    if ($Ended -ne $Code) {
+        Write-LastLog
+        throw "the run of $(Split-Path -Leaf $script:log) ended with the code $Ended, not $Code"
     }
-    if (-not (Test-Path -LiteralPath $script:log -PathType Leaf)) { throw "Setup wrote no $($script:log)" }
+    if (-not (Test-Path -LiteralPath $script:log -PathType Leaf)) { throw "$($script:log) was not written" }
     return [IO.File]::ReadAllText($script:log)
 }
 
-# Fails when Setup's log $Text does not have $Sentence, which must be on one line of it.
+# Runs the Setup file $Exe with the switches $More, and gives its log. Another exit code than $Code is a failure.
+function Invoke-Setup([string]$Exe, [int]$Code, [string[]]$More = @()) {
+    $ended = Invoke-Silent $Exe 'setup' (@('/SP-') + $More)
+    return Get-LastLog $ended $Code
+}
+
+# Runs the installed uninstaller with the switches $More, and gives its log. Another exit code than $Code is a failure.
+# The uninstaller works in a copy of itself, _unins.tmp. After a removal that copy goes on when the code is there
+# already: it deletes the last file and folders, writes the log, and until its end Setup would find lazymkv's removal
+# open. So everything waits for it, 60 seconds at most.
+function Invoke-Remove([int]$Code, [string[]]$More = @()) {
+    Save-Logs ('{0:d2}-' -f ($script:runs + 1))
+    $ended = Invoke-Silent (Join-Path $app 'unins000.exe') 'remove' $More
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (@(Get-CimInstance -ClassName Win32_Process -Filter "Name = '_unins.tmp'").Count -ne 0) {
+        if ($clock.Elapsed.TotalSeconds -ge 60) {
+            Write-LastLog
+            throw '_unins.tmp, the second half of the uninstaller, still runs 60 s after the first has ended'
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    $text = Get-LastLog $ended $Code
+    # What lazymkv's own programs said to it. A later step can fail over what one of them left.
+    foreach ($line in $text.Split("`n")) {
+        if ($line.Contains('It ended with the code ')) { Write-Host "  $($line.Trim())" }
+    }
+    return $text
+}
+
+# Fails when the log $Text does not have $Sentence, which must be on one line of it.
 function Assert-Said([string]$Text, [string]$Sentence) {
-    if (-not $Text.Contains($Sentence)) { throw "Setup's log does not have: $Sentence" }
-    Write-Host "  Setup's log has: $Sentence"
+    $name = Split-Path -Leaf $script:log
+    if (-not $Text.Contains($Sentence)) { throw "$name does not have: $Sentence" }
+    Write-Host "  $name has: $Sentence"
 }
 
 # When the engine that answers started, in Unix seconds. Fails when none answers.
@@ -198,9 +250,9 @@ function Assert-Tasks([string[]]$Wanted) {
     Write-Host "  the tasks: $there"
 }
 
-# lazymkv's folder must hold the release's files, the uninstaller's two and nothing else.
-function Assert-Files {
-    $wanted = @(Get-ReleaseFiles $libbluray) + @('unins000.dat', 'unins000.exe')
+# lazymkv's folder must hold the release's files, the uninstaller's two, those of $Strange and nothing else.
+function Assert-Files([string[]]$Strange = @()) {
+    $wanted = @(Get-ReleaseFiles $libbluray) + @('unins000.dat', 'unins000.exe') + $Strange
     $there = @(Get-ChildItem -LiteralPath $app -Recurse -File -Force |
         ForEach-Object { $_.FullName.Substring($app.Length + 1) })
     $different = @(Compare-Object $wanted $there -CaseSensitive)
@@ -209,12 +261,11 @@ function Assert-Files {
     Write-Host "  $app has the $($there.Count) files that it should have"
 }
 
-# lazymkv is installed whole, and its engine runs because its task started it.
-function Assert-Installed {
-    Assert-Files
-    $entry = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'lazymkv.lnk'
-    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "the Start menu has no $entry" }
-    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($entry).TargetPath
+# What Windows knows of an installed lazymkv: the entry in the Start menu, the two tasks, of which the engine's runs,
+# and the entry in the list of apps.
+function Assert-Entries {
+    if (-not (Test-Path -LiteralPath $menuEntry -PathType Leaf)) { throw "the Start menu has no $menuEntry" }
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($menuEntry).TargetPath
     if ($target -ne (Join-Path $app 'bin\lazymkv.exe')) { throw "the Start menu's entry leads to '$target'" }
     Assert-Tasks @('\lazymkv\app', '\lazymkv\engine')
     $service = New-Object -ComObject Schedule.Service
@@ -222,9 +273,14 @@ function Assert-Installed {
     $state = $service.GetFolder('\lazymkv').GetTask('engine').State
     # TASK_STATE_RUNNING
     if ($state -ne 4) { throw "the engine's task has the state $state, not 4, so it did not start what runs" }
-    $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\lazymkv_is1'
-    $listed = Get-ItemPropertyValue -LiteralPath $key -Name DisplayVersion
+    $listed = Get-ItemPropertyValue -LiteralPath $listEntry -Name DisplayVersion
     if ($listed -cne $version) { throw "Windows' list of apps has lazymkv $listed, not $version" }
+}
+
+# lazymkv is installed whole, and its engine runs because its task started it. $Strange as for Assert-Files.
+function Assert-Installed([string[]]$Strange = @()) {
+    Assert-Files $Strange
+    Assert-Entries
     Write-Host "  $(Get-Engine)"
 
     $checks = @((Invoke-Ctl 'selftest' | ConvertFrom-Json).checks)
@@ -261,19 +317,80 @@ function Get-Snapshot {
     }
 }
 
-# Runs Setup, which must refuse with 7 and $Sentence and change nothing.
-function Assert-Refused([string]$Sentence, [string[]]$More = @()) {
+# Runs $Run, which must change nothing: the same engine answers after it, and each file is as it was.
+function Assert-Unchanged([scriptblock]$Run) {
     $files = @(Get-Snapshot)
-    # Setup's own code is judged first, so this is no failure yet when no engine answers.
+    # What $Run judges comes first, so this is no failure yet when no engine answers.
     $before = try { Get-Engine } catch { "no engine: $($_.Exception.Message)" }
-    $said = Invoke-Setup $Setup 7 $More
-    Assert-Said $said $Sentence
+    & $Run
     $after = Get-Engine
-    if ($after -cne $before) { throw "another engine answers: $after. Before Setup it was $before" }
+    if ($after -cne $before) { throw "another engine answers: $after, not $before" }
     $changed = @(Compare-Object $files @(Get-Snapshot))
     foreach ($row in $changed) { Write-Host "  $($row.SideIndicator) $($row.InputObject)" }
     if ($changed.Count -ne 0) { throw "files in $app changed: <= is how they were, => how they are" }
     Write-Host "  the same engine answers, $after, and the $($files.Count) files are as they were"
+}
+
+# Runs Setup, which must refuse with 7 and $Sentence and change nothing.
+function Assert-Refused([string]$Sentence, [string[]]$More = @()) {
+    Assert-Unchanged { Assert-Said (Invoke-Setup $Setup 7 $More) $Sentence }
+}
+
+# The same for the uninstaller, with 1.
+function Assert-NotRemoved([string]$Sentence) {
+    Assert-Unchanged { Assert-Said (Invoke-Remove 1) $Sentence }
+    Assert-Entries
+}
+
+# What there is of lazymkv, one line each: each of $Folders with all that is in it, the two entries, the tasks with
+# their folder, and the programs that run.
+function Get-Left([string[]]$Folders) {
+    foreach ($folder in $Folders) {
+        if (Test-Path -LiteralPath $folder) {
+            $folder
+            Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.FullName }
+        }
+    }
+    foreach ($entry in @($menuEntry, $listEntry)) { if (Test-Path -LiteralPath $entry) { $entry } }
+    foreach ($task in @(Get-Tasks)) { "the task $task" }
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    foreach ($folder in $service.GetFolder('\').GetFolders(0)) {
+        if ($folder.Name -eq 'lazymkv') { "the folder $($folder.Path) in Task Scheduler" }
+    }
+    foreach ($process in @(Get-CimInstance -ClassName Win32_Process -Filter "Name LIKE 'lazymkv%'")) {
+        "the process $($process.ProcessId), $($process.Name)"
+    }
+}
+
+# Fails when there is something of what Get-Left looks for.
+function Assert-NothingLeft([string[]]$Folders) {
+    $left = @(Get-Left $Folders)
+    foreach ($thing in $left) { Write-Host "  still there: $thing" }
+    if ($left.Count -ne 0) { throw "the removal left something in $($left.Count) places, first $($left[0])" }
+    Write-Host "  no entry, task or program of lazymkv is left, and none of $($Folders -join ', ')"
+}
+
+# lazymkv is removed, with $All its data folder too.
+function Assert-Removed([bool]$All) {
+    $folders = @($app, $appData)
+    if ($All) { $folders += $data }
+    Assert-NothingLeft $folders
+}
+
+# $Folder must hold what $Wanted names, files and folders in the order of their names, and nothing else.
+function Assert-Holds([string]$Folder, [string[]]$Wanted) {
+    $there = @(Get-ChildItem -LiteralPath $Folder -Recurse -Force |
+        ForEach-Object { $_.FullName.Substring($Folder.Length + 1) } | Sort-Object) -join ', '
+    if ($there -ne ($Wanted -join ', ')) { throw "$Folder holds '$there', not '$($Wanted -join ', ')'" }
+    Write-Host "  $Folder holds $there and nothing else"
+}
+
+# The entries of Windows' store of passwords whose names begin with $Prefix. It lists names and never a password.
+function Get-Stored([string]$Prefix) {
+    $lines = @(& cmdkey.exe /list)
+    if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /list ended with $LASTEXITCODE" }
+    return $lines | Where-Object { $_.Contains("target=$Prefix") } | ForEach-Object { $_.Trim() }
 }
 
 # Makes the engine busy for 21 minutes (packaging/installer/busy-job): lays the prepared job down while no engine runs,
@@ -327,10 +444,10 @@ function Get-BusyJob {
     return "$($there[0].state.state), transitions $content"
 }
 
-# Setup must refuse while the busy job runs, and leave the job alone.
-function Assert-RefusedByTheDisc {
+# Runs $Run while the busy job runs, and fails when the job is not as it was.
+function Assert-JobGoesOn([scriptblock]$Run) {
     $before = Get-BusyJob
-    Assert-Refused 'lazymkv is working on a disc.'
+    & $Run
     $after = Get-BusyJob
     if (-not $after.StartsWith('Inspecting, ') -or $after -cne $before) { throw "the job is $after. It was $before" }
     Write-Host "  the job is as it was: $after"
@@ -408,6 +525,49 @@ function Test-Update {
     Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
     $other = Join-Path $unpacked "lazymkv-$version\bin\lazymkvctl.exe"
     [void](Invoke-Ctl "setup check --installed $version" 0 $other)
+
+    Write-Step 'The removal, which keeps the settings'
+    [void](Invoke-Remove 0)
+    Assert-Removed $false
+    if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
+    Write-Host '  the settings are the same'
+
+    Write-Step 'Setup, which finds the settings again'
+    [void](Invoke-Setup $Setup 0)
+    Assert-Installed
+    $seconds = (Invoke-Ctl 'settings get' | ConvertFrom-Json).stall_timeout_s
+    if ($seconds -ne 600) { throw "the setting stall_timeout_s is '$seconds', not 600" }
+    Write-Host "  the setting stall_timeout_s is $seconds"
+
+    Write-Step "The removal with /ALL, beside a stranger's files and password"
+    # Every value here is made up.
+    [void](Invoke-Ctl 'secret set tmdb_token' -In 'made-up-key')
+    [void](Invoke-Ctl 'secret set share:\\made-up-server\films' -In "made-up-user`nmade-up-password")
+    & cmdkey.exe /generic:lazymkv-theirs /user:theirs /pass:made-up-password | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /generic ended with $LASTEXITCODE" }
+    $stored = @(Get-Stored 'lazymkv:')
+    if ($stored.Count -ne 2) { throw "Windows has $($stored.Count) passwords of lazymkv, not 2: $($stored -join ', ')" }
+    $theirs = @((Join-Path $app 'bin\theirs.txt'), (Join-Path $data 'theirs.txt'))
+    foreach ($file in $theirs) { [IO.File]::WriteAllText($file, 'a file of somebody else') }
+    Set-Owner $theirs[1]
+    [void](Invoke-Remove 0 @('/ALL'))
+    Assert-NothingLeft @($appData)
+    Assert-Holds $app @('bin', 'bin\theirs.txt')
+    Assert-Holds $data @('theirs.txt')
+    $stored = @(Get-Stored 'lazymkv:')
+    if ($stored.Count -ne 0) { throw "Windows still has passwords of lazymkv: $($stored -join ', ')" }
+    if (@(Get-Stored 'lazymkv-theirs').Count -ne 1) { throw "cmdkey.exe does not list the stranger's password" }
+    Write-Host "  the two passwords of lazymkv are gone, and the stranger's is there"
+
+    Write-Step "Setup, which leaves the stranger's files alone"
+    [void](Invoke-Setup $Setup 0)
+    Assert-Installed @('bin\theirs.txt')
+    foreach ($file in $theirs) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$file is gone" } }
+
+    Write-Step 'The removal with /ALL leaves nothing'
+    foreach ($file in $theirs) { Remove-Item -LiteralPath $file }
+    [void](Invoke-Remove 0 @('/ALL'))
+    Assert-Removed $true
 }
 
 function Test-Refused {
@@ -437,9 +597,10 @@ function Test-Refused {
         [IO.File]::WriteAllText($last, $noted)
     }
 
+    $busy = 'lazymkv is working on a disc.'
     Write-Step 'Setup while the engine works on a disc'
     Start-BusyJob
-    Assert-RefusedByTheDisc
+    Assert-JobGoesOn { Assert-Refused $busy }
 
     Write-Step 'The same with a space and a letter outside ASCII in the name of the temporary folder'
     $odd = Join-Path $ci "J$([char]0xFC)rgen und Anna"
@@ -448,19 +609,36 @@ function Test-Refused {
     try {
         $env:TMP = $odd
         $env:TEMP = $odd
-        Assert-RefusedByTheDisc
+        Assert-JobGoesOn { Assert-Refused $busy }
     } finally {
         $env:TMP = $usual[0]
         $env:TEMP = $usual[1]
     }
     # Setup writes where it made its own temporary folder, so this step has tried what it is for.
     Assert-Said ([IO.File]::ReadAllText($script:log)) "temporary directory: $odd\"
+
+    Write-Step 'The removal while the engine works on a disc'
+    Assert-JobGoesOn { Assert-NotRemoved $busy }
+
+    Write-Step 'The removal without lazymkvctl.exe'
     Stop-BusyJob
+    # From here on the functions ask the engine with this copy: they see this $ctl before the script's.
+    $installed = $ctl
+    $ctl = Join-Path $ci 'lazymkvctl.exe'
+    Copy-Item -LiteralPath $installed -Destination $ctl
+    Remove-Item -LiteralPath $installed
+    Assert-NotRemoved 'A part of lazymkv is missing'
+
+    Write-Step 'Setup repairs it, and the removal with /ALL leaves nothing'
+    [void](Invoke-Setup $Setup 0)
+    Assert-Files
+    [void](Invoke-Remove 0 @('/ALL'))
+    Assert-Removed $true
 }
 
 # What a reader needs to understand a failure from the job's log alone. No look that fails hides another.
 function Write-State {
-    Write-SetupLog
+    Write-LastLog
     $looks = [ordered]@{
         "the files in $app" = {
             Get-ChildItem -LiteralPath $app -Recurse -File -Force | ForEach-Object {
@@ -471,12 +649,13 @@ function Write-State {
             foreach ($task in @(Get-Tasks)) { & schtasks.exe /Query /TN $task /V /FO LIST 2>&1 }
         }
         'the programs of lazymkv that run' = {
-            Get-CimInstance -ClassName Win32_Process -Filter "Name LIKE 'lazymkv%'" | ForEach-Object {
+            $names = "Name LIKE 'lazymkv%' OR Name = '_unins.tmp'"
+            Get-CimInstance -ClassName Win32_Process -Filter $names | ForEach-Object {
                 "$($_.ProcessId), parent $($_.ParentProcessId), session $($_.SessionId): $($_.CommandLine)"
             }
         }
-        "the files in $data and $ci" = {
-            foreach ($folder in @($data, $ci)) {
+        "the files in $data, $appData and $ci" = {
+            foreach ($folder in @($data, $appData, $ci)) {
                 if (-not (Test-Path -LiteralPath $folder)) { "$folder is not there"; continue }
                 Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object {
                     "$($_.FullName) $($_.Length) $((Get-Acl -LiteralPath $_.FullName).Owner)"
@@ -499,6 +678,14 @@ function Get-Logs {
     $files = @((Join-Path $data 'engine.log'), (Join-Path $data 'start-refused.json'), (Join-Path $appData 'app.log'),
         (Join-Path $data "jobs\$job\job.log"))
     return @($files | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+}
+
+# Copies them to $Out, with $Before in front of each name. One that can't be copied is told and does not end the test.
+function Save-Logs([string]$Before = '') {
+    foreach ($file in Get-Logs) {
+        $to = Join-Path $Out ($Before + (Split-Path -Leaf $file))
+        Copy-Item -LiteralPath $file -Destination $to -ErrorAction Continue
+    }
 }
 
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this test changes the PC for good, so it runs on a hosted runner alone' }
@@ -533,6 +720,5 @@ try {
     Write-State
     throw
 } finally {
-    # A copy that fails must not hide what came before it.
-    foreach ($file in Get-Logs) { Copy-Item -LiteralPath $file -Destination $Out -ErrorAction Continue }
+    Save-Logs
 }
