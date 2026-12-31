@@ -165,6 +165,8 @@ var
   Looks: Integer;
   // Whether "Not now" was pressed in that window, and whether it may close.
   NotNow, WaitOver: Boolean;
+  // Whether this run ends because somebody chose "Not now", there or in the box before it, and lazymkv goes on.
+  PutOff: Boolean;
 
 function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
 
@@ -198,11 +200,16 @@ begin
   end;
 end;
 
-// Writes Text to the log, and shows it in a box unless this run is silent.
+// Writes Text to the log, and shows it in a box unless this run is silent. After "Not now" nothing went wrong, so that
+// box has another sign.
 procedure Say(const Text: String);
 begin
   Log(Text);
-  if not Quiet then
+  if Quiet then
+    Exit;
+  if PutOff then
+    MsgBox(Text, mbInformation, MB_OK)
+  else
     MsgBox(Text, mbError, MB_OK);
 end;
 
@@ -447,6 +454,8 @@ var
   GoesOn: Boolean;
 begin
   Result := '';
+  // Setup can come here again, by "Back" on the page that ends a run.
+  PutOff := False;
   ShowLine('Stopping lazymkv');
   Remove := '';
   Text := 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.';
@@ -477,6 +486,7 @@ begin
           Said := 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.';
           if Removal then
             Said := 'Nothing was removed, and lazymkv goes on with the disc.';
+          PutOff := True;
         end;
       end;
     end;

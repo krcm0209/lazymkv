@@ -34,9 +34,9 @@ name: Release
 #
 # The install job tries the Setup file with packaging/installer/install-test.ps1, each part of that script on a fresh
 # Windows of its own and all at the same time: it installs, updates with the second Setup file, removes, and brings
-# about each failure and each refusal, all of that silently. The part window presses the buttons of Setup's windows
-# while lazymkv works on a disc. The logs of Setup and the uninstaller, and pictures of the screen, are uploaded as
-# lazymkv-install-<part>, also after a failure.
+# about each failure and each refusal, all of that silently. The part window installs and removes with the windows of
+# Setup and the uninstaller, and presses their buttons and keys, also while lazymkv works on a disc. The logs of the
+# two, and pictures of the screen, are uploaded as lazymkv-install-<part>, also after a failure.
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh

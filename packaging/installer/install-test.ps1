@@ -12,11 +12,16 @@
 #             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was, the
 #             settings too. The removal with /ALL must do the same with 1 while the engine works on a disc, and when a
 #             program of lazymkv is missing. At the end Setup repairs lazymkv, and that removal leaves nothing.
-#   window    Setup with its window while the engine works on a disc. The test presses its buttons: "Not now" and "Wait"
-#             in the box that asks, and "Not now" while Setup waits. In that wait a second Setup and the uninstaller
-#             must refuse, the program behind the window is ended from outside, and the disc's step ends, once alone and
-#             once in the moment of "Not now". Until it ends the same engine must work on, and nothing may be changed.
-#             All of it runs with an odd name of the temporary folder.
+#   window    Setup and the uninstaller with their windows. The test reads them as a screen reader does, presses their
+#             buttons as a click does and with the keyboard, and takes a picture of each page and box. First Setup
+#             installs lazymkv on a PC without it. Then Setup runs while the engine works on a disc: "Not now" and
+#             "Wait" in the box that asks, and "Not now" while Setup waits. In that wait a second Setup and the
+#             uninstaller must refuse, a key that is pressed by mistake must do nothing, the program behind the window
+#             is ended from outside, and the disc's step ends, once alone and once in the moment of "Not now". Until it
+#             ends the same engine must work on, and nothing may be changed. Then the uninstaller runs, also while the
+#             engine works on a disc: its two questions, "Not now" in its box and in its wait, which remove nothing,
+#             and "Stop now", which removes all but the settings and what else is in the data folder. All of it runs
+#             with an odd name of the temporary folder.
 #
 # It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
 # made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
@@ -62,15 +67,33 @@ $ci = 'C:\lazymkv-ci'
 $oddTemp = Join-Path $ci "J$([char]0xFC)rgen und Anna"
 # The ID of the busy job.
 $job = '0000000000000000000000000000c1c1-1'
-# What Setup's windows say: the box while lazymkv works on a disc, the window that waits for it, the page after "Not
-# now", and the last page.
+# What Setup's windows say: the first page, the box while lazymkv works on a disc, the window that waits for it, the
+# page after "Not now", and the last page.
+$firstPage = "lazymkv will be installed for $([Environment]::UserName) on this PC. It starts by itself when you sign " +
+    'in. It also needs MakeMKV, a program of another maker. lazymkv shows you how to get it.'
 $question = 'lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. ' +
     'That can take an hour or more. Nothing is lost.'
 $waiting = 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'
 $nothing = 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'
 $lastPage = 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'
+# What the uninstaller's windows say: the question of Inno Setup, the two sentences of ours about the settings, the box
+# while lazymkv works on a disc, the window that waits for it, the one after "Stop now", the box after "Not now", and
+# the last box, which is Inno Setup's too.
+$removeIt = 'Remove lazymkv from this PC?'
+$settingsToo = "Also delete your settings, lazymkv's list of discs, and the stored passwords?"
+$moviesStay = 'Your movies and shows stay where they are in any case, and so do unfinished rips.'
+$removalQuestion = 'lazymkv is working on a disc. It can finish the step it is at, and the removal follows by ' +
+    'itself. That can take an hour or more. Nothing is lost.'
+$removalWaits = 'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.'
+$givesUp = 'lazymkv gives up the disc and stops. This can take some minutes.'
+$nothingRemoved = 'Nothing was removed, and lazymkv goes on with the disc.'
+$removed = 'lazymkv was successfully removed from your computer.'
 # What Setup and the uninstaller say while one of them is open already, from the script's [Messages].
 $alreadyOpen = "lazymkv's Setup or its removal is open already. Finish that first."
+# What engine.log says when nobody waits any more for the end of the disc's step.
+$takenBack = 'the stop was taken back'
+# The keys that the test presses, with Windows' numbers for them.
+$keyNumbers = @{ Tab = 0x09; Enter = 0x0D; Alt = 0x12; Esc = 0x1B; Space = 0x20; N = 0x4E; F4 = 0x73 }
 # How many times Setup or the uninstaller ran, the log of the last time, and whether that is printed already.
 $script:runs = 0
 $script:log = ''
@@ -532,11 +555,17 @@ public static extern bool IsWindowVisible(IntPtr window);
 [DllImport("user32.dll")]
 public static extern bool IsWindowEnabled(IntPtr window);
 [DllImport("user32.dll")]
+public static extern bool IsIconic(IntPtr window);
+[DllImport("user32.dll")]
 public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
 [DllImport("user32.dll")]
 public static extern IntPtr GetAncestor(IntPtr window, uint which);
 [DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]
 public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")]
+public static extern uint SendInput(uint count, Input[] inputs, int size);
 [DllImport("user32.dll")]
 public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -544,6 +573,13 @@ public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder 
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeoutW(
     IntPtr window, uint message, IntPtr size, System.Text.StringBuilder text, uint how, uint limit, out IntPtr answer);
+
+// What SendInput takes: something that the mouse does with Kind 0, and with Kind 1 a key.
+public struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+public struct KeyInput { public ushort Key, Scan; public uint Flags, Time; public UIntPtr Extra; }
+[StructLayout(LayoutKind.Explicit)]
+public struct Either { [FieldOffset(0)] public MouseInput Mouse; [FieldOffset(0)] public KeyInput Key; }
+public struct Input { public uint Kind; public Either What; }
 
 // The windows of all programs that are on the screen, without the parts in them.
 public static IntPtr[] SeenWindows() {
@@ -586,11 +622,36 @@ public static string TextOf(IntPtr window) {
     return done == IntPtr.Zero ? null : text.ToString();
 }
 
+// Brings a window to the front, and says whether it is there now. Windows lets only a few programs do that. The one
+// from which the last input came is among them, so this one first moves the mouse by nothing.
+public static bool ToFront(IntPtr window) {
+    if (GetForegroundWindow() == window) { return true; }
+    SendInput(1, new Input[1], Marshal.SizeOf(typeof(Input)));
+    SetForegroundWindow(window);
+    return GetForegroundWindow() == window;
+}
+
 // Presses a button as a click does (BM_CLICK), and does not wait until its program has dealt with it. The button's
 // window comes to the front before, since the press can be lost in one that is not active. False when it is gone.
 public static bool Press(IntPtr button) {
-    SetForegroundWindow(GetAncestor(button, 2)); // GA_ROOT
+    ToFront(GetAncestor(button, 2)); // GA_ROOT
     return PostMessageW(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
+}
+
+// Presses keys as a keyboard does, and then lets go of them in the other order. They go to whatever window is in front,
+// so none is pressed when that is not this one. False then, and when Windows did not take them all.
+public static bool PressKeys(IntPtr window, ushort[] keys) {
+    var inputs = new Input[2 * keys.Length];
+    for (int at = 0; at < keys.Length; at++) {
+        int back = inputs.Length - 1 - at;
+        inputs[at].Kind = 1;
+        inputs[at].What.Key.Key = keys[at];
+        inputs[back].Kind = 1;
+        inputs[back].What.Key.Key = keys[at];
+        inputs[back].What.Key.Flags = 2; // KEYEVENTF_KEYUP
+    }
+    if (GetForegroundWindow() != window) { return false; }
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
 }
 '@
 }
@@ -629,6 +690,12 @@ function Get-Text([IntPtr]$Window) {
     return $text
 }
 
+# The name of a window or of a part that is one, as UI Automation has it. A screen reader reads that out. The name of a
+# text is the text itself.
+function Get-Name([IntPtr]$Window) {
+    return [string][Windows.Automation.AutomationElement]::FromHandle($Window).Current.Name
+}
+
 # What a box of Windows' own draws itself, as UI Automation has it: its texts are no windows. Nothing for any other
 # window. In Setup's own every text is one.
 function Get-Drawn([IntPtr]$Window) {
@@ -638,11 +705,11 @@ function Get-Drawn([IntPtr]$Window) {
     return @($box.FindAll([Windows.Automation.TreeScope]::Descendants, $all))
 }
 
-# Each text in the windows of the open program that can be used now.
+# Each text in the windows of the open program that can be used now, as a screen reader gets it.
 function Read-Window {
     foreach ($window in Get-OpenWindows) {
         foreach ($part in @($window) + [InstallTest.User32]::PartsOf($window)) {
-            $text = Get-Text $part
+            $text = Get-Name $part
             if ($text) { $text }
         }
         foreach ($element in Get-Drawn $window) {
@@ -713,7 +780,7 @@ function Wait-Buttons([string[]]$Wanted) {
         }
         $true
     }
-    Write-Host "  it has the buttons: $($Wanted -join ', ')"
+    if ($Wanted.Count -ne 0) { Write-Host "  it has the buttons: $($Wanted -join ', ')" }
     return $found.Buttons
 }
 
@@ -721,6 +788,60 @@ function Push-Button([string]$Name) {
     $button = (Wait-Buttons @($Name))[$Name]
     if (-not (Invoke-Press $button)) { throw "the button $Name was gone before it was pressed" }
     Write-Host "  pressed: $Name"
+}
+
+# The part of any window that the keys go to now, as a screen reader gets it: its name, and a line about it.
+function Get-Focus {
+    $part = [Windows.Automation.AutomationElement]::FocusedElement.Current
+    # & stands before the letter that is underlined.
+    $name = ([string]$part.Name).Replace('&', '')
+    return @{ Name = $name; Line = "'$name' ($($part.ControlType.ProgrammaticName), $($part.ClassName))" }
+}
+
+# Brings the window of the open program that can be used now to the front, and gives it. The one of the class
+# TApplication is seen too, but has no size and nothing in it.
+function Get-FrontWindow {
+    $windows = @(Get-OpenWindows | Where-Object { [InstallTest.User32]::ClassOf($_) -cne 'TApplication' })
+    if ($windows.Count -ne 1) { throw "$($windows.Count) windows can be used, not one" }
+    if (-not [InstallTest.User32]::ToFront($windows[0])) { throw 'its window did not come to the front' }
+    return $windows[0]
+}
+
+# Waits until the window of the open program is in front and its part $Name has the focus, and gives that window. A
+# button can have a second line, which may be in its name too.
+function Wait-Focus([string]$Name) {
+    $found = @{ Window = [IntPtr]::Zero }
+    Wait-Until "the focus on '$Name'" {
+        $found.Window = Get-FrontWindow
+        $there = Get-Focus
+        if ($there.Name -cnotmatch "\A$([regex]::Escape($Name))(\s|\z)") { throw "it is on $($there.Line)" }
+        $true
+    }
+    return $found.Window
+}
+
+# Presses the keys $Held together on the keyboard, once the part $On of the open program has the focus.
+function Push-Keys([string[]]$Held, [string]$On) {
+    $window = Wait-Focus $On
+    $numbers = [uint16[]]@($Held | ForEach-Object { $keyNumbers[$_] })
+    if (-not [InstallTest.User32]::PressKeys($window, $numbers)) {
+        throw "$($Held -join '+') was not pressed: another window came to the front, or Windows took no keys"
+    }
+    Write-Host "  on the keyboard: $($Held -join '+'), with the focus on '$On'"
+}
+
+# Says of a page or a box what has the focus as it comes and what a screen reader gets of the whole, and takes a
+# picture. This is for a reader of the log. What it must be is asked elsewhere, so a look that fails is only told.
+function Write-Page([string]$Picture) {
+    try {
+        Write-Host "  the focus is on $((Get-Focus).Line)"
+        $texts = @(Read-Window | Select-Object -Unique) -join ' | '
+        Write-Host "  a screen reader gets: $($texts -replace '\s+', ' ')"
+        [void](Get-FrontWindow)
+    } catch {
+        Write-Host "  this page could not be looked at: $($_.Exception.Message)"
+    }
+    Save-Picture $Picture
 }
 
 # Takes a picture of the whole screen for the job's artifact. Its name has the number of the run and $Name. That there
@@ -784,18 +905,54 @@ function Open-Box {
     return Wait-Buttons @('Wait', 'Not now')
 }
 
-# The same, and then "Wait", until Setup waits and the engine knows it. Gives where engine.log ended before that.
-function Open-Waiting {
-    [void](Open-Box)
+# Opens the uninstaller. Its first question must come. lazymkv's logs are copied before, since a removal can end them.
+function Open-Remover {
+    Save-Logs ('{0:d2}-' -f ($script:runs + 1))
+    Start-Window (Join-Path $app 'unins000.exe')
+    Wait-Window $removeIt
+}
+
+# Waits for the uninstaller's box about the disc in work.
+function Wait-RemovalBox {
+    Wait-Window $removalQuestion
+    $buttons = Wait-Buttons @('Wait', 'Not now')
+    if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -eq 0) {
+        throw "the box does not offer to give up the disc: it has the buttons '$(@($buttons.Keys) -join "', '")'"
+    }
+}
+
+# Opens the uninstaller, says "Yes" to the removal and "No" to that of the settings, and waits for that box.
+function Open-RemovalBox {
+    Open-Remover
+    Push-Button 'Yes'
+    Wait-Window $settingsToo
+    Push-Button 'No'
+    Wait-RemovalBox
+}
+
+# Presses "Wait" in the box of Setup or the uninstaller, and waits for the window with $Text and until the engine knows
+# it. Gives where engine.log ended before that.
+function Start-Waiting([string]$Text) {
     $end = Get-EngineLogEnd
     Push-Button 'Wait'
-    Wait-Window $waiting
+    Wait-Window $Text
     [void](Wait-Buttons @('Not now'))
     Wait-Until 'the line of a stop that waits in engine.log' {
         Test-EngineSaid "a stop waits for the running steps of $job" $end
     }
     Write-Host '  engine.log says that a stop waits'
     return $end
+}
+
+# Opens Setup until it waits. Gives where engine.log ended before that.
+function Open-Waiting {
+    [void](Open-Box)
+    return Start-Waiting $waiting
+}
+
+# Whether the log of the open program has $Sentence.
+function Test-OpenSaid([string]$Sentence) {
+    return ([string](Get-Content -LiteralPath $script:open.Log -Encoding UTF8 -Raw)).Contains($Sentence)
 }
 
 # What must be as it was where Setup changed nothing, one line each: the engine, its job, the settings and the files.
@@ -811,6 +968,49 @@ function Assert-AsBefore([string[]]$Before) {
     foreach ($row in $different) { Write-Host "  $($row.SideIndicator) $($row.InputObject)" }
     if ($different.Count -ne 0) { throw 'not everything is as it was: <= is how it was, => how it is' }
     Write-Host '  the same engine works on, and the files and the settings are as they were'
+}
+
+# What follows "Not now" while Setup or the uninstaller waits: the engine's line, after line $End of engine.log.
+function Wait-TakenBack([int]$End) {
+    Wait-Until 'the line of a stop taken back in engine.log' { Test-EngineSaid $takenBack $End }
+    Write-Host '  engine.log says that the stop was taken back'
+}
+
+# How Setup ends after "Not now": it says so, ends with 7, and all is as in $Before. Gives its log.
+function Assert-PutOff([string[]]$Before) {
+    Wait-Window $nothing
+    Write-Page 'not-now'
+    Push-Button 'Cancel'
+    $said = Wait-End 7
+    Assert-AsBefore $Before
+    return $said
+}
+
+# How the uninstaller ends after "Not now": it says so in a box, ends with 1, and all is as in $Before.
+function Assert-RemovalPutOff([string[]]$Before) {
+    Wait-Window $nothingRemoved
+    Write-Page 'removal-not-now'
+    Push-Button 'OK'
+    [void](Wait-End 1)
+    Assert-AsBefore $Before
+    Assert-Entries
+}
+
+# The desktop app must run, and have no window: lazymkv is there as an icon beside the clock. A window of another
+# program that shows a program of lazymkv, as a terminal does, is only told.
+function Assert-NoWindow {
+    $ours = "Name = 'lazymkv.exe'"
+    Wait-Until 'a lazymkv.exe that runs' { @(Get-CimInstance -ClassName Win32_Process -Filter $ours).Count -ne 0 }
+    $apps = @(Get-CimInstance -ClassName Win32_Process -Filter $ours | ForEach-Object { [int]$_.ProcessId })
+    foreach ($window in [InstallTest.User32]::SeenWindows()) {
+        $title = [InstallTest.User32]::TextOf($window)
+        if ($apps -contains [InstallTest.User32]::ProcessOf($window)) { throw "lazymkv.exe has a window: '$title'" }
+        if ($title -like "*$app*") {
+            $small = [InstallTest.User32]::IsIconic($window)
+            Write-Host "  a $([InstallTest.User32]::ClassOf($window)) has the title '$title', minimized: $small"
+        }
+    }
+    Write-Host "  lazymkv.exe runs as process $($apps -join ', ') and has no window"
 }
 
 function Test-Update {
@@ -1003,10 +1203,27 @@ function Test-Refused {
 function Test-Window {
     Initialize-Windows
     Set-OddTemp
-    $takenBack = 'the stop was taken back'
+
+    Write-Step 'Setup with its window on a PC without lazymkv'
+    Start-Window $Setup
+    Wait-Window $firstPage
+    # One that is turned off would be a fault too, so this looks at more than the buttons that can be pressed.
+    if (@(Read-Window | Where-Object { $_.Replace('&', '') -ceq 'Back' }).Count -ne 0) {
+        throw 'the first page has a button "Back"'
+    }
+    Write-Page 'first-page'
+    foreach ($name in @('Install', 'Cancel')) { Push-Keys @('Tab') $name }
+
+    Write-Step 'Enter, which presses "Install"'
+    Push-Keys @('Enter') 'Install'
+    Wait-Window $lastPage
+    Write-Page 'last-page'
+    Push-Keys @('Enter') 'Finish'
+    [void](Wait-End 0)
+    Assert-Installed
+    Assert-NoWindow
 
     Write-Step 'Setup with its window while the engine works on a disc'
-    [void](Invoke-Setup $Setup 0)
     Set-Setting
     Start-BusyJob
     $before = @(Get-Whole)
@@ -1015,20 +1232,16 @@ function Test-Window {
     if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -ne 0) {
         throw 'Setup offers to give up the disc, which only the removal does'
     }
-    Save-Picture 'box'
+    Write-Page 'box'
 
     Write-Step '"Not now" in the box'
     Push-Button 'Not now'
-    Wait-Window $nothing
-    Save-Picture 'not-now'
-    Push-Button 'Cancel'
     # Setup writes where it made its own temporary folder, so this part runs with the odd one.
-    Assert-Said (Wait-End 7) "temporary directory: $oddTemp\"
-    Assert-AsBefore $before
+    Assert-Said (Assert-PutOff $before) "temporary directory: $oddTemp\"
 
     Write-Step 'Setup again, and "Wait"'
     $end = Open-Waiting
-    Save-Picture 'waiting'
+    Write-Page 'waiting'
 
     Write-Step 'A second Setup and the uninstaller while the first Setup waits'
     # Both would also fail over the disc in work, with other words.
@@ -1038,13 +1251,24 @@ function Test-Window {
     [void](Wait-Buttons @('Not now'))
     if (Test-EngineSaid $takenBack $end) { throw 'the first Setup does not wait any more: its stop was taken back' }
 
-    Write-Step '"Not now" while Setup waits'
-    Push-Button 'Not now'
-    Wait-Until 'the line of a stop taken back in engine.log' { Test-EngineSaid $takenBack $end }
-    Wait-Window $nothing
-    Push-Button 'Cancel'
-    [void](Wait-End 7)
-    Assert-AsBefore $before
+    Write-Step 'Keys that do nothing while Setup waits, and "Not now" with Tab and Enter'
+    foreach ($key in @('Enter', 'Space', 'N')) { Push-Keys @($key) $waiting }
+    # The window gets the keys one after the other. So once Setup tells of the last one, the others did nothing either.
+    Wait-Until 'the line about the letter N in the log of Setup' {
+        Test-OpenSaid 'The letter N without Alt does not press "Not now".'
+    }
+    if (Test-OpenSaid '"Not now" was pressed.') { throw 'Enter, Space or the letter N pressed "Not now"' }
+    Write-Host '  Setup waits on'
+    Push-Keys @('Tab') $waiting
+    Push-Keys @('Enter') 'Not now'
+    Wait-TakenBack $end
+    [void](Assert-PutOff $before)
+
+    Write-Step '"Not now" with Esc while Setup waits'
+    $end = Open-Waiting
+    Push-Keys @('Esc') $waiting
+    Wait-TakenBack $end
+    [void](Assert-PutOff $before)
 
     Write-Step "The program that runs Setup's script is ended while it waits"
     $end = Open-Waiting
@@ -1098,6 +1322,60 @@ function Test-Window {
     }
     Wait-Until 'the answer of an engine' { [void](Get-EngineStart); $true }
     Write-Host "  $(Get-Engine)"
+
+    Write-Step 'The uninstaller with its window while the engine works on a disc'
+    Start-BusyJob
+    $before = @(Get-Whole)
+    Open-Remover
+    Write-Page 'remove-it'
+    Push-Button 'Yes'
+    Wait-Window $settingsToo
+    Wait-Window $moviesStay
+    Write-Page 'settings-too'
+    foreach ($name in @('No', 'Yes')) { Push-Keys @('Tab') $name }
+
+    Write-Step 'Enter, which presses "No", and the box about the disc in work'
+    Push-Keys @('Enter') 'No'
+    Wait-RemovalBox
+    Write-Page 'removal-box'
+
+    Write-Step '"Not now" in the box of the uninstaller'
+    Push-Button 'Not now'
+    Assert-RemovalPutOff $before
+
+    Write-Step 'The uninstaller again, "Wait", and "Not now" with Alt+N while it waits'
+    Open-RemovalBox
+    $end = Start-Waiting $removalWaits
+    Write-Page 'removal-waiting'
+    Push-Keys @('Alt', 'N') $removalWaits
+    Wait-TakenBack $end
+    Assert-RemovalPutOff $before
+
+    Write-Step 'The uninstaller again, and "Stop now"'
+    # The window that is to be seen here stands for 10 s at least: the engine waits that long after it has ended the run
+    # for a film (S56). It does not after the job's first run, which asks for the tool's version.
+    $jobLog = Join-Path $data "jobs\$job\job.log"
+    Wait-Until "the run for the job's first film in its log" -Seconds 90 -Is {
+        ([string](Get-Content -LiteralPath $jobLog -Raw)).Contains('run t01/ffprobe-streams.json: ')
+    }
+    $kept = Get-Sha256Of $settings
+    Open-RemovalBox
+    foreach ($name in @('Wait', 'Stop now', 'Not now', 'Wait')) { Push-Keys @('Tab') $name }
+    Push-Keys @('Enter') 'Stop now'
+    Wait-Window $givesUp
+    Write-Page 'gives-up'
+    $buttons = Wait-Buttons @()
+    if ($buttons.Count -ne 0) { throw "the window has the buttons '$(@($buttons.Keys) -join "', '")'" }
+    foreach ($held in @('Esc'), @('Enter'), @('Alt', 'F4')) { Push-Keys $held $givesUp }
+    [void](Wait-Focus $givesUp)
+    Write-Host '  the window is still there, and has no button'
+    Wait-Window $removed
+    Write-Page 'removed'
+    Push-Button 'OK'
+    [void](Wait-End 0)
+    Assert-Removed $false
+    if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
+    Write-Host '  the settings are the same'
 }
 
 # Every window on the screen with its class, its title and its program, and below it what is in it: 80 lines at most.

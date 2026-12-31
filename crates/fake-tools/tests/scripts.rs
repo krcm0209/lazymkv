@@ -17,7 +17,7 @@
 //! its code are held against `lazymkvctl setup` in `crates/ctl/src/setup/mod.rs`; on Windows its folders are held
 //! against `tree.ps1`'s list. `packaging/installer/build.ps1`, which builds the Setup file, is parsed on Windows, and
 //! so is `packaging/installer/install-test.ps1`, which tries the Setup file in the release's run; the parts that it
-//! knows are read on every system.
+//! knows, and how it presses buttons and keys, are read on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
 //! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
@@ -1551,6 +1551,30 @@ fn the_waiting_window_closes_only_with_an_answer_or_after_not_now() {
     }
 }
 
+/// "Not now" at a removal is what the person chose, so the box after it has the information sign. A refusal, a removal
+/// that could not go on and a lazymkv that did not start again have the error sign. Setup can be told "Not now" and go
+/// on after "Back", so each stop begins without the mark. No run sees which sign a box has. Textual, on every system.
+#[test]
+fn only_the_box_after_not_now_has_no_error_sign() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let say = setup_procedure(&code, "procedure Say(const Text: String);").join(" ");
+    let signs = "begin Log(Text); if Quiet then Exit; if PutOff then MsgBox(Text, mbInformation, MB_OK) else \
+                 MsgBox(Text, mbError, MB_OK); end;";
+    assert_eq!(say, signs);
+    let stop = setup_procedure(&code, "function StopIt(const Removal: Boolean): String;").join(" ");
+    for part in [
+        "begin Result := ''; PutOff := False;",
+        "Said := 'Nothing was removed, and lazymkv goes on with the disc.'; PutOff := True; end; end;",
+    ] {
+        assert_eq!(stop.matches(part).count(), 1, "{part}: {stop}");
+    }
+    let whole = code.join(" ");
+    for (part, times) in [("PutOff := ", 2), (" MsgBox(", 2), ("mbInformation", 1), ("mbError", 1)] {
+        assert_eq!(whole.matches(part).count(), times, "{part}");
+    }
+}
+
 /// After an installation that was broken off, lazymkv is started before the box that says so, which waits for a click.
 /// The install test sees the same order in the log of a silent run, which has the sentence without a box. Textual, on
 /// every system.
@@ -1613,6 +1637,69 @@ fn the_install_test_looks_for_buttons_only_while_it_waits() {
     let looks: Vec<&str> = test.iter().copied().filter(|line| line.contains("Get-Buttons")).collect();
     assert_eq!(looks, ["function Get-Buttons {", "$there = Get-Buttons"]);
     assert!(test.contains(&"if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -ne 0) {"));
+}
+
+/// The code lines of one function of `install-test.ps1`, without its first line `head`.
+fn install_test_function(head: &str) -> Vec<String> {
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let from = code.iter().position(|line| *line == head).unwrap_or_else(|| panic!("the install test has no {head}"));
+    code[from + 1..].iter().take_while(|line| !line.starts_with("function ")).map(|line| (*line).to_owned()).collect()
+}
+
+/// The first page is tried on a PC without lazymkv, and lazymkv is installed there by its buttons. After a silent
+/// Setup these steps would pass just the same. Textual, on every system.
+#[test]
+fn the_install_test_opens_setup_first_on_a_pc_without_lazymkv() {
+    let steps = install_test_function("function Test-Window {");
+    let at = |start: &str| -> usize {
+        steps.iter().position(|line| line.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {steps:?}"))
+    };
+    let begins = at("Write-Step ");
+    assert_eq!(steps[begins + 1..begins + 3], ["Start-Window $Setup", "Wait-Window $firstPage"]);
+    assert!(!steps[..begins].iter().any(|line| line.contains("Invoke-Setup")), "{steps:?}");
+    let by_hand =
+        ["Push-Keys @('Enter') 'Install'", "[void](Wait-End 0)", "Assert-Installed", "Set-Setting", "Start-BusyJob"];
+    let by_hand = by_hand.map(at);
+    assert!(begins < by_hand[0] && by_hand.is_sorted(), "{by_hand:?} of {steps:?}");
+}
+
+/// A key goes to whatever window is in front. So the install test presses none before it has seen that its own window
+/// is there and which part of it has the focus, and looks at the window once more in the last moment. A run in which
+/// nothing gets in between passes without that too. Textual, on every system.
+#[test]
+fn the_install_test_presses_keys_only_in_the_window_that_it_has_seen_in_front() {
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let lines = |part: &str| -> Vec<&str> { code.iter().copied().filter(|line| line.contains(part)).collect() };
+    assert_eq!(lines("SendInput("), [
+        "public static extern uint SendInput(uint count, Input[] inputs, int size);",
+        "SendInput(1, new Input[1], Marshal.SizeOf(typeof(Input)));",
+        "return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;",
+    ]);
+    let last = code.iter().position(|line| line.starts_with("return SendInput(")).expect("it is there");
+    assert_eq!(code[last - 1], "if (GetForegroundWindow() != window) { return false; }");
+    assert_eq!(lines("::PressKeys(").len(), 1, "a key that is pressed elsewhere");
+    let press = install_test_function("function Push-Keys([string[]]$Held, [string]$On) {");
+    assert_eq!(press[0], "$window = Wait-Focus $On");
+    assert!(press.iter().any(|line| line.contains("::PressKeys($window, $numbers)")), "{press:?}");
+}
+
+/// WCAG 2.2, 2.1.1 and 2.1.4: a wait must end by Tab and Enter, by Alt+N and by Esc, and not by Enter, Space or N
+/// alone. A click in place of one of them would pass a run just the same. Textual, on every system.
+#[test]
+fn the_install_test_ends_a_wait_by_each_of_its_keys() {
+    let steps = install_test_function("function Test-Window {").join(" ");
+    for part in [
+        "foreach ($key in @('Enter', 'Space', 'N')) { Push-Keys @($key) $waiting }",
+        "Push-Keys @('Tab') $waiting Push-Keys @('Enter') 'Not now'",
+        "Push-Keys @('Esc') $waiting",
+        "Push-Keys @('Alt', 'N') $removalWaits",
+    ] {
+        assert_eq!(steps.matches(part).count(), 1, "{part}: {steps}");
+    }
 }
 
 /// IN-R21: up to the tasks a removal can be broken off with nothing deleted, so lazymkv stops first, then the tasks go,
