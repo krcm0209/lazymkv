@@ -4,6 +4,8 @@
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::Did;
 use lazymkv_app_model::scale::window_size;
 use lazymkv_app_model::status::{Press, Status};
 use lazymkv_app_model::words;
@@ -35,11 +37,14 @@ pub use skin::{Skin, register};
 #[cfg(windows)]
 pub use start::start;
 
-/// Opens the app's window in the middle of the screen, with `status` on the status page. A press on one of that page's
-/// buttons goes to `on_press`. `gpui_kit::init` and [`register`] ran before, and the app has its graphics.
+/// Opens the app's window in the middle of the screen, with `status` on the status page. What the user does in it goes
+/// to the other three, as [`MainPage::new`] has them. `gpui_kit::init` and [`register`] ran before, and the app has its
+/// graphics.
 pub fn open_window(
     status: Status,
     on_press: impl Fn(Press) + 'static,
+    on_review: impl Fn(Did) + 'static,
+    on_page: impl Fn(Page) + 'static,
     cx: &mut App,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainPage>)>> {
     let screen = cx.primary_display().map(|display| display.visible_bounds().size);
@@ -54,7 +59,9 @@ pub fn open_window(
         titlebar: Some(titlebar),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainPage::new(status, on_press, window, cx)))
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| MainPage::new(status, on_press, on_review, on_page, window, cx))
+    })
 }
 
 #[cfg(test)]
@@ -71,7 +78,8 @@ mod tests {
         cx.update(register).expect("the fonts are taken");
         // Not a state whose sign has the program's name on it as well.
         let (_, status) = samples().remove(0);
-        let (window, _) = cx.update(|cx| open_window(status, |_| (), cx)).await.expect("the window opens");
+        let opened = cx.update(|cx| open_window(status, |_| (), |_| (), |_| (), cx)).await;
+        let (window, _) = opened.expect("the window opens");
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_accessibility_activation();
         // GPUI's test screen has 1920 by 1080 points.

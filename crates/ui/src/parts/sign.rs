@@ -289,4 +289,23 @@ mod tests {
         assert!(cx.debug_bounds("digits").is_none());
         assert!(cx.debug_bounds("bulbs").is_none());
     }
+
+    /// The page about a disc has nothing above the disc's name before the engine has told of it.
+    #[gpui_kit::test]
+    fn there_is_no_room_for_an_empty_line_above_the_title(cx: &mut TestAppContext) {
+        start(cx);
+        let mut heights = Vec::new();
+        for small in ["Open", ""] {
+            let mut cx = open(cx, (1280.0, 600.0), Skin::new(look(None), 100), move |skin| {
+                let (small, title) = (small.to_owned(), "Ready".to_owned());
+                let text = SignText { small, title, line: String::new(), lit: true };
+                let digits = Digits { large: String::new(), rows: Vec::new(), lit: true };
+                sign(&text, &digits, None, None, skin).into_any_element()
+            });
+            let texts = cx.update(|window, _| texts(window));
+            assert_eq!(texts.len(), if small.is_empty() { 1 } else { 2 }, "{texts:?}");
+            heights.push(f32::from(cx.debug_bounds("sign-panel").expect("the panel").size.height));
+        }
+        assert!(heights[1] < heights[0] - 20.0, "{heights:?}");
+    }
 }

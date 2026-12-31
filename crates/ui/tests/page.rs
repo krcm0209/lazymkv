@@ -29,10 +29,14 @@ use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
 use lazymkv_ui::demo::{Wish, Wishes};
 use lazymkv_ui::parts::{GLOW_REACH, SCROLLBAR};
-use lazymkv_ui::{MainPage, Skin, open_window, register};
+use lazymkv_ui::{MainPage, Skin, open_window};
 
+#[path = "support/app.rs"]
+mod app;
 #[path = "support/theme.rs"]
 mod theme;
+
+use app::{Part, WINDOW_BUTTONS, draw, has_focus, is_in_page, part, part_of, press, read, start, told_of_bar};
 
 /// The names of the trial card's buttons, in their order.
 #[cfg(feature = "demo")]
@@ -45,11 +49,6 @@ const TRIAL_BUTTONS: [&str; 0] = [];
 
 /// How many texts the trial's card has: two above its buttons, and one on each.
 const TRIAL_TEXTS: usize = if cfg!(feature = "demo") { 8 } else { 0 };
-
-fn start(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    cx.update(register).expect("GPUI takes the app's fonts");
-}
 
 /// The made-up state with this name.
 fn sample(name: &str) -> Status {
@@ -103,7 +102,7 @@ fn open_at(
     cx.set_global(skin);
     let mut made = None;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let page = cx.new(|cx| MainPage::new(status, on_press, window, cx));
+        let page = cx.new(|cx| MainPage::new(status, on_press, |_| (), |_| (), window, cx));
         made = Some(page.clone());
         Root::new(around(page, cx), window, cx)
     });
@@ -117,19 +116,6 @@ fn show(cx: &mut VisualTestContext, page: &Entity<MainPage>, status: Status) {
     page.update(cx, |page, cx| page.show_status(status, cx));
     draw(cx);
 }
-
-fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.render_frame(cx));
-}
-
-/// Presses a key. The page is drawn once more after it, since it scrolls to a control only when the key is done with.
-fn press(cx: &mut VisualTestContext, key: &str) {
-    cx.update(|window, cx| window.press(key, cx));
-    draw(cx);
-}
-
-/// The names of the window's own buttons, from the left. GPUI's test window never fills the screen.
-const WINDOW_BUTTONS: [&str; 3] = [words::MINIMIZE, words::MAXIMIZE, words::CLOSE];
 
 /// Every button but the window's own, from the top to the bottom and from the left to the right.
 fn controls(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
@@ -146,11 +132,6 @@ fn buttons(cx: &mut VisualTestContext) -> (Vec<ElementSnapshot>, Vec<ElementSnap
     all.into_iter().partition(|button| !button.label().is_some_and(|label| WINDOW_BUTTONS.contains(&label)))
 }
 
-/// Where a part of the page is, by the name it has for the tests.
-fn part(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
-    cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
-}
-
 /// The button that has the focus.
 fn focused(cx: &mut VisualTestContext) -> ElementSnapshot {
     let mut focused = controls(cx).into_iter().filter(|control| control.focused() == Some(true));
@@ -164,51 +145,6 @@ fn shown(cx: &mut VisualTestContext) -> Vec<TextSnapshot> {
 /// Whether some of this text is in the window.
 fn sees(cx: &mut VisualTestContext, text: &str) -> bool {
     shown(cx).iter().any(|shown| shown.text() == text && shown.visible())
-}
-
-/// A part of the page as a screen reader is given it: its role, its name or else its value, and its description.
-type Part = [String; 3];
-
-/// What a screen reader is given, in its order.
-fn read(cx: &mut VisualTestContext) -> Vec<Part> {
-    let tree = tree(cx);
-    let mut parts = Vec::new();
-    walk(&tree["nodes"], tree["root"].as_str().expect("the tree's root"), &mut parts);
-    parts
-}
-
-/// What a screen reader is told has the focus: a button, or a part that only the page gives it to.
-fn has_focus(cx: &mut VisualTestContext) -> Part {
-    let tree = tree(cx);
-    let focus = tree["gpui_focus"].as_str().unwrap_or_else(|| panic!("nothing has the focus: {tree}"));
-    as_part(&tree["nodes"][focus])
-}
-
-fn tree(cx: &mut VisualTestContext) -> Value {
-    cx.simulate_accessibility_activation();
-    draw(cx);
-    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
-    serde_json::from_str(&tree).expect("the tree as JSON")
-}
-
-fn walk(nodes: &Value, id: &str, parts: &mut Vec<Part>) {
-    let node = &nodes[id];
-    parts.push(as_part(node));
-    for child in node["children"].as_array().into_iter().flatten() {
-        walk(nodes, child.as_str().expect("the id of a part"), parts);
-    }
-}
-
-fn as_part(node: &Value) -> Part {
-    let aria = &node["aria"];
-    let role = aria["role"].as_str().expect("a role");
-    let name = aria["label"].as_str().or(aria["value"].as_str()).unwrap_or_default();
-    let description = aria["description"].as_str().unwrap_or_default();
-    [role, name, description].map(str::to_owned)
-}
-
-fn part_of(role: &str, name: &str, description: &str) -> Part {
-    [role, name, description].map(str::to_owned)
 }
 
 /// The name of a button of this entry, or of a card's own.
@@ -278,20 +214,6 @@ fn told(status: &Status) -> Vec<Part> {
         parts.extend(TRIAL_BUTTONS.map(|name| part_of("Button", name, "")));
     }
     parts
-}
-
-/// The same of the bar: the window and the name, then the names of the pages, then the window's buttons.
-fn told_of_bar(current: &str, running: Option<&str>) -> [Vec<Part>; 3] {
-    let page = |name: &str| part_of("Button", name, if name == current { words::CURRENT_PAGE } else { "" });
-    let mut pages = vec![page(words::PAGE_STATUS)];
-    pages.extend(running.map(|running| part_of("Label", running, "")));
-    pages.push(page(words::PAGE_HELP));
-    [
-        // The test's window has no title.
-        vec![part_of("Window", "", ""), part_of("Image", words::NAME, "")],
-        pages,
-        WINDOW_BUTTONS.map(|name| part_of("Button", name, "")).to_vec(),
-    ]
 }
 
 /// The line that a screen reader says by itself when it changes. It is the last part of the window.
@@ -1219,11 +1141,15 @@ fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
 
 /// Presses the Tab key until the button with this name has the focus.
 fn go_to(cx: &mut VisualTestContext, name: &str) {
+    go_by(cx, "tab", name);
+}
+
+fn go_by(cx: &mut VisualTestContext, key: &str, name: &str) {
     for _ in 0..50 {
         if focused_label(cx).as_deref() == Some(name) {
             return;
         }
-        press(cx, "tab");
+        press(cx, key);
     }
     panic!("the keyboard does not come to {name}");
 }
@@ -1368,12 +1294,6 @@ fn nothing_is_drawn_for_an_equal_status(cx: &mut TestAppContext) {
     }
 }
 
-/// Whether all of this is in the part of the window that is the page's.
-fn is_in_page(cx: &mut VisualTestContext, bounds: Bounds<Pixels>) -> bool {
-    let page = part(cx, "page");
-    bounds.top() >= page.top() - px(1.0) && bounds.bottom() <= page.bottom() + px(1.0)
-}
-
 #[gpui_kit::test]
 fn a_zoom_keeps_the_focus_in_view(cx: &mut TestAppContext) {
     start(cx);
@@ -1490,7 +1410,7 @@ fn lead_to_shows_the_job(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_window_that_was_just_made_leads_to_a_job(cx: &mut TestAppContext) {
     start(cx);
-    let opened = cx.update(|cx| open_window(twelve_without(&[]), |_| (), cx)).await;
+    let opened = cx.update(|cx| open_window(twelve_without(&[]), |_| (), |_| (), |_| (), cx)).await;
     let (window, page) = opened.expect("the window opens");
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to("job 11", window, cx)));
@@ -1603,14 +1523,26 @@ fn next_state_goes_through_all_of_them(cx: &mut TestAppContext) {
     let (_, first) = states[0].clone();
     let (_, mut cx) = open_state(cx, (1280.0, 700.0), 100, first, |_| ());
     go_to(&mut cx, words::trial::NEXT_STATE);
-    // After the last one the first comes again.
-    for (name, status) in states.iter().skip(1).chain(&states[..1]) {
-        press(&mut cx, "enter");
-        let parts = read(&mut cx);
-        let page = told(status);
+    let is_shown = |cx: &mut VisualTestContext, name: &str, status: &Status| {
+        let (parts, page) = (read(cx), told(status));
         assert!(parts.windows(page.len()).any(|parts| parts == page), "{name}: {parts:?}");
+    };
+    for (name, status) in states.iter().skip(1) {
+        press(&mut cx, "enter");
+        is_shown(&mut cx, name, status);
         assert_eq!(focused_label(&mut cx).as_deref(), Some(words::trial::NEXT_STATE), "{name}");
     }
+    // The page about a disc is next. Its sign gets the focus, or the safe button of a second question, and the card is
+    // the last part of the page: backwards the keyboard comes to it over the bar.
+    for (name, disc) in lazymkv_app_model::review::samples::states() {
+        press(&mut cx, "enter");
+        let parts = read(&mut cx);
+        assert!(parts.contains(&part_of("Group", &disc.reads, "")), "{name}: {parts:?}");
+        go_by(&mut cx, "shift-tab", words::trial::NEXT_STATE);
+    }
+    // After the last one the first comes again.
+    press(&mut cx, "enter");
+    is_shown(&mut cx, states[0].0, &states[0].1);
 }
 
 /// "Change every second" starts a made-up copy and stops it.

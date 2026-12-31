@@ -220,7 +220,7 @@ fn above_the_page<S: Fn(&mut Drawing) -> AnyElement + 'static>(
     let mut cx = open(cx, (700.0, 700.0), Skin::new(look(None), 100), |window, cx| {
         let upper = make(window, cx);
         let (_, status) = samples().into_iter().find(|(name, _)| *name == "set_up_open").expect("the made-up state");
-        let page = cx.new(|cx| MainPage::new(status, |_| (), window, cx));
+        let page = cx.new(|cx| MainPage::new(status, |_| (), |_| (), |_| (), window, cx));
         move |now: &mut Drawing| {
             let below = div().flex_1().min_h_0().child(page.clone());
             div().size_full().flex().flex_col().child(upper(now)).child(below).into_any_element()

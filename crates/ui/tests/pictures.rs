@@ -21,7 +21,9 @@ use gpui_kit::{
     rems, rgb, size,
 };
 use lazymkv_app_model::colors::{Rgb, look};
-use lazymkv_app_model::review::{AnswerLine, Group, Press};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::samples::states;
+use lazymkv_app_model::review::{AnswerLine, Group, Press, ReviewPage};
 use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words;
@@ -63,6 +65,10 @@ enum Shows {
     CloseButton,
     /// A track of the review page with subtitle lines in other scripts.
     Lines,
+    /// The page about a disc in the made-up state with this name, from its top.
+    Review(&'static str),
+    /// The same scrolled to its end.
+    ReviewEnd(&'static str),
     /// The trial's card, which is on the status page.
     #[cfg(feature = "demo")]
     Trial,
@@ -88,6 +94,26 @@ fn sample(name: &str) -> Status {
     let found = samples().into_iter().find(|(other, _)| *other == name);
     found.unwrap_or_else(|| panic!("no state {name}")).1
 }
+
+/// The made-up state of the page about a disc with this name.
+fn review_sample(name: &str) -> ReviewPage {
+    let found = states().into_iter().find(|(other, _)| *other == name);
+    found.unwrap_or_else(|| panic!("no state {name}")).1
+}
+
+/// The states of the page about a disc that have something the others do not: the movies with thin lines between them
+/// and "Look it up", an answer that is missing, a track with its button to play, a path that was copied, a list that is
+/// folded out, the end with a file that will be replaced, and the second question.
+const REVIEW: [&str; 8] = [
+    "which_movie",
+    "which_folder_missing",
+    "version_with_a_name",
+    "which_subtitles",
+    "path_copied",
+    "which_sound_unfolded",
+    "file_replaced",
+    "delete",
+];
 
 /// Every picture. Those of the states have the state's name in theirs.
 fn shots() -> Vec<Shot> {
@@ -139,6 +165,16 @@ fn shots() -> Vec<Shot> {
             shots.push(shot(&format!("state-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &state));
             shots.push(shot(&format!("state-{name}-text-200-{part}"), size, 200, false, shows, &state));
         }
+    }
+    for name in REVIEW {
+        for (shows, part) in [(Shows::Review(name), "top"), (Shows::ReviewEnd(name), "end")] {
+            shots.push(shot(&format!("review-{name}-{part}"), size, 100, false, shows, &copying));
+            shots.push(shot(&format!("review-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &copying));
+        }
+    }
+    for name in ["which_movie", "path_copied", "which_folder_missing"] {
+        shots.push(shot(&format!("review-{name}-contrast"), size, 100, true, Shows::Review(name), &copying));
+        shots.push(shot(&format!("review-{name}-text-200"), size, 200, false, Shows::Review(name), &copying));
     }
     shots
 }
@@ -267,9 +303,16 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     let options =
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, ..Default::default() };
     // GPUI has the window when it calls these, and draws it once before `open_window` is done.
-    let page = |window: &mut Window, cx: &mut App| {
+    let page = move |window: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
-        cx.new(|cx| MainPage::new(state, |_| (), window, cx))
+        let main = cx.new(|cx| MainPage::new(state, |_| (), |_| (), |_| (), window, cx));
+        if let Shows::Review(name) | Shows::ReviewEnd(name) = shows {
+            main.update(cx, |main, cx| {
+                main.show_review(Some(review_sample(name)), cx);
+                main.show_page(Page::Review, window, cx);
+            });
+        }
+        main
     };
     let buttons = |_: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
@@ -289,8 +332,8 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
         // By keyboard, so that the picture has the focus ring as well.
         let keys: &[&str] = match shows {
-            Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines => &[],
-            Shows::End => &["end"],
+            Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines | Shows::Review(_) => &[],
+            Shows::End | Shows::ReviewEnd(_) => &["end"],
             Shows::Help => &["tab", "tab", "enter"],
             // To the card's first button, which brings the title above it into view too.
             #[cfg(feature = "demo")]

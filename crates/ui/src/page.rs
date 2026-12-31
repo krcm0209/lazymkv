@@ -15,6 +15,7 @@ use gpui_kit::{
 use lazymkv_app_model::focus::{Place, item, place_after, places};
 use lazymkv_app_model::layout;
 use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::{Did, ReviewPage};
 use lazymkv_app_model::status::{Body, Card, Entry, PageButton, Press, Shown, Status};
 use lazymkv_app_model::window_buttons::size_at;
 use lazymkv_app_model::words;
@@ -61,6 +62,8 @@ pub struct MainPage {
     shown: Shown,
     /// Hears of a press on a button of the status page.
     on_press: Rc<dyn Fn(Press)>,
+    /// What stands on the page about one disc. None as long as no disc is asked about.
+    review: Option<ReviewPage>,
     /// Of the pages' buttons, in the order of `Page::ALL`. The kit's button would make its own for the place where it
     /// is, and lose it in the other layout, where the button is in another part of the window.
     focus: [FocusHandle; Page::ALL.len()],
@@ -84,10 +87,14 @@ pub struct MainPage {
 
 impl MainPage {
     /// The page as it is when the window opens. A press on a button of the status page goes to `on_press`, and the page
-    /// changes only through [`show_status`](MainPage::show_status). [`crate::register`] ran before.
+    /// changes only through [`show_status`](MainPage::show_status). Nothing goes to the other two yet: `on_review` is
+    /// for what the user does on the page about a disc, and `on_page` for each time another page is shown.
+    /// [`crate::register`] ran before.
     pub fn new(
         status: Status,
         on_press: impl Fn(Press) + 'static,
+        _on_review: impl Fn(Did) + 'static,
+        _on_page: impl Fn(Page) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -108,6 +115,7 @@ impl MainPage {
             page: Page::Status,
             shown: Shown::new(status),
             on_press: Rc::new(on_press),
+            review: None,
             focus: Page::ALL.map(|_| cx.focus_handle()),
             places: BTreeMap::new(),
             in_view: InView::new(&scroll),
@@ -142,6 +150,18 @@ impl MainPage {
         self.page = Page::Status;
         self.lead = true;
         cx.notify();
+    }
+
+    /// Has this stand on the page about a disc, None if no disc is asked about any more. Which page the window shows
+    /// does not change by it.
+    pub fn show_review(&mut self, page: Option<ReviewPage>, cx: &mut Context<Self>) {
+        self.review = page;
+        cx.notify();
+    }
+
+    /// Shows this page from its top, for the app.
+    pub fn show_page(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
+        self.show(page, cx);
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -304,8 +324,8 @@ impl MainPage {
                 let main = main.child(self.trial.card(skin));
                 main
             }
-            // Nothing leads there yet: the second half of the review page draws it.
-            Page::Review => main,
+            // Its title alone, as long as nothing leads there.
+            Page::Review => main.children(self.review.as_ref().map(|page| paragraph("title", &page.sign.title))),
             Page::Help => {
                 let help = card("help-text", 1, words::PAGE_HELP, false, skin);
                 main.child(cards(beside, vec![help.child(paragraph("paragraph", words::HELP_TEXT))]))
@@ -516,7 +536,7 @@ mod tests {
         let mut page = None;
         let window = cx.open_window(size(px(640.0), px(480.0)), |window, cx| {
             let (_, status) = samples().remove(0);
-            let made = cx.new(|cx| MainPage::new(status, |_| (), window, cx));
+            let made = cx.new(|cx| MainPage::new(status, |_| (), |_| (), |_| (), window, cx));
             page = Some(made.clone());
             Root::new(made, window, cx)
         });

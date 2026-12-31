@@ -1,0 +1,1168 @@
+//! The page about one disc, in GPUI's test window: that nothing is cut off, what a screen reader is given, where the
+//! focus goes, the keyboard and the text fields. Some tests show made-up states of the page. In the others the page
+//! has the app's own conversation behind it and an engine that is made up, and each test does what the app does
+//! between the two. The test window sets text in a font of its own, 0.6 of its size wide for each letter, which is
+//! wider than the app's fonts are.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::base::Root;
+use gpui_kit::base::test_support::{TextSnapshot, texts};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, Bounds, ElementId, Entity, Hsla, MouseButton, Pixels, Role, TestAppContext, VisualTestContext, px,
+    rgb, size,
+};
+use lazymkv_app_model::colors::{Rgb, look};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::rehearsal::Rehearsal;
+use lazymkv_app_model::review::samples::states;
+use lazymkv_app_model::review::{
+    Asked, Body, Did, Group, Last, ListLine, PlayLine, Press, ReviewPage, SEARCH, Search, Wants,
+};
+use lazymkv_app_model::samples::samples;
+use lazymkv_app_model::status::Status;
+use lazymkv_app_model::words::{self, filled, review as text};
+use lazymkv_ui::parts::SCROLLBAR;
+use lazymkv_ui::{MainPage, Skin};
+
+#[path = "support/app.rs"]
+mod app;
+#[path = "support/theme.rs"]
+mod theme;
+
+use app::{Part, draw, has_focus, is_in_page, part, part_of, press, read, start, told_of_bar, tree};
+
+/// The made-up state of the page with this name.
+fn state(name: &str) -> ReviewPage {
+    let found = states().into_iter().find(|(other, _)| *other == name);
+    found.unwrap_or_else(|| panic!("no state {name}")).1
+}
+
+/// What stands on the status page in these tests.
+fn status() -> Status {
+    samples().into_iter().find(|(name, _)| *name == "waiting").expect("the made-up state").1
+}
+
+/// What the window told the app, in its order.
+#[derive(Default)]
+struct Told {
+    did: RefCell<Vec<Did>>,
+    pages: RefCell<Vec<Page>>,
+}
+
+/// The app's window, and what it told.
+struct Opened {
+    main: Entity<MainPage>,
+    told: Rc<Told>,
+    cx: VisualTestContext,
+}
+
+impl Opened {
+    /// On the status page, without a disc.
+    fn new(cx: &mut TestAppContext, (width, height): (f32, f32), skin: Skin) -> Opened {
+        cx.set_global(skin);
+        let told = Rc::new(Told::default());
+        let (did, pages) = (told.clone(), told.clone());
+        let mut made = None;
+        let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let did = move |it| did.did.borrow_mut().push(it);
+            let turned = move |page| pages.pages.borrow_mut().push(page);
+            let main = cx.new(|cx| MainPage::new(status(), |_| (), did, turned, window, cx));
+            made = Some(main.clone());
+            Root::new(main, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut cx);
+        Opened { main: made.expect("the window has the page"), told, cx }
+    }
+
+    /// With this on the page about a disc, and turned to it.
+    fn at(cx: &mut TestAppContext, size: (f32, f32), text_percent: u32, page: ReviewPage) -> Opened {
+        let mut opened = Opened::new(cx, size, Skin::new(look(None), text_percent));
+        opened.shows(Some(page));
+        opened.turns_to(Page::Review);
+        opened.told.pages.take();
+        opened
+    }
+
+    fn shows(&mut self, page: Option<ReviewPage>) {
+        self.main.update(&mut self.cx, |main, cx| main.show_review(page, cx));
+        draw(&mut self.cx);
+    }
+
+    fn turns_to(&mut self, page: Page) {
+        let main = self.main.clone();
+        self.cx.update(|window, cx| main.update(cx, |main, cx| main.show_page(page, window, cx)));
+        draw(&mut self.cx);
+    }
+
+    /// The buttons of the page and then its answers, both from the top to the bottom.
+    fn controls(&mut self) -> Vec<ElementSnapshot> {
+        let on_page = ElementId::from("review");
+        let of_role = |role| self.cx.update(|window, _| window.find_all_by_role(role));
+        let all = [Role::Button, Role::RadioButton].map(of_role).into_iter().flatten();
+        all.filter(|control| control.path().contains(&on_page)).collect()
+    }
+
+    /// Presses the mouse on the control with this name, which is seen in the window.
+    fn click(&mut self, name: &str) {
+        let found = self.controls().into_iter().find(|control| control.label() == Some(name));
+        self.click_at(found.unwrap_or_else(|| panic!("no control {name}")).bounds());
+    }
+
+    fn click_at(&mut self, place: Bounds<Pixels>) {
+        let place = place.center();
+        self.cx.update(|window, cx| {
+            window.pointer_move(place, None, cx);
+            window.pointer_down(place, MouseButton::Left, cx);
+            window.pointer_up(place, MouseButton::Left, cx);
+        });
+        draw(&mut self.cx);
+    }
+
+    /// Turns to a page with the bar's button.
+    fn click_in_the_bar(&mut self, name: &'static str) {
+        self.cx.update(|window, cx| window.click(name, cx));
+        draw(&mut self.cx);
+    }
+
+    fn focus(&mut self) -> Part {
+        has_focus(&mut self.cx)
+    }
+
+    /// The role and the name of what has the focus.
+    fn at_focus(&mut self) -> (String, String) {
+        let [role, name, _] = self.focus();
+        (role, name)
+    }
+
+    /// The texts of the page as they are at rest. What stands in a row that can be pressed is there twice, one exactly
+    /// over the other. The place where "Copied" comes is there before, without a text.
+    fn seen(&mut self) -> Vec<TextSnapshot> {
+        let (on_page, for_the_mouse) = (ElementId::from("review"), ElementId::from("on-hover"));
+        let mut seen = self.cx.update(|window, _| texts(window));
+        seen.retain(|shown| {
+            let path = shown.path();
+            path.contains(&on_page) && !path.contains(&for_the_mouse) && !shown.text().is_empty()
+        });
+        seen
+    }
+
+    /// What a screen reader is told by itself of the page about a disc. The status page has its own line, the last one.
+    fn said(&mut self) -> String {
+        let parts = read(&mut self.cx);
+        let [role, said, _] = &parts[parts.len() - 2];
+        assert_eq!(role, "Status", "{parts:?}");
+        said.clone()
+    }
+
+    /// The description that a screen reader is given of the group with this name.
+    fn about(&mut self, group: &str) -> String {
+        let mut parts = read(&mut self.cx);
+        parts.retain(|[role, name, _]| role == "Group" && name == group);
+        assert_eq!(parts.len(), 1, "{group}");
+        parts.remove(0)[2].clone()
+    }
+
+    /// Whether the page is shown from its top.
+    fn is_at_the_top(&mut self) -> bool {
+        let below_the_bar = part(&mut self.cx, "main").top() - part(&mut self.cx, "page").top();
+        f32::from(below_the_bar).abs() <= 0.5
+    }
+}
+
+/// The window with the conversation about a disc behind it.
+struct Played {
+    window: Opened,
+    disc: Rehearsal,
+}
+
+impl Played {
+    /// "Answer" was just pressed.
+    fn new(cx: &mut TestAppContext, size: (f32, f32), disc: Rehearsal) -> Played {
+        let page = disc.page().expect("the page about the disc");
+        Played { window: Opened::at(cx, size, 100, page), disc }
+    }
+
+    fn page(&self) -> ReviewPage {
+        self.disc.page().expect("the page about the disc")
+    }
+
+    /// Does what the app does with all that the window told: the conversation hears of it, and then the window shows
+    /// what stands on the page. Gives what is left for the app to do.
+    fn goes_on(&mut self) -> Vec<Wants> {
+        let mut wants = Vec::new();
+        for did in self.window.told.did.take() {
+            wants.extend(self.disc.does(did));
+            self.follows();
+        }
+        wants
+    }
+
+    /// The window shows what stands on the page now, or the status page when the conversation is over.
+    fn follows(&mut self) {
+        let page = self.disc.page();
+        let is_over = page.is_none();
+        self.window.shows(page);
+        if is_over {
+            self.window.turns_to(Page::Status);
+        }
+    }
+
+    fn press(&mut self, key: &str) -> Vec<Wants> {
+        press(&mut self.window.cx, key);
+        self.goes_on()
+    }
+
+    fn click(&mut self, name: &str) -> Vec<Wants> {
+        self.window.click(name);
+        self.goes_on()
+    }
+
+    fn types(&mut self, letters: &str) {
+        self.window.cx.update(|window, cx| window.input(letters, cx));
+        draw(&mut self.window.cx);
+        self.goes_on();
+    }
+
+    /// Goes with this key from control to control, until the one with this role and this name has the focus. On the way
+    /// nothing is pressed or chosen.
+    fn go(&mut self, key: &str, role: &str, name: &str) {
+        for _ in 0..80 {
+            if self.window.at_focus() == (role.to_owned(), name.to_owned()) {
+                return;
+            }
+            press(&mut self.window.cx, key);
+            assert!(self.window.told.did.borrow().is_empty(), "{key} on the way to {name}");
+        }
+        panic!("the keyboard does not come to {name}");
+    }
+
+    /// Presses Next with the keyboard, and is at the sign of the next question.
+    fn next(&mut self) {
+        let before = self.page().reads;
+        self.go("tab", "Button", text::BUTTON_NEXT);
+        self.press("enter");
+        assert_ne!(self.page().reads, before);
+        self.is_at_the_sign();
+    }
+
+    fn is_at_the_sign(&mut self) {
+        assert_eq!(self.window.focus(), part_of("Group", &self.page().reads, ""));
+    }
+}
+
+/// All groups of a question that are on the page.
+fn groups(asked: &Asked) -> impl Iterator<Item = &Group> {
+    let folded = asked.folded.iter().filter(|folded| folded.is_open).flat_map(|folded| &folded.groups);
+    asked.open.iter().chain(folded)
+}
+
+fn label(text: &str) -> Part {
+    part_of("Label", text, "")
+}
+
+fn button(name: &str) -> Part {
+    part_of("Button", name, "")
+}
+
+/// What a screen reader is to be given of the page about a disc, in its order.
+fn told_of(page: &ReviewPage) -> Vec<Part> {
+    let mut parts = vec![button(text::BACK_TO_STATUS)];
+    parts.extend((!page.list.is_empty()).then(|| part_of("List", text::LIST_NAME, "")));
+    for ListLine { name, under, now, can_go, .. } in &page.list {
+        let said = filled(words::STEP_NAME, &[("step", name), ("state", under)]);
+        if *can_go && !now {
+            parts.extend([part_of("ListItem", "", ""), button(&said)]);
+        } else {
+            parts.push(part_of("ListItem", &said, ""));
+        }
+    }
+    let sign = &page.sign;
+    parts.push(part_of("Group", &page.reads, ""));
+    parts.extend((!sign.small.is_empty()).then(|| label(&sign.small)));
+    parts.push(part_of("Heading", &sign.title, ""));
+    parts.extend((!sign.line.is_empty()).then(|| label(&sign.line)));
+    if let Some(notice) = &page.notice {
+        parts.push(label(&notice.text));
+        parts.extend(notice.again.then(|| button(words::BUTTON_TRY_AGAIN)));
+    }
+    match &page.body {
+        Body::Wait => {}
+        Body::Question(asked) => {
+            parts.extend(asked.said.iter().map(|text| label(text)));
+            parts.extend(asked.open.iter().flat_map(told_of_group));
+            if let Some(folded) = &asked.folded {
+                parts.push(button(&folded.name));
+                parts.extend(folded.groups.iter().filter(|_| folded.is_open).flat_map(told_of_group));
+            }
+            parts.extend(asked.search.iter().flat_map(told_of_search));
+            parts.extend(asked.foot.iter().map(|text| label(text)));
+            parts.push(label(&asked.your_answer));
+        }
+        Body::Last(last) => parts.extend(told_of_the_end(last)),
+        Body::Sure(sure) => {
+            parts.push(part_of("Group", &sure.question, &sure.said.join(" ")));
+            parts.extend(sure.said.iter().map(|text| label(text)));
+        }
+    }
+    parts.extend(page.buttons.iter().map(|asks| button(asks.label)));
+    parts
+}
+
+fn told_of_group(group: &Group) -> Vec<Part> {
+    let mut parts = vec![part_of("Group", &group.name, group.problem.as_deref().unwrap_or_default())];
+    parts.extend(group.head.iter().map(|head| part_of("Heading", head, "")));
+    parts.extend(group.about.iter().chain(&group.lines).map(|text| label(text)));
+    if let Some(PlayLine { label: name, place, path, copied, .. }) = &group.play {
+        parts.push(button(name));
+        parts.extend(place.iter().map(|place| label(place)));
+        if let Some(path) = path {
+            parts.push(label(&filled(text::DID_NOT_OPEN, &[("path", path)])));
+            parts.extend([text::BUTTON_COPY, text::BUTTON_SHOW_IN_FOLDER].map(button));
+            parts.push(part_of("Status", if *copied { text::COPIED } else { "" }, ""));
+        }
+    }
+    parts.extend((!group.answers.is_empty()).then(|| part_of("RadioGroup", &group.name, "")));
+    for answer in &group.answers {
+        let about = answer.guess.then_some(text::GUESS).into_iter().chain(answer.more.as_deref());
+        parts.push(part_of("RadioButton", &answer.head, &about.collect::<Vec<_>>().join(". ")));
+        let name = answer.look_up_reads.as_deref().unwrap_or(text::LOOK_IT_UP);
+        parts.extend(answer.look_up.iter().map(|_| button(name)));
+    }
+    if let Some(line) = &group.text {
+        parts.extend(["Group", "TextInput"].map(|role| part_of(role, line.label, "")));
+        parts.extend(line.usual.iter().map(|name| button(name)));
+    }
+    parts.extend(group.problem.iter().map(|text| label(text)));
+    parts
+}
+
+fn told_of_search(search: &Search) -> Vec<Part> {
+    let said = search.said.as_deref();
+    let mut parts = vec![
+        part_of("Heading", search.heading, ""),
+        part_of("Group", text::SEARCH_FIELD, said.unwrap_or_default()),
+        part_of("TextInput", text::SEARCH_FIELD, ""),
+        button(text::BUTTON_SEARCH),
+    ];
+    parts.extend(said.map(label));
+    parts
+}
+
+fn told_of_the_end(last: &Last) -> Vec<Part> {
+    let mut parts: Vec<Part> = last.said.iter().map(|text| label(text)).collect();
+    for block in &last.blocks {
+        parts.push(part_of("Heading", &block.title, ""));
+        parts.extend((!block.under.is_empty()).then(|| label(&block.under)));
+        for row in &block.rows {
+            parts.push(label(row.name));
+            parts.extend(row.text.iter().map(|text| label(text)));
+            parts.extend(row.change.iter().map(|_| button(&row.change_reads())));
+        }
+    }
+    parts.extend(last.foot.iter().map(|text| label(text)));
+    if let Some(lacks) = &last.missing {
+        parts.push(label(&lacks.text));
+        let leads = lacks.at.as_ref().map(|_| text::BUTTON_TO_QUESTION);
+        let leads = if lacks.folders { Some(text::BUTTON_TO_FOLDERS) } else { leads };
+        parts.extend(leads.map(button));
+    }
+    parts
+}
+
+/// What a screen reader says by itself of a page that opens.
+fn said_at_first(page: &ReviewPage) -> &str {
+    page.notice.as_ref().map_or("", |notice| notice.text.as_str())
+}
+
+/// The left, the upper, the right and the lower edge of a box.
+type Edges = [f32; 4];
+
+fn edges(bounds: Bounds<Pixels>) -> Edges {
+    [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()].map(f32::from)
+}
+
+/// Whether two boxes have more than what comes from rounding in common.
+fn overlap(one: Edges, other: Edges) -> bool {
+    let common = |from: usize, to: usize| one[to].min(other[to]) - one[from].max(other[from]);
+    common(0, 2) > 1.0 && common(1, 3) > 1.0
+}
+
+/// Whether a box is in another one, but for what comes from rounding.
+fn is_in(one: Edges, around: Edges) -> bool {
+    let [left, top, right, bottom] = one;
+    left >= around[0] - 1.0 && top >= around[1] - 1.0 && right <= around[2] + 1.0 && bottom <= around[3] + 1.0
+}
+
+/// 640 px at 200% have the room of 320.
+#[gpui_kit::test]
+fn every_state_fits_every_width(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(1280.0, 100), (960.0, 100), (640.0, 100), (320.0, 100), (1280.0, 200), (640.0, 200)]
+    {
+        let factor = text_percent as f32 / 100.0;
+        let room = width / factor;
+        let side = (room * 0.025).clamp(14.0, 32.0);
+        let mut opened = Opened::at(cx, (width, 700.0), text_percent, state("which_movie"));
+        for (name, page) in states() {
+            let at = format!("{name}, {width} px, text at {text_percent}%");
+            opened.shows(Some(page.clone()));
+            let expected = told_of(&page);
+
+            // The texts are in the page's room, and none is over another one.
+            let seen = opened.seen();
+            let places: Vec<Edges> = seen.iter().map(|text| edges(text.bounds())).collect();
+            let (from, to) = (side * factor, width - side.max(SCROLLBAR) * factor);
+            for (index, (text, &place)) in seen.iter().zip(&places).enumerate() {
+                assert!(place[0] >= from - 1.0 && place[2] <= to + 1.0, "{at}: {text:?}");
+                let other = places[index + 1..].iter().position(|&other| overlap(place, other));
+                assert!(other.is_none(), "{at}: {text:?} and {:?}", other.map(|other| &seen[index + 1 + other]));
+            }
+            // Whatever a screen reader reads as a text can be seen, too. The sign has large letters only.
+            let letters: Vec<String> = seen.iter().map(|text| text.text().to_lowercase()).collect();
+            for [role, text, _] in &expected {
+                let is_text = role == "Label" || role == "Heading";
+                assert!(!is_text || letters.contains(&text.to_lowercase()), "{at}: {text} is not seen");
+            }
+
+            // Every control has the room that a finger needs, and holds its own texts.
+            let controls = opened.controls();
+            let is_control = |part: &&Part| part[0] == "Button" || part[0] == "RadioButton";
+            assert_eq!(controls.len(), expected.iter().filter(is_control).count(), "{at}: {controls:?}");
+            let mut boxes: Vec<Edges> = controls.iter().map(|control| edges(control.bounds())).collect();
+            for (control, &place) in controls.iter().zip(&boxes) {
+                let [left, top, right, bottom] = place;
+                // The face, with the ring and the room around it, less what the rounding can take.
+                let least = 56.0 * factor - 1.0;
+                assert!(right - left >= least && bottom - top >= least, "{at}: {control:?}");
+                for (text, &letters) in seen.iter().zip(&places).filter(|(_, letters)| overlap(place, **letters)) {
+                    assert!(is_in(letters, place), "{at}: {text:?} in {control:?}");
+                }
+            }
+            boxes.extend(opened.cx.debug_bounds("field-box").map(edges));
+            for (index, &place) in boxes.iter().enumerate() {
+                assert!(place[0] >= 0.0 && place[2] <= width, "{at}: {place:?}");
+                let other = boxes[index + 1..].iter().find(|other| overlap(place, **other));
+                assert!(other.is_none(), "{at}: {place:?} and {other:?}");
+            }
+
+            // Nothing makes the page wider than the window, so it never scrolls sideways.
+            let main = edges(part(&mut opened.cx, "main"));
+            assert!(main[0] >= 0.0 && main[2] <= width, "{at}: {main:?}");
+            for name in ["questions", "question", "buttons"] {
+                let [left, _, right, _] = edges(part(&mut opened.cx, name));
+                // The face of a button stands on the page's line, and the box of its focus ring goes over it.
+                let ring = 6.0 * factor + 1.0;
+                assert!(left >= from - ring && right <= to + ring, "{at}: {name} from {left} to {right}");
+            }
+        }
+    }
+}
+
+/// The bar, the way back, the questions, the sign, and then the open question down to the page's buttons.
+#[gpui_kit::test]
+fn every_state_is_read_in_order(cx: &mut TestAppContext) {
+    start(cx);
+    let running = status().running.words();
+    for (width, runs) in [(1280.0, Some(running)), (700.0, None)] {
+        let [first, pages, of_window] = told_of_bar(words::PAGE_STATUS, runs);
+        let mut opened = Opened::at(cx, (width, 700.0), 100, state("which_movie"));
+        for (name, page) in states() {
+            let live = [part_of("Status", said_at_first(&page), ""), part_of("Status", "", "")];
+            let expected = [&first[..], &pages, &of_window, &told_of(&page), &live].concat();
+            opened.shows(Some(page));
+            assert_eq!(read(&mut opened.cx), expected, "{name}, {width} px");
+        }
+    }
+}
+
+/// The text that stands in the field with this name.
+fn text_in(asked: &ReviewPage, field: &str) -> String {
+    let Body::Question(asked) = &asked.body else { panic!("no question") };
+    let typed = groups(asked).find_map(|group| group.text.as_ref().filter(|line| line.label == field));
+    let searched = asked.search.as_ref().filter(|_| field == text::SEARCH_FIELD);
+    typed.map(|line| line.text.clone()).or(searched.map(|search| search.text.clone())).expect("the field")
+}
+
+/// From the sign of the first question until the movie is on its way to the library, without a mouse.
+#[gpui_kit::test]
+fn a_whole_movie_by_keyboard_alone(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, (1280.0, 700.0), Rehearsal::of_a_whole_movie());
+    played.is_at_the_sign();
+    // Which movie? By name, though the right one is chosen already. Enter searches, and the focus stays in the field.
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    played.types("kettle");
+    played.press("enter");
+    assert_eq!(played.window.at_focus().0, "TextInput");
+    played.go("shift-tab", "RadioButton", "Seven Quiet Kettles");
+    for (key, movie) in [("down", "The Kettles"), ("up", "Seven Quiet Kettles")] {
+        played.press(key);
+        assert_eq!(played.window.at_focus(), ("RadioButton".to_owned(), movie.to_owned()));
+    }
+    played.next();
+    // Which folder? Nothing is chosen until a key does it.
+    played.go("tab", "RadioButton", "Use \"Seven Quiet Kettles (1995)\".");
+    played.press("space");
+    played.press("up");
+    assert!(played.window.at_focus().1.starts_with("Make a new folder"));
+    played.next();
+    // Which version? One of the usual names, and some letters more. Enter in this field leads nowhere.
+    played.go("tab", "Button", text::VERSION_DIRECTOR);
+    played.press("space");
+    played.go("shift-tab", "TextInput", text::VERSION_NAME);
+    played.press("end");
+    played.types(", long");
+    let before = played.page();
+    assert_eq!(text_in(&before, text::VERSION_NAME), "Director's Cut, long");
+    assert!(played.press("enter").is_empty() && played.page() == before);
+    assert_eq!(played.window.at_focus().0, "TextInput");
+    played.next();
+    // The sound of video 1. The tracks that lazymkv is sure about can be looked at.
+    played.go("tab", "Button", "The other sound track");
+    played.press("enter");
+    assert_eq!(played.window.at_focus().1, "The other sound track");
+    played.go("tab", "RadioButton", "Keep it and play it first.");
+    played.next();
+    // The sound of video 2, and the subtitles of both.
+    for _ in 0..3 {
+        played.next();
+    }
+    // A file is in the way. The new one takes its place, which is asked once more.
+    played.go("tab", "RadioButton", "Both.");
+    played.press("space");
+    played.press("down");
+    played.go("tab", "Button", text::BUTTON_NEXT);
+    played.press("enter");
+    assert_eq!(played.window.at_focus(), ("Button".to_owned(), text::BUTTON_GO_BACK.to_owned()));
+    played.press("shift-tab");
+    assert_eq!(played.window.at_focus(), ("Button".to_owned(), text::BUTTON_REPLACE.to_owned()));
+    played.press("enter");
+    played.is_at_the_sign();
+    // The damaged copy.
+    played.go("tab", "RadioButton", "Use it anyway.");
+    played.press("space");
+    played.next();
+    // The end.
+    assert!(matches!(&played.page().body, Body::Last(last) if last.missing.is_none()));
+    played.go("tab", "Button", text::BUTTON_PUT_IN_LIBRARY);
+    let wants = played.press("enter");
+    assert!(matches!(&wants[..], [Wants::Leave(Some(_))]));
+    assert_eq!(*played.window.told.pages.borrow(), [Page::Status]);
+    assert_eq!(played.window.focus(), part_of("Group", &status().sign.title, ""));
+}
+
+/// A window that shows all of a question without scrolling, for the mouse.
+const HIGH: (f32, f32) = (1280.0, 3000.0);
+
+/// What has the focus: a control by its role and its name, or the sign of the page that is shown then.
+enum At {
+    Sign,
+    One(&'static str, &'static str),
+}
+
+/// RP-R14. Each case begins with "Answer" for a disc.
+#[gpui_kit::test]
+fn the_focus_goes_where_it_should(cx: &mut TestAppContext) {
+    use At::{One, Sign};
+    start(cx);
+    type Does = fn(&mut Played);
+    let whole = Rehearsal::of_a_whole_movie;
+    let subtitles: fn() -> Rehearsal = || Rehearsal::of("kettles");
+    let next = |played: &mut Played| {
+        played.click(text::BUTTON_NEXT);
+    };
+    let cases: [(&str, fn() -> Rehearsal, Does, At); 18] = [
+        ("a disc that opens", whole, |_| (), Sign),
+        ("the next question", whole, next, Sign),
+        (
+            "the question before",
+            whole,
+            |played| {
+                played.click(text::BUTTON_NEXT);
+                played.click(text::BUTTON_BACK);
+            },
+            Sign,
+        ),
+        (
+            // It was a button, and is none now.
+            "a question of the list",
+            whole,
+            |played| {
+                played.click(text::BUTTON_NEXT);
+                played.click("Which movie?, Answered");
+            },
+            Sign,
+        ),
+        ("the end", subtitles, next, Sign),
+        (
+            "a question that was changed from the end",
+            subtitles,
+            |played| {
+                played.click(text::BUTTON_NEXT);
+                let Body::Last(last) = played.page().body else { panic!("not the end") };
+                let mut rows = last.blocks.iter().flat_map(|block| &block.rows);
+                let change = rows.find(|row| row.change.is_some()).expect("a row that can be changed");
+                played.click(&change.change_reads());
+            },
+            Sign,
+        ),
+        (
+            "whether to delete the copy",
+            whole,
+            |played| {
+                played.click(words::BUTTON_DELETE_COPY);
+            },
+            One("Button", text::BUTTON_KEEP),
+        ),
+        (
+            "the question after that",
+            whole,
+            |played| {
+                played.click(words::BUTTON_DELETE_COPY);
+                played.click(text::BUTTON_KEEP);
+            },
+            Sign,
+        ),
+        (
+            "an answer that is missing",
+            whole,
+            |played| {
+                played.click(text::BUTTON_NEXT);
+                played.click(text::BUTTON_NEXT);
+            },
+            One("RadioButton", "Use \"Seven Quiet Kettles (1995)\"."),
+        ),
+        (
+            "the same once more",
+            whole,
+            |played| {
+                for _ in 0..3 {
+                    played.click(text::BUTTON_NEXT);
+                }
+            },
+            One("RadioButton", "Use \"Seven Quiet Kettles (1995)\"."),
+        ),
+        (
+            "a name that is missing",
+            whole,
+            |played| {
+                played.click(text::BUTTON_NEXT);
+                played.click("Use \"Seven Quiet Kettles\".");
+                played.click(text::BUTTON_NEXT);
+                played.disc.types("t02-00802 title", "");
+                played.follows();
+                played.click(text::BUTTON_NEXT);
+            },
+            One("TextInput", text::VERSION_NAME),
+        ),
+        (
+            "an answer that was chosen",
+            whole,
+            |played| {
+                played.click("The Kettles");
+            },
+            One("RadioButton", "The Kettles"),
+        ),
+        (
+            "a list that was folded out",
+            || Rehearsal::of("tracks"),
+            |played| {
+                let Body::Question(asked) = played.page().body else { panic!("no question") };
+                played.click(&asked.folded.expect("a folded list").name);
+            },
+            One("Button", "The other 4 sound tracks"),
+        ),
+        (
+            "a search",
+            whole,
+            |played| {
+                played.go("tab", "TextInput", text::SEARCH_FIELD);
+                played.types("kettle");
+                played.press("enter");
+            },
+            One("TextInput", text::SEARCH_FIELD),
+        ),
+        (
+            "a search that found nothing",
+            whole,
+            |played| {
+                played.go("tab", "TextInput", text::SEARCH_FIELD);
+                played.types("lighthouse");
+                played.go("tab", "Button", text::BUTTON_SEARCH);
+                played.press("enter");
+            },
+            One("Button", text::BUTTON_SEARCH),
+        ),
+        (
+            "while the engine takes its time",
+            whole,
+            |played| {
+                played.disc.engine_is_slow();
+                played.click("The Kettles");
+                played.click(text::BUTTON_NEXT);
+            },
+            // It is the same button, and says that now.
+            One("Button", words::SMALL_MOMENT),
+        ),
+        (
+            "when the engine has answered",
+            whole,
+            |played| {
+                played.disc.engine_is_slow();
+                played.click("The Kettles");
+                played.click(text::BUTTON_NEXT);
+                played.disc.engine_answers();
+                played.follows();
+            },
+            Sign,
+        ),
+        (
+            "an engine that goes away",
+            whole,
+            |played| {
+                played.click("The Kettles");
+                played.disc.is_cut_off();
+                played.follows();
+            },
+            One("RadioButton", "The Kettles"),
+        ),
+    ];
+    for (name, disc, does, expected) in cases {
+        let mut played = Played::new(cx, HIGH, disc());
+        does(&mut played);
+        let reads = played.page().reads;
+        let (role, at) = match expected {
+            Sign => ("Group", reads.as_str()),
+            One(role, at) => (role, at),
+        };
+        assert_eq!(played.window.at_focus(), (role.to_owned(), at.to_owned()), "{name}");
+        assert_eq!(played.window.told.pages.borrow().len(), 0, "{name}");
+    }
+}
+
+/// What had the focus can go while the user is still at the same question: the engine has other answers by then. The
+/// page does not scroll for that.
+#[gpui_kit::test]
+fn a_control_that_goes_leaves_the_focus_at_the_sign(cx: &mut TestAppContext) {
+    start(cx);
+    let all = state("which_movie");
+    let mut opened = Opened::at(cx, HIGH, 100, all.clone());
+    opened.click("The Kettles");
+    let mut fewer = all.clone();
+    let Body::Question(asked) = &mut fewer.body else { panic!("no question") };
+    asked.open[0].answers.retain(|answer| answer.head != "The Kettles");
+    opened.shows(Some(fewer));
+    assert_eq!(opened.focus(), part_of("Group", &all.reads, ""));
+    // What is still there keeps it, wherever it goes.
+    opened.click("Kettles");
+    opened.shows(Some(all));
+    assert_eq!(opened.at_focus(), ("RadioButton".to_owned(), "Kettles".to_owned()));
+}
+
+#[gpui_kit::test]
+fn choosing_changes_only_your_answer(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, HIGH, Rehearsal::of("kettles"));
+    let all = |played: &mut Played| {
+        let Body::Question(Asked { your_answer: answer, .. }) = played.page().body else { panic!("no question") };
+        let shown = |text: &TextSnapshot| (text.text().to_owned(), edges(text.bounds()));
+        let texts = played.window.seen();
+        let (answers, others): (Vec<_>, Vec<_>) = texts.iter().map(shown).partition(|(text, _)| *text == answer);
+        assert_eq!(answers.len(), 1, "{answer}");
+        let controls: Vec<Edges> = played.window.controls().iter().map(|one| edges(one.bounds())).collect();
+        (answer, others, controls)
+    };
+    let lines = |played: &mut Played| -> Vec<Part> {
+        read(&mut played.window.cx).into_iter().filter(|part| part[0] == "Status").collect()
+    };
+    let (said, before) = (lines(&mut played), all(&mut played));
+    played.go("tab", "RadioButton", "Keep it as the usual subtitles.");
+    // The last answer of the list leaves the track out, and the one after that is the first again.
+    for (key, is_as_before) in [("up", false), ("down", true)] {
+        played.press(key);
+        let now = all(&mut played);
+        assert_eq!(now.0 == before.0, is_as_before, "{key}: {}", now.0);
+        assert_eq!((&now.1, &now.2), (&before.1, &before.2), "{key}");
+        assert_eq!(lines(&mut played), said, "{key}");
+    }
+}
+
+/// What stands in the text field with this name. A screen reader is given it as the field's value.
+fn typed(cx: &mut VisualTestContext, name: &str) -> String {
+    let tree = tree(cx);
+    let mut parts = tree["nodes"].as_object().expect("the tree's parts").values().map(|node| &node["aria"]);
+    let field = parts.find(|aria| aria["role"] == "TextInput" && aria["label"] == name);
+    field.unwrap_or_else(|| panic!("no field {name}"))["value"].as_str().unwrap_or_default().to_owned()
+}
+
+#[gpui_kit::test]
+fn the_text_of_a_field_outlives_the_page(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, HIGH, Rehearsal::of_a_whole_movie());
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    played.types("Quiet harbour");
+    // "Answer later" leads to the status page, and "Answer" there to the same question again.
+    played.click(text::BUTTON_LATER);
+    assert_eq!(played.window.told.pages.take(), [Page::Status]);
+    // Another disc has its own field.
+    played.window.shows(Some(state("which_movie_alone")));
+    played.window.turns_to(Page::Review);
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "");
+    played.window.turns_to(Page::Status);
+    played.disc.opens();
+    played.follows();
+    played.window.turns_to(Page::Review);
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "Quiet harbour");
+    played.is_at_the_sign();
+    // By the bar it is the same.
+    for page in [words::PAGE_HELP, words::PAGE_STATUS] {
+        played.window.click_in_the_bar(page);
+    }
+    played.window.turns_to(Page::Review);
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "Quiet harbour");
+}
+
+/// The page comes back after each letter with the text that it heard of. That is never put into the field, or the
+/// place for the next letter would jump to its end.
+#[gpui_kit::test]
+fn what_is_typed_in_the_middle_stays_there(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, HIGH, Rehearsal::of_a_whole_movie());
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    played.types("kle");
+    played.press("home");
+    played.press("right");
+    for letter in ["e", "t", "t"] {
+        played.types(letter);
+    }
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "kettle");
+    assert_eq!(text_in(&played.page(), text::SEARCH_FIELD), "kettle");
+    // A text that comes from the app does go into it.
+    played.disc.types(SEARCH, "The Kettles");
+    played.follows();
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "The Kettles");
+}
+
+#[gpui_kit::test]
+fn the_list_stands_above_in_a_narrow_window(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent, beside) in
+        [(1280.0, 100, true), (980.0, 100, true), (979.0, 100, false), (1960.0, 200, true), (1958.0, 200, false)]
+    {
+        let mut opened = Opened::at(cx, (width, 900.0), text_percent, state("which_subtitles"));
+        let at = format!("{width} px, text at {text_percent}%");
+        let list = edges(part(&mut opened.cx, "questions"));
+        let question = edges(part(&mut opened.cx, "question"));
+        if beside {
+            assert!(list[2] <= question[0] && (list[1] - question[1]).abs() <= 1.0, "{at}: {list:?}, {question:?}");
+        } else {
+            assert!(list[3] <= question[1] && (list[0] - question[0]).abs() <= 1.0, "{at}: {list:?}, {question:?}");
+        }
+        // The question came with the page, so it is seen, whatever stands above it.
+        let sign = part(&mut opened.cx, "sign");
+        assert!(is_in_page(&mut opened.cx, sign), "{at}: {sign:?}");
+    }
+}
+
+/// The page about a disc is a part of what waits for the user, and has no button of its own in the bar (RP-R2).
+#[gpui_kit::test]
+fn the_bar_keeps_status_lit(cx: &mut TestAppContext) {
+    start(cx);
+    for width in [1280.0, 700.0] {
+        let mut opened = Opened::at(cx, (width, 700.0), 100, state("which_movie"));
+        let in_bar = |opened: &mut Opened| -> Vec<Part> {
+            let parts = read(&mut opened.cx).into_iter().filter(|[role, name, _]| {
+                role == "Button" && [words::PAGE_STATUS, words::PAGE_HELP].contains(&name.as_str())
+            });
+            parts.collect()
+        };
+        let lit = |status: &str, help: &str| {
+            [part_of("Button", words::PAGE_STATUS, status), part_of("Button", words::PAGE_HELP, help)]
+        };
+        assert!(!opened.controls().is_empty(), "the page about the disc is not there");
+        assert_eq!(in_bar(&mut opened), lit(words::CURRENT_PAGE, ""), "{width} px");
+        opened.click_in_the_bar(words::PAGE_HELP);
+        assert_eq!(in_bar(&mut opened), lit("", words::CURRENT_PAGE), "{width} px");
+    }
+}
+
+/// The app hears of it once each time, also when it asked for the page itself, and not when the page stays the same.
+#[gpui_kit::test]
+fn the_bar_tells_which_page_is_shown(cx: &mut TestAppContext) {
+    start(cx);
+    let mut opened = Opened::new(cx, (1280.0, 700.0), Skin::new(look(None), 100));
+    opened.shows(Some(state("which_movie")));
+    let told = opened.told.clone();
+    assert_eq!(told.pages.take(), []);
+    opened.click_in_the_bar(words::PAGE_STATUS);
+    opened.turns_to(Page::Status);
+    assert_eq!(told.pages.take(), []);
+    opened.turns_to(Page::Review);
+    assert_eq!(told.pages.take(), [Page::Review]);
+    opened.turns_to(Page::Review);
+    opened.shows(Some(state("which_folder")));
+    assert_eq!(told.pages.take(), []);
+    opened.click_in_the_bar(words::PAGE_HELP);
+    opened.click_in_the_bar(words::PAGE_HELP);
+    assert_eq!(told.pages.take(), [Page::Help]);
+    opened.click_in_the_bar(words::PAGE_STATUS);
+    assert_eq!(told.pages.take(), [Page::Status]);
+    // As the click on a message does.
+    opened.turns_to(Page::Review);
+    let main = opened.main.clone();
+    opened.cx.update(|window, cx| main.update(cx, |main, cx| main.lead_to("no such job", window, cx)));
+    assert_eq!(told.pages.take(), [Page::Review, Page::Status]);
+    assert!(told.did.borrow().is_empty());
+}
+
+/// Where the Tab key stops on this page: every button that can be pressed, every text field, and of a list of answers
+/// the one that is chosen or else the first.
+fn stops(page: &ReviewPage) -> Vec<String> {
+    let off = page.buttons.iter().filter(|asks| asks.waits || asks.is_off);
+    let mut off: Vec<&str> = off.map(|asks| asks.label).collect();
+    // How many answers of each list stand before that one.
+    let mut lists = Vec::new();
+    if let Body::Question(asked) = &page.body {
+        let lists_of_answers = groups(asked).map(|group| &group.answers).filter(|answers| !answers.is_empty());
+        lists.extend(lists_of_answers.map(|answers| answers.iter().position(|answer| answer.chosen).unwrap_or(0)));
+        let waits = asked.search.as_ref().is_some_and(|search| search.waits || !page.sign.lit);
+        off.extend(waits.then_some(text::BUTTON_SEARCH));
+    }
+    let mut lists = lists.into_iter();
+    let mut before = None;
+    let stops = told_of(page).into_iter().filter(|[role, name, _]| match role.as_str() {
+        "Button" | "TextInput" => !off.contains(&name.as_str()),
+        "RadioGroup" => {
+            before = lists.next();
+            false
+        }
+        "RadioButton" => {
+            let is_stop = before == Some(0);
+            before = before.and_then(|before: usize| before.checked_sub(1));
+            is_stop
+        }
+        _ => false,
+    });
+    stops.map(|[_, name, _]| name).collect()
+}
+
+/// In the smallest window at 200%, where every control is out of view at some time.
+#[gpui_kit::test]
+fn a_disc_with_thirty_tracks_can_be_walked_through(cx: &mut TestAppContext) {
+    start(cx);
+    let others = ["which_movie", "searching", "which_version", "path_copied", "look_it_over", "replace"];
+    for name in ["many_tracks_unfolded", "no_connection"].into_iter().chain(others) {
+        let page = state(name);
+        let stops = stops(&page);
+        assert!(name != "many_tracks_unfolded" || stops.len() > 60, "{}", stops.len());
+        let mut opened = Opened::at(cx, (640.0, 480.0), 200, page);
+        opened.cx.update(|window, cx| window.blur(cx));
+        let pages = [words::PAGE_STATUS, words::PAGE_HELP];
+        for expected in pages.into_iter().chain(stops.iter().map(String::as_str)).chain(pages) {
+            press(&mut opened.cx, "tab");
+            let (role, at) = opened.at_focus();
+            assert_eq!(at, expected, "{name}");
+            let bounds = if role == "TextInput" {
+                part(&mut opened.cx, "field-box")
+            } else {
+                let of_role = |role| opened.cx.update(|window, _| window.find_all_by_role(role));
+                let mut all = [Role::Button, Role::RadioButton].map(of_role).into_iter().flatten();
+                let focused = all.find(|control| control.focused() == Some(true));
+                focused.unwrap_or_else(|| panic!("{name}: {expected} is no control")).bounds()
+            };
+            // An answer with much to say can be higher than this window. Its beginning is seen then.
+            let page = part(&mut opened.cx, "page");
+            let fits = bounds.size.height <= page.size.height;
+            let begins = bounds.top() >= page.top() - px(1.0) && bounds.top() < page.bottom();
+            let is_seen = if fits { is_in_page(&mut opened.cx, bounds) } else { begins };
+            assert!(is_seen, "{name}: {expected} at {bounds:?}");
+        }
+        assert!(opened.told.did.borrow().is_empty(), "{name}");
+    }
+}
+
+/// GPUI draws the window again when the page says that it has changed.
+#[gpui_kit::test]
+fn nothing_is_drawn_for_an_equal_page(cx: &mut TestAppContext) {
+    start(cx);
+    let mut opened = Opened::at(cx, (1280.0, 700.0), 100, state("which_sound"));
+    let changes = Rc::new(Cell::new(0));
+    let counts = changes.clone();
+    let main = opened.main.clone();
+    opened.cx.update(|_, cx| cx.observe(&main, move |_, _| counts.set(counts.get() + 1)).detach());
+    let shows = |opened: &mut Opened, name: &str| {
+        main.update(&mut opened.cx, |main, cx| main.show_review(Some(state(name)), cx));
+        opened.cx.run_until_parked();
+        changes.take()
+    };
+    for (name, expected) in [("which_sound", 0), ("which_subtitles", 1), ("which_subtitles", 0), ("which_sound", 1)] {
+        assert_eq!(shows(&mut opened, name), expected, "{name}");
+    }
+    // Nobody sees it while the window shows another page.
+    opened.turns_to(Page::Status);
+    opened.cx.run_until_parked();
+    changes.take();
+    assert_eq!(shows(&mut opened, "which_subtitles"), 0);
+}
+
+#[gpui_kit::test]
+fn the_second_question_starts_at_the_safe_button(cx: &mut TestAppContext) {
+    start(cx);
+    for (name, safe) in [
+        ("replace", text::BUTTON_GO_BACK),
+        ("delete", text::BUTTON_KEEP),
+        ("delete_not_known_yet", text::BUTTON_KEEP),
+    ] {
+        let page = state(name);
+        let Body::Sure(sure) = &page.body else { panic!("{name} is no second question") };
+        let mut opened = Opened::at(cx, (1280.0, 700.0), 100, page.clone());
+        assert_eq!(opened.focus(), button(safe), "{name}");
+        // Whoever hears of the button hears the question, too: it is the name of the group around the two.
+        let around = part_of("Group", &sure.question, &sure.said.join(" "));
+        assert!(read(&mut opened.cx).contains(&around), "{name}");
+        press(&mut opened.cx, "enter");
+        let presses = [Did::Pressed { page: page.number, press: Press::Sure(false) }];
+        assert!(*opened.told.did.borrow() == presses, "{name}");
+        // The other one stands before it.
+        press(&mut opened.cx, "shift-tab");
+        let has = opened.at_focus().1;
+        assert_eq!(has == sure.yes, !sure.waits, "{name}: {has}");
+    }
+}
+
+/// Each of these is said once: by the line that a screen reader is told of by itself. What the page has at that place
+/// is not said as well.
+#[gpui_kit::test]
+fn what_happened_is_said_by_itself_and_once(cx: &mut TestAppContext) {
+    start(cx);
+    // A search that found nothing. The sentence is the field's description too, for whoever comes there later.
+    let mut played = Played::new(cx, HIGH, Rehearsal::of_a_whole_movie());
+    assert_eq!(played.window.said(), "");
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    played.types("lighthouse");
+    played.press("enter");
+    let nothing = filled(text::FOUND_NOTHING, &[("text", "lighthouse")]);
+    assert_eq!((played.window.said(), played.window.about(text::SEARCH_FIELD)), (nothing.clone(), nothing));
+    played.types("s");
+    assert_eq!(played.window.said(), "");
+
+    // An answer that is missing. As long as that is said, the group does not have it as its description.
+    played.click(text::BUTTON_NEXT);
+    let question = "Which folder should it go in?";
+    for time in ["first", "second"] {
+        played.click(text::BUTTON_NEXT);
+        let Body::Question(asked) = played.page().body else { panic!("no question") };
+        let problem = asked.open[0].problem.clone().expect("what is missing");
+        assert_eq!((played.window.said(), played.window.about(question)), (problem.clone(), String::new()), "{time}");
+        press(&mut played.window.cx, "shift-tab");
+        assert_eq!((played.window.said(), played.window.about(question)), (String::new(), problem), "{time}");
+    }
+    played.click("Use \"Seven Quiet Kettles\".");
+    assert_eq!((played.window.said(), played.window.about(question)), (String::new(), String::new()));
+
+    // The engine goes away and comes back. The sentence stands on the page as long as that lasts.
+    let mut opened = Opened::at(cx, HIGH, 100, state("which_subtitles"));
+    let cut_off = ReviewPage { job: "which_subtitles".to_owned(), ..state("no_connection") };
+    let notice = cut_off.notice.clone().expect("what happened").text;
+    opened.shows(Some(cut_off.clone()));
+    assert_eq!(opened.said(), notice);
+    opened.shows(Some(ReviewPage { notice: None, ..cut_off }));
+    assert_eq!(opened.said(), "");
+}
+
+/// RP-R15. What was typed or chosen does not move the page.
+#[gpui_kit::test]
+fn a_new_question_begins_at_its_top(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, (1280.0, 480.0), Rehearsal::of_a_whole_movie());
+    assert!(played.window.is_at_the_top());
+    played.go("tab", "Button", text::BUTTON_NEXT);
+    assert!(!played.window.is_at_the_top());
+    let place = part(&mut played.window.cx, "main");
+    played.follows();
+    assert_eq!(part(&mut played.window.cx, "main"), place);
+    played.press("enter");
+    played.is_at_the_sign();
+    assert!(played.window.is_at_the_top());
+}
+
+fn hsla(Rgb(red, green, blue): Rgb) -> Hsla {
+    rgb(u32::from_be_bytes([0, red, green, blue])).into()
+}
+
+#[gpui_kit::test]
+fn two_tracks_stand_beside_each_other_where_there_is_room(cx: &mut TestAppContext) {
+    start(cx);
+    // The sign has this ground, too, and below it only the cards do.
+    let card = hsla(look(None).palette.card);
+    for (width, beside) in [(1280.0, true), (1150.0, true), (1149.0, false), (640.0, false)] {
+        let mut opened = Opened::at(cx, (width, 3000.0), 100, state("which_subtitles"));
+        let sign = edges(part(&mut opened.cx, "sign"));
+        // GPUI paints what has round corners in several pieces, and each piece has the bounds of the whole.
+        let mut cards: Vec<Edges> = Vec::new();
+        opened.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            for quad in window.painted_quads().into_iter().filter(|quad| quad.background.as_solid() == Some(card)) {
+                let bounds = quad.bounds;
+                let place = [bounds.left().0, bounds.top().0, bounds.right().0, bounds.bottom().0];
+                let place = place.map(|edge| edge / scale);
+                if place[1] >= sign[3] && !cards.contains(&place) {
+                    cards.push(place);
+                }
+            }
+        });
+        assert_eq!(cards.len(), 2, "{width} px: {cards:?}");
+        let [one, other] = [cards[0], cards[1]];
+        if beside {
+            // They are equally wide and equally high.
+            let same = |one: f32, other: f32| (one - other).abs() <= 1.0;
+            assert!(one[2] < other[0] && same(one[1], other[1]) && same(one[3], other[3]), "{width} px: {cards:?}");
+            assert!(same(one[2] - one[0], other[2] - other[0]), "{width} px: {cards:?}");
+        } else {
+            assert!(one[3] < other[1] && one[0] == other[0] && one[2] == other[2], "{width} px: {cards:?}");
+        }
+    }
+}
+
+/// The window can turn to the page before the disc's questions are there, and the page can lose its disc.
+#[gpui_kit::test]
+fn without_a_disc_the_page_is_empty(cx: &mut TestAppContext) {
+    start(cx);
+    let mut opened = Opened::new(cx, (1280.0, 700.0), Skin::new(look(None), 100));
+    opened.turns_to(Page::Review);
+    assert!(opened.controls().is_empty() && opened.seen().is_empty());
+    let page = state("which_movie");
+    opened.shows(Some(page.clone()));
+    assert_eq!(opened.focus(), part_of("Group", &page.reads, ""));
+    opened.shows(None);
+    assert!(opened.controls().is_empty() && opened.seen().is_empty());
+}
+
+/// At rest, so without what the mouse and the focus change. The parts are looked at one by one in `tests/parts.rs`.
+#[gpui_kit::test]
+fn a_contrast_theme_has_only_its_own_colors(cx: &mut TestAppContext) {
+    start(cx);
+    let look = theme::contrast_look();
+    let palette = look.palette;
+    let its_own = [palette.black, palette.text, palette.teal, palette.hover, palette.ink, palette.disabled].map(hsla);
+    let mut opened = Opened::new(cx, (1280.0, 2000.0), Skin::new(look, 100));
+    opened.turns_to(Page::Review);
+    for name in ["which_movie", "which_subtitles", "path_copied", "something_missing", "delete", "no_connection"] {
+        opened.shows(Some(state(name)));
+        opened.cx.update(|window, cx| window.blur(cx));
+        draw(&mut opened.cx);
+        let found: Vec<Hsla> = opened.cx.update(|window, _| {
+            let colors = window.painted_quads().into_iter().flat_map(|quad| {
+                let edge = (quad.border_widths.top.0 > 0.0).then_some(quad.border_color);
+                [quad.background.as_solid(), edge].into_iter().flatten()
+            });
+            colors.filter(|color| color.a > 0.0).collect()
+        });
+        assert!(!found.is_empty() && found.iter().all(|color| its_own.contains(color)), "{name}: {found:?}");
+        assert!(!opened.seen().is_empty(), "{name}");
+    }
+}

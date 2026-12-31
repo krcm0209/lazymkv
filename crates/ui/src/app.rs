@@ -577,8 +577,8 @@ impl Running {
     }
 }
 
-/// The window with its page, once the graphics that were asked for are there. It shows `status` first, and what is
-/// pressed in it goes to `sender`.
+/// The window with its page, once the graphics that were asked for are there. It shows `status` first, and what the
+/// user does in it goes to `sender`.
 async fn opened(
     graphics: Option<Task<gpui_kit::Result<()>>>,
     status: Status,
@@ -588,8 +588,11 @@ async fn opened(
     if let Some(graphics) = graphics {
         graphics.await?;
     }
+    let (of_the_disc, of_the_page) = (sender.clone(), sender.clone());
     let pressed = move |press| put(&sender, Happened::Session(session::Event::Pressed(press)));
-    let (window, page) = cx.update(|cx| crate::open_window(status, pressed, cx)).await?;
+    let reviewed = move |did| put(&of_the_disc, Happened::Session(session::Event::Review(did)));
+    let shown = move |page| put(&of_the_page, Happened::Session(session::Event::PageShown(page)));
+    let (window, page) = cx.update(|cx| crate::open_window(status, pressed, reviewed, shown, cx)).await?;
     Ok((window, page.downgrade()))
 }
 
