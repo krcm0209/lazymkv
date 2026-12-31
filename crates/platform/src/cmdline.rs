@@ -9,6 +9,8 @@ const NUL_IN_LINE: &str = "a NUL in the program or an argument";
 const QUOTE_IN_PROGRAM: &str = "a double quote in the program";
 /// The refusal of a double quote in the path Explorer is given: there is no escape for it there.
 const QUOTE_IN_PATH: &str = "a double quote in the path";
+/// The refusal of a slash in the path Explorer is given: its switches begin with one.
+const SLASH_IN_PATH: &str = "a slash in the path";
 /// The refusal of a line break in Explorer's command line.
 const BREAK_IN_LINE: &str = "a line break in the program or the path";
 /// The refusal of an empty variable name.
@@ -72,7 +74,7 @@ pub enum InExplorer {
 
 /// Explorer's whole command line for a path that `video_path` gave (RP-R20). Both are always quoted and taken as they
 /// stand: in `/select,"<path>"` the quotes begin after the comma, which `windows_command_line` cannot write. Err for a
-/// NUL, a line break or a double quote in either, whatever was checked before.
+/// NUL, a line break or a double quote in either, and for a slash in the path, whatever was checked before.
 pub fn explorer_line(explorer: &str, path: &str, how: InExplorer) -> Result<String, &'static str> {
     if explorer.contains('\0') || path.contains('\0') {
         return Err(NUL_IN_LINE);
@@ -85,6 +87,9 @@ pub fn explorer_line(explorer: &str, path: &str, how: InExplorer) -> Result<Stri
     }
     if path.contains('"') {
         return Err(QUOTE_IN_PATH);
+    }
+    if path.contains('/') {
+        return Err(SLASH_IN_PATH);
     }
     let before = match how {
         InExplorer::Open => "",
@@ -170,6 +175,8 @@ mod tests {
         let show = line(r"D:\a,b\c.mkv", InExplorer::ShowInFolder).unwrap();
         assert_eq!(show, r#""C:\Windows\explorer.exe" /select,"D:\a,b\c.mkv""#);
         for how in [InExplorer::Open, InExplorer::ShowInFolder] {
+            // Explorer reads a slash as the start of a switch.
+            assert_eq!(line("D:/a/b.mkv", how), Err(SLASH_IN_PATH));
             for bad in ["\"", "\0", "\r", "\n"] {
                 assert!(line(&format!(r"D:\a{bad}b.mkv"), how).is_err(), "{bad:?} in the path");
                 let program = format!(r"C:\a{bad}b.exe");
