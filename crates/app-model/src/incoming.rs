@@ -1,8 +1,11 @@
 //! What one line of the engine's pipe means to the app (design part 7.3; Ruling SP-R7). The version comes first: an
 //! engine of another version may send what this app cannot read, or what it would read wrongly.
 
+use std::fmt;
+
 use lazymkv_core::ipc::{engine_version, read_reply, Envelope, JobUpdate, Notification, Overview, Progress, Reply,
     SelfTest, Snapshot, StopReason, Stopping, PROTOCOL_VERSION};
+use lazymkv_core::refusal::RefusalCode;
 use serde_json::{from_value, Value};
 
 /// The jobs' states in which the engine works on them, by their names on the pipe: `State`'s disc and file phases. An
@@ -42,17 +45,39 @@ pub enum Incoming {
         /// The request's number.
         id: u64,
         /// What the engine gave back, or why it refused.
-        result: Result<Value, String>,
+        result: Result<Value, Refused>,
     },
     /// Nothing for the app: a kind of message it does not use, or a line it cannot read.
     Unknown,
+}
+
+/// Why the engine refused a request: its sentence and, when it says them, what is wrong and where, so that the app can
+/// show the sentence at the place it speaks of. Its `Debug` shows no sentence, since the engine's can hold a job's ID
+/// or a path.
+#[derive(Clone, PartialEq)]
+pub struct Refused {
+    /// The sentence.
+    pub message: String,
+    /// What is wrong, in one word. [`RefusalCode::Other`] for a word that this app does not know.
+    pub code: Option<RefusalCode>,
+    /// The place the sentence speaks of: an answer's ID or a title's key. It can be one that the page does not show.
+    /// Then the sentence stands without a place.
+    pub about: Option<String>,
+}
+
+impl fmt::Debug for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Refused").field("code", &self.code).finish_non_exhaustive()
+    }
 }
 
 /// Reads one line of the engine, for an app of the version `own_version`.
 pub fn incoming(line: &str, own_version: &str) -> Incoming {
     match read_reply(line) {
         Ok(Reply::Ok { id: Some(id), result }) => Incoming::Answer { id, result: Ok(result) },
-        Ok(Reply::Error { id: Some(id), message, .. }) => Incoming::Answer { id, result: Err(message) },
+        Ok(Reply::Error { id: Some(id), message, code, about, .. }) => {
+            Incoming::Answer { id, result: Err(Refused { message, code, about }) }
+        }
         Ok(Reply::Push(envelope)) => pushed(envelope, own_version),
         // An answer to nobody's request.
         Ok(_) => Incoming::Unknown,
@@ -93,7 +118,7 @@ fn foreign(line: &str) -> Incoming {
         (Some("ok"), Some(id)) => Incoming::Answer { id, result: Ok(of_answer("result")) },
         (Some("error"), Some(id)) => {
             let message = of_answer("message").as_str().unwrap_or_default().to_string();
-            Incoming::Answer { id, result: Err(message) }
+            Incoming::Answer { id, result: Err(Refused { message, code: None, about: None }) }
         }
         _ => other_version(payload, false),
     }
@@ -120,10 +145,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     use lazymkv_core::check_text::CheckCode;
-    use lazymkv_core::ipc::{error_line, push_line, reply_ok, EngineInfo, JobSummary, OutputStream, Push,
+    use lazymkv_core::ipc::{error_line, push_line, reply_error, reply_ok, EngineInfo, JobSummary, OutputStream, Push,
         SelfTestCheck};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
     use lazymkv_core::plan::Mode;
+    use lazymkv_core::refusal::Refusal;
     use lazymkv_core::settings::Settings;
     use serde_json::json;
 
@@ -219,18 +245,40 @@ mod tests {
     fn an_answer_is_read_in_every_protocol() {
         let foreign = |line: String| changed(&line, |message| message["v"] = json!(2));
         let refused = error_line(Some(4), "protocol version 1 is not supported");
-        let expected = |result| Incoming::Answer { id: 4, result };
+        let expected = |result: Result<Value, &str>| {
+            let result = result.map_err(|message| Refused { message: message.into(), code: None, about: None });
+            Incoming::Answer { id: 4, result }
+        };
         for line in [refused.clone(), foreign(refused)] {
-            assert_eq!(incoming(&line, OWN), expected(Err("protocol version 1 is not supported".into())));
+            assert_eq!(incoming(&line, OWN), expected(Err("protocol version 1 is not supported")));
         }
         let taken = reply_ok(Some(4), json!({"bytes": 5}));
         for line in [taken.clone(), foreign(taken)] {
             assert_eq!(incoming(&line, OWN), expected(Ok(json!({"bytes": 5}))));
         }
         // A refusal without words is one all the same.
-        assert_eq!(incoming(r#"{"v":2,"type":"error","id":4}"#, OWN), expected(Err(String::new())));
+        assert_eq!(incoming(r#"{"v":2,"type":"error","id":4}"#, OWN), expected(Err("")));
         // An answer to nobody's request.
         assert_eq!(incoming(&error_line(None, "the line is not a JSON message"), OWN), Incoming::Unknown);
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_code_and_its_place() {
+        let refused = |code, about: Option<&str>| {
+            let message = "Choose a name for this version.".to_string();
+            let result = Err(Refused { message, code, about: about.map(str::to_string) });
+            Incoming::Answer { id: 4, result }
+        };
+        let refusal = Refusal::new(RefusalCode::VersionNeedsName, "Choose a name for this version.").about("identity");
+        let placed = reply_error(Some(4), &refusal, &[]);
+        assert_eq!(incoming(&placed, OWN), refused(Some(RefusalCode::VersionNeedsName), Some("identity")));
+        let bare = error_line(Some(4), "Choose a name for this version.");
+        assert_eq!(incoming(&bare, OWN), refused(None, None));
+        let newer = changed(&placed, |message| message["payload"]["code"] = json!("a_word_of_a_newer_engine"));
+        assert_eq!(incoming(&newer, OWN), refused(Some(RefusalCode::Other), Some("identity")));
+        // Of an engine with another protocol only the text is read: its code may mean something else.
+        let foreign = changed(&placed, |message| message["v"] = json!(2));
+        assert_eq!(incoming(&foreign, OWN), refused(None, None));
     }
 
     #[test]

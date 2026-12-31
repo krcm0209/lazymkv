@@ -15,7 +15,8 @@ use crate::settings::Settings;
 
 /// A title's difference from TMDb's running time (T44-R6): `minutes` is the title's length less TMDb's, rounded to the
 /// nearest whole minute and signed; `tmdb_minutes` is TMDb's. Def: phase 4 pull request 4, Task 1. Use: the title
-/// item's `tmdb_diff` and core's render of its row (`diff_words`); `lazymkvctl` reads neither.
+/// item's `tmdb_diff`, core's render of its row (`diff_words`), and which title of a disc that was copied whole is
+/// likely the movie (`review_flow`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TmdbDiff {
     pub minutes: i64,
@@ -31,6 +32,19 @@ pub(crate) const PROPOSED_CUT: &str = "cut";
 pub(crate) fn film_runtime(record: Option<&TmdbRecord>, film: Option<TmdbIdentity>) -> Option<u32> {
     let film = film.filter(|film| film.kind == TmdbKind::Movie)?;
     record.filter(|record| record.identity == film).and_then(|record| record.runtime).filter(|minutes| *minutes > 0)
+}
+
+/// Whether a title of `seconds` is as long as TMDb's `runtime_min`. Use: `propose`, and which title of a disc that was
+/// copied whole is likely the movie (`review_flow`).
+pub(crate) fn fits(seconds: u32, runtime_min: u32) -> bool {
+    within(f64::from(seconds), f64::from(runtime_min) * 60.0, MOVIE_RUNTIME_TOLERANCE)
+}
+
+/// How far a title of `seconds` is from TMDb's `runtime_min`. Use: `propose`, and the sheet of a disc that was copied
+/// whole, which proposes nothing (RF-E28).
+pub(crate) fn diff_of(seconds: u32, runtime_min: u32) -> TmdbDiff {
+    let minutes = ((i64::from(seconds) - i64::from(runtime_min) * 60) as f64 / 60.0).round() as i64;
+    TmdbDiff { minutes, tmdb_minutes: runtime_min }
 }
 
 /// The title item of `title` when it is a ripped title whose role is not settled (T44-R2): it stands as the film or as
@@ -63,8 +77,7 @@ pub(crate) fn propose<'a>(
     runtime_min: u32,
     extras: &[SettledExtra],
 ) -> Option<String> {
-    let target = i64::from(runtime_min) * 60;
-    let fits = |seconds: u32| within(f64::from(seconds), target as f64, MOVIE_RUNTIME_TOLERANCE);
+    let fits = |seconds: u32| fits(seconds, runtime_min);
     let mut open: Vec<(String, Option<u32>, &mut Item)> = titles
         .into_iter()
         .filter_map(|title| {
@@ -83,15 +96,14 @@ pub(crate) fn propose<'a>(
     };
     for (at, (_, seconds, item)) in open.iter_mut().enumerate() {
         let Some(seconds) = seconds else { continue };
-        let minutes = ((i64::from(*seconds) - target) as f64 / 60.0).round() as i64;
-        item.tmdb_diff = Some(TmdbDiff { minutes, tmdb_minutes: runtime_min });
+        item.tmdb_diff = Some(diff_of(*seconds, runtime_min));
         if let Some(chosen) = chosen {
             item.proposed = Some(if at == chosen { PROPOSED_FILM } else { PROPOSED_CUT }.to_string());
         }
     }
     let why = match (chosen, no_length, fitting.len()) {
         (Some(chosen), _, _) => format!(
-            "Title {} fits it and is suggested as the film; each other title is suggested as a named cut, and you \
+            "Title {} fits it and is suggested as the movie; each other title is suggested as a named cut, and you \
              type its name.",
             open[chosen].0
         ),
@@ -102,7 +114,7 @@ pub(crate) fn propose<'a>(
         }
         (None, false, n) => format!("{n} titles fit it, so nothing is suggested."),
     };
-    Some(format!("TMDb gives this film {runtime_min} min. {why}"))
+    Some(format!("TMDb gives this movie {runtime_min} min. {why}"))
 }
 
 /// The sentence that names the settled extras `fitting` the running time; None for none. One that the user called an
@@ -140,10 +152,10 @@ pub fn diff_words(diff: &TmdbDiff) -> String {
     }
 }
 
-/// A proposal as the title's row says it: `the film?` or `a named cut?`; None for an item with no proposal.
+/// A proposal as the title's row says it: `the movie?` or `a named cut?`; None for an item with no proposal.
 pub(crate) fn proposal_words(item: &Item) -> Option<&'static str> {
     match item.proposed.as_deref()? {
-        PROPOSED_FILM => Some("the film?"),
+        PROPOSED_FILM => Some("the movie?"),
         PROPOSED_CUT => Some("a named cut?"),
         _ => None,
     }
@@ -304,7 +316,7 @@ mod tests {
         Some(TmdbDiff { minutes, tmdb_minutes })
     }
 
-    const ONE_FITS: &str = "TMDb gives this film 119 min. Title t00-00801 fits it and is suggested as the film; each \
+    const ONE_FITS: &str = "TMDb gives this movie 119 min. Title t00-00801 fits it and is suggested as the movie; each \
                             other title is suggested as a named cut, and you type its name.";
 
     #[test]
@@ -317,7 +329,7 @@ mod tests {
     #[test]
     fn no_title_that_fits_proposes_nothing_and_keeps_the_differences() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(6000), "feature")];
-        let said = "TMDb gives this film 109 min. No title fits it, so nothing is suggested.";
+        let said = "TMDb gives this movie 109 min. No title fits it, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 109, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(10, 109)), (None, diff(-9, 109))]);
     }
@@ -325,7 +337,7 @@ mod tests {
     #[test]
     fn two_titles_that_fit_propose_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", Some(7170), "feature")];
-        let said = "TMDb gives this film 119 min. 2 titles fit it, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. 2 titles fit it, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, diff(1, 119))]);
     }
@@ -361,7 +373,7 @@ mod tests {
     #[test]
     fn a_title_with_no_length_proposes_nothing() {
         let mut titles = [title("t00-00801", Some(7122), "feature"), title("t01-00805", None, "feature")];
-        let said = "TMDb gives this film 119 min. A title has no length, so nothing is suggested.";
+        let said = "TMDb gives this movie 119 min. A title has no length, so nothing is suggested.";
         assert_eq!(propose(&mut titles, 119, &[]).as_deref(), Some(said));
         assert_eq!(shown(&titles), vec![(None, diff(0, 119)), (None, None)]);
     }

@@ -1,6 +1,8 @@
 //! The app's own words, in one place (design part 6). What lazymkv says about a job or a check comes from the engine
 //! and from `core`.
 
+pub mod review;
+
 /// The program's name.
 pub const NAME: &str = "lazymkv";
 /// All the program says when it is built for another system.
@@ -399,6 +401,10 @@ pub const DELETE_LEAVES_SHOW: &str = "The episodes in your library stay.";
 pub const DELETE_KEEPS: &str = "{count} older files that lazymkv moved aside stay for now.";
 /// The same for one file.
 pub const DELETE_KEEPS_ONE: &str = "1 older file that lazymkv moved aside stays for now.";
+/// In the place of [`DELETE_KEEPS`] where the user keeps replaced files for 0 days.
+pub const DELETE_TAKES: &str = "{count} older files that lazymkv moved aside are deleted too.";
+/// The same for one file.
+pub const DELETE_TAKES_ONE: &str = "1 older file that lazymkv moved aside is deleted too.";
 /// The engine refused what a button asked for; its reason stands below.
 pub const REFUSED: &str = "lazymkv could not do that.";
 /// The window with the questions about a disc, or about what to keep, did not open.

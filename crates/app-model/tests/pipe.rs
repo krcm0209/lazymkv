@@ -18,7 +18,7 @@ use lazymkv_core::settings::Settings;
 use lazymkv_core::VERSION;
 use lazymkv_platform::fakes::{MemoryConnector, MemoryIpc};
 use lazymkv_platform::{ConnectError, IpcConnector, IpcStream, IpcTransport};
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// How long a test waits for what must come, and in what time a call that does not block is over, also on a runner that
 /// is busy. Only a test that fails waits so long.
@@ -66,6 +66,10 @@ impl Engine {
 
     fn say(&mut self, push: Push) {
         self.writer.write_all(format!("{}\n", push_line(&push, None)).as_bytes()).unwrap();
+    }
+
+    fn answer(&mut self, id: u64, payload: Value) {
+        self.writer.write_all(format!("{}\n", reply_ok(Some(id), payload)).as_bytes()).unwrap();
     }
 }
 
@@ -377,6 +381,39 @@ fn a_session_speaks_through_the_pipe() {
     let Ok((Some(quit), Request::UiQuit)) = engine.request() else { panic!("the engine hears that the app ends") };
     engine.writer.write_all(format!("{}\n", reply_ok(Some(quit), json!(null))).as_bytes()).unwrap();
     assert_eq!(on(Event::Pipe(next(&told))), [Command::End]);
+}
+
+/// Nobody looks at the app for a night, and the engine tells of its work all the while: nothing of it is lost, the
+/// connection stays, and the first press of the morning has its answer.
+#[test]
+fn a_page_open_over_night_keeps_its_connection() {
+    const PUSHES: u32 = 5000;
+    let (ipc, connector) = MemoryIpc::new();
+    let (pipe, mut engine, told) = connected(&ipc, connector);
+    let id = |request: Result<(Option<u64>, Request), String>| match request {
+        Ok((Some(id), request)) => (id, request),
+        other => panic!("a request with a number, not {other:?}"),
+    };
+    pipe.send("review", 1, json!({"job": "job-1", "all": true}));
+    assert!(matches!(id(engine.request()), (1, Request::Review { .. })));
+    let document = json!({"format": "the document"});
+    engine.answer(1, document.clone());
+    assert_eq!(next(&told), PipeEvent::Came(Incoming::Answer { id: 1, result: Ok(document) }));
+
+    // The engine's lines go out whether or not somebody takes them here.
+    for count in 0..PUSHES {
+        engine.say(Push::Progress(progress(f64::from(count) / f64::from(PUSHES))));
+    }
+    pipe.send("review_action", 2, json!({"job": "job-1", "action": "approve"}));
+    assert!(matches!(id(engine.request()), (2, Request::ReviewAction { .. })));
+    engine.answer(2, json!(null));
+
+    for count in 0..PUSHES {
+        let push = progress(f64::from(count) / f64::from(PUSHES));
+        assert_eq!(next(&told), PipeEvent::Came(Incoming::Progress(push)));
+    }
+    assert_eq!(next(&told), PipeEvent::Came(Incoming::Answer { id: 2, result: Ok(json!(null)) }));
+    nothing_more(&told);
 }
 
 /// What the pipe does not do is given back as it was, and what it does is done once.

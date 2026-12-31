@@ -6,6 +6,8 @@
 
 /// The made-up menu runtime the session tool's tests start (agent mode step 4, pull request 2).
 pub mod menu;
+/// `lazymkvctl setup stop` over a harness (the installer, part 5).
+pub mod setup;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;

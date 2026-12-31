@@ -1,6 +1,6 @@
 # The pinned downloads' functions of the release (design part 11.4): fetching a file whose SHA-256 (Secure Hash
-# Algorithm 256) is pinned. assemble.ps1 dot-sources it for its step 1, and ci.yml's Windows tests get their FFmpeg with
-# it.
+# Algorithm 256) is pinned. assemble.ps1 dot-sources it for its step 1, ci.yml's Windows tests get their FFmpeg with
+# it, and packaging/installer/build.ps1 gets Inno Setup.
 #
 #   Get-Sha256 <file>                 the file's SHA-256, lower-case hex.
 #   Get-UrlLeaf <url>                 the URL's last segment.

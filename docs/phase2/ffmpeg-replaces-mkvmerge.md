@@ -184,10 +184,10 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 ### The release
 
 - **The tree** has no `mkvmerge.exe` and no licence text of MKVToolNix: 34 files in place of 36 (7 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 21 in `licenses\`).
-- **The assets** are the zip, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
+- **The assets** are the zip, the Setup file, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
 - **The download** is 10.5 MB smaller. The zip of this pull request's dry run of 2026-12-31 (UTC), made before krcm0209/lazymkv#157 was in the branch, has 46,667,078 bytes; that of the last run of krcm0209/lazymkv#156 had 57,128,907.
-- **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1` and `ci.yml`'s Windows tests use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
-- `scripts/engine-task.ps1` asks for thirteen files in a package's tree, and `mkvmerge.exe` is not one of them. A script of an older commit refuses a new package with `the release tree lacks resources\mkvmerge.exe`, so a package needs the script of its own commit.
+- **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1`, `ci.yml`'s Windows tests and the installer's `build.ps1` use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
+- **Setup** takes the tree's files from `Get-ReleaseFiles`, so it installs no `mkvmerge.exe` either. `retired.txt` needs no line for the two files that went, since no release is out. `scripts/engine-task.ps1`, which installed a package before the installer came (krcm0209/lazymkv#167), is deleted. Its older texts refuse a package without `resources\mkvmerge.exe`.
 
 ### The gate
 

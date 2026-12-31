@@ -8,8 +8,8 @@ use lazymkv_core::remembered::{
     SubtitleTrackOverride,
 };
 use lazymkv_core::review_doc::{
-    self, DocFolder, DocIdentity, DocTitle, Evidence, HeldAs, IdentityCandidate, Item, ItemKind, LabelKind, Point,
-    PointKind, ReviewDoc, ReviewLabel, DOC_FORMAT,
+    self, BuiltFor, DocFolder, DocIdentity, DocTitle, Evidence, FirstEpisode, HeldAs, IdentityCandidate, Item,
+    ItemKind, LabelKind, Point, PointKind, ReviewDoc, ReviewLabel, DOC_FORMAT,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::guards::ShortFilm;
@@ -146,7 +146,7 @@ fn subtitles_doc() -> ReviewDoc {
     let second = lines(item(ItemKind::Subtitle, format!("{KEY} sub 10"), Some(10), "regular", None, &SUBTITLE_WORDS),
                         &[LINE_BETA]);
     let sentence = "Subtitles: two full English tracks that do not match each other. lazymkv cannot tell which one \
-                    carries the film's dialogue.";
+                    carries the movie's dialogue.";
     let point = point(PointKind::Subtitles, ReviewReason::SubtitleAmbiguous, sentence, true, &[&first, &second]);
     doc_of(vec![point], vec![first, second])
 }
@@ -155,7 +155,7 @@ fn subtitles_doc() -> ReviewDoc {
 fn audio_doc() -> ReviewDoc {
     let first = item(ItemKind::Audio, format!("{KEY} audio 1"), Some(1), "keep", Some(0), &AUDIO_WORDS);
     let second = item(ItemKind::Audio, format!("{KEY} audio 8"), Some(8), "keep", Some(1), &AUDIO_WORDS);
-    let sentence = "Audio: one track sounds like people talking over the film, as a commentary does. lazymkv does \
+    let sentence = "Audio: one track sounds like people talking over the movie, as a commentary does. lazymkv does \
                     not drop a track on that alone.";
     let point = point(PointKind::Audio, ReviewReason::CommentaryDetected, sentence, true, &[&first, &second]);
     doc_of(vec![point], vec![first, second])
@@ -189,6 +189,8 @@ enum Say {
     Error(&'static str),
     /// An `error` reply with this message and the code that TMDb did not answer.
     TmdbSilent(&'static str),
+    /// An `error` reply with this code and this message.
+    Refused(RefusalCode, &'static str),
     /// Reads the request, then closes the connection without a reply.
     Hangup,
 }
@@ -211,13 +213,14 @@ fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
             }
             let request: Value = serde_json::from_str(line.trim_end()).unwrap();
             let id = request["id"].as_u64();
-            requests.push(request);
+            requests.push(request.clone());
             let reply = match says.next() {
-                Some(Say::Ok(result)) => reply_ok(id, result),
+                Some(Say::Ok(result)) => reply_ok(id, made_for(&request, result)),
                 Some(Say::Error(message)) => error_line(id, message),
                 Some(Say::TmdbSilent(message)) => {
                     reply_error(id, &Refusal::new(RefusalCode::TmdbSilent, message).about("identity"), &[])
                 }
+                Some(Say::Refused(code, message)) => reply_error(id, &Refusal::new(code, message), &[]),
                 Some(Say::Hangup) => continue,
                 None => error_line(id, "unexpected request"),
             };
@@ -225,6 +228,30 @@ fn peer(ipc: MemoryIpc, says: Vec<Say>) -> JoinHandle<Option<Vec<Value>>> {
         }
         requests
     })
+}
+
+/// `result`, and when it is the sheet that `request` asks for with a film or show, a season or a first episode, with
+/// what the engine says of it: what it was made for (`review_doc::made_for`). A sheet that says so itself stays as it
+/// is, and so does the job's own, whose bytes some tests compare.
+fn made_for(request: &Value, result: Value) -> Value {
+    let given = &request["payload"];
+    let is_named = ["identity", "season", "first"].iter().any(|key| given.get(key).is_some());
+    let Ok(mut doc) = serde_json::from_value::<ReviewDoc>(result.clone()) else { return result };
+    if request["type"] != "review" || !is_named || doc.built_for.is_some() {
+        return result;
+    }
+    let identity = given.get("identity").map(|identity| serde_json::from_value(identity.clone()).unwrap());
+    let show = doc.show.as_ref();
+    doc.built_for = Some(BuiltFor {
+        identity: identity.or(doc.identity.tmdb),
+        title: None,
+        year: None,
+        season: show.and_then(|show| show.season),
+        first: show.filter(|show| !matches!(show.first, Some(FirstEpisode::Ask(_)))).map(|show| show.start),
+        another: identity.is_some_and(|identity| Some(identity) != doc.identity.tmdb),
+        all: given["all"] == true,
+    });
+    value_of(&doc)
 }
 
 /// Drops the test's only connector, then returns what the peer read; fails here when lazymkvctl never connected.
@@ -582,7 +609,7 @@ fn replace_asks_for_the_word_replace() {
     let doc = collision_doc();
     let asked = format!(
         "Replace moves the file now at {FINAL} into this job's replaced folder (kept until its retention ends) \
-         and files this film there. Type replace to go on, or anything else to choose again:"
+         and files this movie there. Type replace to go on, or anything else to choose again:"
     );
     let (code, out, err, requests) =
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "r\nreplace\ny\n", true);
@@ -1036,7 +1063,7 @@ fn a_held_job_without_a_terminal_gets_the_hint_to_answer_it() {
 /// Sentence 11, as written.
 const HELD_HINT: &str = "To answer it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and \
                          --yes. An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \
-                         \"identity\" for the film, and \"collision\" for a file already in the library.\n";
+                         \"identity\" for the movie, and \"collision\" for a file already in the library.\n";
 
 #[test]
 fn without_a_terminal_the_hint_names_the_new_ids() {
@@ -1045,7 +1072,7 @@ fn without_a_terminal_the_hint_names_the_new_ids() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(requests, vec![review_request()]);
     assert!(out.ends_with(HELD_HINT), "{out}");
-    assert!(out.contains("\"title\" for a title") && out.contains("\"identity\" for the film"), "{out}");
+    assert!(out.contains("\"title\" for a title") && out.contains("\"identity\" for the movie"), "{out}");
 }
 
 const FILE_AGAIN_LINE: &str = "File it again with these changes?  y yes   n not yet     [Enter = n]";
@@ -1218,7 +1245,7 @@ fn a_filed_job_without_a_terminal_says_how_to_change_it() {
     assert_eq!(requests, vec![review_request()]);
     let said = "To change it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. \
                 An ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, and \"identity\" for the \
-                film.\n";
+                movie.\n";
     assert!(out.starts_with(&review_doc::render(&doc)), "{out}");
     assert!(out.ends_with(said), "{out}");
     assert!(!out.contains("To answer it") && !out.contains("not held"), "{out}");
@@ -1307,13 +1334,13 @@ fn guided_title_answers_send_every_titles_role() {
     }
     assert_eq!(out.matches(CUT_NAME_LINE).count(), 1, "{out}");
     let asked = |key: &str, enter: &str| {
-        format!("title {key} is:  f the film   c a named cut   n not wanted     [Enter = {enter}]\n")
+        format!("title {key} is:  f the movie   c a named cut   n not wanted     [Enter = {enter}]\n")
     };
     assert!(out.contains(&asked(KEY, "f")), "{out}");
     assert!(out.contains(&asked(SECOND, "n")), "{out}");
     // The list says a cut as the sheet does, and the line that gives the answers again names only what differs.
     assert!(out.contains("Your answers:\n  title t01-00802: the cut \"Extended Cut\"\n"), "{out}");
-    assert!(!out.contains("title t00-00801: the film"), "{out}");
+    assert!(!out.contains("title t00-00801: the movie"), "{out}");
     let one_line = format!("lazymkvctl review {JOB} --answer \"{SECOND} title=cut Extended Cut\" --yes");
     assert!(out.ends_with(&format!("{one_line}\n{ACCEPTED}\n")), "{out}");
     assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
@@ -1511,7 +1538,7 @@ fn subtitle_lines_stay_off_standard_error_with_a_titles_point_on_the_sheet() {
 }
 
 /// Phase 4's sentence 4, on a list with no default.
-const QUESTION_4_AS_IT_IS: &str = "Which film or show is this? Type a number from the list, a name to search TMDb \
+const QUESTION_4_AS_IT_IS: &str = "Which movie or show is this? Type a number from the list, a name to search TMDb \
                                    for, or \"movie\" or \"tv\" and a TMDb ID.     [Enter = leave it as it is]";
 
 fn candidate(kind: TmdbKind, id: i64, title: &str, year: Option<i32>) -> IdentityCandidate {
@@ -1524,7 +1551,7 @@ fn identity_point() -> Point {
         kind: PointKind::Identity,
         reasons: vec![ReviewReason::IdentityAmbiguous],
         title_key: None,
-        sentence: "Which film: made-up sentence.".to_string(),
+        sentence: "Which movie: made-up sentence.".to_string(),
         answerable: true,
         items: vec!["identity".to_string()],
         group: Vec::new(),
@@ -1576,10 +1603,10 @@ fn a_number_picks_a_film_of_the_sheets_list() {
     assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
     assert_eq!(identity_in(&requests[2]), the_film(33));
     assert_eq!(out.matches(QUESTION_4_AS_IT_IS).count(), 1, "{out}");
-    assert!(out.contains("3. film   Made Up Three   TMDb 33\n"), "the sheet shows the list: {out}");
+    assert!(out.contains("3. movie   Made Up Three   TMDb 33\n"), "the sheet shows the list: {out}");
     // The list before the question names the film that was picked, and the line that gives it again has the film
     // form, not the number.
-    assert!(out.contains("Your answers:\n  the film: Made Up Three, TMDb 33\n"), "{out}");
+    assert!(out.contains("Your answers:\n  the movie: Made Up Three, TMDb 33\n"), "{out}");
     let one_line = format!("lazymkvctl review {JOB} --answer \"identity=movie 33\" --yes");
     assert!(out.contains(&format!("To give these answers again without the questions:\n{one_line}\n")), "{out}");
     assert!(out.ends_with(&format!("{one_line}\n{ACCEPTED}\n")), "{out}");
@@ -1603,8 +1630,8 @@ fn a_typed_name_searches_tmdb_and_a_number_picks_from_its_results() {
     assert_eq!(kinds(&requests), ["review", "identity_search", "review", "review_action"]);
     assert_eq!(requests[1]["payload"], json!({"job": JOB, "query": "made up"}));
     // The rows are sentence 3's, numbered from 1, and the question is asked again after them.
-    let rows = "1. film   Made Up (2000)   TMDb 500\n2. TV show   Made Up Show (1999)   TMDb 501\n\
-                3. film   Made Up Again   TMDb 502\n";
+    let rows = "1. movie   Made Up (2000)   TMDb 500\n2. TV show   Made Up Show (1999)   TMDb 501\n\
+                3. movie   Made Up Again   TMDb 502\n";
     assert!(out.contains(&format!("{rows}{QUESTION_4_AS_IT_IS}\n")), "{out}");
     assert_eq!(out.matches(QUESTION_4_AS_IT_IS).count(), 2, "{out}");
     // The number picks from the search, not from the sheet's list (whose number 1 is film 11).
@@ -1628,8 +1655,8 @@ fn only_the_first_ten_results_of_a_search_are_listed_and_picked() {
     let then = vec![found(&rows), Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let (code, out, _, requests) = review(&["review", JOB], &doc, then, "row\n11\n10\ny\n", true);
     assert_eq!(code, 0);
-    assert!(out.contains("10. film   Row   TMDb 610\n"), "{out}");
-    assert!(!out.contains("11. film"), "{out}");
+    assert!(out.contains("10. movie   Row   TMDb 610\n"), "{out}");
+    assert!(!out.contains("11. movie"), "{out}");
     assert_eq!(out.matches("That is not one of the choices.\n").count(), 1, "{out}");
     assert_eq!(identity_in(&requests[3]), the_film(610));
 }
@@ -1647,7 +1674,7 @@ fn movie_and_an_id_is_taken_as_typed() {
         assert_eq!(identity_in(&requests[2]), the_film(id), "{typed:?}");
         let one_line = format!("--answer \"identity=movie {id}\" --yes\n");
         assert!(out.contains(&one_line), "{typed:?}: {out}");
-        assert!(out.contains(&format!("Your answers:\n  the film: TMDb {id}\n")), "{typed:?}: {out}");
+        assert!(out.contains(&format!("Your answers:\n  the movie: TMDb {id}\n")), "{typed:?}: {out}");
     }
     // "movie" with anything but an ID is a name to search for.
     let then = vec![found(&[]), Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
@@ -1775,7 +1802,7 @@ fn the_identity_is_asked_before_the_titles_and_the_tracks() {
     assert_eq!(answers_in_action(&requests[2], "refinalise").0.identity, the_film(44));
     // A job whose sheet has no identity point asks no identity.
     let (_, out, _, _) = review(&["review", JOB], &subtitles_doc(), vec![Say::Ok(Value::Null)], "s\nc\ny\n", true);
-    assert!(!out.contains("Which film is this?"), "{out}");
+    assert!(!out.contains("Which movie is this?"), "{out}");
 }
 
 #[test]
@@ -1831,8 +1858,8 @@ fn a_number_of_a_labels_row_is_not_sent_unseen() {
     let (code, out, err, requests) = review(&argv, &doc, vec![], "", false);
     assert_eq!((code, out.as_str(), requests), (2, "", vec![review_request()]));
     let says = "4 is a row found by the disc's label, and that search is made again for each sheet, so its number can \
-                mean another film. It is now: 4. film   Made Up Four (2004)   TMDb 44. To take that one, give --answer \
-                \"identity=movie 44\"";
+                mean another movie. It is now: 4. movie   Made Up Four (2004)   TMDb 44. To take that one, give \
+                --answer \"identity=movie 44\"";
     assert!(err.contains(says), "{err}");
     let (code, out, err, requests) = review(&argv[..4], &doc, vec![], "", false);
     assert_eq!((code, err.as_str(), requests), (0, "", vec![review_request()]));
@@ -1944,9 +1971,9 @@ fn rivals_doc() -> ReviewDoc {
 #[test]
 fn titles_left_as_they_stand_at_one_path_are_said_before_and_after_filing() {
     let before = format!(
-        "Not answered: which title is the film. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n"
+        "Not answered: which title is the movie. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n"
     );
-    let held = "Accepted. The job will be held again until which title is the film is answered.\n";
+    let held = "Accepted. The job will be held again until which title is the movie is answered.\n";
     let (code, out, err, requests) =
         review(&["review", JOB], &rivals_doc(), vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
@@ -1956,6 +1983,7 @@ fn titles_left_as_they_stand_at_one_path_are_said_before_and_after_filing() {
     // An extra is not the film, so only one title is.
     let mut with_an_extra = rivals_doc();
     with_an_extra.titles[1].role = "extra".to_string();
+    with_an_extra.titles[1].items[0].stands = "extra".to_string();
     let (_, out, _, _) = review(&["review", JOB], &with_an_extra, vec![Say::Ok(Value::Null)], "\n\ny\n", true);
     assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
     // The film and a named cut: nothing is left unanswered.
@@ -1972,7 +2000,7 @@ fn the_one_line_form_says_an_approval_will_be_held_again_for_open_titles() {
     let track = item(ItemKind::Subtitle, format!("{KEY} sub 9"), Some(9), "regular", None, &SUBTITLE_WORDS);
     doc.titles[0].items.push(track);
     let answer = format!("{KEY} sub 9=sdh");
-    let held = "Accepted. The job will be held again until which title is the film is answered.\n";
+    let held = "Accepted. The job will be held again until which title is the movie is answered.\n";
     let argv = ["review", JOB, "--answer", &answer, "--yes"];
     let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
     assert_eq!((code, err.as_str(), out.as_str()), (0, "", held));
@@ -1995,8 +2023,8 @@ fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_
     doc.identity.tmdb = None;
     doc.titles[0].final_path = None;
     let before =
-        format!("Not answered: which film this is. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n");
-    let held = "Accepted. The job will be held again until which film this is is answered.\n";
+        format!("Not answered: which movie this is. Filing now would hold the job again.\n{FILE_IT_NOW_LINE}\n");
+    let held = "Accepted. The job will be held again until which movie this is is answered.\n";
     let (code, out, err, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.contains(&before), "{out}");
@@ -2005,6 +2033,26 @@ fn an_open_identity_left_as_it_is_without_a_final_path_is_said_before_and_after_
     let then = vec![Say::Ok(value_of(&doc)), Say::Ok(Value::Null)];
     let (_, out, _, _) = review(&["review", JOB], &doc, then, "1\ny\n", true);
     assert!(!out.contains("Not answered") && out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+}
+
+/// That the film is not known is said also when every title is answered as not wanted, but not when each of them
+/// already stands so.
+#[test]
+fn an_open_identity_is_said_also_when_no_title_is_kept() {
+    let of_no_film = |stands: &str| {
+        let mut doc = titles_doc([stands, stands]);
+        doc.points.insert(0, identity_point());
+        (doc.identity.candidates, doc.identity.tmdb) = (three_listed(), None);
+        for title in &mut doc.titles {
+            (title.role, title.final_path) = (stands.to_string(), None);
+        }
+        doc
+    };
+    let said = "Not answered: which movie this is. Filing now would hold the job again.\n";
+    let (_, out, _, _) = review(&["review", JOB], &of_no_film("feature"), vec![], "\nn\nn\n", true);
+    assert!(out.contains(&format!("{said}{FILE_IT_NOW_LINE}\n")), "{out}");
+    let (_, out, _, _) = review(&["review", JOB], &of_no_film("not_wanted"), vec![], "\n\n\n", true);
+    assert!(!out.contains("which movie this is"), "{out}");
 }
 
 /// LF-R6: the sheet of a film whose library folder is gone does not show the path in it. The film is known, so it is
@@ -2017,7 +2065,7 @@ fn a_known_film_without_a_path_for_its_folder_is_not_said_to_be_unanswered() {
     doc.folder = Some(DocFolder { found: vec![], gone: None, using: None, new, another: false });
     let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
     assert_eq!(code, 0);
-    assert!(!out.contains("which film this is"), "{out}");
+    assert!(!out.contains("which movie this is"), "{out}");
 }
 
 /// A final path can hold a name that somebody gave a folder of the library. The terminal is shown it without the
@@ -2096,7 +2144,7 @@ fn a_known_film_with_no_final_path_is_not_asked_for_again() {
     for doc in [without_a_folder(set_since.clone()), set_since] {
         let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\ny\n", true);
         assert_eq!(code, 0);
-        assert!(!out.contains("which film this is"), "{out}");
+        assert!(!out.contains("which movie this is"), "{out}");
         assert_eq!(out.contains("until a Movies folder is set."), doc.no_library_folder, "{out}");
     }
 }
@@ -2231,7 +2279,7 @@ fn a_refused_sheet_for_another_film_exits_1_and_sends_nothing() {
 
 /// What the guided review says of a job held for its film's length whose sheet does not ask which film it is.
 const ANOTHER_FILM: &str =
-    "If this disc holds another film, press Ctrl+C and run: lazymkvctl review made-up-1 --all";
+    "If this disc holds another movie, press Ctrl+C and run: lazymkvctl review made-up-1 --all";
 
 /// `titles_doc` of a job held for `reasons`, which its titles point carries.
 fn held_for(reasons: Vec<ReviewReason>) -> ReviewDoc {
@@ -2270,8 +2318,8 @@ fn r_remembers_the_film_of_a_job_held_for_its_length() {
     let then = vec![preview, Say::Ok(Value::Null)];
     let (code, out, err, requests) = review(&["review", JOB], &doc, then, "\n\nr\ny\ndiscard\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
-    assert!(!out.contains("Which film"), "{out}");
-    let last = "File it now?  y yes   n not yet   x discard the job   r discard it and remember the film     \
+    assert!(!out.contains("Which movie"), "{out}");
+    let last = "File it now?  y yes   n not yet   x discard the job   r discard it and remember the movie     \
                 [Enter = n]\n";
     let asked = "Discard the job and remember movie 900001?  y yes   n no     [Enter = n]\n";
     assert!(out.contains(&format!("{last}{asked}{ASKED_KNOWN}")), "{out}");
@@ -2303,7 +2351,7 @@ fn how_to_name_another_film_is_not_said_elsewhere() {
     for (case, doc, argv, interactive) in cases {
         let (code, out, err, _) = review(&argv, doc, vec![Say::Ok(Value::Null)], "\n\n\nn\n", interactive);
         assert_eq!((code, err.as_str()), (0, ""), "{case}: {out}");
-        assert!(!out.contains("If this disc holds another film"), "{case}: {out}");
+        assert!(!out.contains("If this disc holds another movie"), "{case}: {out}");
     }
 }
 
@@ -2313,7 +2361,7 @@ fn too_long_for(doc: &ReviewDoc) -> (ReviewDoc, String) {
     let short = ShortFilm { seconds: 6360, runtime_min: 179 };
     again.identity.short = Some(short);
     let point = again.points.iter_mut().find(|point| point.kind == PointKind::Identity).unwrap();
-    point.sentence = format!("Which film: made-up sentence. {}", short_film_line(&short));
+    point.sentence = format!("Which movie: made-up sentence. {}", short_film_line(&short));
     let said = point.sentence.clone();
     (again, said)
 }
@@ -2465,7 +2513,7 @@ fn a_tv_plans_identity_is_not_asked_with_all() {
     let argv = ["review", JOB, "--all"];
     let (code, out, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "y\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(!out.contains("Which film is this?"), "{out}");
+    assert!(!out.contains("Which movie is this?"), "{out}");
     assert_eq!(kinds(&requests), ["review", "review_action"]);
     assert_eq!(requests[1]["payload"], json!({"job": JOB, "action": "approve"}));
 }
@@ -2473,14 +2521,14 @@ fn a_tv_plans_identity_is_not_asked_with_all() {
 /// Sentence 19: the line after the engine's `ok` to an approval after the copy.
 const EXTRACTED: &str = "Accepted. The titles are extracted from the copy now.";
 /// Sentence 20: said at a copy hold when no title is given a role; nothing is sent.
-const NO_TITLE_ANSWERED: &str = "Not answered: which title is the film. Nothing is extracted until it is answered.";
+const NO_TITLE_ANSWERED: &str = "Not answered: which title is the movie. Nothing is extracted until it is answered.";
 
 /// A job held after its copy (T36-R19): two titles, neither standing as anything, each naming a clip of the copy to
 /// play, and only the titles point to answer.
 fn copy_hold_doc() -> ReviewDoc {
     let mut doc = titles_doc(["", ""]);
     doc.held = HeldAs::AfterCopy;
-    doc.points[0].sentence = "Titles: the disc was copied whole. Say which title is the film. Nothing is extracted \
+    doc.points[0].sentence = "Titles: the disc was copied whole. Say which title is the movie. Nothing is extracted \
                               until you do. Each title names a file of the copy to play."
         .to_string();
     for (title, clip) in doc.titles.iter_mut().zip(["00005", "00007"]) {
@@ -2538,7 +2586,7 @@ const SHOWN: [(&str, u32, u32, &[u32]); 3] =
 const EACH_TITLE_LINE: &str =
     "Each title:  Enter = as shown   a number, or 12-13 for two   s2e5 for another season   n not wanted";
 /// Sentence 4 with the list's default.
-const QUESTION_4: &str = "Which film or show is this? Type a number from the list, a name to search TMDb for, or \
+const QUESTION_4: &str = "Which movie or show is this? Type a number from the list, a name to search TMDb for, or \
                           \"movie\" or \"tv\" and a TMDb ID.     [Enter = 1]";
 /// Sentence 17, on a show's sheet.
 const FILE_IT_OR_REMEMBER: &str =
@@ -2641,7 +2689,7 @@ fn show_doc() -> ReviewDoc {
     };
     doc.titles = SHOWN.iter().map(|each| show_title(&show, *each)).collect();
     let mut identity = identity_point();
-    identity.sentence = "Which show: TMDb has two shows and one film called \"Made Up\".".to_string();
+    identity.sentence = "Which show: TMDb has two shows and one movie called \"Made Up\".".to_string();
     let episodes = Point {
         kind: PointKind::Titles,
         reasons: vec![ReviewReason::TvUnmapped],
@@ -3213,7 +3261,7 @@ fn discard_with_remember_sends_the_identity() {
     let (code, out, _, requests) = discarding(&argv, vec![preview, Say::Ok(Value::Null)], "discard\n", true);
     assert_eq!((code, kinds(&requests)), (0, vec!["discard_preview", "discard"]));
     assert_eq!(requests[1]["payload"]["remember"], json!({"kind": "movie", "id": 900403}));
-    let said = "Discarded. The disc is remembered as movie 900403: put it in again and it is planned as a film.\n";
+    let said = "Discarded. The disc is remembered as movie 900403: put it in again and it is planned as a movie.\n";
     assert_eq!(out, format!("{ASKED_KNOWN}{said}"));
 }
 
@@ -3301,7 +3349,22 @@ fn r_remembers_the_film_picked() {
     assert_eq!(kinds(&requests), ["review", "review", "discard_preview", "discard"]);
     assert_eq!(requests[3]["payload"], json!({"job": JOB, "remember": {"kind": "movie", "id": 33}}));
     assert!(out.contains("Discard the job and remember movie 33?  y yes   n no     [Enter = n]\n"), "{out}");
-    assert!(out.contains("r discard it and remember the film"), "{out}");
+    assert!(out.contains("r discard it and remember the movie"), "{out}");
+}
+
+/// After a search, Enter leaves the job's own film, whatever the sheet's list proposed before it: `r` then names that
+/// one, and remembers the one it named.
+#[test]
+fn r_remembers_the_film_it_names_after_a_search() {
+    let mut doc = identity_doc(three_listed());
+    (doc.identity.default, doc.identity.tmdb, doc.not_ripped) = (Some(0), the_film(44), 2);
+    let preview = Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let then = vec![found(&[("movie", 500, "Made Up", None)]), preview, Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "made up\n\nr\ny\ndiscard\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(kinds(&requests), ["review", "identity_search", "discard_preview", "discard"]);
+    assert!(out.contains("Discard the job and remember movie 44?  y yes   n no     [Enter = n]\n"), "{out}");
+    assert_eq!(requests[3]["payload"], json!({"job": JOB, "remember": {"kind": "movie", "id": 44}}));
 }
 
 /// T33-R13 on a show's sheet: a filed show answered with Enter everywhere changes nothing and sends nothing.
@@ -4425,8 +4488,6 @@ fn what_is_left_open_on_a_filed_job_would_hold_it() {
         (gone_doc(&[]), format!("{folder} Filing now looks for the old folder again, and holds the job if it is still \
                                  gone."),
          "lazymkv looks for the old folder again, and holds the job if it is still gone.".to_string()),
-        (collision_doc(), format!("Not answered: {file}. Filing now would hold the job."),
-         format!("The job will be held until {file} is answered.")),
     ];
     for (again, before, after) in cases {
         let then = vec![Say::Ok(value_of(&filed(again))), Say::Ok(Value::Null)];
@@ -4435,13 +4496,21 @@ fn what_is_left_open_on_a_filed_job_would_hold_it() {
         assert!(out.contains(&format!("\n{before}\n{FILE_AGAIN_LINE}\n")), "{out}");
         assert!(out.ends_with(&format!("\nAccepted. {after}\n")), "{out}");
     }
-    // In one line.
-    let mut doc = filed(collision_doc());
-    doc.points.insert(0, identity_point());
-    doc.identity.candidates = three_listed();
+    // A file in the way of the job's own film, beside an answer about a track. In one line too.
+    let doc = with_a_file_at(filed(subtitles_doc()), 0, FINAL);
+    let (code, out, _, _) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "s\n\n\ny\n", true);
+    let before = format!("Not answered: {file}. Filing now would hold the job.");
+    let after = format!("Accepted. The job will be held until {file} is answered.\n");
+    assert!(out.contains(&format!("\n{before}\n{FILE_AGAIN_LINE}\n")) && out.ends_with(&after), "{out}");
+    let answer = format!("{KEY} sub 9=sdh");
+    let argv = ["review", JOB, "--answer", &answer, "--yes"];
+    let one_line = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, one_line.0, one_line.1), (0, 0, after));
+    // It is in no other film's way (RF-R17).
+    let doc = with_a_file_at(first, 0, FINAL);
     let argv = ["review", JOB, "--answer", "identity=3", "--yes"];
     let (code, out, _, _) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
-    assert_eq!((code, out), (0, format!("Accepted. The job will be held until {file} is answered.\n")));
+    assert_eq!((code, out), (0, format!("{REFILED}\n")));
 }
 
 /// LF-R14: a filed job is asked too. Enter, and the folder it is filed in, change nothing; another one files it again.
@@ -4567,12 +4636,12 @@ fn a_job_held_after_its_copy_is_not_asked_for_the_folder() {
 fn the_hint_names_the_folder_where_it_is_asked() {
     let (_, out, _, _) = review(&["review", JOB], &folder_doc(&[BY_HAND]), vec![], "", false);
     let held = "To answer it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. An \
-                ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, \
+                ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the movie, \
                 \"collision\" for a file already in the library, and \"folder\" for the folder in your library.\n";
     assert!(out.ends_with(held), "{out}");
     let (_, out, _, _) = review(&["review", JOB], &filed_in(None, &[BY_HAND]), vec![], "", false);
     let filed = "To change it, run lazymkvctl review made-up-1 at a terminal, or give --answer ID=WORD and --yes. An \
-                 ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the film, and \
+                 ID is \"sub 9\" or \"audio 2\" for a track, \"title\" for a title, \"identity\" for the movie, and \
                  \"folder\" for the folder in your library.\n";
     assert!(out.ends_with(filed), "{out}");
 }
@@ -4591,7 +4660,7 @@ fn another_film_and_its_folder_are_answered_in_one_go() {
     assert_eq!(kinds(&requests), ["review", "review", "review_action"]);
     let shown = format!("{QUESTION_4_AS_IT_IS}\n\n{}\n{WHICH_FOLDER}{LEAVES_IT_OPEN}", review_doc::render(&again));
     assert!(out.contains(&shown), "{out}");
-    let listed = "Your answers:\n  the film: Made Up Three, TMDb 33\n  the folder: Made-Up Three (1999)\n";
+    let listed = "Your answers:\n  the movie: Made Up Three, TMDb 33\n  the folder: Made-Up Three (1999)\n";
     assert!(out.contains(listed), "{out}");
     assert_eq!((identity_in(&requests[2]), folder_in(&requests[2])), (the_film(33), using("Made-Up Three (1999)")));
     // The line asks the sheet for the film again, so its number means the same folder.
@@ -4661,7 +4730,7 @@ fn the_settled_folder_of_another_film_is_an_answer_when_it_is_typed() {
     let then = || vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
     let (code, out, err, requests) = review(&["review", JOB], &first, then(), "3\n1\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
-    let listed = "Your answers:\n  the film: Made Up Three, TMDb 33\n  the folder: Made Up Three\n";
+    let listed = "Your answers:\n  the movie: Made Up Three, TMDb 33\n  the folder: Made Up Three\n";
     assert!(out.contains(listed), "{out}");
     let both = |request: &Value| (identity_in_action(request), folder_in(request));
     assert_eq!(both(&requests[2]), (the_film(33), using("Made Up Three")));
@@ -4691,7 +4760,7 @@ fn enter_takes_the_only_folder_of_another_films_sheet() {
     let heads: Vec<&str> = out.lines().filter(|line| line.starts_with("Title ")).collect();
     assert_eq!(heads, ["Title t00-00801:", "Title t01-00802:", "Title t00-00801:"]);
     assert!(out.contains(&format!("{WHICH_FOLDER}{TAKES_1}")), "{out}");
-    let listed = "Your answers:\n  the film: Made Up Three, TMDb 33\n  the folder: Made Up Three\nTitle t00-00801:\n";
+    let listed = "Your answers:\n  the movie: Made Up Three, TMDb 33\n  the folder: Made Up Three\nTitle t00-00801:\n";
     assert!(out.contains(listed), "{out}");
     let answers = answers_in(&requests[2]).0;
     assert_eq!((answers.identity, answers.folder), (the_film(33), using("Made Up Three")));
@@ -5057,17 +5126,11 @@ fn a_shows_files_are_named_in_the_folder_that_is_answered() {
 /// answered: nothing is filed at that path then.
 #[test]
 fn a_shows_collision_in_a_folder_that_is_left_is_not_asked() {
-    let mut doc = settled_show("Made-Up");
-    let key = doc.titles[1].key.clone();
-    let mut colliding = item(ItemKind::Collision, format!("{key} collision"), None, "", None, &COLLISION_WORDS);
-    colliding.title = doc.titles[1].scan_title;
-    doc.titles[1].items.push(colliding.clone());
-    let sentence = "Already in the library: made-up sentence.";
-    let mut asks = point(PointKind::Collision, ReviewReason::PathCollision, sentence, true, &[&colliding]);
-    asks.title_key = Some(key);
-    doc.points.push(asks);
-    let question = format!("{}\n", review_doc::question(&colliding));
-    let left = format!("Not answered: the file at {FINAL}. Filing now would hold the job again.\n");
+    let doc = settled_show("Made-Up");
+    let path = doc.titles[1].episode.as_ref().unwrap().file.clone().unwrap();
+    let doc = with_a_file_at(doc, 1, &path);
+    let question = format!("{}\n", review_doc::question(doc.titles[1].items.last().unwrap()));
+    let left = format!("Not answered: the file at {path}. Filing now would hold the job again.\n");
     for (folder, asked) in [("", true), ("1", true), ("2", false), ("new", false)] {
         let stdin = format!("\n\n{folder}\n\n\n\n{}n\n", if asked { "\n" } else { "" });
         let (code, out, err, _) = review(&["review", JOB], &doc, vec![], &stdin, true);
@@ -5119,4 +5182,316 @@ fn a_film_picked_at_a_filed_show_files_it_again() {
     let (code, out, _, requests) = review(&["review", JOB], &doc, then, "movie 33\ny\n", true);
     assert_eq!((code, kinds(&requests)), (0, vec!["review", "review", "review_action"]), "{out}");
     assert_eq!(identity_in_action(&requests[2]), the_film(33));
+}
+
+// ---- The questions both programs share (the review page's answers, task 8) ----
+
+/// `doc` with a file in the way of the title at `at`, whose point is the last one of the sheet.
+fn with_a_file_at(mut doc: ReviewDoc, at: usize, path: &str) -> ReviewDoc {
+    let title = &mut doc.titles[at];
+    let mut colliding = item(ItemKind::Collision, format!("{} collision", title.key), None, "", None, &COLLISION_WORDS);
+    colliding.title = title.scan_title;
+    (colliding.path, colliding.describe) = (Some(path.to_string()), path.to_string());
+    title.items.push(colliding.clone());
+    let sentence = "Already in the library: made-up sentence.";
+    let mut asks = point(PointKind::Collision, ReviewReason::PathCollision, sentence, true, &[&colliding]);
+    asks.title_key = Some(title.key.clone());
+    doc.points.push(asks);
+    doc
+}
+
+/// `show_doc` with a file at the path of its second title, episode 14 of season 3.
+fn show_with_a_file_in_the_way() -> ReviewDoc {
+    let doc = show_doc();
+    let path = doc.titles[1].episode.as_ref().unwrap().file.clone().unwrap();
+    with_a_file_at(doc, 1, &path)
+}
+
+/// Whether the file in the way of the title `key` was asked about and said to be unanswered: both or neither.
+fn asks_about_the_file(out: &str, doc: &ReviewDoc, key: &str) -> bool {
+    let items = doc.titles.iter().filter(|title| title.key == key).flat_map(|title| &title.items);
+    let file = items.clone().find(|item| item.kind == ItemKind::Collision).unwrap();
+    let asked = out.contains(&format!("{}\n", review_doc::question(file)));
+    let left = format!("Not answered: the file at {}. Filing now would hold the job", review_doc::shown_path(file));
+    assert_eq!(asked, out.contains(&left), "{out}");
+    asked
+}
+
+/// RF-R17: a title that gets another number is not filed at the path of the file that is there, so it is not asked
+/// about, nor said to be unanswered.
+#[test]
+fn a_file_is_not_asked_about_once_its_episode_has_another_number() {
+    let doc = show_with_a_file_in_the_way();
+    // The show, the season, each line and, where it is asked, the file.
+    for (typed, asked) in [("", true), ("14", true), ("16", false), ("n", false)] {
+        let stdin = format!("\n\n\n{typed}\n\n{}y\n", if asked { "\n" } else { "" });
+        let (code, out, err, requests) =
+            review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], &stdin, true);
+        assert_eq!((code, err.as_str(), kinds(&requests).len()), (0, "", 2), "{typed:?}: {out}");
+        assert_eq!(asks_about_the_file(&out, &doc, SECOND), asked, "{typed:?}: {out}");
+        assert_eq!(out.ends_with(&format!("\n{ACCEPTED}\n")), !asked, "{typed:?}: {out}");
+    }
+}
+
+/// RF-R17 for a season: one that a title is given by itself, and one that is answered for the disc, whose sheet can
+/// still hold the file at the old path.
+#[test]
+fn a_file_is_not_asked_about_once_its_episode_is_in_another_season() {
+    let doc = show_with_a_file_in_the_way();
+    let (code, out, _, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\ns2e14\n\ny\n", true);
+    assert_eq!((code, kinds(&requests).len()), (0, 2), "{out}");
+    assert!(!asks_about_the_file(&out, &doc, SECOND), "{out}");
+
+    let mut again = doc.clone();
+    let show = again.show.as_mut().unwrap();
+    show.season = Some(2);
+    for title in &mut again.titles {
+        title.episode.as_mut().unwrap().season = Some(2);
+    }
+    let then = vec![Say::Ok(value_of(&again)), Say::Ok(Value::Null)];
+    let (code, out, _, requests) = review(&["review", JOB], &doc, then, "\n2\n\n\n\ny\n", true);
+    assert_eq!((code, kinds(&requests)), (0, vec!["review", "review", "review_action"]), "{out}");
+    assert!(!asks_about_the_file(&out, &again, SECOND), "{out}");
+    assert_eq!(episodes_in(&requests[2]).1, Some(2));
+}
+
+/// RF-R17 for a version: a title that gets a name is filed beside the file that is there.
+#[test]
+fn a_file_is_not_asked_about_once_its_version_has_another_name() {
+    let doc = with_a_file_at(titles_doc(["feature", "not_wanted"]), 0, FINAL);
+    for (typed, asked) in [("", true), ("f", true), ("c\nExtended Cut", false), ("n", false)] {
+        let stdin = format!("{typed}\nf\n{}y\n", if asked { "\n" } else { "" });
+        let (code, out, err, requests) =
+            review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], &stdin, true);
+        assert_eq!((code, err.as_str(), kinds(&requests).len()), (0, "", 2), "{typed:?}: {out}");
+        assert_eq!(asks_about_the_file(&out, &doc, KEY), asked, "{typed:?}: {out}");
+    }
+}
+
+/// RF-R16: at a hold after the copy the movie that Enter leaves is sent, or the job would be held for it again once its
+/// titles are extracted. The user named nothing by it. In one line only what was given is sent.
+#[test]
+fn after_a_whole_copy_enter_at_the_movie_sends_it() {
+    let mut doc = copy_hold_doc();
+    doc.points.insert(0, identity_point());
+    doc.identity.candidates = three_listed();
+    let then = || vec![Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then(), "\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let (sent, _) = answers_in(&requests[1]);
+    assert_eq!((sent.identity, sent.titles.len()), (the_film(900001), 1), "{out}");
+    assert_eq!(named_in(&requests[1]), [(format!("{KEY} title"), "feature".to_string())]);
+    let copied = copied_line_request(&out, &doc, then());
+    assert_eq!(but_for_named(&copied), but_for_named(&requests[1]));
+
+    let one = format!("{KEY} title=feature");
+    let (code, _, _, requests) = review(&["review", JOB, "--answer", &one, "--yes"], &doc, then(), "", false);
+    assert_eq!((code, identity_in(&requests[1])), (0, None));
+    // At the gate the job is not held again for it.
+    doc.held = HeldAs::Gate;
+    let (_, _, _, requests) = review(&["review", JOB], &doc, then(), "\nf\nn\ny\n", true);
+    assert_eq!(identity_in(&requests[1]), None);
+}
+
+/// The engine's refusal of an answer to a sheet that is no longer the job's.
+const OLD_SHEET: &str = "Made-up sentence: this job changed since its sheet was made.";
+/// What is said before the new sheet.
+const CHANGED_MEANWHILE: &str =
+    "This job changed while you were answering, so nothing was sent. Here are its questions as they are now.";
+
+fn stamped(mut doc: ReviewDoc, stamp: &str) -> ReviewDoc {
+    doc.stamp = Some(stamp.to_string());
+    doc
+}
+
+/// A job that is decided again while the user answers: nothing was sent, so its new sheet is asked from the beginning,
+/// as often as it is needed. The answers to the old sheet are not carried over.
+#[test]
+fn a_job_that_changed_meanwhile_starts_again_with_its_new_sheet() {
+    let old = || Say::Refused(RefusalCode::OutOfDate, OLD_SHEET);
+    let (first, second, third) =
+        (stamped(subtitles_doc(), "0a-0b"), stamped(collision_doc(), "0a-0c"), stamped(subtitles_doc(), "0a-0d"));
+    let sheet = |doc: &ReviewDoc| Say::Ok(value_of(doc));
+    let then = vec![old(), sheet(&second), old(), sheet(&third), Say::Ok(Value::Null)];
+    let stdin = "s\n\ny\nk\ny\n\nc\ny\n";
+    let (code, out, err, requests) = review(&["review", JOB, "--all"], &first, then, stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let expected = ["review", "review_action", "review", "review_action", "review", "review_action"];
+    assert_eq!(kinds(&requests), expected);
+    for at in [2, 4] {
+        assert_eq!(requests[at]["payload"], json!({"job": JOB, "all": true}));
+    }
+    for (at, stamp) in [(1, "0a-0b"), (3, "0a-0c"), (5, "0a-0d")] {
+        assert_eq!(requests[at]["payload"]["stamp"], stamp);
+    }
+    assert_eq!(out.matches(CHANGED_MEANWHILE).count(), 2, "{out}");
+    for doc in [&second, &third] {
+        let shown = format!("\n{CHANGED_MEANWHILE}\n\n{}\n", review_doc::render(doc));
+        assert!(out.contains(&shown), "{out}");
+    }
+    let (sent, _) = answers_in(&requests[5]);
+    let commentary = SubtitleTrackOverride { title: 2, stream: 10, action: SubtitleOverride::Commentary };
+    assert_eq!(sent, Overrides { subtitles: vec![commentary], ..Overrides::default() });
+    assert!(out.ends_with(&format!("{ACCEPTED}\n")), "{out}");
+    // The input that ends at the new sheet ends the program as at any question.
+    let then = vec![old(), sheet(&second)];
+    let (code, out, err, requests) = review(&["review", JOB], &first, then, "s\n\ny\n", true);
+    assert_eq!((code, err.as_str(), kinds(&requests).len()), (0, "", 3), "{out}");
+    assert!(out.ends_with("\nNothing was changed.\n"), "{out}");
+}
+
+/// The new sheet cannot be had: the user typed the last word, so that nothing was sent is said before the reason.
+#[test]
+fn a_new_sheet_that_cannot_be_had_ends_the_review_after_saying_that_nothing_was_sent() {
+    let doc = stamped(subtitles_doc(), "0a-0b");
+    let mut of_a_newer_engine = value_of(&doc);
+    of_a_newer_engine["format"] = json!("made-up-format");
+    let preview = || Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let discarded = vec!["review", "discard_preview", "discard", "review"];
+    let failures = || {
+        [
+            (Say::Error("job made-up-1 is not held"), 1, "lazymkvctl: job made-up-1 is not held\n".to_string()),
+            (Say::Hangup, 4, "lazymkvctl: the engine closed the connection before replying\n".to_string()),
+            (Say::Ok(of_a_newer_engine.clone()), 4, format!("{}\n", super::UNREADABLE_DOCUMENT)),
+        ]
+    };
+    for (stdin, before, asked) in [
+        ("s\n\ny\n", vec![], vec!["review", "review_action", "review"]),
+        ("s\n\nx\ndiscard\n", vec![preview], discarded),
+    ] {
+        for (failure, code, error) in failures() {
+            let mut then: Vec<Say> = before.iter().map(|say| say()).collect();
+            then.extend([Say::Refused(RefusalCode::OutOfDate, OLD_SHEET), failure]);
+            let (exit, out, err, requests) = review(&["review", JOB], &doc, then, stdin, true);
+            assert_eq!((exit, err, kinds(&requests)), (code, error, asked.clone()), "{out}");
+            let said = "\nThis job changed while you were answering, so nothing was sent.\n";
+            assert!(out.ends_with(said), "{out}");
+        }
+    }
+}
+
+/// A proposal that the sheet shows and the answers do not allow is refused, and the title is asked again: Enter is not
+/// taken as no answer without a word.
+#[test]
+fn a_proposed_film_that_is_refused_is_asked_again() {
+    let mut doc = proposed_doc(["feature", "feature"]);
+    doc.titles[0].missing_from_copy = true;
+    let question = format!("{}\n", review_doc::question(&doc.titles[0].items[0]));
+    let refusal = "title 2 is not in the copy's scan, so it cannot be extracted\n";
+    let (code, out, err, requests) =
+        review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\nn\nf\ny\n", true);
+    assert!(out.contains(&format!("{question}{refusal}{question}")), "{out}");
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    use lazymkv_core::remembered::TitleRole;
+    assert_eq!(roles_in(&requests[1]), vec![(2, TitleRole::Ignored), (3, TitleRole::Feature)]);
+}
+
+/// The same for a discard: the user sees the new sheet before the copy is deleted.
+#[test]
+fn a_discard_of_a_job_that_changed_meanwhile_starts_again_with_its_new_sheet() {
+    let (mut first, second) = (stamped(rip_doc(), "0a-0b"), stamped(subtitles_doc(), "0a-0c"));
+    first.not_ripped = 1;
+    let preview = || Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    for typed in ["x\n", "r\ny\n"] {
+        let old = Say::Refused(RefusalCode::OutOfDate, OLD_SHEET);
+        let then = vec![preview(), old, Say::Ok(value_of(&second)), preview(), Say::Ok(Value::Null)];
+        let stdin = format!("{typed}discard\n\n\nx\ndiscard\n");
+        let (code, out, err, requests) = review(&["review", JOB], &first, then, &stdin, true);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        let expected = ["review", "discard_preview", "discard", "review", "discard_preview", "discard"];
+        assert_eq!(kinds(&requests), expected);
+        assert!(out.contains(&format!("\n{CHANGED_MEANWHILE}\n\n{}\n", review_doc::render(&second))), "{out}");
+        assert_eq!(requests[5]["payload"], json!({"job": JOB, "stamp": "0a-0c"}));
+        assert!(out.ends_with(&format!("{DISCARDED_LINE}\n")), "{out}");
+    }
+}
+
+/// Every other refusal ends the review with the engine's text.
+#[test]
+fn a_job_that_was_answered_elsewhere_ends_the_review() {
+    const ANSWERED: &str = "Made-up sentence: this job was answered already.";
+    let doc = stamped(subtitles_doc(), "0a-0b");
+    let said = format!("lazymkvctl: {ANSWERED}\n");
+    let refused = || Say::Refused(RefusalCode::AnsweredAlready, ANSWERED);
+    let preview = Say::Ok(json!({"bytes": 41_300_000_000u64, "files": 3}));
+    let rows = [
+        ("s\n\ny\n", vec![refused()], vec!["review", "review_action"]),
+        ("\n\nx\ndiscard\n", vec![preview, refused()], vec!["review", "discard_preview", "discard"]),
+    ];
+    for (stdin, then, asked) in rows {
+        let (code, out, err, requests) = review(&["review", JOB], &doc, then, stdin, true);
+        assert_eq!((code, err.as_str(), kinds(&requests)), (1, said.as_str(), asked), "{out}");
+        assert!(!out.contains(CHANGED_MEANWHILE), "{out}");
+    }
+}
+
+/// One command answers one sheet: it is not sent again for the new one, whose numbers may mean something else.
+#[test]
+fn the_one_line_form_reports_an_old_sheet() {
+    let doc = stamped(subtitles_doc(), "0a-0b");
+    let answer = format!("{KEY} sub 9=sdh");
+    let argv = ["review", JOB, "--answer", &answer, "--yes"];
+    let again = "Run the same command again to answer the sheet as it is now.\n";
+    let rows = [
+        (RefusalCode::OutOfDate, format!("lazymkvctl: {OLD_SHEET}\n{again}")),
+        (RefusalCode::AnsweredAlready, format!("lazymkvctl: {OLD_SHEET}\n")),
+    ];
+    for (code, said) in rows {
+        let (exit, out, err, requests) = review(&argv, &doc, vec![Say::Refused(code, OLD_SHEET)], "", false);
+        assert_eq!((exit, out.as_str(), err), (1, "", said));
+        assert_eq!(kinds(&requests), ["review", "review_action"]);
+    }
+}
+
+/// RF-E26: two tracks that are both to play first are sent as they were given, and the engine refuses them.
+#[test]
+fn two_tracks_that_are_to_play_first_are_both_sent() {
+    let doc = audio_doc();
+    let refused = || vec![Say::Refused(RefusalCode::TwoFirst, "Made-up sentence: two default tracks.")];
+    let (one, two) = (format!("{KEY} audio 1=default"), format!("{KEY} audio 8=default"));
+    let argv = ["review", JOB, "--answer", &one, "--answer", &two, "--yes"];
+    let rows = [(vec!["review", JOB], "p\np\ny\n", true), (argv.to_vec(), "", false)];
+    for (argv, stdin, interactive) in rows {
+        let (code, _, err, requests) = review(&argv, &doc, refused(), stdin, interactive);
+        assert_eq!((code, err.as_str()), (1, "lazymkvctl: Made-up sentence: two default tracks.\n"));
+        let first = |stream: u32, order: u32| AudioTrackOverride {
+            title: 2,
+            stream,
+            action: AudioOverride::Keep { order: Some(order), default: true },
+        };
+        assert_eq!(answers_in(&requests[1]).0.audio, [first(1, 0), first(8, 1)]);
+    }
+}
+
+/// After a search Enter leaves the show as it is, also where the list proposed another one before it.
+#[test]
+fn after_a_whole_copy_a_search_and_enter_send_the_jobs_own_show() {
+    let mut doc = copied(show_doc());
+    doc.identity.tmdb = Some(OTHER_SHOW);
+    let then = vec![found(&[("tv", 900499, "Made Up Else", None)]), Say::Ok(Value::Null)];
+    let (code, out, err, requests) = review(&["review", JOB], &doc, then, "made up\n\n\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let sent = requests.last().unwrap();
+    assert_eq!(identity_in(sent), Some(OTHER_SHOW));
+    assert!(!named_in(sent).iter().any(|(id, _)| id == "identity"), "{sent}");
+    // So it is where the sheet does not ask which show it is, though its list starts with another one.
+    doc.points.retain(|point| point.kind != PointKind::Identity);
+    let first = &doc.identity.candidates[doc.identity.default.unwrap()];
+    assert_ne!((first.kind, first.id), (OTHER_SHOW.kind, OTHER_SHOW.id));
+    let (code, out, err, requests) = review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "\n\n\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let sent = requests.last().unwrap();
+    assert_eq!(identity_in(sent), Some(OTHER_SHOW));
+    assert!(!named_in(sent).iter().any(|(id, _)| id == "identity"), "{sent}");
+}
+
+/// A track that the user names in one command is sent also where the sheet only suggests to leave its title out.
+#[test]
+fn a_track_of_a_title_suggested_as_not_wanted_is_sent_in_one_line() {
+    let argv = ["review", JOB, "--answer", "t00-00801 sub 4=sdh", "--yes"];
+    let (code, _, err, requests) = review(&argv, &left_out_doc(), vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let sdh = |title| (title, 4, SubtitleOverride::Keep { role: SubtitleRole::Sdh });
+    assert_eq!(subtitles_in(&requests[1]), [sdh(1), sdh(2), sdh(3)]);
 }

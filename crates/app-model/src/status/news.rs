@@ -57,16 +57,18 @@ impl Shown {
     }
 }
 
-/// What is said when `now` takes the place of `before`, None for nothing: the sign's new state, what has come to wait
-/// for the user, and how a check of the user's ended. Never the percentage. In a window `before` is the page that was
-/// drawn last ([`Shown`]).
+/// What is said when `now` takes the place of `before`, None for nothing: what happened to the disc whose page was
+/// open, the sign's new state, what has come to wait for the user, and how a check of the user's ended. Never the
+/// percentage. In a window `before` is the page that was drawn last ([`Shown`]).
 ///
 /// `last` is what was said last. A screen reader hears only of a text that changes, so the same news once more end in a
 /// space, which nobody hears.
 pub fn news(before: &Status, now: &Status, last: &str) -> Option<String> {
     let new_state = |title: &str, state: &str| filled(words::NEW_STATE, &[("title", title), ("state", state)]);
     let new_sign = now.said != before.said;
-    let mut news = Vec::new();
+    let banner = |status: &Status| status.banner.as_ref().map(|banner| banner.text.clone());
+    // First what the user did themselves.
+    let mut news: Vec<String> = banner(now).filter(|_| banner(now) != banner(before)).into_iter().collect();
     if new_sign {
         news.push(now.said.clone());
     }

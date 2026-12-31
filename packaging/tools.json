@@ -50,6 +50,11 @@
       } }
   },
   "menu_launch": { "verified": { "date": "2026-12-28", "inputs_sha256": "1ed27920dcd7efb88c706d10d50a6ded85a1957a24c36cb7a82e03edf8bb337d" } },
+  "inno_setup": {
+    "version": "7.1.1",
+    "url": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
+    "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+  },
   "models": {
     "text-detection.onnx": { "url": "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
                              "sha256": "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe" },

@@ -18,7 +18,7 @@ use crate::tracks::subtitle::SubtitleFacts;
 use crate::tracks::SoundKind;
 
 /// The key of `Movie`'s one title.
-pub(super) const MOVIE: &str = "t00-00800";
+pub(crate) const MOVIE: &str = "t00-00800";
 const NO_SOUND: &str = "title t00-00800 would have no sound. Keep at least one of its sound tracks.";
 /// The same while another title of the sheet would be filed.
 const NO_SOUND_OF_TWO: &str = "title t00-00800 would have no sound. Keep at least one of its sound tracks, or say that \
@@ -30,25 +30,25 @@ const USE_ALL: &str = " To see its sound tracks in other languages too: lazymkvc
 
 pub(super) const SPA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
-pub(super) const GER_AC3_2CH: &[(u32, &str)] =
+pub(crate) const GER_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
-pub(super) const FRA_AC3_6CH: &[(u32, &str)] =
+pub(crate) const FRA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "fra"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
 /// A sound track without a language.
 pub(super) const NAMELESS_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
 /// The disc's flags of a commentary and of a description for blind viewers, and MakeMKV's of a simpler copy.
-pub(super) const COMMENTARY: &str = "1";
-pub(super) const DESCRIPTION: &str = "4";
-pub(super) const SIMPLER_COPY: &str = "2048";
+pub(crate) const COMMENTARY: &str = "1";
+pub(crate) const DESCRIPTION: &str = "4";
+pub(crate) const SIMPLER_COPY: &str = "2048";
 
 /// `stream` with these flags.
-pub(super) fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
+pub(crate) fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
     stream.iter().copied().chain([(22, flags)]).collect()
 }
 
 /// Today's rules as a group, with these changes.
-pub(super) fn group(changes: &[(Key, &str)]) -> Keep {
+pub(crate) fn group(changes: &[(Key, &str)]) -> Keep {
     let mut keep = todays_answers();
     for (key, value) in changes {
         keep.set(*key, Some(value)).unwrap();
@@ -56,7 +56,7 @@ pub(super) fn group(changes: &[(Key, &str)]) -> Keep {
     keep
 }
 
-pub(super) fn sound_id(stream: u32) -> String {
+pub(crate) fn sound_id(stream: u32) -> String {
     format!("{MOVIE} audio {stream}")
 }
 
@@ -70,12 +70,12 @@ fn times(count: u32, first: f64) -> Vec<f64> {
 }
 
 /// 1,000 lines of dialogue.
-pub(super) fn dialogue() -> Vec<f64> {
+pub(crate) fn dialogue() -> Vec<f64> {
     times(1000, 10.0)
 }
 
 /// The same dialogue with 200 sounds between its lines.
-pub(super) fn for_the_deaf() -> Vec<f64> {
+pub(crate) fn for_the_deaf() -> Vec<f64> {
     let mut all = dialogue();
     all.extend(times(200, 13.0));
     all.sort_by(f64::total_cmp);
@@ -83,33 +83,33 @@ pub(super) fn for_the_deaf() -> Vec<f64> {
 }
 
 /// 800 lines, none of which starts with one of the dialogue.
-pub(super) fn other_lines() -> Vec<f64> {
+pub(crate) fn other_lines() -> Vec<f64> {
     times(800, 12.5)
 }
 
 /// A movie of one title, `MOVIE`, with what a rip measured of it.
-pub(super) struct Movie {
-    pub(super) disc: Disc,
+pub(crate) struct Movie {
+    pub(crate) disc: Disc,
     plan: Plan,
     /// The event times of its subtitle streams.
-    pub(super) events: BTreeMap<u32, Vec<f64>>,
+    pub(crate) events: BTreeMap<u32, Vec<f64>>,
     /// What the disc's menu calls its sound tracks.
     menu: BTreeMap<u32, MenuConfirmation>,
     /// What the content rule heard on its sound tracks, against the track of the second value.
     heard: (BTreeMap<u32, Verdict>, Option<u32>),
     /// The packet MD5 of its sound tracks.
-    md5: BTreeMap<u32, String>,
-    discdb: Option<DiscDbTitle>,
+    pub(crate) md5: BTreeMap<u32, String>,
+    pub(crate) discdb: Option<DiscDbTitle>,
     text: Option<BTreeMap<u32, Decision>>,
     /// The lines that the file counts of its subtitle streams.
-    counts: BTreeMap<u32, Option<usize>>,
+    pub(crate) counts: BTreeMap<u32, Option<usize>>,
     /// The passes that were due and have no result, with the tracks they leave to the user.
-    pub(super) missing: Vec<MissingPass>,
+    pub(crate) missing: Vec<MissingPass>,
 }
 
 impl Movie {
     /// The movie on a Blu-ray with these streams after the picture (stream 0), and a TMDb original language.
-    pub(super) fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
+    pub(crate) fn of(original: &str, streams: &[&[(u32, &str)]]) -> Movie {
         Movie::on("Blu-ray disc", (16, "00800.mpls"), original, streams)
     }
 
@@ -140,20 +140,20 @@ impl Movie {
         movie
     }
 
-    pub(super) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
+    pub(crate) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
         let (choices, labels) = (vec!["c010".to_string()], vec!["Made-up label".to_string()]);
         self.menu.insert(stream, MenuConfirmation { role, choices, labels });
         self
     }
 
     /// The movie with a sound track that sounds like people talking over the one of `reference`.
-    pub(super) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
+    pub(crate) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
         self.heard = (BTreeMap::from([(stream, Verdict::Commentary)]), Some(reference));
         self
     }
 
     /// The held job of a rip under `keep`, with what `earlier` gives under these answers, and with this job's answers.
-    pub(super) fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
+    pub(crate) fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
         self.held_under(Some(keep), earlier, answers)
     }
 
@@ -174,6 +174,7 @@ impl Movie {
                 verdicts: self.heard.0.clone(),
                 verdict_reference: self.heard.1,
                 md5: self.md5.clone(),
+                discdb: self.discdb.as_ref(),
                 remembered: remembered.map(|title| title.audio.as_slice()),
                 ..AudioFacts::default()
             },
@@ -204,7 +205,7 @@ impl Movie {
     }
 
     /// The held job of a first rip without an answer.
-    pub(super) fn first(&self, keep: &Keep) -> JobRecord {
+    pub(crate) fn first(&self, keep: &Keep) -> JobRecord {
         self.held(keep, None, &Overrides::default())
     }
 
@@ -274,12 +275,12 @@ fn made(
 }
 
 /// The whole sheet of `record` for a job with these answers.
-pub(super) fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+pub(crate) fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
     made(build, true, record, disc, keep)
 }
 
 /// Its sheet without `--all`.
-pub(super) fn short_sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+pub(crate) fn short_sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
     made(build, false, record, disc, keep)
 }
 
@@ -1284,8 +1285,8 @@ fn only_the_user_s_word_reads_as_the_user_s() {
     let commentary = sub_id(4);
     for (movie, mark) in [
         (&by_flag, "dropped: the disc marks it as a director's commentary"),
-        (&by_description, "dropped: its timing does not follow the film's dialogue"),
-        (&by_text, "dropped: its timing does not follow the film's dialogue"),
+        (&by_description, "dropped: its timing does not follow the movie's dialogue"),
+        (&by_text, "dropped: its timing does not follow the movie's dialogue"),
     ] {
         let held = movie.first(&kept);
         let doc = movie.sheet(&held, &kept);

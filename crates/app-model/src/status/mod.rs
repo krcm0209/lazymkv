@@ -10,7 +10,9 @@ mod news;
 mod sign;
 mod waiting;
 
+pub(crate) use cards::with_a_large_letter;
 pub use news::{news, Shown};
+pub(crate) use sign::away_says;
 pub(crate) use waiting::followed_by;
 
 use std::cmp::Reverse;
@@ -22,6 +24,7 @@ use lazymkv_core::job::{State, WaitReason};
 use crate::checks::{title_of_problem, Verdict};
 use crate::link::{Link, LinkPress};
 use crate::picture::{sure_title, Aside, AsideKind, KnownJob, Picture};
+use crate::review::Banner;
 use crate::times::{expected, Clock};
 use crate::words;
 
@@ -36,6 +39,9 @@ pub struct Status {
     pub bulbs: Option<Bulbs>,
     /// The sentence under the bulbs.
     pub note: Option<String>,
+    /// What happened to the disc whose page was open last, above the cards (RP-R17). [`status`] leaves it out: the
+    /// session adds it.
+    pub banner: Option<Banner>,
     /// The cards, from the left.
     pub cards: Vec<Card>,
     /// What the window's bar says of the engine.
@@ -66,6 +72,10 @@ impl Status {
     /// stop the work on it; and a press that comes after the connection was lost would wait for its answer for ever.
     pub fn offers(&self, press: &Press) -> bool {
         let of_press = |button: &PageButton| button.press == *press;
+        let next = self.banner.as_ref().and_then(|banner| banner.next.as_ref());
+        if next.is_some_and(|next| next.press() == *press) {
+            return true;
+        }
         self.cards.iter().any(|card| match &card.body {
             Body::Entries { entries, .. } => entries.iter().flat_map(|entry| &entry.buttons).any(of_press),
             body => body.button().is_some_and(of_press),
@@ -314,7 +324,7 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     let verdict = if problem { Verdict::Problem } else { Verdict::Ok };
     let checked = Checked { times: picture.checks_ended(), verdict };
     let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _, in_line: _ } = front;
-    Status { sign, digits, bulbs, note, cards, running, said: said.in_words(), about, checked }
+    Status { sign, digits, bulbs, note, banner: None, cards, running, said: said.in_words(), about, checked }
 }
 
 /// A title, and what there is to say of it.
@@ -426,7 +436,7 @@ pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
 
 /// `name`, by which the engine calls a disc without a sure title, within a sentence: "The disc …" has a small letter
 /// there.
-fn within_a_sentence(name: String) -> String {
+pub(crate) fn within_a_sentence(name: String) -> String {
     match name.strip_prefix("The disc ") {
         Some(rest) => format!("the disc {rest}"),
         None => name,

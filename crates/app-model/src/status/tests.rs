@@ -136,6 +136,8 @@ fn texts(status: &Status) -> Vec<String> {
         status.said.clone(),
     ];
     texts.extend(status.note.clone());
+    texts.extend(status.banner.iter().map(|banner| banner.text.clone()));
+    texts.extend(status.banner.iter().filter_map(|banner| banner.next.as_ref()).map(|next| next.label()));
     texts.extend(status.digits.rows.iter().flat_map(|(name, said)| [name.to_string(), said.clone()]));
     for card in &status.cards {
         texts.push(card.heading.clone());
@@ -1350,6 +1352,17 @@ fn every_button_of_every_sample_is_offered() {
         assert!(presses.contains(&press), "{press:?}");
     }
     assert!(presses.iter().any(|press| matches!(press, Press::Link(_))));
+}
+
+/// Its button is also there when the list of what waits is not.
+#[test]
+fn the_banner_offers_the_next_disc() {
+    let (_, page) = samples().into_iter().find(|(name, _)| *name == "thanks_for_the_answers").expect("the sample");
+    let alone = Status { cards: Vec::new(), ..page };
+    let next = Press::Answer("kettles".into());
+    assert!(alone.offers(&next) && !alone.offers(&Press::Answer("lighthouse".into())));
+    let banner = alone.banner.clone().map(|banner| Banner { next: None, ..banner });
+    assert!(!Status { banner, ..alone }.offers(&next));
 }
 
 #[test]

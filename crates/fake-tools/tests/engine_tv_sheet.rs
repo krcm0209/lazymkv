@@ -696,7 +696,7 @@ fn a_film_given_alone_on_a_tv_disc_is_refused() {
     let (before, transitions) = (folder_bytes(&h, &id), h.transitions(&id).len());
     let mut c = client(&h);
     let sentence =
-        format!("job {id} has no title that is the film yet. Answer the titles with: lazymkvctl review {id}");
+        format!("job {id} has no title that is the movie yet. Answer the titles with: lazymkvctl review {id}");
     assert_eq!(approve(&mut c, &id, json!({"identity": FILM})), Some(sentence));
     h.settle();
     assert_eq!(h.state_of(&id), "NeedsReview");

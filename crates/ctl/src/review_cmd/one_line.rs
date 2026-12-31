@@ -1,42 +1,43 @@
-use lazymkv_core::lookup::tmdb::TmdbIdentity;
+use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::refusal::Refusal;
 use lazymkv_core::review_doc::{
-    self, identity_row, Answers, IdentityCandidate, Item, ItemKind, FOLDER_ID, IDENTITY_ID, SEASON_ID,
+    self, identity_row, IdentityCandidate, Item, ItemKind, FOLDER_ID, IDENTITY_ID, SEASON_ID,
 };
+use lazymkv_core::review_flow::{By, Given};
 use lazymkv_core::review_tv;
-use serde_json::{json, Value};
 
 use crate::argument_error;
 use crate::engine_cmds::print_refusal;
 
 use super::identity::kind_word;
-use super::{Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE};
+use super::{is_out_of_date, Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE, RUN_IT_AGAIN};
 
 impl Session<'_> {
-    /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet
-    /// (`needs_sheet_again`), `review` is asked again with them first, and without `--yes` that sheet is printed
-    /// (design part 8.2). So it is for a folder given beside another film: its number is one of that film's sheet. A
-    /// filed job whose new sheet says that it cannot be filed again is sent nothing: that sentence is the answer, with
-    /// the exit code of a re-filing that the engine refuses. Without `--yes` the one line that sends the answers is
-    /// then shown, and nothing is sent. A folder answered is named first in both forms (`folder_line`): its number
-    /// does not say which one it is.
+    /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet,
+    /// `review` is asked again with them first, and without `--yes` that sheet is printed (design part 8.2). So it is
+    /// for a folder given beside another film: its number is one of that film's sheet. A filed job whose new sheet says
+    /// that it cannot be filed again is sent nothing: that sentence is the answer, with the exit code of a re-filing
+    /// that the engine refuses. Without `--yes` the one line that sends the answers is then shown, and nothing is sent.
+    /// A folder answered is named first in both forms (`folder_line`): its number does not say which one it is.
+    ///
+    /// Answers to a sheet that is no longer the job's are refused and not sent again: `RUN_IT_AGAIN` says so.
     pub(super) fn on_the_command_line(mut self, options: &Options) -> i32 {
-        let (identity, season) = match self.sheet_given(&options.answers, options.yes) {
-            Ok(given) => given,
-            Err(message) => return argument_error(self.err, "review", &message),
-        };
-        (self.picked, self.season_given) = (identity, season);
-        let identity = identity.or(self.built.identity);
+        if let Err(message) = self.answer_first(&options.answers, options.yes) {
+            return argument_error(self.err, "review", &message);
+        }
         let folder_given = options.answers.iter().any(|(id, _)| id == FOLDER_ID);
-        let its_folders = folder_given && identity != self.built.identity;
-        let asked_again = self.needs_sheet_again(identity, season) || its_folders;
-        if asked_again {
-            if let Err(code) = self.sheet_again(identity, season, None) {
-                return code;
-            }
+        let shows = self.flow.doc().tv || self.flow.identity().is_some_and(|identity| identity.kind == TmdbKind::Tv);
+        // Of another film on a film's sheet nothing but a folder is asked: only what was typed is sent.
+        let wanted = self.flow.wants().filter(|_| shows || folder_given);
+        if let Some(with) = &wanted {
+            match self.ask_for_sheet(with) {
+                Ok(doc) => self.flow.renew(doc),
+                Err(code) => return code,
+            };
             if !options.yes {
                 self.print_sheet();
             }
-            if let Some(reason) = self.doc.cannot_refile.as_deref().filter(|_| self.filed()) {
+            if let Some(reason) = self.flow.doc().cannot_refile.as_deref().filter(|_| self.filed()) {
                 // The sheet that was just printed ends with it.
                 if options.yes {
                     print_refusal(self.err, reason, &[]);
@@ -45,20 +46,19 @@ impl Session<'_> {
             }
         }
         // An identity given as a number of the list is sent as the film or show it named on the first sheet.
-        let named = |id: &str, word: &str| match (id == IDENTITY_ID, identity) {
-            (true, Some(identity)) => format!("{} {}", kind_word(identity.kind), identity.id),
-            _ => word.to_string(),
+        let named = |id: &str, word: &str| match self.flow.given(IDENTITY_ID).filter(|_| id == IDENTITY_ID) {
+            Some(given) => given.word.clone(),
+            None => word.to_string(),
         };
         let words: Vec<(String, String)> =
             options.answers.iter().map(|(id, word)| (self.full_id(id), named(id, word))).collect();
-        if let Err(message) = self.refuse_given(&words) {
-            return argument_error(self.err, "review", &message);
-        }
-        let answers = match self.answers_for(&words) {
+        let answers = self.refuse_given(&words).and_then(|()| {
+            self.flow.answer_typed(&words).and_then(|()| self.flow.answers()).map_err(|refusal| refusal.message)
+        });
+        let answers = match answers {
             Ok(answers) => answers,
             Err(message) => return argument_error(self.err, "review", &message),
         };
-        self.folder = answers.overrides.folder.clone();
         let folder = self.folder_line();
         if !options.yes {
             if let Some(folder) = &folder {
@@ -77,39 +77,42 @@ impl Session<'_> {
             return 0;
         }
         let unchanged = answers.overrides.is_empty() && answers.labels.is_empty();
-        if self.filed() && !asked_again && (unchanged || self.changes_nothing(&words)) {
+        if self.filed() && wanted.is_none() && (unchanged || !self.flow.changes()) {
             let _ = writeln!(self.out, "{NO_CHANGE_FILED}");
             return 0;
         }
-        let mut unanswered = self.unanswered_points(&words);
-        unanswered.extend(self.unanswered_collisions(&words).iter().map(|path| format!("the file at {path}")));
+        let is_title = |id: &String| self.item(id).is_some_and(|item| item.kind == ItemKind::Title);
+        let unanswered = self.unanswered(words.iter().any(|(id, _)| is_title(id)));
         if let Some(folder) = &folder {
             let _ = writeln!(self.out, "{folder}");
         }
-        self.send(&answers, &unanswered)
+        self.send(&answers, &unanswered).unwrap_or_else(|failure| {
+            let is_old = is_out_of_date(&failure);
+            let code = failure.report(self.err);
+            if is_old {
+                let _ = writeln!(self.err, "{RUN_IT_AGAIN}");
+            }
+            code
+        })
     }
 
-    /// The identity and the season `given` names, each read as `answers_of` reads it; None for one not given. Err is
-    /// the refusal of a word that is neither, and with `yes` that of the number of a label's row (`label_row_refused`).
-    fn sheet_given(
-        &self,
-        given: &[(String, String)],
-        yes: bool,
-    ) -> Result<(Option<TmdbIdentity>, Option<u32>), String> {
-        let word = |wanted: &str| given.iter().rev().find(|(id, _)| id == wanted).map(|(_, word)| word.clone());
-        let identity = match word(IDENTITY_ID) {
-            Some(word) => {
-                let answers = review_doc::answers_of(&self.doc, &[(IDENTITY_ID.to_string(), word.clone())])
-                    .map_err(|refusal| refusal.message)?;
-                if let Some(refusal) = self.label_row_refused(&word).filter(|_| yes) {
-                    return Err(refusal);
-                }
-                answers.overrides.identity
+    /// Answers the identity and the season that `given` names, by which the sheet is chosen. Err is the refusal of a
+    /// word that is neither, and with `yes` that of the number of a label's row (`label_row_refused`).
+    fn answer_first(&mut self, given: &[(String, String)], yes: bool) -> Result<(), String> {
+        let word = |wanted: &str| given.iter().rev().find(|(id, _)| id == wanted).map(|(_, word)| word.as_str());
+        let said = |refusal: Refusal| refusal.message;
+        if let Some(word) = word(IDENTITY_ID) {
+            self.flow.answer(IDENTITY_ID, word, By::User).map_err(said)?;
+            if let Some(refusal) = self.label_row_refused(word).filter(|_| yes) {
+                return Err(refusal);
             }
-            None => None,
-        };
-        let season = word(SEASON_ID).map(|word| review_tv::season_answer(&word)).transpose();
-        Ok((identity, season.map_err(|refusal| refusal.message)?))
+        }
+        if let Some(word) = word(SEASON_ID) {
+            review_tv::season_answer(word).map_err(said)?;
+            // The season of a film is refused with the other answers.
+            let _ = self.flow.answer(SEASON_ID, word, By::User);
+        }
+        Ok(())
     }
 
     /// Why `word` is not sent unseen when it is the number of a row the search for the disc's label found (PU14-S6).
@@ -117,10 +120,10 @@ impl Session<'_> {
     /// meant another film. None for any other word.
     fn label_row_refused(&self, word: &str) -> Option<String> {
         let number: usize = word.trim().parse().ok()?;
-        let row = self.doc.identity.candidates.get(number.checked_sub(1)?).filter(|row| row.by_label)?;
+        let row = self.flow.doc().identity.candidates.get(number.checked_sub(1)?).filter(|row| row.by_label)?;
         Some(format!(
             "{number} is a row found by the disc's label, and that search is made again for each sheet, so its number \
-             can mean another film. It is now: {}. To take that one, give --answer \"identity={} {}\"",
+             can mean another movie. It is now: {}. To take that one, give --answer \"identity={} {}\"",
             identity_row(number, row),
             kind_word(row.kind),
             row.id
@@ -132,9 +135,10 @@ impl Session<'_> {
     /// title key, with core's refusal and how to give the key. An id with the key of an extra that the sheet only
     /// counts has its key, so core's refusal stands alone.
     fn refuse_given(&self, words: &[(String, String)]) -> Result<(), String> {
-        let ids: Vec<&String> = self.doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
+        let doc = self.flow.doc();
+        let ids: Vec<&String> = doc.titles.iter().flat_map(|title| &title.items).map(|item| &item.id).collect();
         let mut seen: Vec<&str> = Vec::new();
-        for (id, word) in words {
+        for (id, _) in words {
             if seen.contains(&id.as_str()) {
                 return Err(review_doc::named_twice(id).message);
             }
@@ -144,18 +148,17 @@ impl Session<'_> {
             if [IDENTITY_ID, SEASON_ID, FOLDER_ID].contains(&id.as_str()) {
                 continue;
             }
-            let keyed = self.doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)))
-                || review_doc::counted_extra_of(&self.doc, id).is_some();
-            if self.doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
-                let refusal = match review_doc::answers_of(&self.doc, &[(id.clone(), word.clone())]) {
-                    Err(refusal) => refusal.message,
-                    Ok(_) => continue,
-                };
+            let keyed = doc.titles.iter().any(|title| id.starts_with(&format!("{} ", title.key)))
+                || review_doc::counted_extra_of(doc, id).is_some();
+            if doc.titles.len() > 1 && !keyed && !ids.contains(&id) {
+                let refusal = review_doc::no_item(doc, id).message;
                 let example = ids.iter().find(|each| each.ends_with(&format!(" {id}"))).or(ids.first());
-                if let Some(example) = example {
-                    return Err(format!("{refusal} (this job has several titles: give the title key, as in {example})"));
-                }
-                return Err(refusal);
+                return Err(match example {
+                    Some(example) => {
+                        format!("{refusal} (this job has several titles: give the title key, as in {example})")
+                    }
+                    None => refusal,
+                });
             }
         }
         Ok(())
@@ -164,37 +167,36 @@ impl Session<'_> {
     /// The answers that change an item, before `FILE_IT_NOW` (ruling T32-E27; design part 6.3): `Your answers:` and
     /// one line per answer (`review_doc::answer_line`), under each title's line when the job has several titles; or
     /// `NO_CHANGE` when none changes an item (nothing while the folder is left open or no library folder is set: the
-    /// job may then be held again). A film picked at the identity question comes first, as `the film: <film>`, and then
-    /// the folder (`folder_line`).
-    pub(super) fn print_answers(&mut self, words: &[(String, String)], identity: Option<&str>) {
-        let questions = self.questions();
-        let changed: Vec<(&String, &Item, &str)> = questions
+    /// job may then be held again). A film picked at the identity question comes first, as `the movie: <movie>`, and
+    /// then the folder (`folder_line`).
+    pub(super) fn print_answers(&mut self, said: &[(String, Given)], identity: Option<&str>) {
+        let items = self.sheet_items();
+        let changed: Vec<(&String, &Item, &str)> = items
             .iter()
             .filter_map(|(key, item)| {
-                words.iter().find(|(id, _)| *id == item.id).map(|(_, word)| (key, item, word.as_str()))
+                said.iter().find(|(id, _)| *id == item.id).map(|(_, given)| (key, item, given.word.as_str()))
             })
             .collect();
         let folder = self.folder_line();
         if changed.is_empty() && identity.is_none() && folder.is_none() {
             // With no library folder the job does not file as it stands: `say_no_folder` says so.
-            if !self.folder_is_open() && !self.doc.no_library_folder {
+            if !self.folder_is_open() && !self.flow.doc().no_library_folder {
                 let _ = writeln!(self.out, "{NO_CHANGE}");
             }
             return;
         }
         let _ = writeln!(self.out, "Your answers:");
-        if let Some(film) = identity {
-            let _ = writeln!(self.out, "  the film: {film}");
+        if let Some(movie) = identity {
+            let _ = writeln!(self.out, "  the movie: {movie}");
         }
         if let Some(folder) = folder {
             let _ = writeln!(self.out, "{folder}");
         }
-        let mut named: Option<&str> = None;
+        let mut named: Option<String> = None;
         for (key, item, word) in changed {
             // A title's own line names it, so it needs no heading.
-            if item.kind != ItemKind::Title && self.doc.titles.len() > 1 && named != Some(key.as_str()) {
-                let _ = writeln!(self.out, "{}", self.title_line(key));
-                named = Some(key);
+            if item.kind != ItemKind::Title {
+                self.name_title(key, &mut named);
             }
             let _ = writeln!(self.out, "  {}", answer_text(item, word));
         }
@@ -230,24 +232,4 @@ pub(super) fn one_line(job: &str, words: &[(String, String)]) -> Option<String> 
     }
     let answers: String = words.iter().map(|(id, word)| format!("--answer \"{id}={word}\" ")).collect();
     Some(format!("lazymkvctl review {job} {answers}--yes"))
-}
-
-/// The payload of the `review_action` of `action` (`approve`, or `refinalise` for a filed job) with `answers` to the
-/// sheet with `stamp`, by which the engine refuses an answer to an outdated sheet (RF-R3): with no answers, no labels,
-/// nothing that the user named or no stamp it does not carry that key.
-pub(super) fn approval(job: &str, stamp: Option<&str>, answers: &Answers, action: &str) -> Value {
-    let mut payload = json!({"job": job, "action": action});
-    if let Some(stamp) = stamp {
-        payload["stamp"] = json!(stamp);
-    }
-    if !answers.overrides.is_empty() {
-        payload["overrides"] = serde_json::to_value(&answers.overrides).expect("overrides serialise");
-    }
-    if !answers.labels.is_empty() {
-        payload["labels"] = serde_json::to_value(&answers.labels).expect("labels serialise");
-    }
-    if !answers.named.is_empty() {
-        payload["named"] = json!(answers.named);
-    }
-    payload
 }
