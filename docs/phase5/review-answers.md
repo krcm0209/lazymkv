@@ -145,8 +145,9 @@ The plan's own rulings are RF-R1 to RF-R20.
 
 ## The tests
 
-GitHub's run for afbfd1d1 (2026-12-30) passed: 8,771 tests on Ubuntu and 9,012 on Windows. The commits after it add five
-tests. A pull request's run has no macOS job ([docs/ci.md](../ci.md)). On a Mac the tests of the changed crates ran
+GitHub's runs of 2026-12-30 passed. The first half's, for afbfd1d1, had 8,771 tests on Ubuntu and 9,012 on Windows. The
+second half's, for 8d540fb0, had 9,065 and 9,348. The commits after it change two wordings and add one test. A pull
+request's run has no macOS job ([docs/ci.md](../ci.md)). On a Mac the tests of the changed crates ran
 while this was built. Nothing here was tried on the mini PC or with a real disc.
 
 ## What the page's own pull requests have to know
@@ -222,6 +223,11 @@ turned out to be untrue or unclear in some case (RF-E35). All sentences of the p
 | Choose the video that is the movie. | As approved until one is chosen. Then: Say what each video is, or leave it out. | A movie was chosen already |
 | TMDb has no episode 14 in this season, so the file gets no episode name. | As approved, but only for a number that you typed. | A number from the disc list can have a name |
 | TMDb does not have that one. | TMDb has no movie or show with that address or number. | "That one" stood for nothing |
+
+The owner changed two wordings themself (2026-12-30): "Leave it out." says "For any other reason." where another "Leave
+it out." with "It is a commentary" stands beside it, and "for the parts in another language only" is now "only for the
+parts where people speak another language". The design's drawing of the subtitles still has the old words, and so do
+the set-up's questions about what to keep.
 
 ## The words of the terminal's sheet
 

@@ -57,6 +57,10 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
             with("This is an extra.", "Such as a deleted scene or an interview. It goes beside the movie.")
         }
         Does::LeaveOut if item.is_some_and(|item| item.kind == ItemKind::Episode) => text("Leave it out"),
+        // Beside "Leave it out. It is a commentary." it says when it is meant.
+        Does::LeaveOut if field.choices.iter().any(|each| each.does == Does::LeaveOutAsCommentary) => {
+            with("Leave it out.", "For any other reason.")
+        }
         Does::LeaveOut => text("Leave it out."),
         Does::Episode => episode(flow, field),
         Does::Keep => with("Keep it.", &format!("It is the {whose}'s sound.")),
@@ -72,7 +76,7 @@ pub fn choice(flow: &Flow, field: &Field, choice: &Choice) -> ChoiceText {
         Does::LeaveOutAsCommentary => with("Leave it out.", "It is a commentary."),
         Does::KeepUsual => text("Keep it as the usual subtitles."),
         Does::KeepForDeaf => text("Keep it as subtitles for the deaf and hard of hearing."),
-        Does::KeepParts => text("Keep it for the parts in another language only."),
+        Does::KeepParts => text("Keep it only for the parts where people speak another language."),
         Does::KeepFurther => text("Keep it as further subtitles."),
         Does::Both => with("Both.", &both(item)),
         Does::TheNewOne => with("The new one.", &replaced(doc)),

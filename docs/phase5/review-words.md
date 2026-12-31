@@ -280,7 +280,7 @@ One sound track sounds like people talking about the movie.
 | Keep it. | It is the movie's sound. |
 | Keep it and play it first. | |
 | Leave it out. | It is a commentary: people talk about the movie. |
-| Leave it out. | |
+| Leave it out. | For any other reason. |
 
 *English, for 2 speakers.* It is kept as a track for blind viewers.
 
@@ -290,7 +290,7 @@ One sound track sounds like people talking about the movie.
 | Keep it as it is. | It is a track for blind viewers, not the movie's own sound. |
 | Keep it and play it first. | |
 | Leave it out. | It is a commentary: people talk about the movie. |
-| Leave it out. | |
+| Leave it out. | For any other reason. |
 
 ### Other reasons it gives
 
@@ -342,10 +342,10 @@ Two subtitle tracks do not say the same. lazymkv can't tell which one goes with 
 | - | - |
 | Keep it as the usual subtitles. | |
 | Keep it as subtitles for the deaf and hard of hearing. | |
-| Keep it for the parts in another language only. | |
+| Keep it only for the parts where people speak another language. | |
 | Keep it as further subtitles. | |
 | Leave it out. | It is a commentary. |
-| Leave it out. | |
+| Leave it out. | For any other reason. |
 
 ### Two episodes have the same tracks
 
@@ -469,26 +469,26 @@ The page shows every sound track and every subtitle track with a name and what b
 
 ### Subtitles
 
-- It is kept for the parts in another language only. The player turns it on by itself.
-- It is kept for the parts in another language only.
+- It is kept only for the parts where people speak another language. The player turns it on by itself.
+- It is kept only for the parts where people speak another language.
 - It is kept as the usual subtitles.
 - It is kept as subtitles for the deaf and hard of hearing.
 - It is kept as further subtitles.
 - It is kept as a commentary.
 - It is left out. You do not keep subtitles in this language.
 - It is left out. lazymkv found no lines in it.
-- It is left out. It has only the lines for the parts in another language, taken from another track.
+- It is left out. It has only the lines for the parts where people speak another language, taken from another track.
 - It is left out. The disc marks it as a commentary.
 - It is left out. It seems to be a commentary, not what the people in the video say.
 - It is left out. It has far fewer lines than another track.
 - It is left out. The disc has other subtitle tracks like it.
-- It is left out. The disc has another track for the parts in another language.
+- It is left out. The disc has another track for the parts where people speak another language.
 - It is left out. The disc has another track for the deaf and hard of hearing.
 - It is left out. It was left out the last time too.
 - It is left out. You chose that.
 - It is left out. It is for the deaf and hard of hearing, and you keep the usual subtitles.
 - It is left out. It has the usual subtitles, and you keep the ones for the deaf and hard of hearing.
-- It is left out. It is for the parts in another language only, and you leave those out.
+- It is left out. It is only for the parts where people speak another language, and you leave those out.
 - It is left out. You said that it is a commentary.
 
 | What it says | When |

@@ -85,7 +85,7 @@ fn kept_subtitles(role: SubtitleRole, commentary: bool) -> &'static str {
     match role {
         SubtitleRole::Regular => "It is kept as the usual subtitles.",
         SubtitleRole::Sdh => "It is kept as subtitles for the deaf and hard of hearing.",
-        SubtitleRole::Forced => "It is kept for the parts in another language only.",
+        SubtitleRole::Forced => "It is kept only for the parts where people speak another language.",
         SubtitleRole::Special if commentary => "It is kept as a commentary.",
         SubtitleRole::Special | SubtitleRole::Further => "It is kept as further subtitles.",
     }
@@ -139,14 +139,14 @@ fn subtitles_left_out(why: &SubtitleDrop, role: Option<SubtitleRole>) -> &'stati
         SubtitleDrop::OtherLanguage => "You do not keep subtitles in this language.",
         SubtitleDrop::DerivedForcedOnlyEmpty | SubtitleDrop::NoEvents => "lazymkv found no lines in it.",
         SubtitleDrop::DerivedForcedOnlyUnused => {
-            "It has only the lines for the parts in another language, taken from another track."
+            "It has only the lines for the parts where people speak another language, taken from another track."
         }
         SubtitleDrop::DirectorsComments => MARKED_COMMENTARY,
         // Its timing says so, or the disc list, and then nobody compared its lines.
         SubtitleDrop::OutsideDialogueGroup => "It seems to be a commentary, not what the people in the video say.",
         SubtitleDrop::Partial => "It has far fewer lines than another track.",
         SubtitleDrop::ExtraDialogueTrack => "The disc has other subtitle tracks like it.",
-        SubtitleDrop::ExtraForced => "The disc has another track for the parts in another language.",
+        SubtitleDrop::ExtraForced => "The disc has another track for the parts where people speak another language.",
         SubtitleDrop::ClosedCaptionsUnused => "The disc has another track for the deaf and hard of hearing.",
         SubtitleDrop::Remembered => AS_THE_LAST_TIME,
         SubtitleDrop::Reviewed => YOUR_CHOICE,
@@ -157,7 +157,9 @@ fn subtitles_left_out(why: &SubtitleDrop, role: Option<SubtitleRole>) -> &'stati
             }
             _ => "You keep one kind of subtitles for each language, and this is the other kind.",
         },
-        SubtitleDrop::PartsOnly => "It is for the parts in another language only, and you leave those out.",
+        SubtitleDrop::PartsOnly => {
+            "It is only for the parts where people speak another language, and you leave those out."
+        }
         SubtitleDrop::SaidCommentary => SAID_COMMENTARY,
     }
 }

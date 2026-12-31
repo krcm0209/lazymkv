@@ -206,7 +206,7 @@ A card for each track. Where the document marks tracks as in doubt (a possible c
 | **Keep it and play it first.** | `default` |
 | **Keep it as a commentary.** People talk about the movie. *Only where the user keeps commentaries* | `commentary` |
 | **Leave it out.** It is a commentary: people talk about the movie. *Only where they are left out* | `commentary` |
-| **Leave it out.** | `drop` |
+| **Leave it out.** For any other reason. *The line only beside the one above* | `drop` |
 
 "Keep it as it is" is a line of its own because `keep`, when a user picks it for such a track, turns the track into the movie's own sound.
 
@@ -226,10 +226,10 @@ As 6.5, with three lines from each track, taken at the same moments of the movie
 |---|---|
 | **Keep it** as the usual subtitles. | `regular` |
 | **Keep it** as subtitles for the deaf and hard of hearing. | `sdh` |
-| **Keep it** for the parts in another language only. | `forced` |
+| **Keep it** only for the parts where people speak another language. | `forced` |
 | **Keep it** as further subtitles. *Only for a track that stands as such* | `special`, `further` |
 | **Keep it as a commentary.** / **Leave it out.** It is a commentary. *One of the two, as for sound* | `commentary` |
-| **Leave it out.** | `drop` |
+| **Leave it out.** For any other reason. *As for sound* | `drop` |
 
 **A group of episodes** with the same tracks is asked once, for sound and for subtitles: "These 6 episodes have the same tracks. Your answer goes for all of them." A button "Answer for each episode" makes a question of each.
 

@@ -693,7 +693,7 @@ fn a_track_that_is_left_out_has_a_true_reason() {
         (SubtitleDrop::OutsideDialogueGroup, "It seems to be a commentary, not what the people in the video say."),
         // The other track can be left out as well.
         (SubtitleDrop::ClosedCaptionsUnused, "The disc has another track for the deaf and hard of hearing."),
-        (SubtitleDrop::ExtraForced, "The disc has another track for the parts in another language."),
+        (SubtitleDrop::ExtraForced, "The disc has another track for the parts where people speak another language."),
         // Without a look at their timing nobody compared them.
         (SubtitleDrop::ExtraDialogueTrack, "The disc has other subtitle tracks like it."),
         // Also an English track, when no subtitles are wanted.
@@ -701,7 +701,7 @@ fn a_track_that_is_left_out_has_a_true_reason() {
         (SubtitleDrop::Partial, "It has far fewer lines than another track."),
         (
             SubtitleDrop::DerivedForcedOnlyUnused,
-            "It has only the lines for the parts in another language, taken from another track.",
+            "It has only the lines for the parts where people speak another language, taken from another track.",
         ),
     ];
     for (why, sentence) in said {
@@ -1007,6 +1007,27 @@ fn an_episode_is_named_as_tmdb_has_it() {
     assert_eq!(said(Some("s2e14")), text("Season 2, episode 14", None));
     assert_eq!(said(Some("s0e4")), text("Specials, episode 4", None));
     assert_eq!(said(Some("not_wanted")), text("An episode", Some("Type its number.")));
+}
+
+/// Two answers can leave a track out, and the second says when it is meant. One alone needs no reason.
+#[test]
+fn two_ways_to_leave_a_track_out_are_told_apart() {
+    let (mut two, mut one) = (0, 0);
+    for (when, flow) in every_sheet() {
+        for field in flow.questions().iter().flat_map(|question| &question.fields) {
+            let of = |does: Does| field.choices.iter().find(|each| each.does == does);
+            let Some(leave_out) = of(Does::LeaveOut) else { continue };
+            let said = choice(&flow, field, leave_out).more;
+            if of(Does::LeaveOutAsCommentary).is_some() {
+                assert_eq!(said.as_deref(), Some("For any other reason."), "{when}, {}", field.id);
+                two += 1;
+            } else {
+                assert_eq!(said, None, "{when}, {}", field.id);
+                one += usize::from(of(Does::KeepAsCommentary).is_some());
+            }
+        }
+    }
+    assert!(two > 0 && one > 0, "{two} tracks with both, {one} with one");
 }
 
 /// The track is one kind, so its sentence names that one.
