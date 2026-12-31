@@ -57,6 +57,13 @@ pub fn real_user_sid() -> io::Result<String> {
     Ok(user_behind(&own, linked.as_ref()).to_string())
 }
 
+/// Whether this process has the account of the user behind it: false for a raised program under Windows' Administrator
+/// protection, and also when Windows does not give one of the two accounts.
+/// Def: Administrator protection, task 7. Use: `lazymkvctl share-login`, the engine's agent step.
+pub fn runs_as_the_user() -> bool {
+    matches!((own_token(), real_user_sid()), (Ok(own), Ok(user)) if own.user_sid == user)
+}
+
 /// The names behind `account_names`: of the own token's user and of the linked token's, where there is one. Each is
 /// read by itself, so a failure with one does not hide the other. Def: Administrator protection, task 6. Use:
 /// `account_names`.
@@ -513,6 +520,11 @@ mod tests {
     #[test]
     fn the_user_of_a_process_without_the_protection_is_its_own() {
         assert!(real_user_sid().unwrap() == own_token().unwrap().user_sid, "another account than the process's own");
+    }
+
+    #[test]
+    fn a_process_without_the_protection_runs_as_the_user() {
+        assert!(runs_as_the_user());
     }
 
     /// Review round 1 of pull request 3 (R48): `linked_token` opens a token exactly when the token is one half of a

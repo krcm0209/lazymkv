@@ -13,24 +13,35 @@ use crate::{argument_error, Env};
 
 /// Where `share-login` stores a share's login, and how it hides the password as the owner types it (OR-3): the store
 /// is Credential Manager on Windows, and `echo(false)` turns the console's echo of typed input off, `echo(true)` on
-/// again; `echo` does nothing when standard input is not a console. Def: OR-3. Use: OR-3.
+/// again; `echo` does nothing when standard input is not a console. `runs_as_the_user` says whether this program has the
+/// account of the user behind it, whose store is the one the engine reads. Def: OR-3. Use: OR-3.
 pub struct Vault<'a> {
     /// Where the login is stored.
     pub secrets: &'a dyn SecretStore,
     /// Turns the echo of typed input on (true) or off (false).
     pub echo: &'a dyn Fn(bool),
+    /// False for a raised program under Windows' Administrator protection, whose store is another account's, and when
+    /// Windows does not say (`win::runs_as_the_user`). Def: Administrator protection, task 7.
+    pub runs_as_the_user: bool,
 }
 
 /// The message of exit 4 when this build has no Credential Manager, as on Linux and macOS (OR-3). Def: OR-3.
 /// Use: OR-3.
 pub const NO_VAULT: &str = "lazymkvctl share-login: no Credential Manager exists in this build";
 
+/// What `share-login` says, with exit 1, where a login it stored would not be the one the engine reads, or where nothing
+/// can be stored: before its first prompt when this program does not run as the user (Administrator protection), and
+/// after the store refused with `NO_LOGON_SESSION`.
+const CANNOT_STORE: &str = "lazymkvctl share-login: this prompt cannot store a login; \
+    run lazymkvctl share-login in a Command Prompt that is not elevated";
+
 /// The store's refusal that means this logon cannot store a login: Windows' ERROR_NO_SUCH_LOGON_SESSION, which the
 /// elevated half of the mini PC's logon gives after a restart or a sign-out (OR-3).
 const NO_LOGON_SESSION: &str = "(os error 1312)";
 
 /// `share-login` (`argv[0]`); returns the exit code: 0 stored, 1 refused, 2 an argument error, 4 no vault (OR-3).
-/// SHARE is read with `share_of`, so a root below the share names it. The user name is read after its prompt on
+/// SHARE is read with `share_of`, so a root below the share names it. When this program does not run as the user, it
+/// refuses with `CANNOT_STORE` before it asks for anything. The user name is read after its prompt on
 /// standard error, the password after its own with the echo off, and the echo is on again however that read ends. A
 /// line ends at "\n", with one "\r" before it removed and nothing else trimmed; the last line may lack its "\n". The
 /// value `user` "\n" `password` is stored under `share_secret_name(share)`, the entry the engine's share connector
@@ -49,6 +60,10 @@ pub(crate) fn run(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
         let _ = writeln!(env.err, "{NO_VAULT}");
         return 4;
     };
+    if !vault.runs_as_the_user {
+        let _ = writeln!(env.err, "{CANNOT_STORE}");
+        return 1;
+    }
     let _ = write!(env.err, "user name for {share}: ");
     let _ = env.err.flush();
     let user = match read_line(env.stdin) {
@@ -74,10 +89,7 @@ pub(crate) fn run(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
     if let Err(error) = vault.secrets.set(&share_secret_name(&share), &value) {
         refused(env.err, &error);
         if error.contains(NO_LOGON_SESSION) {
-            let _ = writeln!(
-                env.err,
-                "lazymkvctl share-login: this prompt cannot store a login; run lazymkvctl share-login in a Command Prompt that is not elevated"
-            );
+            let _ = writeln!(env.err, "{CANNOT_STORE}");
         }
         return 1;
     }
@@ -138,10 +150,17 @@ mod tests {
         out: String,
         err: String,
         echo: Vec<bool>,
+        /// The bytes of standard input that were not read.
+        unread: usize,
     }
 
-    /// `lazymkvctl <argv>` with `stdin` as standard input and `secrets` as the vault.
+    /// `lazymkvctl <argv>` with `stdin` as standard input and `secrets` as the vault, run as the user.
     fn login(argv: &[&str], stdin: &[u8], secrets: &MemorySecrets) -> Ran {
+        login_as(true, argv, stdin, secrets)
+    }
+
+    /// `login`, with `runs_as_the_user` as the vault says it.
+    fn login_as(runs_as_the_user: bool, argv: &[&str], stdin: &[u8], secrets: &MemorySecrets) -> Ran {
         let scratch = Scratch::new("ctl-share-login");
         let ctx = Ctx::for_test(&scratch.0);
         let calls = RefCell::new(Vec::new());
@@ -150,9 +169,10 @@ mod tests {
         let mut input = stdin;
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
         let env = Env { ctx: &ctx, connector: None, stdin: &mut input, out: &mut out, err: &mut err, interactive: true };
-        let vault = Some(Vault { secrets, echo: &echo });
+        let vault = Some(Vault { secrets, echo: &echo, runs_as_the_user });
         let code = run_with(&argv, env, Parts { vault, ..Parts::default() });
-        Ran { code, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap(), echo: calls.into_inner() }
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        Ran { code, out, err, echo: calls.into_inner(), unread: input.len() }
     }
 
     /// Asserts that `ran` printed neither sentinel.
@@ -244,6 +264,23 @@ mod tests {
         secrets.refuse_sets("Credential Manager refused the entry: other (os error 5)");
         let ran = login(&["share-login", r"\\server\share"], b"user-sentinel\npass sentinel\n", &secrets);
         assert!(ran.err.ends_with("lazymkvctl share-login: Credential Manager refused the entry: other (os error 5)\n"), "{}", ran.err);
+    }
+
+    /// Administrator protection: a raised window has a store of its own, which the engine does not read. So nothing is
+    /// asked for and nothing is stored.
+    #[test]
+    fn share_login_refuses_before_it_asks_when_it_does_not_run_as_the_user() {
+        let secrets = MemorySecrets::new();
+        let stdin = b"user-sentinel\npass sentinel\n";
+        let ran = login_as(false, &["share-login", r"\\server\share"], stdin, &secrets);
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert_eq!(ran.err, concat!(
+            "lazymkvctl share-login: this prompt cannot store a login; ",
+            "run lazymkvctl share-login in a Command Prompt that is not elevated\n",
+        ));
+        assert_eq!(secrets.get(r"share:\\server\share"), None);
+        assert!(ran.echo.is_empty());
+        assert_eq!(ran.unread, stdin.len());
     }
 
     /// OR-3: Linux and macOS, and `run` without a vault, have no Credential Manager.

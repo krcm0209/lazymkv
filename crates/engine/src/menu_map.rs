@@ -208,8 +208,7 @@ impl AgentSeam {
 fn runs_as_the_user() -> bool {
     #[cfg(windows)]
     {
-        use lazymkv_platform::win::{own_token, real_user_sid};
-        matches!((own_token(), real_user_sid()), (Ok(own), Ok(user)) if own.user_sid == user)
+        lazymkv_platform::win::runs_as_the_user()
     }
     #[cfg(not(windows))]
     {

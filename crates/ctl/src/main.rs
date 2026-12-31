@@ -33,7 +33,9 @@ fn main() {
         let _ = lazymkv_platform::win::set_input_echo(on);
     };
     #[cfg(windows)]
-    let vault = Some(lazymkv_ctl::Vault { secrets: &secrets, echo: &echo });
+    let runs_as_the_user = lazymkv_platform::win::runs_as_the_user();
+    #[cfg(windows)]
+    let vault = Some(lazymkv_ctl::Vault { secrets: &secrets, echo: &echo, runs_as_the_user });
     #[cfg(not(windows))]
     let vault = None;
     // `menu-remove` asks the machine whether the launcher beside this program can be changed, and starts it with no
