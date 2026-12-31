@@ -423,8 +423,7 @@ impl Session {
     }
 
     fn open_review(&mut self, job: &str, now_unix: u64) -> Vec<Command> {
-        if self.reviews.is_about(job) {
-            // It is open, and whoever is there stays where they are.
+        if self.reviews.stays_open(job) {
             return vec![Command::ShowPage(self.page_of_the_disc())];
         }
         let is_live = *self.linker.link() == Link::Live;
@@ -2042,6 +2041,27 @@ mod tests {
         assert_eq!(app.on(clicks()), [Command::ShowPage(Page::Review)]);
         assert_eq!(app.review(), away);
         assert!(away.is_some());
+    }
+
+    /// RP-E62. The app had asked by itself for a document. Whoever clicks on a message about that disc then waits for
+    /// it too, though the page stays as it is.
+    #[test]
+    fn a_click_about_the_open_page_waits_for_its_document() {
+        let doc = two_discs()[1].clone();
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let changed = || JobSummary { title: Some("Kettles".into()), ..held(&doc) };
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        let id = asked_by_itself(&app.job(changed()));
+        let before = app.review();
+        assert_eq!(app.on(Event::OpenReview(OTHER.into())), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.review(), before);
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+        // A click that has had its answer waits for nothing that comes later.
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        assert_eq!(app.on(Event::OpenReview(OTHER.into())), [Command::ShowPage(Page::Review)]);
+        let id = asked_by_itself(&app.job(changed()));
+        leads_to_the_status(&mut app, id, &show, "news after the click");
     }
 
     /// RP-R1. The answers so far wait in the app, with what was typed.

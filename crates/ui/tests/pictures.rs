@@ -174,6 +174,10 @@ fn shots() -> Vec<Shot> {
         review(name, "top", &[]);
         review(name, "end", &["end"]);
     }
+    // A disc that lazymkv knows no movie for: only the search stands there. After Next that has the focus, which is the
+    // first stop after the sign, with the sentence that says what lacks.
+    review("which_movie_alone", "top", &[]);
+    review("which_movie_alone_missing", "search", &["tab"]);
     // From the sign past "Play" and the two buttons under it to the first answer, so all that belongs to "Play" is seen
     // above that.
     review("path_copied", "play", &["tab", "tab", "tab", "tab"]);

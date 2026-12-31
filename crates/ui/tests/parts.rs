@@ -1088,6 +1088,7 @@ fn play(path: Option<&str>) -> PlayLine {
         label: words::PLAY_MOVIE.to_owned(),
         place: Some(filled(words::PLACE_OF_SUBTITLES, &[("number", "2")])),
         path: path.map(str::to_owned),
+        failed: false,
         copied: false,
     }
 }
@@ -1500,6 +1501,34 @@ fn the_path_begins_on_a_line_of_its_own(cx: &mut TestAppContext) {
     }
 }
 
+/// Nobody found the file at that place, so nothing says that it is there or that Windows asks for something.
+#[gpui_kit::test]
+fn after_a_failed_start_the_path_stands_alone(cx: &mut TestAppContext) {
+    start(cx);
+    let draws = |shown: &PlayLine, around: &Around, held: &Rc<Held>| play_line("second", shown, around, presses(held));
+    for width in [1280.0, 320.0] {
+        let failed = PlayLine { failed: true, copied: false, ..copied() };
+        let path = failed.path.clone().expect("a path");
+        let (_, line, mut cx) = open_shown(cx, (width, 900.0), failed, draws);
+        let sentence = filled(words::DID_NOT_OPEN, &[("path", &path)]);
+        let first = heard(&mut cx);
+        assert!(is_read(&first, &path), "{width} px: {first}");
+        let is_seen = |cx: &mut VisualTestContext, text: &str| seen(cx).iter().any(|shown| shown.text() == text);
+        for words in [words::WHICH_APP, &sentence] {
+            assert!(!is_read(&first, words) && !is_seen(&mut cx, words), "{width} px: {words}");
+        }
+        // No room is left for them above it.
+        let (all, alone) = (edges(shown(&mut cx, &path).bounds()), edges(part(&mut cx, "path")));
+        assert!((alone[1] - all[1]).abs() <= 1.0 && (alone[3] - all[3]).abs() <= 1.0, "{width} px: {alone:?}, {all:?}");
+        // The file can still be copied, and looked for in its folder.
+        assert_eq!(controls(&mut cx, Role::Button).len(), 3, "{width} px");
+        // The next try can go well.
+        line.borrow_mut().failed = false;
+        let then = heard(&mut cx);
+        assert!(is_read(&then, &sentence) && is_read(&then, words::WHICH_APP), "{width} px: {then}");
+    }
+}
+
 /// In the narrow window there is no room for it beside the buttons.
 #[gpui_kit::test]
 fn copied_begins_where_the_text_begins(cx: &mut TestAppContext) {
@@ -1644,18 +1673,15 @@ fn change_leads_to_its_question(cx: &mut TestAppContext) {
     let is_at_it = |dot: &&Edges| dot[2] <= gives_way[0] && dot[1] >= gives_way[1] && dot[3] <= gives_way[3];
     assert_eq!((dots.len(), dots.iter().filter(is_at_it).count()), (2, 1), "{dots:?} and {gives_way:?}");
 
-    // Where no question helps, the button leads to the folders, or there is none.
-    for (folders, name, press) in
-        [(true, Some(words::BUTTON_TO_FOLDERS), vec![Press::ToFolders]), (false, None, Vec::new())]
-    {
+    // Where no question helps there is no button. That goes for the folders too, as long as nothing leads there
+    // (RP-R23).
+    for folders in [true, false] {
         let text = "No folder is set for movies.".to_owned();
         last.borrow_mut().missing = Some(Lacks { text, at: None, folders });
         draw(&mut cx);
         shown(&mut cx, "No folder is set for movies.");
-        assert_eq!(controls(&mut cx, Role::Button).get(3).and_then(|button| button.label()), name);
-        if name.is_some() {
-            assert_eq!(press_one(&mut cx, &held, Role::Button, 3), press);
-        }
+        let names: Vec<_> = controls(&mut cx, Role::Button).iter().map(|one| one.label().map(str::to_owned)).collect();
+        assert_eq!(names, leads[..3].iter().map(|(name, _)| Some(name.to_string())).collect::<Vec<_>>(), "{folders}");
     }
 }
 

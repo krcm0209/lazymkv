@@ -999,6 +999,25 @@ fn a_silent_tmdb_keeps_the_list() {
     assert_eq!(desk.kinds(), ["review", "identity_search", "review", "review"]);
 }
 
+/// Without a movie to pick from, what is refused about the movie stands at the search. It takes the place of what stood
+/// there, and goes as that does.
+#[test]
+fn without_a_list_all_is_said_at_the_search() {
+    let said = |desk: &Desk| (desk.asked().search.unwrap().said, desk.notice());
+    let sentence = |text: &str| (Some(text.to_string()), None);
+    let mut desk = Desk::opens("no-name");
+    desk.types(SEARCH, "Paper Lighthouse");
+    desk.press(Press::Search);
+    desk.ok(results(&[]));
+    assert_eq!(said(&desk), sentence("TMDb found nothing for \"Paper Lighthouse\"."));
+    // The engine tells of something new on the disc, and can't make the document.
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    desk.refuses(RefusalCode::TmdbSilent, Some(IDENTITY_ID));
+    assert_eq!(said(&desk), sentence("TMDb did not answer. Please try again in a moment."));
+    desk.types(SEARCH, "Paper Lighthouse, Again");
+    assert_eq!(said(&desk), (None, None));
+}
+
 /// An address in place of a name is an answer, and no search.
 #[test]
 fn an_address_needs_no_search() {
@@ -1491,18 +1510,24 @@ fn play_names_a_video_and_gets_its_path() {
     assert!(line(&desk, &row(1)).copied);
     // The line stays, and a player that does not start says so there.
     let opened = |job: &str, field: &str, went| Did::Opened { id: 0, job: job.into(), field: field.into(), went };
+    assert!(!line(&desk, &row(1)).failed);
     desk.does(opened(JOB, &row(1), false));
     assert_eq!(desk.problem(&row(1)).as_deref(), Some("lazymkv could not open the file."));
+    // The line does not say then that the file is there, also when the sentence has gone with an answer.
+    assert!(line(&desk, &row(1)).failed);
+    desk.choose(&row(1), "feature");
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, true));
     assert_eq!(started(desk.press(play(&row(1), 1))), (false, of_the_first));
-    assert_eq!(desk.problem(&row(1)), None);
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, false));
     desk.does(opened(JOB, &row(1), true));
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(1)).copied), (Some(path), false));
     // The folder that is not shown, for example since the file is gone, says the same there until the next try.
     desk.press(shows(&row(1), path));
     desk.does(opened(JOB, &row(1), false));
     assert_eq!(desk.problem(&row(1)).as_deref(), Some("lazymkv could not open the file."));
+    assert!(line(&desk, &row(1)).failed);
     desk.press(shows(&row(1), path));
-    assert_eq!(desk.problem(&row(1)), None);
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, false));
     desk.does(opened(JOB, &row(1), true));
     // The answer for another disc's page is none for this one.
     desk.does(opened("job-2", &row(1), false));

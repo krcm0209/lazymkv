@@ -259,6 +259,9 @@ pub struct PlayLine {
     pub place: Option<String>,
     /// Where the file is, after the first press here.
     pub path: Option<String>,
+    /// Windows did not open it at the last try, nor its folder. So nothing may say that a player asks for something, or
+    /// that the file is there.
+    pub failed: bool,
     /// That path was just copied, with the button here.
     pub copied: bool,
 }
@@ -724,5 +727,6 @@ fn play(view: &View, title: &DocTitle, field: &str) -> Option<PlayLine> {
     };
     let copied = view.copied == Some((field, path.as_str()));
     let path = Some(path).filter(|_| view.played.contains(field));
-    Some(PlayLine { video: title.key.clone(), label, place: None, copied: copied && path.is_some(), path })
+    let video = title.key.clone();
+    Some(PlayLine { video, label, place: None, copied: copied && path.is_some(), path, failed: false })
 }

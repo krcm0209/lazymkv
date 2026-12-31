@@ -281,6 +281,59 @@ mod tests {
         assert_eq!(window.press(Press::Next), SEARCH);
     }
 
+    /// Without a list the search is all that there is to answer with.
+    #[test]
+    fn without_a_list_next_leads_to_the_search() {
+        let mut window = Window::of(Rehearsal::of("no-name"));
+        window.shows();
+        for _ in 0..2 {
+            assert_eq!(window.press(Press::Next), SEARCH);
+            assert_eq!(window.shows(), "stays");
+        }
+        // Whoever types there knows it by now.
+        assert_eq!(window.types(SEARCH, "kettles"), "stays");
+        let Body::Question(asked) = window.shown.clone().unwrap().body else { panic!("no question") };
+        assert_eq!(asked.search.unwrap().said, None);
+        // What the search finds is a list, and has nothing to say of what lacked before it.
+        assert_eq!(window.press(Press::Next), SEARCH);
+        assert_eq!(window.press(Press::Search), "stays");
+        let Body::Question(asked) = window.shown.clone().unwrap().body else { panic!("no question") };
+        assert_eq!((asked.open.len(), &asked.open[0].problem, &asked.search.unwrap().said), (1, &None, &None));
+        assert_eq!(window.press(Press::Next), IDENTITY_ID);
+    }
+
+    /// The track of "kettles" with "Play", and the presses at it.
+    const TRACK: &str = "t01-00801 sub 9";
+
+    /// Windows did not take the video of [`TRACK`].
+    fn does_not_play(window: &mut Window) -> String {
+        let job = window.played.page().unwrap().job;
+        window.played.does(Did::Opened { id: 0, job, field: TRACK.to_string(), went: false });
+        window.shows()
+    }
+
+    /// "lazymkv could not open the file." is no answer that lacks.
+    #[test]
+    fn a_video_that_did_not_play_lacks_no_answer() {
+        let play = || Press::Play { field: TRACK.to_string(), video: "t01-00801".to_string() };
+        // "Keep it" leads back to the question, and so to its sign.
+        let mut window = Window::of(Rehearsal::of("kettles"));
+        window.shows();
+        window.press(play());
+        assert_eq!(does_not_play(&mut window), "stays");
+        assert_eq!(window.press(Press::Delete), "safe");
+        assert_eq!(window.press(Press::Sure(false)), "sign");
+        assert_eq!(window.shows(), "stays");
+        // Next waits, and the focus with it, while an earlier press comes to nothing.
+        let mut window = Window::of(Rehearsal::of("kettles"));
+        window.shows();
+        window.press(play());
+        window.lead.pressed(&Press::Next);
+        assert_eq!(does_not_play(&mut window), "stays");
+        // Where the answers lack nothing, Next goes on past it.
+        assert_eq!(window.press(Press::Next), "sign");
+    }
+
     #[test]
     fn what_goes_wrong_by_itself_leaves_the_focus() {
         let mut window = Window::of(Rehearsal::of("kettles"));

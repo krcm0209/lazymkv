@@ -531,24 +531,28 @@ fn a_search_says_what_came_of_it() {
 fn without_a_list_there_is_only_the_search() {
     let of_the_list = "Pick a movie or show from the list, or search for it.";
     let problems = vec![(IDENTITY_ID.to_string(), of_the_list.to_string())];
+    // The heading, what stands at the search, and what stands at the list, None without a list.
     let shown = |page: &Sample| {
-        let asked = page.asked();
-        let problem = group(&asked, IDENTITY_ID).problem.clone();
-        (asked.search.unwrap().heading, problem)
+        let Asked { open, search, .. } = page.asked();
+        let search = search.unwrap();
+        let list = open.into_iter().find(|group| group.field == IDENTITY_ID);
+        assert!(list.iter().all(|group| !group.answers.is_empty()), "a list without anything in it");
+        (search.heading, search.said, list.map(|group| group.problem))
     };
     let page = Sample { problems, ..Sample::opened("no-name") };
-    let without = ("Search by name", Some("Search for the movie or show.".to_string()));
+    // What would stand at the list stands at the search.
+    let without = ("Search by name", Some("Search for the movie or show.".to_string()), None);
     assert_eq!(shown(&page), without);
     // Nothing was found: there is still no list.
     assert_eq!(shown(&Sample { found: Some(Vec::new()), ..page.clone() }), without);
-    let with = ("Not in the list? Search by name", Some(of_the_list.to_string()));
+    let with = ("Not in the list? Search by name", None, Some(Some(of_the_list.to_string())));
     let found = Some(vec![candidate(TmdbKind::Movie, 900_010, "Paper Lighthouse", Some(2001))]);
     assert_eq!(shown(&Sample { found, ..page.clone() }), with);
     // One that was named by its address stands in the list.
     assert_eq!(shown(&page.clone().answered(IDENTITY_ID, "movie 900011")), with);
     // Any other sentence stays.
     let problems = vec![(IDENTITY_ID.to_string(), "lazymkv is busy at the moment.".to_string())];
-    let busy = group(&Sample { problems, ..page }.asked(), IDENTITY_ID).problem.clone();
+    let busy = Sample { problems, ..page }.asked().search.unwrap().said;
     assert_eq!(busy.as_deref(), Some("lazymkv is busy at the moment."));
 }
 
@@ -958,7 +962,7 @@ fn a_strange_document_is_still_a_page() {
     let picked = nameless.answered(IDENTITY_ID, "movie 900001");
     assert_eq!(picked.sign().small, "The disc \"KETTLES\" · question 1 of 1");
     assert_eq!(picked.asked().your_answer, "Your answer: this is the movie with this address.");
-    assert_eq!(group(&Sample::opened("no-name").asked(), IDENTITY_ID).answers, []);
+    assert_eq!(Sample::opened("no-name").asked().open, []);
     // The page is at a question that is gone.
     let gone = Sample::opened("one-folder").at(&QuestionId::Damage);
     assert_eq!((gone.sign().small.as_str(), gone.list().len()), ("Seven Quiet Kettles", 2));

@@ -347,11 +347,15 @@ fn told_of_group(group: &Group) -> Vec<Part> {
     let mut parts = vec![part_of("Group", &group.name, group.problem.as_deref().unwrap_or_default())];
     parts.extend(group.head.iter().map(|head| part_of("Heading", head, "")));
     parts.extend(group.about.iter().chain(&group.lines).map(|text| label(text)));
-    if let Some(PlayLine { label: name, place, path, copied, .. }) = &group.play {
+    if let Some(PlayLine { label: name, place, path, failed, copied, .. }) = &group.play {
         parts.push(button(name));
         parts.extend(place.iter().map(|place| label(place)));
         if let Some(path) = path {
-            parts.extend([label(text::WHICH_APP), label(&filled(text::DID_NOT_OPEN, &[("path", path)]))]);
+            // Where the last try failed nothing says that the file is there.
+            parts.extend(match failed {
+                true => vec![label(path)],
+                false => vec![label(text::WHICH_APP), label(&filled(text::DID_NOT_OPEN, &[("path", path)]))],
+            });
             parts.extend([text::BUTTON_COPY, text::BUTTON_SHOW_IN_FOLDER].map(button));
             parts.push(part_of("Status", if *copied { text::COPIED } else { "" }, ""));
         }
@@ -397,9 +401,8 @@ fn told_of_the_end(last: &Last) -> Vec<Part> {
     parts.extend(last.foot.iter().map(|text| label(text)));
     if let Some(lacks) = &last.missing {
         parts.push(label(&lacks.text));
-        let leads = lacks.at.as_ref().map(|_| text::BUTTON_TO_QUESTION);
-        let leads = if lacks.folders { Some(text::BUTTON_TO_FOLDERS) } else { leads };
-        parts.extend(leads.map(button));
+        // Nothing leads to the folders yet (RP-R23).
+        parts.extend(lacks.at.as_ref().map(|_| button(text::BUTTON_TO_QUESTION)));
     }
     parts
 }
@@ -609,7 +612,7 @@ fn the_focus_goes_where_it_should(cx: &mut TestAppContext) {
     let next = |played: &mut Played| {
         played.click(text::BUTTON_NEXT);
     };
-    let cases: [(&str, fn() -> Rehearsal, Does, At); 18] = [
+    let cases: [(&str, fn() -> Rehearsal, Does, At); 19] = [
         ("a disc that opens", whole, |_| (), Sign),
         ("the next question", whole, next, Sign),
         (
@@ -679,6 +682,12 @@ fn the_focus_goes_where_it_should(cx: &mut TestAppContext) {
                 }
             },
             One("RadioButton", "Use \"Seven Quiet Kettles (1995)\"."),
+        ),
+        (
+            "which movie it is, where there is none to pick from",
+            || Rehearsal::of("no-name"),
+            next,
+            One("TextInput", text::SEARCH_FIELD),
         ),
         (
             "a name that is missing",
@@ -1410,6 +1419,18 @@ fn what_happened_is_said_by_itself_and_once(cx: &mut TestAppContext) {
     played.click("Use \"Seven Quiet Kettles\".");
     assert_eq!((played.window.said(), played.window.about(question)), (String::new(), String::new()));
 
+    // Which movie it is, where there is none to pick from. The sentence stands at the search, and it is the same there.
+    let mut played = Played::new(cx, HIGH, Rehearsal::of("no-name"));
+    let lacks = text::SEARCH_FOR_IT.to_owned();
+    for time in ["first", "second"] {
+        played.click(text::BUTTON_NEXT);
+        let said = (played.window.said(), played.window.about(text::SEARCH_FIELD));
+        assert_eq!(said, (lacks.clone(), String::new()), "{time}");
+        press(&mut played.window.cx, "shift-tab");
+        let said = (played.window.said(), played.window.about(text::SEARCH_FIELD));
+        assert_eq!(said, (String::new(), lacks.clone()), "{time}");
+    }
+
     // The engine goes away and comes back. The sentence stands on the page as long as that lasts.
     let mut opened = Opened::at(cx, HIGH, 100, state("which_subtitles"));
     let cut_off = ReviewPage { job: "which_subtitles".to_owned(), ..state("no_connection") };
@@ -1418,6 +1439,29 @@ fn what_happened_is_said_by_itself_and_once(cx: &mut TestAppContext) {
     assert_eq!(opened.said(), notice);
     opened.shows(Some(ReviewPage { notice: None, ..cut_off }));
     assert_eq!(opened.said(), "");
+}
+
+/// RP-R14. Without a movie to pick from the search is what answers the question. The page goes to it from the button
+/// that was pressed, with the sentence that stands there.
+#[gpui_kit::test]
+fn without_a_list_next_leads_to_the_search(cx: &mut TestAppContext) {
+    start(cx);
+    let search = || ("TextInput".to_owned(), text::SEARCH_FIELD.to_owned());
+    for size in [(1280.0, 480.0), (320.0, 480.0)] {
+        let mut played = Played::new(cx, size, Rehearsal::of("no-name"));
+        // No empty list stands before it. The picture of it counts on this stop.
+        press(&mut played.window.cx, "tab");
+        assert_eq!(played.window.at_focus(), search(), "{size:?}");
+        played.go("tab", "Button", text::BUTTON_NEXT);
+        played.press("enter");
+        assert_eq!(played.window.at_focus(), search(), "{size:?}");
+        draw(&mut played.window.cx);
+        let mut seen = played.window.seen();
+        seen.retain(|shown| shown.text() == text::SEARCH_FOR_IT);
+        assert_eq!(seen.len(), 1, "{size:?}: {seen:?}");
+        let sentence = seen[0].bounds();
+        assert!(is_in_page(&mut played.window.cx, sentence), "{size:?}: {sentence:?}");
+    }
 }
 
 /// RP-R15. What was typed or chosen does not move the page.

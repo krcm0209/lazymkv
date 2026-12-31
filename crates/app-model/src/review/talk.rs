@@ -517,6 +517,12 @@ impl Reviews {
         is_there
     }
 
+    /// "Answer", or a click on a message, for the disc of `job`. True if its page is shown already: whoever is there
+    /// stays where they are.
+    pub fn stays_open(&mut self, job: &str) -> bool {
+        self.is_about(job)
+    }
+
     /// Whether the page of a conversation is shown.
     pub fn is_shown(&self) -> bool {
         self.shown.as_ref().is_some_and(|job| self.talks.contains_key(job))
