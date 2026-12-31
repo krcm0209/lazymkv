@@ -44,12 +44,12 @@ $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0'
 # Ruling W17's write rights (add a file or write data, add a folder or append, delete a child, delete, change the
 # access list, take ownership), with GENERIC_WRITE and GENERIC_ALL, which entries for what is created below carry.
 $writeMask = 0x500D0046
-# A release tree's thirteen files the engine uses, in the order Get-TreeProblem names the first one missing: the six
-# programs; the three tools the engine finds in <its exe's folder>\..\resources (pull request 7's notes, call 10;
+# A release tree's twelve files the engine uses, in the order Get-TreeProblem names the first one missing: the six
+# programs; the two tools the engine finds in <its exe's folder>\..\resources (pull request 7's notes, call 10;
 # SC-22); and the menu runtime's four files in menu-runtime (MR4-R13), where libbluray's version is part of two names.
 # The licence files are not listed. This script runs without the repository's packaging folder, so the list is its own;
 # a test holds it against packaging/release/tree.ps1's.
-$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'bin\lazymkv-menu-run.exe', 'bin\lazymkv-menu.exe', 'bin\lazymkv-menu-launch.exe', 'resources\mkvmerge.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe', 'menu-runtime\runtime.json', 'menu-runtime\menu-drive.exe', 'menu-runtime\java\libbluray-j2se-1.5.0.jar', 'menu-runtime\java\libbluray-awt-j2se-1.5.0.jar'
+$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'bin\lazymkv-menu-run.exe', 'bin\lazymkv-menu.exe', 'bin\lazymkv-menu-launch.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe', 'menu-runtime\runtime.json', 'menu-runtime\menu-drive.exe', 'menu-runtime\java\libbluray-j2se-1.5.0.jar', 'menu-runtime\java\libbluray-awt-j2se-1.5.0.jar'
 
 # The SIDs other than $trusted that own $path, or that its access list lets write it or, for a folder, anything in it.
 function Get-Writers([string]$path) {

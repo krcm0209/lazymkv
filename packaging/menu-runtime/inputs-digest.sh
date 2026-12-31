@@ -7,7 +7,7 @@
 # bytes. So the two source pins, the runner label, the apt pins, the build script, the repack program and the
 # driver's code are the inputs, and a change to any one of them changes the digest, which un-verifies a recorded
 # build; since each file carries its name and length, bytes moved from one file into the next change it too. The
-# manifest's other parts (the built hashes, the FFmpeg block, MKVToolNix, the models) are not inputs, and neither are
+# manifest's other parts (the built hashes, the FFmpeg block, the models) are not inputs, and neither are
 # the test programs' sources under test/, which build.sh builds but which are never shipped.
 # The digest must be the same on Linux, macOS and Windows (Git Bash): .gitattributes keeps packaging/** at LF on every
 # checkout, and jq's output goes through tr -d '\r', since jq on Windows ends its lines with CRLF.

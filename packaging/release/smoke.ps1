@@ -127,7 +127,7 @@ function Get-Sddl([string]$Path) {
 # launcher in it, and menu-runtime\ and everything below it.
 function Write-Acls([string]$Tree) {
     $paths = @($Root, $Tree, (Join-Path $Tree 'resources'))
-    foreach ($tool in @('mkvmerge.exe', 'ffprobe.exe', 'ffmpeg.exe')) { $paths += Join-Path $Tree "resources\$tool" }
+    foreach ($tool in @('ffprobe.exe', 'ffmpeg.exe')) { $paths += Join-Path $Tree "resources\$tool" }
     $paths += @((Join-Path $Tree 'bin'), (Join-Path $Tree 'bin\lazymkv-menu-launch.exe'))
     $runtime = Join-Path $Tree 'menu-runtime'
     $paths += $runtime

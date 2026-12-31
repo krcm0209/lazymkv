@@ -214,12 +214,12 @@ fn the_task_script_requires_lazymkv_ocr() {
     let tree = format!(
         "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
          'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'bin\\lazymkv-menu-launch.exe', \
-         'resources\\mkvmerge.exe', 'resources\\ffprobe.exe', 'resources\\ffmpeg.exe', \
+         'resources\\ffprobe.exe', 'resources\\ffmpeg.exe', \
          'menu-runtime\\runtime.json', 'menu-runtime\\menu-drive.exe', \
          'menu-runtime\\java\\libbluray-j2se-{version}.jar', 'menu-runtime\\java\\libbluray-awt-j2se-{version}.jar'"
     );
-    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's thirteen files: {tree}");
-    for stale in ["three programs", "five programs", "eight files"] {
+    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's twelve files: {tree}");
+    for stale in ["three programs", "five programs", "eight files", "thirteen files", "three tools"] {
         assert!(!text.contains(stale), "a comment still counts {stale}");
     }
     assert!(!text.contains("$optional"), "the script still lists an optional program");
@@ -257,7 +257,7 @@ fn the_task_scripts_tree_is_the_releases_without_its_licences() {
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     let divider = lines.iter().position(|line| *line == "--").unwrap_or_else(|| panic!("no divider: {output}"));
     let (have, want) = (&lines[..divider], &lines[divider + 1..]);
-    assert_eq!(want.len(), 13, "{output}");
+    assert_eq!(want.len(), 12, "{output}");
     assert_eq!(have, want);
 }
 
@@ -889,7 +889,7 @@ fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() 
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the thirteen files of `$treeFiles` and
+/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the twelve files of `$treeFiles` and
 /// otherwise names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too.
 /// The tree is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
 #[cfg(windows)]
@@ -1450,11 +1450,11 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
     );
 }
 
-/// MR4-R8: a release tree's 31 files, in ordinal order: 6 in `bin\`, 3 in `resources\`, 4 in `menu-runtime\`, 18 in
+/// MR4-R8: a release tree's 29 files, in ordinal order: 6 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 17 in
 /// `licenses\`, none of them a test program.
 #[cfg(windows)]
 #[test]
-fn the_release_list_holds_thirty_one_files() {
+fn the_release_list_holds_twenty_nine_files() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseFiles", "Get-RuntimeNames"],
@@ -1462,8 +1462,8 @@ fn the_release_list_holds_thirty_one_files() {
         "Get-ReleaseFiles '1.5.0'",
     );
     let files = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(files.len(), 31, "{output}");
-    for (folder, count) in [(r"bin\", 6), (r"resources\", 3), (r"menu-runtime\", 4), (r"licenses\", 18)] {
+    assert_eq!(files.len(), 29, "{output}");
+    for (folder, count) in [(r"bin\", 6), (r"resources\", 2), (r"menu-runtime\", 4), (r"licenses\", 17)] {
         assert_eq!(files.iter().filter(|file| file.starts_with(folder)).count(), count, "{folder}: {output}");
     }
     let mut ordered = files.clone();
@@ -1652,37 +1652,22 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     assert!(checked < zipped, "the zip is made before the tree is checked");
 }
 
-/// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
-/// assembly does not attach these sources yet. So the assembly refuses a list right after it has read the manifest,
-/// before the first folder of the tree is made and before the first download. An empty list passes, since the gate
-/// takes it for none. Textual, on every system.
+/// Nothing in lazymkv runs `mkvmerge`: FFmpeg does its work. So the manifest pins no MKVToolNix, and no script that
+/// makes, checks or installs a release names it or asks for the sources of its libraries. Textual, on every system.
 #[test]
-fn the_assembly_refuses_listed_library_sources() {
-    let path = release_file("assemble.ps1");
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let code = code_lines(&text);
-    // The place of the first code line that `matches`.
-    let first = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
-        code.iter().position(|line| matches(line)).unwrap_or_else(|| panic!("no code line is {what}"))
+fn a_release_holds_nothing_of_mkvtoolnix() {
+    let read = |name: &str| {
+        let path = release_file(name);
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     };
-    let read = first("the manifest's reading", &|line| line.starts_with("$manifest = "));
-    assert_eq!(
-        code[read + 1..read + 3],
-        [
-            "$librarySources = $manifest.mkvtoolnix.library_sources",
-            "if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {",
-        ],
-        "the check stands right after the manifest's reading"
-    );
-    assert!(code[read + 3].starts_with("throw "), "{}", code[read + 3]);
-    let sentence = code[read + 3..].iter().take_while(|line| **line != "}").copied().collect::<Vec<_>>().join(" ");
-    for part in ["mkvtoolnix.library_sources", "mkvmerge.exe", "does not attach them yet"] {
-        assert!(sentence.contains(part), "the sentence lacks {part}: {sentence}");
+    let manifest: serde_json::Value = serde_json::from_str(&read("../tools.json")).expect("tools.json is JSON");
+    assert!(manifest.get("mkvtoolnix").is_none(), "packaging/tools.json still pins MKVToolNix");
+    for name in ["assemble.ps1", "archive.ps1", "smoke.ps1", "tree.ps1", "gate.sh", "../../scripts/engine-task.ps1"] {
+        let text = read(name).to_ascii_lowercase();
+        for word in ["mkvmerge", "mkvtoolnix", "library_sources"] {
+            assert!(!text.contains(word), "{name} still names {word}");
+        }
     }
-    let made = first("the first folder", &|line| line.starts_with("New-Folder "));
-    let fetched = first("the first download", &|line| line.contains("Get-Mkvmerge ") || line.contains("Get-Pinned "));
-    assert!(read + 3 < made, "a folder is made before the check: {}", code[made]);
-    assert!(read + 3 < fetched, "something is fetched before the check: {}", code[fetched]);
 }
 
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
