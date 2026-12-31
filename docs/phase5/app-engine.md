@@ -59,6 +59,10 @@ the reason to `start-refused.json` there. The next start that succeeds removes t
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
 
+An engine that refuses the data folder itself leaves nothing in it. So the desktop app, after a start that failed or
+when the engine is gone, first looks at the default data folder as the engine does. If the engine would refuse it, the
+page shows that reason and what to do, and the file is not read (2026-12-30, `small-protections.md`).
+
 ### Where a disc is
 
 Added 2026-12-30 (SP-E80 in [the notes on the status page](app-status.md)). Before, a client had to guess from the order
@@ -362,7 +366,7 @@ Windows' Task Scheduler:
 | EP-R10 | The engine sees a running app by the app's own mutex, and never starts a second one. | – |
 | EP-R11 | After `ui_quit` nothing is started until the engine's next start. So an update brings the icon back. The exception: an app that the user opens again is watched again. | A closed icon returns after an update. |
 | EP-R12 | The app starts outside the engine's Job Objects, at normal priority, with a clean environment, and only from a folder that no ordinary program can change. | – |
-| EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. |
+| EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. Since 2026-12-30 it looks at the data folder itself and shows what it finds. |
 | EP-R14 | Each result has one word from a closed list, and `core::check_text` has the sentence for each row and word. MakeMKV's five messages about its key share the word `licence_refused` until pull request 4 has looked them up. | A word that is not known shows the engine's `detail`. |
 | EP-R15 | A row also names its computer (`host`) and the version asked for (`minimum`), beside the `code` and `free_bytes` of the design. Else a sentence would have to be cut out of `detail`. | Two keys too many. |
 | EP-R16 | Why a share did not open is asked beside `reach`, with `ShareConnector::refusal`, since about 140 places use the answer of `reach` as it is. | Two checks of one share at the same moment may show each other's word. Both are answers of the last seconds. |

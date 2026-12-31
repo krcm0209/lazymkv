@@ -661,9 +661,10 @@ mod tests {
     /// `--remove` asks for less (TS-R16), so it must reach the other check.
     #[test]
     fn the_check_before_a_removal_is_another_one() {
-        let pc = FakePc { data_look: Err("D is a link.".into()), ..fresh() };
-        let refused = (1, "lazymkv can't use its data folder. D is a link.\n".to_string(), String::new());
-        assert_eq!(ctl(&["setup", "check"], Some(&pc)), refused);
+        let pc = FakePc { data_look: Err("D is a link".into()), ..fresh() };
+        let (code, said, _) = ctl(&["setup", "check"], Some(&pc));
+        assert_eq!((code, said.lines().count()), (1, 1), "{said}");
+        assert!(said.starts_with("lazymkv can't use its data folder. D is a link. "), "{said}");
         assert_eq!(ctl(&["setup", "check", "--remove"], Some(&pc)).0, 0);
     }
 

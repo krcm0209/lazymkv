@@ -23,7 +23,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_APPEND_DATA,
-    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -262,13 +262,6 @@ fn writable(path: &Path) -> io::Result<bool> {
     let descriptor = descriptor_of(path)?;
     let rights = if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS };
     descriptor_writable(descriptor.0, &filtered_token()?, rights)
-}
-
-/// `writable` for the folder `path`, which counts the right to change its attributes too: that one is enough to make a
-/// junction of an empty folder. Def: the installer's tasks, the final review (TS-E14). Use: `win::folder`.
-pub(super) fn folder_changeable(path: &Path) -> io::Result<bool> {
-    let descriptor = descriptor_of(path)?;
-    descriptor_writable(descriptor.0, &filtered_token()?, FOLDER_WRITE_RIGHTS | FILE_WRITE_ATTRIBUTES)
 }
 
 /// Whether `descriptor` grants `token`, which is `filtered_token`'s, any of `rights`; Err when it cannot be judged. It

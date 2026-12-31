@@ -12,7 +12,7 @@ use lazymkv_app_model::status::Status;
 use lazymkv_app_model::times::Clock;
 use lazymkv_platform::security::AppNames;
 use lazymkv_platform::win::{self, PipeConnector};
-use lazymkv_platform::{IpcConnector as _, PIPE_NAME, TaskSet, TrayView};
+use lazymkv_platform::{PIPE_NAME, TaskSet, TrayView};
 
 use crate::MainPage;
 
@@ -84,9 +84,10 @@ impl Connection {
     }
 }
 
-/// Why the last start of the engine was refused, which it writes into a file.
+/// Why the last start of the engine was refused: it writes that into a file, unless it is the data folder that it
+/// refuses, which the app then sees for itself.
 pub fn read_refusal() -> LinkEvent {
-    LinkEvent::Refusal(PipeConnector::new(PIPE_NAME).last_refusal())
+    LinkEvent::Refusal(win::why_no_engine(unix_now()))
 }
 
 fn unix_now() -> u64 {
