@@ -638,6 +638,45 @@ fn busy_is_asked_once_more() {
     assert!(!desk.button(&Press::Send).is_off);
 }
 
+/// The second try waits for a time of the PC's clock, and somebody sets the clock back by an hour.
+#[test]
+fn a_clock_that_is_set_back_holds_no_second_try() {
+    let mut desk = Desk::with(&[document("unknown")]);
+    desk.open(&document("unknown"));
+    desk.refuses(RefusalCode::Busy, None);
+    desk.now -= 3_600;
+    desk.wait(1);
+    assert_eq!(desk.kinds(), ["review", "review"]);
+    desk.comes(&document("unknown"));
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    desk.refuses(RefusalCode::Busy, None);
+    desk.now -= 3_600;
+    desk.wait(1);
+    assert_eq!(desk.kinds(), ["review", "review", "identity_search", "identity_search"]);
+}
+
+/// The engine tells of the job before it answers. Meanwhile another disc's page was opened, and this one again.
+#[test]
+fn a_page_that_is_sending_opens_again() {
+    let (first, second) = (document("nothing-asked"), disc("kettles", "job-2"));
+    let mut desk = Desk::with(&[first.clone(), second.clone()]);
+    desk.open(&first);
+    desk.comes(&first);
+    desk.press(Press::Send);
+    let answers = desk.last().id;
+    desk.press(Press::Later);
+    desk.open(&second);
+    desk.comes(&second);
+    assert_eq!(desk.told(|job| job.answered = true), []);
+    assert_eq!(desk.open(&first), []);
+    let send = desk.button(&Press::Send);
+    assert_eq!((send.label, send.waits, send.is_off), ("One moment", true, true));
+    assert_eq!(desk.kinds(), ["review", "review_action", "review"]);
+    let thanks = left("Thank you. lazymkv goes on with Seven Quiet Kettles.");
+    assert_eq!(desk.answers(answers, Ok(Value::Null)), Some(thanks));
+}
+
 /// Everything that the user gave, and what is on the page.
 fn kept(desk: &Desk) -> (Step, Vec<(String, bool)>, BTreeMap<String, String>) {
     let list = desk.page().list.into_iter().map(|line| (line.name, line.done)).collect();
@@ -874,6 +913,24 @@ fn a_document_that_nobody_can_read_is_told_of() {
         desk.ok(odd);
         assert_eq!((desk.notice().as_deref(), kept(&desk)), (Some(UNKNOWN), before));
     }
+}
+
+/// The engine's news of the job asks for that document again, and at last asks no more. What the page said stays.
+#[test]
+fn news_does_not_take_the_place_of_an_unknown_document() {
+    let mut desk = Desk::with(&[document("everything")]);
+    desk.open(&document("everything"));
+    desk.ok(Value::Null);
+    for round in 0..6 {
+        let count = desk.kinds().len();
+        desk.told(|job| job.title = Some(format!("Kettles {round}")));
+        if desk.kinds().len() > count {
+            desk.ok(Value::Null);
+        }
+        let notice = desk.page().notice.expect("a sentence");
+        assert_eq!((notice.text.as_str(), notice.again), (UNKNOWN, false), "{round}");
+    }
+    assert_eq!(desk.kinds().len(), 4, "three times without a press");
 }
 
 #[test]

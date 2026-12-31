@@ -338,13 +338,27 @@ impl Watcher {
         }
     }
 
+    /// The answers with the names that are typed and not taken yet, as the page shows them. As another version a video
+    /// has another file name, so no file is in its way.
+    fn as_shown(&self) -> Flow {
+        let mut shown = self.flow().clone();
+        for (at, name) in &self.names {
+            let question = field(&shown, at).map(|(question, _)| question);
+            if let Some(word) = question.and_then(|question| version_word(&question, at, name)) {
+                shown.keep_typed(at, &word);
+            }
+        }
+        shown
+    }
+
     /// A second question got its answer.
     fn is_answered(&mut self, desk: &Desk, page: &ReviewPage, is_yes: bool) {
         let Body::Sure(sure) = &page.body else { panic!("a second question") };
+        let shown = self.as_shown();
         let steps = &self.steps;
         let flow = self.flow.as_mut().expect("a document came");
         let about = (sure.yes == "Replace it").then(|| {
-            let questions = flow.questions();
+            let questions = shown.questions();
             let is_a_file = |question: &&Question| matches!(question.id, QuestionId::Collision(_));
             let files: Vec<&Field> = questions.iter().filter(is_a_file).flat_map(|question| &question.fields).collect();
             // The question names the file where the disc has several.
@@ -770,6 +784,8 @@ fn sends_both(desk: &mut Desk, watcher: &mut Watcher) {
 }
 
 fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
+    // A test that fails shows it, so that this conversation can be gone through again.
+    println!("{name}, seed {seed}");
     let mut dice = Dice(seed);
     let mut desk = Desk::with(std::slice::from_ref(&doc));
     desk.open(&doc);

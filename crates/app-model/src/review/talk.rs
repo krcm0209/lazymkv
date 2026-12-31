@@ -111,10 +111,17 @@ pub enum Wants {
     /// Opens the folder step of the set-up.
     ToFolders,
     /// Back to the status page, and what it says at its top.
-    Leave(Option<Banner>),
+    Leave(Option<Ended>),
 }
 
-/// What happened to the disc, for the top of the status page (RP-R17).
+/// What happened to the disc of `job` whose page was open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub job: String,
+    pub text: String,
+}
+
+/// The same at the top of the status page (RP-R17), with the disc that is offered next at that moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Banner {
     pub text: String,
@@ -374,14 +381,14 @@ impl Reviews {
         talk.disc = disc;
         talk.line = Line::of(job);
         talk.one_more = again.then(|| filled(text::ONE_MORE, &[("title", &talk.disc.title)]));
-        self.run(&job.id, &[], ids, |talk, out| {
+        self.run(&job.id, ids, |talk, out| {
             talk.opens(out);
             None
         })
     }
 
-    /// What the user did. `jobs` are those that the engine lists, for the disc that is offered next.
-    pub fn on(&mut self, did: Did, jobs: &[&JobSummary], ids: &mut Ids) -> Vec<Wants> {
+    /// What the user did.
+    pub fn on(&mut self, did: Did, ids: &mut Ids) -> Vec<Wants> {
         let (page, press) = match did {
             Did::Opened { job, field, went } => {
                 if let Some(talk) = self.talks.get_mut(&job) {
@@ -408,7 +415,7 @@ impl Reviews {
             self.hide();
             return vec![Wants::Leave(None)];
         }
-        self.run(&job, jobs, ids, |talk, out| talk.pressed(press, is_shown, out))
+        self.run(&job, ids, |talk, out| talk.pressed(press, is_shown, out))
     }
 
     /// The engine's answer to the request `id`, which came at `now_unix`. None for a request that is none of these.
@@ -416,7 +423,6 @@ impl Reviews {
         &mut self,
         id: u64,
         result: &Result<Value, Refused>,
-        jobs: &[&JobSummary],
         now_unix: u64,
         ids: &mut Ids,
     ) -> Option<Vec<Wants>> {
@@ -424,12 +430,12 @@ impl Reviews {
             return Some(Vec::new());
         }
         let job = self.talks.iter().find(|(_, talk)| talk.requests().contains(&id))?.0.clone();
-        Some(self.run(&job, jobs, ids, |talk, out| talk.hears(id, result, now_unix, out)))
+        Some(self.run(&job, ids, |talk, out| talk.hears(id, result, now_unix, out)))
     }
 
-    /// The engine tells of `job`. `jobs` are those that it lists, for the disc that is offered next (P24).
-    pub fn told(&mut self, job: &JobSummary, jobs: &[&JobSummary], ids: &mut Ids) -> Vec<Wants> {
-        self.run(&job.id, jobs, ids, |talk, out| talk.told(job, out))
+    /// The engine tells of `job`.
+    pub fn told(&mut self, job: &JobSummary, ids: &mut Ids) -> Vec<Wants> {
+        self.run(&job.id, ids, |talk, out| talk.told(job, out))
     }
 
     /// The app is connected to an engine that has `jobs`: for the first time, or again.
@@ -438,7 +444,7 @@ impl Reviews {
         let mut wants = Vec::new();
         for id in self.talks.keys().cloned().collect::<Vec<_>>() {
             let job = jobs.iter().copied().find(|job| job.id == id);
-            wants.extend(self.run(&id, jobs, ids, |talk, out| talk.connected(job, out)));
+            wants.extend(self.run(&id, ids, |talk, out| talk.connected(job, out)));
         }
         wants
     }
@@ -447,7 +453,7 @@ impl Reviews {
     pub fn tick(&mut self, now_unix: u64, ids: &mut Ids) -> Vec<Wants> {
         let mut wants = Vec::new();
         for id in self.talks.keys().cloned().collect::<Vec<_>>() {
-            wants.extend(self.run(&id, &[], ids, |talk, out| {
+            wants.extend(self.run(&id, ids, |talk, out| {
                 talk.tick(now_unix, out);
                 None
             }));
@@ -469,6 +475,11 @@ impl Reviews {
         }
     }
 
+    /// Whether the page of a conversation is shown.
+    pub fn is_shown(&self) -> bool {
+        self.shown.as_ref().is_some_and(|job| self.talks.contains_key(job))
+    }
+
     /// The page of the conversation that is shown.
     pub fn page(&self, link: &Link, clock: &dyn Clock) -> Option<ReviewPage> {
         Some(self.talks.get(self.shown.as_ref()?)?.page(link, clock))
@@ -479,7 +490,6 @@ impl Reviews {
     fn run(
         &mut self,
         job: &str,
-        jobs: &[&JobSummary],
         ids: &mut Ids,
         act: impl FnOnce(&mut Talk, &mut Out) -> Option<End>,
     ) -> Vec<Wants> {
@@ -489,7 +499,7 @@ impl Reviews {
         let end = act(talk, &mut out);
         let mut wants = out.wants;
         if let Some(end) = end {
-            wants.extend(self.ends(job, end, jobs));
+            wants.extend(self.ends(job, end));
         } else if talk.is_another {
             self.pages += 1;
             talk.pages.insert(self.pages, talk.at.clone());
@@ -499,7 +509,7 @@ impl Reviews {
     }
 
     /// Ends the conversation about `job`. One that is hidden ends without a word, since another page is shown.
-    fn ends(&mut self, job: &str, end: End, jobs: &[&JobSummary]) -> Vec<Wants> {
+    fn ends(&mut self, job: &str, end: End) -> Vec<Wants> {
         let called = self.talks.get(job).map(Talk::called).unwrap_or_default();
         self.forget(job);
         if end == End::Taken {
@@ -515,8 +525,7 @@ impl Reviews {
             End::Deleted => (text::COPY_WAS_DELETED, called),
             End::NotNeeded => (text::NEEDS_NO_ANSWER, at_the_start(&called)),
         };
-        let banner = Banner { text: filled(sentence, &[("title", &title)]), next: self.next_disc(job, jobs) };
-        vec![Wants::Leave(Some(banner))]
+        vec![Wants::Leave(Some(Ended { job: job.to_string(), text: filled(sentence, &[("title", &title)]) }))]
     }
 
     fn forget(&mut self, job: &str) {
@@ -525,9 +534,9 @@ impl Reviews {
         }
     }
 
-    /// Of the discs that wait for an answer, besides `done`, the one that has waited longest. None that was answered
-    /// here a moment ago: the engine may not have said yet that it has the answers.
-    fn next_disc(&self, done: &str, jobs: &[&JobSummary]) -> Option<NextDisc> {
+    /// Of the discs that wait for an answer, besides `done`, the one that has waited longest. None whose answers are on
+    /// their way from here: the engine may not have said yet that it has them. `jobs` are those that the engine lists.
+    pub fn next_disc(&self, done: &str, jobs: &[&JobSummary]) -> Option<NextDisc> {
         let is_answered = |job: &str| self.talks.get(job).is_some_and(|talk| talk.sent.is_some());
         let waiting = jobs.iter().filter(|job| job.id != done && asks(job) && !is_answered(&job.id));
         let job = waiting.min_by_key(|job| (job.created_unix, &job.id))?;

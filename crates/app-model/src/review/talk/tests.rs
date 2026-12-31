@@ -94,8 +94,7 @@ impl Desk {
     }
 
     fn does(&mut self, did: Did) -> Vec<Wants> {
-        let jobs: Vec<&JobSummary> = self.jobs.iter().collect();
-        let wants = self.reviews.on(did, &jobs, &mut self.ids);
+        let wants = self.reviews.on(did, &mut self.ids);
         self.took(wants)
     }
 
@@ -132,8 +131,7 @@ impl Desk {
 
     /// The engine answers the request `id`.
     fn answers(&mut self, id: u64, result: Result<Value, Refused>) -> Option<Vec<Wants>> {
-        let jobs: Vec<&JobSummary> = self.jobs.iter().collect();
-        let wants = self.reviews.answered(id, &result, &jobs, self.now, &mut self.ids)?;
+        let wants = self.reviews.answered(id, &result, self.now, &mut self.ids)?;
         Some(self.took(wants))
     }
 
@@ -153,8 +151,7 @@ impl Desk {
     /// The job of the sample changes, and the engine tells of it.
     fn told(&mut self, change: impl FnOnce(&mut JobSummary)) -> Vec<Wants> {
         change(&mut self.jobs[0]);
-        let jobs: Vec<&JobSummary> = self.jobs.iter().collect();
-        let wants = self.reviews.told(&self.jobs[0], &jobs, &mut self.ids);
+        let wants = self.reviews.told(&self.jobs[0], &mut self.ids);
         self.took(wants)
     }
 
@@ -189,6 +186,11 @@ impl Desk {
 
     fn kinds(&self) -> Vec<&'static str> {
         self.sent.iter().map(|sent| sent.kind).collect()
+    }
+
+    /// The disc that is offered after that of `done`.
+    fn next_after(&self, done: &str) -> Option<NextDisc> {
+        self.reviews.next_disc(done, &self.jobs.iter().collect::<Vec<_>>())
     }
 
     fn page(&self) -> ReviewPage {
@@ -381,12 +383,14 @@ fn results(list: &[IdentityCandidate]) -> Value {
 }
 
 fn left(text: &str) -> Vec<Wants> {
-    vec![Wants::Leave(Some(Banner { text: text.to_string(), next: None }))]
+    vec![Wants::Leave(Some(Ended { job: JOB.to_string(), text: text.to_string() }))]
 }
 
-/// What can be pressed on `page`, the button for "Try again" beside its notice too.
+/// What can be pressed on `page`, the button for "Try again" beside its notice too. A second question has no button for
+/// "Answer later", and the page is left all the same.
 fn presses(page: &ReviewPage) -> Vec<Press> {
     let mut all = vec![Press::ToStatus];
+    all.extend(matches!(page.body, Body::Sure(_)).then_some(Press::Later));
     all.extend(page.notice.iter().filter(|notice| notice.again).map(|_| Press::Again));
     all.extend(page.list.iter().filter(|line| line.can_go).map(|line| Press::Open(line.step.clone())));
     all.extend(page.buttons.iter().filter(|button| !button.is_off).map(|button| button.press.clone()));
@@ -1358,23 +1362,18 @@ fn the_next_disc_is_offered() {
     desk.open(&doc);
     desk.comes(&doc);
     desk.press(Press::Send);
-    let Some(Wants::Leave(Some(banner))) = desk.ok(Value::Null).pop() else { panic!("the page is left") };
-    let next = banner.next.expect("another disc waits");
+    assert_eq!(desk.ok(Value::Null), left("Thank you. lazymkv goes on with Seven Quiet Kettles."));
+    let next = desk.next_after(JOB).expect("another disc waits");
     assert_eq!((next.job.as_str(), next.title.as_str()), ("job-3", "the disc \"KETTLES\""));
     assert_eq!(next.label(), "Answer the next one: the disc \"KETTLES\"");
     // A movie that lazymkv is sure of has its title, and nobody is offered the only disc.
     desk.jobs.remove(2);
     desk.jobs.remove(0);
-    let doc = disc("kettles", "job-2");
-    desk.jobs.push(held(&disc("nothing-asked", "job-5")));
-    desk.open(&disc("nothing-asked", "job-5"));
-    desk.comes(&disc("nothing-asked", "job-5"));
-    desk.press(Press::Send);
-    let Some(Wants::Leave(Some(banner))) = desk.ok(Value::Null).pop() else { panic!("the page is left") };
-    assert_eq!(banner.next, Some(NextDisc { job: doc.job, title: KETTLES.into() }));
+    let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+    assert_eq!((desk.next_after(JOB), desk.next_after("job-2")), (next, None));
 }
 
-/// P24: also when the page ended by itself.
+/// RP-E26: also when the page ended by itself. The line says which disc it is about, so that the next one is another.
 #[test]
 fn news_that_ends_a_page_offers_the_next_disc() {
     let doc = document("everything");
@@ -1385,9 +1384,9 @@ fn news_that_ends_a_page_offers_the_next_disc() {
         let mut desk = Desk::with(&[doc.clone(), disc("kettles", "job-2")]);
         desk.open(&doc);
         desk.comes(&doc);
+        assert_eq!(desk.told(|job| job.state = change), left(text));
         let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
-        let banner = Banner { text: text.to_string(), next };
-        assert_eq!(desk.told(|job| job.state = change), [Wants::Leave(Some(banner))]);
+        assert_eq!(desk.next_after(JOB), next);
     }
 }
 
@@ -1492,7 +1491,7 @@ fn no_private_word_in_a_debug_text() {
         Wants::ShowInFolder(r"\\homeserver\a.mkv".into()),
         Wants::CopyText(r"\\homeserver\a.mkv".into()),
         Wants::LookUp("https://www.themoviedb.org/movie/900001".into()),
-        Wants::Leave(Some(Banner { text: format!("The copy of {KETTLES} is deleted."), next: None })),
+        Wants::Leave(Some(Ended { job: JOB.into(), text: format!("The copy of {KETTLES} is deleted.") })),
     ];
     said += &format!("{wants:?} {:?}", desk.reviews);
     said += &format!("{:?}", Did::Opened { job: JOB.into(), field: row(1), went: false });

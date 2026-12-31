@@ -6,6 +6,7 @@
 //! reads why, and the button works again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use lazymkv_core::record::job_id_shaped;
 use serde_json::{json, Value};
@@ -16,8 +17,9 @@ use crate::pipe::Ids;
 use crate::status::{Press, PressedDisc};
 use crate::words::{self, filled, with_detail};
 
-/// What the caller is to do.
-#[derive(Clone, Debug, PartialEq)]
+/// What the caller is to do. Its `Debug` names the number and the kind only: the rest holds the ID of a job, titles and
+/// what somebody typed.
+#[derive(Clone, PartialEq)]
 pub enum Do {
     /// Send a request to the engine. Its answer goes to [`Asks::answered`].
     Send {
@@ -51,6 +53,23 @@ pub enum Do {
     TriesAgain(String),
     /// The check that the user asked for has ended, which `Picture::check_ended` has to know (SP-E74).
     Checked,
+}
+
+impl fmt::Debug for Do {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Do::Send { id, kind, .. } => {
+                return f.debug_struct("Send").field("id", id).field("kind", kind).finish_non_exhaustive();
+            }
+            Do::Ask { id, .. } => return f.debug_struct("Ask").field("id", id).finish_non_exhaustive(),
+            Do::Open(_) => "Open",
+            Do::Tell(_) => "Tell",
+            Do::CopiesAgain(_) => "CopiesAgain",
+            Do::TriesAgain(_) => "TriesAgain",
+            Do::Checked => "Checked",
+        };
+        f.write_str(name)
+    }
 }
 
 /// In how many seconds the same "Answer" opens its questions once. Nothing tells when they are open, and a double click

@@ -38,7 +38,7 @@ use crate::times::Clock;
 use crate::words::{self, filled, review as text};
 
 pub use last::{Block, Lacks, Last, Row, Sure};
-pub use talk::{Banner, Did, NextDisc, Reviews, Wants};
+pub use talk::{Banner, Did, Ended, NextDisc, Reviews, Wants};
 
 /// Where the page is: at a question, or at its end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,8 @@ impl ReviewPage {
         let mut groups = asked.into_iter().flat_map(|asked| &asked.open).chain(unfolded);
         let lacks = last.and_then(|last| last.missing.as_ref());
         match press {
-            Press::ToStatus => true,
+            // These leave the page, which is open to everybody at any time (RP-E2).
+            Press::ToStatus | Press::Later => true,
             // "Change" too leads to a question of the list.
             Press::Open(step) => self.list.iter().any(|line| line.can_go && line.step == *step),
             Press::Choose { field, word } => {
@@ -106,7 +107,7 @@ impl ReviewPage {
             Press::Search => self.sign.lit && asked.is_some_and(|asked| asked.search.is_some()),
             Press::ToFolders => lacks.is_some_and(|lacks| lacks.folders),
             Press::Again => self.notice.as_ref().is_some_and(|notice| notice.again),
-            Press::Back | Press::Next | Press::Later | Press::Delete | Press::Sure(_) | Press::Send => {
+            Press::Back | Press::Next | Press::Delete | Press::Sure(_) | Press::Send => {
                 self.buttons.iter().any(|button| button.press == *press && !button.is_off)
             }
         }

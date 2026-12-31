@@ -9,6 +9,7 @@
 //! Events and commands can hold titles, paths and what somebody typed, so none is written into a log.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::mem::discriminant;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use crate::messages::{Messages, WAIT_MS};
 use crate::pages::Page;
 use crate::picture::{asks, Picture};
 use crate::pipe::{Ids, Pipe, PipeEvent};
-use crate::review::{Banner, Did, NextDisc, ReviewPage, Reviews, Wants};
+use crate::review::{Banner, Did, Ended, ReviewPage, Reviews, Wants};
 use crate::status::{disc_of, key_of, status, NoTime, Press, Status};
 use crate::times::Clock;
 
@@ -36,8 +37,8 @@ const LATER: Duration = Duration::from_secs(5);
 /// How long the end of the app waits for the engine's answer to `ui_quit` (SP-R6, SP-E64).
 const LAST_ANSWER: Duration = Duration::from_secs(2);
 
-/// What happened.
-#[derive(Clone, Debug, PartialEq)]
+/// What happened. Its `Debug` leaves out the job of [`Event::OpenReview`]; the other parts have texts of their own.
+#[derive(Clone, PartialEq)]
 pub enum Event {
     /// Something at the pipe.
     Pipe(PipeEvent),
@@ -65,6 +66,25 @@ pub enum Event {
     MessagesDue,
     /// The time of [`Command::TickIn`] is over. The first event of all is one too: the app then looks for the engine.
     Tick,
+}
+
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Pipe(event) => f.debug_tuple("Pipe").field(event).finish(),
+            Event::Answered(answer) => f.debug_tuple("Answered").field(answer).finish(),
+            Event::Pressed(press) => f.debug_tuple("Pressed").field(press).finish(),
+            Event::OpenReview(_) => f.write_str("OpenReview"),
+            Event::Review(did) => f.debug_tuple("Review").field(did).finish(),
+            Event::PageShown(page) => f.debug_tuple("PageShown").field(page).finish(),
+            Event::Confirmed(about, yes) => f.debug_tuple("Confirmed").field(about).field(yes).finish(),
+            Event::Window(open) => f.debug_tuple("Window").field(open).finish(),
+            Event::Close => f.write_str("Close"),
+            Event::TimeUp => f.write_str("TimeUp"),
+            Event::MessagesDue => f.write_str("MessagesDue"),
+            Event::Tick => f.write_str("Tick"),
+        }
+    }
 }
 
 /// What the caller is to do.
@@ -131,7 +151,7 @@ pub struct Session {
     /// The conversations about the discs.
     reviews: Reviews,
     /// What the status page says at its top, until the next press on it (RP-R17).
-    banner: Option<Banner>,
+    ended: Option<Ended>,
     /// For all requests of the app's whole life.
     ids: Ids,
     /// The app has said `hello` on the pipe that is open, so the engine there can know of it.
@@ -157,7 +177,7 @@ impl Default for Session {
             picture: Picture::new(),
             asks: Asks::new(),
             reviews: Reviews::default(),
-            banner: None,
+            ended: None,
             ids: Ids::new(),
             greeted: false,
             restart: None,
@@ -185,17 +205,17 @@ impl Session {
         Status { banner: self.banner(), ..status }
     }
 
-    /// The banner as it is now. The next disc is offered only while it asks: somebody can answer it elsewhere, and
-    /// without the engine nothing is known of it.
+    /// The banner as it is now. The next disc is looked up each time: somebody can answer one elsewhere, and without
+    /// the engine nothing is known of any.
     fn banner(&self) -> Option<Banner> {
-        let Banner { text, next } = self.banner.clone()?;
+        let Ended { job, text } = self.ended.clone()?;
         let is_live = *self.linker.link() == Link::Live;
-        let asks = |next: &NextDisc| self.picture.jobs().any(|job| job.summary.id == next.job && asks(&job.summary));
-        Some(Banner { text, next: next.filter(|next| is_live && asks(next)) })
+        let next = if is_live { self.reviews.next_disc(&job, &jobs_of(&self.picture)) } else { None };
+        Some(Banner { text, next })
     }
 
-    /// The page about a disc as it is at that moment. None while none is open.
-    pub fn review(&self, clock: &dyn Clock, _now_unix: u64) -> Option<ReviewPage> {
+    /// The page about a disc as it is now. None while none is open.
+    pub fn review(&self, clock: &dyn Clock) -> Option<ReviewPage> {
         self.reviews.page(self.linker.link(), clock)
     }
 
@@ -235,13 +255,13 @@ impl Session {
             Event::Pressed(press) => self.pressed(press, now_unix),
             Event::Confirmed(about, yes) => self.confirmed(about, yes, now_unix),
             Event::OpenReview(job) => self.open_review(&job),
-            Event::Review(did) => self.reviewed(did, now_unix),
+            Event::Review(did) => self.reviewed(did),
             Event::PageShown(page) => self.page_shown(page),
             Event::Window(open) => {
                 // It says so again and again, also while the window opens for a disc.
                 if self.window_open && !open {
                     self.reviews.hide();
-                    self.banner = None;
+                    self.ended = None;
                 }
                 self.window_open = open;
                 Vec::new()
@@ -333,10 +353,7 @@ impl Session {
                 _ => {}
             }
             let wants = match &incoming {
-                // The picture has this job as it was before, and only the others can be offered next.
-                Incoming::Job(update) => {
-                    self.reviews.told(&update.summary, &jobs_of(&self.picture), &mut self.ids)
-                }
+                Incoming::Job(update) => self.reviews.told(&update.summary, &mut self.ids),
                 // Not those of the picture, which does not keep a job whose copy is deleted.
                 Incoming::Snapshot(snapshot) => {
                     self.reviews.connected(&snapshot.jobs.iter().collect::<Vec<_>>(), &mut self.ids)
@@ -353,8 +370,7 @@ impl Session {
         if self.restart == Some(id) {
             return self.link(LinkEvent::RestartAnswer(result.map(|_| ()).map_err(|refused| refused.message)), now_unix);
         }
-        let jobs = jobs_of(&self.picture);
-        if let Some(wants) = self.reviews.answered(id, &result, &jobs, now_unix, &mut self.ids) {
+        if let Some(wants) = self.reviews.answered(id, &result, now_unix, &mut self.ids) {
             return self.for_review(wants);
         }
         let asked = self.asks.answered(id, result);
@@ -364,7 +380,7 @@ impl Session {
     fn pressed(&mut self, press: Press, now_unix: u64) -> Vec<Command> {
         let is_offered = self.offers(&press, now_unix);
         // Whoever presses something has seen it. That can be the button in it.
-        self.banner = None;
+        self.ended = None;
         if !is_offered {
             return Vec::new();
         }
@@ -384,25 +400,25 @@ impl Session {
     }
 
     fn open_review(&mut self, job: &str) -> Vec<Command> {
-        self.banner = None;
+        self.ended = None;
         let Some(known) = self.picture.jobs().find(|known| known.summary.id == job) else {
             self.reviews.hide();
             return vec![Command::ShowPage(Page::Status)];
         };
         let disc = disc_of(&Press::Answer(job.to_string()), &self.picture);
         let wants = self.reviews.open(&known.summary, disc, &mut self.ids);
-        let opens = self.has_review().then_some(Command::ShowPage(Page::Review));
+        let opens = self.reviews.is_shown().then_some(Command::ShowPage(Page::Review));
         opens.into_iter().chain(self.for_review(wants)).collect()
     }
 
-    fn reviewed(&mut self, did: Did, now_unix: u64) -> Vec<Command> {
-        // As with the status page: a press that comes late can be for a button that is gone (P28).
+    fn reviewed(&mut self, did: Did) -> Vec<Command> {
+        // As with the status page: a press that comes late can be for a button that is gone (RP-E3).
         if let Did::Pressed { press, .. } = &did {
-            if !self.review(&NoTime, now_unix).is_some_and(|page| page.offers(press)) {
+            if !self.review(&NoTime).is_some_and(|page| page.offers(press)) {
                 return Vec::new();
             }
         }
-        let wants = self.reviews.on(did, &jobs_of(&self.picture), &mut self.ids);
+        let wants = self.reviews.on(did, &mut self.ids);
         self.for_review(wants)
     }
 
@@ -410,18 +426,14 @@ impl Session {
     fn page_shown(&mut self, page: Page) -> Vec<Command> {
         if page == Page::Review {
             // The conversation can have ended before the window had its page.
-            let is_over = !self.has_review();
+            let is_over = !self.reviews.is_shown();
             return is_over.then_some(Command::ShowPage(Page::Status)).into_iter().collect();
         }
         self.reviews.hide();
         if page != Page::Status {
-            self.banner = None;
+            self.ended = None;
         }
         Vec::new()
-    }
-
-    fn has_review(&self) -> bool {
-        self.reviews.page(self.linker.link(), &NoTime).is_some()
     }
 
     /// Whether the page has a button for `press` at this moment (SP-E38). No button depends on how a time is written.
@@ -460,8 +472,8 @@ impl Session {
         let command = |want| match want {
             Wants::Send { id, kind, payload } => Command::Do(Do::Send { id, kind, payload }),
             Wants::OpenSheet(job) => Command::Do(sheet_of(&job)),
-            Wants::Leave(banner) => {
-                self.banner = banner;
+            Wants::Leave(ended) => {
+                self.ended = ended;
                 Command::ShowPage(Page::Status)
             }
             other => Command::Review(other),
@@ -576,7 +588,7 @@ mod tests {
     use super::*;
     use crate::link::LinkPress;
     use crate::review::samples::{document, held};
-    use crate::review;
+    use crate::review::{self, NextDisc};
     use crate::samples::{
         all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
         LIGHTHOUSE,
@@ -671,7 +683,7 @@ mod tests {
 
         /// The page about a disc.
         fn review(&self) -> Option<ReviewPage> {
-            self.session.review(&SampleClock, self.now)
+            self.session.review(&SampleClock)
         }
 
         /// "Answer" for the disc of `doc`, and the engine sends that.
@@ -1897,6 +1909,80 @@ mod tests {
         assert_eq!(app.page().banner, thanks(None));
         app.connects(all_well(), vec![held(&other)]);
         assert_eq!(app.page().banner, thanks(the_other()));
+    }
+
+    /// It is looked up when the page is made, with its title of that moment, and not when the disc before it was left.
+    #[test]
+    fn the_next_disc_is_the_one_that_waits_now() {
+        const THIRD: &str = "0123456789abcdef0123456789abcdef-3";
+        let [doc, other] = two_discs();
+        let third = ReviewDoc { job: THIRD.into(), ..document("kettles") };
+        let mut app = App::reviewing(&[doc.clone(), other.clone(), third]);
+        app.answers();
+        assert_eq!(app.page().banner, thanks(the_other()));
+        app.job(JobSummary { answered: true, ..held(&other) });
+        let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into() };
+        assert_eq!(app.page().banner, thanks(Some(the_third.clone())));
+        // Never the one that the line is about, though it asks something again.
+        app.job(held(&doc));
+        assert_eq!(app.page().banner, thanks(Some(the_third)));
+        // The title comes when the disc has one.
+        app.job(JobSummary { title: Some("Winter at Tin Harbour".into()), review_reasons: Vec::new(), ..held(&other) });
+        let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into() };
+        assert_eq!(app.page().banner, thanks(Some(titled)));
+    }
+
+    /// The engine may not have said yet that it has the answers of a disc whose page was left meanwhile.
+    #[test]
+    fn a_disc_whose_answers_are_on_their_way_is_not_offered() {
+        let first = document("nothing-asked");
+        let second = ReviewDoc { job: OTHER.into(), ..first.clone() };
+        let mut app = App::reviewing(&[first.clone(), second.clone()]);
+        let commands = app.does(review::Press::Send);
+        let (on_its_way, _) = sent(&commands[0]);
+        app.does(review::Press::Later);
+        app.opens(&second);
+        app.answers();
+        assert_eq!(app.page().banner, thanks(None));
+        // They were refused, so it waits again.
+        app.came(answer(on_its_way, Err("a step is running")));
+        let next = NextDisc { job: first.job, title: "Seven Quiet Kettles".into() };
+        assert_eq!(app.page().banner, thanks(Some(next)));
+    }
+
+    /// The bar of the window leads away from every page, so a second question holds nobody.
+    #[test]
+    fn a_second_question_holds_nobody_on_the_page() {
+        for leaves in [review::Press::Later, review::Press::ToStatus] {
+            let mut app = App::reviewing(&[document("nothing-asked")]);
+            app.does(review::Press::Delete);
+            assert!(matches!(app.review().expect("the page is open").body, review::Body::Sure(_)));
+            assert_eq!(app.does(leaves.clone()), [Command::ShowPage(Page::Status)], "{leaves:?}");
+            assert_eq!(app.review(), None);
+        }
+    }
+
+    /// A log can have an event and a command by accident, and then no job's ID and nothing that somebody typed.
+    #[test]
+    fn a_debug_text_names_no_job() {
+        let payload = json!({ "job": OTHER, "query": "Kettles" });
+        let said = [
+            format!("{:?}", Event::OpenReview(OTHER.into())),
+            format!("{:?}", Command::Do(Do::Send { id: 7, kind: "identity_search", payload })),
+            format!("{:?}", Do::Ask { id: 8, question: "Delete the copy of Kettles?".into(), about: stop() }),
+            format!("{:?}", Do::Open(vec!["review".into(), OTHER.into()])),
+            format!("{:?}", Do::Tell("Kettles".into())),
+            format!("{:?}", [Do::CopiesAgain(OTHER.into()), Do::TriesAgain(OTHER.into()), Do::Checked]),
+        ];
+        for said in &said {
+            assert!(!["Kettles", "0123", "lighthouse"].iter().any(|private| said.contains(private)), "{said}");
+        }
+        // What helps to find a fault is there.
+        assert!(said[0].contains("OpenReview") && said[1].contains("identity_search") && said[1].contains('7'));
+        assert!(said[2].contains("Ask") && said[2].contains('8'), "{}", said[2]);
+        // The others are as before.
+        assert_eq!(format!("{:?}", Event::Window(true)), "Window(true)");
+        assert_eq!(format!("{:?}", Event::Confirmed(check(), true)), "Confirmed(CheckAgain(None), true)");
     }
 
     #[test]

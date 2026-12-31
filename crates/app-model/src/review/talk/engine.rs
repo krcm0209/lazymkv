@@ -81,9 +81,14 @@ impl Talk {
         if self.by_itself < BY_ITSELF {
             self.by_itself += 1;
             self.asks(Why::Changed, Goal::Stay, out);
-        } else if self.flow.is_none() {
+        } else if self.flow.is_none() && !self.has_unknown_document() {
             self.fails(text::BUSY.to_string(), Failed { why: Why::Changed, goal: Goal::Stay });
         }
+    }
+
+    /// The page says that the app does not know the document that came. That is true until another one comes.
+    fn has_unknown_document(&self) -> bool {
+        self.notice.as_ref().is_some_and(|notice| notice.text == text::UNKNOWN_QUESTION)
     }
 
     /// Asks for the document that the answers so far want. `goal` is where the press wants to go once it is there.
@@ -433,9 +438,11 @@ impl Talk {
         }
     }
 
-    /// Makes what was refused as `busy` once more, when its time has come.
+    /// Makes what was refused as `busy` once more, when its time has come. A time that lies further ahead than the wait
+    /// was set before the PC's clock was set back, and has come too.
     pub(super) fn tick(&mut self, now_unix: u64, out: &mut Out) {
-        let is_due = |turn: &Turn| matches!(turn, Turn::Due(at) if *at <= now_unix) && !out.away;
+        let is_soon = now_unix + 1..=now_unix + BUSY_FOR;
+        let is_due = |turn: &Turn| matches!(turn, Turn::Due(at) if !is_soon.contains(at)) && !out.away;
         let document = self.document.take_if(|document| is_due(&document.turn));
         let search = self.search.take_if(|search| is_due(&search.turn));
         if let Some(Document { why, goal, .. }) = document {
