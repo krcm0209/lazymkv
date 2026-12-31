@@ -536,6 +536,8 @@ A new branch from a main that holds pull request 2.
 
 krcm0209/lazymkv#157 puts the desktop app into the release and changes six of these files. Main is merged into the branch after it, before this task is pushed.
 
+*Note of 2026-12-31:* krcm0209/lazymkv#167, the installer, reached `main` before this pull request. `scripts/engine-task.ps1` is deleted there, with its list of files and the tests of it, and a release has one attachment more, the Setup file: ten and `SHA256SUMS`.
+
 - [ ] **Step 1: Failing tests** in `scripts.rs`: the tree's list has no `resources\mkvmerge.exe` and no `licenses\mkvtoolnix-COPYING.txt`, 34 files in place of 36 (without krcm0209/lazymkv#157: 29 in place of 31), and `engine-task.ps1`'s list 13 in place of 14 (12 in place of 13); the manifest has no `mkvtoolnix` key; the test of MR4-E6 (the lock on `library_sources`) goes with its rule.
 - [ ] **Step 2:** Take out: the `mkvtoolnix` block of the manifest and of each fixture; the fixture `no-library-sources.json`, `library_sources_listed` and the cases about it in the gate's self-test; `Get-Mkvmerge`, `Select-TopEntry` and `Get-ArchiveEntries` in `archive.ps1`; in `assemble.ps1` the check MR4-E6, the COPYING file with what only it used, and the source asset with its line in `SOURCES.txt`; the name in `smoke.ps1`'s list of access rights; `resources\mkvmerge.exe` in `engine-task.ps1`; `.mkvtoolnix.library_sources` in the action `kept-downloads`. The counts in comments and checks follow.
 - [ ] **Step 3:** On the Mac: `gate-selftest.sh` prints `67 passed`, `notes-selftest.sh` and the action's own self-test pass, `gate.sh status` says three times `verified`. `grep -rni "mkvtoolnix\|mkvmerge" .github packaging scripts/engine-task.ps1` gives nothing. Push: the release workflow's dry run ends green, its zip is about 10.6 MB smaller, and it has nine assets and `SHA256SUMS`, none of MKVToolNix. Commit `build: the release holds no MKVToolNix`.
@@ -551,7 +553,9 @@ krcm0209/lazymkv#157 puts the desktop app into the release and changes six of th
 
 Needs the owner's yes by name: the package on the mini PC, one disc, and the engine's restart.
 
-- [ ] **Step 1:** Install the dry run's package as the last one was installed, with the `engine-task.ps1` of the same commit: an older one refuses a package without `resources\mkvmerge.exe` (stop the engine first; `ffmpeg.exe` and `ffprobe.exe` must be the new ones). `lazymkvctl selftest`: every line good, no `mkvmerge` line.
+*Note of 2026-12-31:* step 1 was done with the package of `3ca60afc`, before the installer came in and `scripts/engine-task.ps1` went. A later package is installed with its Setup file.
+
+- [x] **Step 1:** Install the dry run's package as the last one was installed, with the `engine-task.ps1` of the same commit: an older one refuses a package without `resources\mkvmerge.exe` (stop the engine first; `ffmpeg.exe` and `ffprobe.exe` must be the new ones). `lazymkvctl selftest`: every line good, no `mkvmerge` line.
 - [ ] **Step 2:** One disc of the owner's choice goes through by itself and is filed. Note the times of the copy and of the check. The owner plays the file.
 - [ ] **Step 3:** A review of the whole branch. Ask for the merge. After it: tell the session of krcm0209/lazymkv#116 that it is not needed, and ask the owner whether to close it.
 

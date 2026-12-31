@@ -499,8 +499,8 @@ fn every_sha256_of_the_manifest_is_64_lower_case_hex_digits_or_null() {
     let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../packaging/tools.json")).unwrap();
     let mut seen = 0;
     check_sha256_keys(&manifest, &mut Vec::new(), &mut seen);
-    // The FFmpeg, zlib, libbluray and FreeType sources, the two built programs and the two models.
-    assert!(seen >= 8, "only {seen} SHA-256 keys were found in packaging/tools.json");
+    // The FFmpeg, zlib, libbluray and FreeType sources, Inno Setup, the two built programs and the two models.
+    assert!(seen >= 9, "only {seen} SHA-256 keys were found in packaging/tools.json");
 }
 
 // ---------------------------------------------------------------------- report (PU-11)

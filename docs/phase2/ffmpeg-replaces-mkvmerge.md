@@ -187,7 +187,7 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 - **The assets** are the zip, the Setup file, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
 - **The download** is 10.5 MB smaller. The zip of this pull request's dry run of 2026-12-31 (UTC), made before krcm0209/lazymkv#157 was in the branch, has 46,667,078 bytes; that of the last run of krcm0209/lazymkv#156 had 57,128,907.
 - **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1`, `ci.yml`'s Windows tests and the installer's `build.ps1` use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
-- **Setup** takes the tree's files from `Get-ReleaseFiles`, so it installs no `mkvmerge.exe` either. `retired.txt` needs no line for the two files that went, since no release is out. `scripts/engine-task.ps1`, which installed a package before the installer came (krcm0209/lazymkv#167), is deleted. Its older texts refuse a package without `resources\mkvmerge.exe`.
+- **Setup** takes the tree's files from `Get-ReleaseFiles`, so it installs no `mkvmerge.exe` either. `retired.txt` needs no line for the two files that went, since no release is out. `scripts/engine-task.ps1`, which installed a package before the installer came (krcm0209/lazymkv#167), is deleted. No text of it that `main` ever had accepts a package without `resources\mkvmerge.exe`.
 
 ### The gate
 
@@ -195,7 +195,7 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 - The gate still refuses a wrong tag, the version `0.0.0` and any of the three parts that is not verified, and it stops at a broken manifest. The 38 cases of its self-test that judged the list are gone with it.
 - **What keeps a tag from making a draft release now** is the workspace version `0.0.0`. A tag has to name the version, all three parts have to be verified, which they are, and `CHANGELOG.md` needs a section for the version.
 - The owner's answer of 2026-12-27, that the libraries' sources are attached too, is no longer needed. The two licence questions about `mkvmerge.exe`, libdvdcss and OpenSSL beside the GPL 2, fall away with it.
-- A test on every system fails when the release's scripts, its workflow or the gate name MKVToolNix or `mkvmerge` again, or when the manifest gets a `mkvtoolnix` block. It takes the place of the test that held the assembly to the list (MR4-E6).
+- A test on every system fails when the release's scripts, the installer's, the workflow or the gate name MKVToolNix or `mkvmerge` again, or when the manifest gets a `mkvtoolnix` block. It takes the place of the test that held the assembly to the list (MR4-E6).
 
 ### What stayed
 

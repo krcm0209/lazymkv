@@ -1957,6 +1957,7 @@ fn a_release_holds_nothing_of_mkvtoolnix() {
     for name in [
         "assemble.ps1",
         "archive.ps1",
+        "earlier.ps1",
         "smoke.ps1",
         "tree.ps1",
         "gate.sh",
