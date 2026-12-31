@@ -748,7 +748,7 @@ SINFO:0,3,6,0,"PGS"
         assert_eq!(job_search(&job).unwrap().results.len(), 1);
         let (code, out, err) = run_sheet(&tmp.0, &[&folder, "--all"]);
         assert_eq!((code, err.as_str()), (0, ""));
-        assert!(out.contains("\n   1. film   Made Up One (2001)   TMDb 900001\n"), "{out}");
+        assert!(out.contains("\n   1. movie   Made Up One (2001)   TMDb 900001\n"), "{out}");
         let none = json!({"results": [], "queries": ["MADE UP"], "fetched_at": "2026-12-05"});
         write(&job.join("tmdb-search.json"), none.to_string());
         let (code, out, _) = run_sheet(&tmp.0, &[&folder, "--all"]);
@@ -759,7 +759,7 @@ SINFO:0,3,6,0,"PGS"
         let (code, out, _) = run_sheet(&tmp.0, &[&folder, "--all"]);
         assert_eq!(code, 0);
         assert!(!out.contains("TMDb gave no result"), "{out}");
-        assert!(!out.contains("   1. film"), "{out}");
+        assert!(!out.contains("   1. movie"), "{out}");
     }
 
     /// The job's own folder.json gives the folder question, as on the engine's sheet of the job; one that is about

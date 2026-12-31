@@ -119,6 +119,11 @@ raises it (T34-E10). The identity's list is the plausible results of the job's s
 when none is plausible; a job with no saved search has no list, and the line that TMDb found nothing is shown only for
 a saved search with no result (T34-R12, T34-E8).
 
+Since phase 5a (2026-12-30, `docs/phase5/review-answers.md`) the document also has a `stamp`, facts beside each
+sentence, and for each title a list of all its tracks with what became of them. The app makes its own sentences from
+the facts (`core::review_words`); the sheet's sentences stay `lazymkvctl`'s, so the two programs no longer show the
+same words (Z1).
+
 Evidence per item: for a subtitle track that step 10 read, three lines of its text, taken at the same three moments of the title for every track of the point, so that a dialogue track and a commentary track can be told apart at a glance (Z3); its event count; the text rule's verdict and the notes on it. For an audio track: codec, channels, language, the content rule's verdict and measures in one sentence, and its notes. For a title: length, chapters, size and the path to play. For a collision: the path, and the existing file's size and date. An `evidence` list on each item is open-ended, so later evidence (timing pairing, a menu map's label) is added without a format change.
 
 Subtitle lines are the only subtitle text that leaves the engine. They are read from the staged OCR reading, or from `tuning_root`'s dataset once the staged copy is gone, put in the document, sent over the pipe and printed. They are never written to the job folder, a recording, `job.log`, `engine.log` or a push message (Z3). A track that was not read shows no lines and says why.
@@ -174,6 +179,10 @@ kind is TV (T34-E27). A season answer is still refused (T34-E12). A TV job that 
 fix-after (T34-R10, part 8.5). Only an approval with no answer, for a job whose review document cannot be built (no
 `scan.txt`), is still taken, and the job is held again (T34-E14). The relayed `plan --job` and `decide --job` also pass
 `--again` with the job's `state.json`, the plan its titles were ripped by (T34-R6, T34-E25).
+
+Since phase 5a an answer brings back the document's stamp, and the engine refuses it when the job was answered or
+decided again since. So an approval covers only the reasons that the sheet showed. An answer without a stamp is treated
+as before.
 
 ### 6.5 What an approval does
 

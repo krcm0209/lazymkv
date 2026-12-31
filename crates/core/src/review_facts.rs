@@ -103,6 +103,34 @@ impl Fact {
         let fact = |reason: &ReviewReason| Fact::Reason { reason: *reason, title: title.map(str::to_string) };
         reasons.iter().map(fact).collect()
     }
+
+    /// The key of the one title that this is about; None for a fact of several titles or of the job. Use:
+    /// `review_flow`.
+    pub(crate) fn title(&self) -> Option<&str> {
+        match self {
+            Fact::Reason { title, .. } => title.as_deref(),
+            Fact::Unlisted { title, .. }
+            | Fact::Misnumbered { title, .. }
+            | Fact::LengthOff { title, .. }
+            | Fact::NothingThere { title }
+            | Fact::NotMeasured { title, .. }
+            | Fact::MenuOnMain { title, .. }
+            | Fact::NoOwnSound { title, .. } => Some(title),
+            _ => None,
+        }
+    }
+
+    /// Whether this says of its title what `other` says of its own. Only for what the points about tracks say, which
+    /// one question asks of several episodes. Use: `review_flow`.
+    pub(crate) fn says_the_same(&self, other: &Fact) -> bool {
+        match (self, other) {
+            (Fact::Reason { reason: a, .. }, Fact::Reason { reason: b, .. }) => a == b,
+            (Fact::NotMeasured { pass: a, .. }, Fact::NotMeasured { pass: b, .. }) => a == b,
+            (Fact::MenuOnMain { role: a, .. }, Fact::MenuOnMain { role: b, .. }) => a == b,
+            (Fact::NoOwnSound { why: a, .. }, Fact::NoOwnSound { why: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
 }
 
 /// Why a title would have no sound of its own, one for each text of no_wanted_audio. Def: the review page's answers,
@@ -193,10 +221,13 @@ pub enum Became {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_rules: bool,
     },
+    /// `role`: what the track is, where that alone is why it is left out (`SubtitleDrop::NotThatKind`).
     LeftOutSubtitles {
         why: SubtitleDrop,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_rules: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<SubtitleRole>,
     },
     /// The decision does not say it, or a newer engine says it in a way that this version cannot read.
     #[default]
@@ -317,7 +348,8 @@ fn subtitle_track(scan: &Stream, decision: &FileDecision, to_keep: &WhatToKeep) 
     }
     let Some((_, why)) = subtitles.dropped.iter().find(|(stream, _)| *stream == scan.number) else { return track };
     let by_rules = to_keep.subtitles_out_by_rules(scan.number, why, subtitles);
-    DocTrack { became: Became::LeftOutSubtitles { why: why.clone(), by_rules }, ..track }
+    let role = to_keep.kind_left_out(why);
+    DocTrack { became: Became::LeftOutSubtitles { why: why.clone(), by_rules, role }, ..track }
 }
 
 /// A list whose entries are read one by one: None for one that this version cannot read, since a newer engine may

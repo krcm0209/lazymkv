@@ -8,6 +8,7 @@ use common::{
     with_pace, ProbeHold, FINAL, SKETCHES, START,
 };
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::lookup::Kind;
 use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::{HeldAs, ReviewDoc};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
@@ -525,8 +526,8 @@ fn review_over_the_test_pipe_takes_the_proposed_film_and_cut() {
     let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\nExtended Cut\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(out.contains("One point needs your answer."), "{out}");
-    assert!(out.contains("title t00-00800 is:  f the film   c a named cut   n not wanted     [Enter = f]"), "{out}");
-    assert!(out.contains("title t01-00801 is:  f the film   c a named cut   n not wanted     [Enter = c]"), "{out}");
+    assert!(out.contains("title t00-00800 is:  f the movie   c a named cut   n not wanted     [Enter = f]"), "{out}");
+    assert!(out.contains("title t01-00801 is:  f the movie   c a named cut   n not wanted     [Enter = c]"), "{out}");
     let asked = out.split("[Enter = c]").nth(1).unwrap_or("");
     assert!(asked.trim_start().starts_with("Name of this cut, 1 to 32 characters"), "the name is asked at once: {out}");
     assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
@@ -602,7 +603,7 @@ fn review_over_the_test_pipe_gives_a_job_its_identity() {
     let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], stdin.as_bytes(), true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(out.contains("1. TV show   Made Up Film: The Show (2007)   TMDb 900013\n"), "{out}");
-    assert!(out.contains("2. film   Made Up Film (2001)   TMDb 900011\n"), "{out}");
+    assert!(out.contains("2. movie   Made Up Film (2001)   TMDb 900011\n"), "{out}");
     let one_line = format!("lazymkvctl review {id} --answer \"identity=movie 900011\" --yes");
     assert!(out.contains(&format!("{one_line}\n")), "{out}");
     assert!(out.ends_with("Accepted. The job is queued to file; watch it with: lazymkvctl watch\n"), "{out}");
@@ -633,7 +634,7 @@ fn review_over_the_test_pipe_says_a_picked_film_is_too_long_for_the_disc() {
     let line = "This disc holds 1 h 59 min of a movie that runs 2 h 59 min. It may be one of two discs.\n";
     let after_the_question = out.split("[Enter = leave it as it is]\n").nth(1).unwrap_or("");
     let said = after_the_question.lines().next().unwrap_or("");
-    assert!(said.starts_with("Which film: ") && format!("{said}\n").ends_with(line), "{out}");
+    assert!(said.starts_with("Which movie: ") && format!("{said}\n").ends_with(line), "{out}");
     assert!(after_the_question.contains("File it now?"), "{out}");
     assert_eq!((out.matches(line).count(), out.matches("Held since").count()), (1, 1), "{out}");
     assert!(out.ends_with("Nothing was changed.\n"), "{out}");
@@ -698,7 +699,7 @@ fn review_over_the_test_pipe_gives_a_filed_job_another_film_and_its_folder() {
     let (code, out, err) = ctl_as(&harness, &argv, b"movie 900002\n\n\n\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert_eq!(out.matches("Filed on").count(), 2, "the sheet is printed again: {out}");
-    let answers = format!("Your answers:\n  the film: TMDb 900002\n  the folder: {ANOTHERS}\nFile it again");
+    let answers = format!("Your answers:\n  the movie: TMDb 900002\n  the folder: {ANOTHERS}\nFile it again");
     assert!(out.contains(&answers), "{out}");
     assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
     assert_eq!(library_folder(&harness, ANOTHERS), [format!("{ANOTHERS} - 1080p.mkv")]);
@@ -1129,4 +1130,149 @@ fn a_second_disc_put_in_first_is_asked_for_its_first_episode() {
     let wanted =
         [named("S01E04 - Fourth"), named("S01E05-E06"), named("S01E07 - Seventh"), named("S01E08 - Eighth")];
     assert_eq!(files_below(&harness.shows()), wanted);
+}
+
+/// The answers that the job `id` saved.
+fn saved(harness: &Harness, id: &str) -> Value {
+    json_of(&fs::read_to_string(harness.job_dir(id).join("review.json")).unwrap())["overrides"].clone()
+}
+
+/// The review page's answers, task 8: `lazymkvctl review` asks the questions of `core::review_flow`, and the engine
+/// takes the answers of each kind of held disc and files it. A movie is held for its two subtitle tracks, of which the
+/// first is dropped. A show's episodes are answered and filed; its three episodes have the same tracks, so their sound
+/// is one question, and its answer is saved for each. A movie's disc was copied whole; there Enter at the movie sends
+/// it, with the title that is the film (RF-R16).
+#[test]
+fn the_shared_questions_answer_a_real_engine() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let queued = "Accepted. The job is queued to file; watch it with: lazymkvctl watch\n";
+
+    let harness = engine_over(&["movie-direct", "movie-direct-two-subs"]);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let dropped = first_kept_subtitle(&harness, &id);
+    file_with_one_subtitle(&harness, &id);
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"d\n\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with(queued), "{out}");
+    filed(&harness, &id);
+    let title = harness.record(&id).titles[0].scan_title;
+    let subtitles = json!([{"title": title, "stream": dropped, "action": "drop"}]);
+    assert_eq!(saved(&harness, &id)["subtitles"], subtitles);
+    assert_eq!(remux_subtitle_tracks(&harness).len(), 1);
+
+    let all = ["movie-direct", "tv-mapped-season", "tv-unknown-season"];
+    let harness = Harness::with_shows(fake_tool, &all, json!({}));
+    common::answer_show(&harness);
+    common::answer_film_result(&harness);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"1\n\n\n\nn\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    filed(&harness, &id);
+    harness.settle();
+    let files = files_below(&harness.shows());
+    // The sheet of the filed show asks the show, the season and the four titles, then the sound of the three episodes
+    // as one question.
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str()], b"\n\n\n\n\n\nk\ny\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.matches("track 1 is:").count(), 1, "{out}");
+    assert_eq!(refiling_end(&harness, &id, 1), "Filed", "{:?}", harness.record(&id).message);
+    assert_eq!(files_below(&harness.shows()), files);
+    let sound = saved(&harness, &id)["audio"].as_array().unwrap().clone();
+    let titles: Vec<u64> = sound.iter().map(|entry| entry["title"].as_u64().unwrap()).collect();
+    assert_eq!(titles, [0, 1, 2], "{sound:?}");
+
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The titles are extracted from the copy now.\n"), "{out}");
+    filed(&harness, &id);
+    let answers = saved(&harness, &id);
+    assert_eq!(answers["identity"], json!({"kind": "movie", "id": 900001}), "{answers}");
+    assert_eq!(answers["titles"], json!([{"title": 0, "role": "feature"}, {"title": 1, "role": "ignored"}]));
+    assert!(harness.library().join(FINAL).is_file());
+}
+
+/// The review page's answers, the review of its second half (ruling RF-E40). A movie's disc was copied whole, so the
+/// movie is sent with the answers though the user only pressed Enter (RF-R16). lazymkv has its record from when the
+/// disc was put in, so the answers are taken while TMDb does not answer. Another movie still needs TMDb, and is
+/// refused.
+#[test]
+fn the_jobs_own_movie_is_taken_while_tmdb_does_not_answer() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy"];
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let movie = |id: i64| lazymkv_clients::record_url(TmdbIdentity { kind: TmdbKind::Movie, id });
+    for number in [900001, 900009] {
+        harness.http().fail(&movie(number), lazymkv_clients::TransportError::Timeout);
+    }
+    let asked = || harness.http().requests().into_iter().filter(|(url, _)| *url == movie(900001)).count();
+    let before = asked();
+
+    let title = format!("{} title=feature", harness.record(&id).titles[0].key);
+    let other = ["review", id.as_str(), "--all", "--answer", "identity=movie 900009", "--answer", &title, "--yes"];
+    let (code, out, err) = ctl_as(&harness, &other, b"", false);
+    let silent = "TMDb did not answer (no answer within 10 s), so movie 900009 could not be checked";
+    assert_eq!((code, err), (1, format!("lazymkvctl: {silent}; nothing was changed\n")), "{out}");
+    assert_eq!(harness.state_of(&id), "NeedsReview");
+
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("Accepted. The titles are extracted from the copy now.\n"), "{out}");
+    assert_eq!(asked(), before, "TMDb is not asked for the movie that the job has");
+    filed(&harness, &id);
+    assert_eq!(saved(&harness, &id)["identity"], json!({"kind": "movie", "id": 900001}));
+    assert!(harness.library().join(FINAL).is_file());
+}
+
+/// The same where the record came too late for the plan, which took the movie's disc for a show (T44-R12): with the
+/// answers the plan is made again, and it reads the record that the job has.
+#[test]
+fn a_plan_made_again_reads_the_record_of_the_jobs_own_movie() {
+    let all = ["movie-direct", "movie-direct-three-alike", "movie-direct-record-late"];
+    let harness = Harness::with_shows(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &all, json!({}));
+    harness.scan_waits_for_lookups(false);
+    let id = common::held(&harness, "movie-direct");
+    harness.settle();
+    let plan = harness.record(&id).plan.unwrap();
+    let own = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    assert_eq!((plan.kind, plan.identity.tmdb), (Kind::Tv, Some(own)));
+    harness.http().fail(&lazymkv_clients::record_url(own), lazymkv_clients::TransportError::Timeout);
+    let mut line = vec!["review", id.as_str(), "--answer", "identity=movie 900001"];
+    for title in ["t00-00800 title=not_wanted", "t01-00801 title=feature", "t02-00802 title=not_wanted"] {
+        line.extend(["--answer", title]);
+    }
+    line.push("--yes");
+    let (code, out, err) = ctl_as(&harness, &line, b"", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    filed(&harness, &id);
+    assert_eq!(harness.record(&id).plan.unwrap().kind, Kind::Movie);
+    assert!(harness.library().join(FINAL).is_file());
+}
+
+/// A copied disc is held before its job asks again for a lookup that failed, so the record of the job's own movie can
+/// still lack there. With nothing in hand TMDb is asked, as for another movie.
+#[test]
+fn the_jobs_own_movie_without_its_record_is_asked_for() {
+    let fake_tool = Path::new(env!("CARGO_BIN_EXE_fake-tool"));
+    let all = ["movie-direct", "movie-direct-copy-plan", "movie-direct-copy", "movie-direct-record-late"];
+    // The scan waits in vain for the record, so the plan has the search's answer on a slow machine too.
+    let harness = Harness::new(fake_tool, &all, common::copy_only());
+    let id = common::held_after_copy(&harness, "movie-direct");
+    harness.settle();
+    let own = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
+    assert_eq!(harness.record(&id).plan.and_then(|plan| plan.identity.tmdb), Some(own));
+    let url = lazymkv_clients::record_url(own);
+    let asked = || harness.http().requests().into_iter().filter(|(sent, _)| *sent == url).count();
+    assert_eq!(asked(), 1, "the record has not come yet");
+    let (code, out, err) = ctl_as(&harness, &["review", id.as_str(), "--all"], b"\nf\n\n", true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(asked(), 2);
+    filed(&harness, &id);
 }
