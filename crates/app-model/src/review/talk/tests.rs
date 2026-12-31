@@ -1489,6 +1489,13 @@ fn play_names_a_video_and_gets_its_path() {
     assert_eq!(desk.problem(&row(1)), None);
     desk.does(opened(JOB, &row(1), true));
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(1)).copied), (Some(path), false));
+    // The folder that is not shown, for example since the file is gone, says the same there until the next try.
+    desk.press(shows(&row(1), path));
+    desk.does(opened(JOB, &row(1), false));
+    assert_eq!(desk.problem(&row(1)).as_deref(), Some("lazymkv could not open the file."));
+    desk.press(shows(&row(1), path));
+    assert_eq!(desk.problem(&row(1)), None);
+    desk.does(opened(JOB, &row(1), true));
     // The answer for another disc's page is none for this one.
     desk.does(opened("job-2", &row(1), false));
     assert_eq!(desk.problem(&row(1)), None);

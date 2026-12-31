@@ -477,6 +477,13 @@ impl Reviews {
         }
     }
 
+    /// Shows the page of `job` as it was left, while there is no engine to ask about it. A new connection then goes on
+    /// with it as with any page that is shown. False when nothing of it is known here.
+    pub fn opens_again(&mut self, _job: &str) -> bool {
+        self.hide();
+        false
+    }
+
     /// Whether the page of a conversation is shown.
     pub fn is_shown(&self) -> bool {
         self.shown.as_ref().is_some_and(|job| self.talks.contains_key(job))

@@ -351,7 +351,7 @@ fn told_of_group(group: &Group) -> Vec<Part> {
         parts.push(button(name));
         parts.extend(place.iter().map(|place| label(place)));
         if let Some(path) = path {
-            parts.push(label(&filled(text::DID_NOT_OPEN, &[("path", path)])));
+            parts.extend([label(text::WHICH_APP), label(&filled(text::DID_NOT_OPEN, &[("path", path)]))]);
             parts.extend([text::BUTTON_COPY, text::BUTTON_SHOW_IN_FOLDER].map(button));
             parts.push(part_of("Status", if *copied { text::COPIED } else { "" }, ""));
         }

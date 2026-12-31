@@ -234,11 +234,12 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 | Play the movie | the same, on a disc with one video |
 | In your player this is sound track {number}. | under the button at a sound track: which one to pick in the player to hear it |
 | In your player this is subtitle track {number}. | the same at subtitles |
-| Did the video not open? The file is here: {path} | under the button, once you pressed it |
+| If Windows asks which app to use, choose your video player. | under the button, once you pressed it |
+| Did the video not open? The file is here: {path} | below that |
 | Copy | copies the place of the file |
 | Copied | in its place after that |
 | Show it in its folder | opens the folder with the file |
-| lazymkv could not open the file. | Windows did not open it |
+| lazymkv could not open the file. | the file is gone, or Windows did not open it or its folder |
 | These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |
 | This video can be played once lazymkv has taken it from the copy. | the same, on a disc with one video |
 

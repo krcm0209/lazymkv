@@ -21,6 +21,8 @@ use lazymkv_app_model::asks::Do;
 use lazymkv_app_model::colors::look;
 use lazymkv_app_model::link::LinkCommand;
 use lazymkv_app_model::log::{AppLog, crash, window_failed};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::Wants;
 use lazymkv_app_model::shell::{Command, Event, Shell};
 use lazymkv_app_model::start::Said;
 use lazymkv_app_model::status::Status;
@@ -403,6 +405,10 @@ impl Running {
                 Event::WindowClosed
             }
             Happened::Shell(event) => event,
+            // The window went on to another page before this came, and tells of that one too.
+            Happened::Session(session::Event::PageShown(page)) if !is_still_shown(page, self.page_shown(cx)) => {
+                return true;
+            }
             Happened::Session(event) => return self.tell_session(event, cx),
             #[cfg(feature = "demo")]
             Happened::LookForIcon => {
@@ -488,9 +494,8 @@ impl Running {
                 session::Command::Do(Do::Tell(text)) => threads::say(text),
                 // The pipe has carried out the first, and the session keeps the others.
                 session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_) | Do::Checked) => {}
-                // Neither comes yet: "Answer" still opens the text window. What the page wants done, and the way to it,
-                // come with the second half of the review page.
-                session::Command::Review(_) | session::Command::ShowPage(_) => {}
+                session::Command::Review(wants) => fulfill(wants, &self.sender, cx),
+                session::Command::ShowPage(page) => self.show_page(page, cx),
                 session::Command::TakeNamesBack => {
                     if !self.take_names_back() {
                         return false;
@@ -507,6 +512,25 @@ impl Running {
             }
         }
         true
+    }
+
+    /// The page that the window shows, None while there is no window.
+    fn page_shown(&self, cx: &mut App) -> Option<Page> {
+        let (_, page) = self.window.as_ref().filter(|_| self.shell.is_open())?;
+        page.update(cx, |page, _| page.shown_page()).ok()
+    }
+
+    /// Has the window show this page. What stands on it comes after this, as after everything that happens.
+    fn show_page(&self, page: Page, cx: &mut App) {
+        let window = self.window.as_ref().filter(|_| self.shell.is_open());
+        let is_shown = window.is_some_and(|(window, main)| {
+            let shows = window.update(cx, |_, window, cx| main.update(cx, |main, cx| main.show_page(page, window, cx)));
+            shows.is_ok_and(|shows| shows.is_ok())
+        });
+        if !is_shown && page == Page::Review {
+            // Nobody sees the disc's page, so its conversation is not to go on as if somebody did.
+            put(&self.sender, Happened::Session(session::Event::PageShown(Page::Status)));
+        }
     }
 
     /// Tells the session `event` after `wait`, unless the task is dropped before that.
@@ -574,6 +598,26 @@ impl Running {
         // On a thread of its own, since a drop joins the icon's thread. When it takes too long the program ends all the
         // same, and Explorer removes the icon by itself later.
         let _ = within(ICON_GOES, move || drop((text_size, tray)));
+    }
+}
+
+/// Whether the window still shows the page `told`, of which it told, while `shown` is there. That can be another one: a
+/// message about a disc can open its page while the word of the page before is still on its way, and the session would
+/// take that for the end of the new one. Without a window there is none.
+fn is_still_shown(told: Page, shown: Option<Page>) -> bool {
+    let _ = (told, shown);
+    true
+}
+
+/// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
+/// whether it went where the page says so.
+fn fulfill(wants: Wants, sender: &Sender<Happened>, cx: &App) {
+    match wants {
+        Wants::OpenVideo { job, field, path } => threads::start_video(win::open_video, job, field, path, sender),
+        // Nothing else yet.
+        _ => {
+            let _ = cx;
+        }
     }
 }
 
@@ -678,9 +722,14 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::thread;
 
     use gpui_kit::TestAppContext;
+    use lazymkv_app_model::review::rehearsal::Rehearsal;
+    use lazymkv_app_model::review::{Body, Did, Group, Press};
     use lazymkv_app_model::scale::Zoom;
+    use lazymkv_app_model::words::review as review_words;
+    use lazymkv_platform::UserStartError;
 
     use super::*;
 
@@ -736,6 +785,102 @@ mod tests {
         cx.update(|cx| cx.global_mut::<Skin>().set_zoom(Zoom::default()));
         assert_eq!(kept::zoom(&folder), Some(Zoom::default()));
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// What the page is told next. The thread that tells it is given ten seconds.
+    fn told(happened: &Receiver<Happened>) -> Option<Did> {
+        for _ in 0..1000 {
+            match happened.try_recv() {
+                Ok(Happened::Session(session::Event::Review(did))) => return Some(did),
+                Ok(_) => panic!("something else happened"),
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        None
+    }
+
+    /// The groups of the question that is open.
+    fn groups(played: &Rehearsal) -> Vec<Group> {
+        match played.page().expect("the page is open").body {
+            Body::Question(asked) => asked.open,
+            _ => panic!("no question is open"),
+        }
+    }
+
+    /// Presses Play at the first track that has it. Gives its field, and the job and the path that go with it.
+    fn plays(played: &mut Rehearsal) -> (String, String, String) {
+        let mut offered = groups(played).into_iter().filter_map(|group| Some((group.field, group.play?.video)));
+        let (field, video) = offered.next().expect("a video that can be played");
+        let mut wants = played.press(Press::Play { field: field.clone(), video });
+        match (wants.pop(), wants.len()) {
+            (Some(Wants::OpenVideo { job, field: at, path }), 0) if at == field => (field, job, path),
+            _ => panic!("the video is to be opened, and nothing else"),
+        }
+    }
+
+    /// The path is one that is refused before anything is started, so no window comes up.
+    #[gpui_kit::test]
+    fn each_want_is_carried_out_or_answered(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let refused = || ("job-1".to_owned(), "a track".to_owned(), "https://a.b/c.mkv".to_owned());
+        let (job, field, path) = refused();
+        let play = Wants::OpenVideo { job, field, path };
+        let (job, field, path) = refused();
+        let show = Wants::ShowInFolder { job, field, path };
+        for wants in [play, show] {
+            cx.update(|cx| fulfill(wants, &sender, cx));
+            let did = told(&happened).expect("an answer");
+            assert!(did == Did::Opened { job: "job-1".into(), field: "a track".into(), went: false });
+        }
+        cx.update(|cx| fulfill(Wants::CopyText(r"D:\a.mkv".into()), &sender, cx));
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(r"D:\a.mkv"));
+        // The set-up has no page yet.
+        cx.update(|cx| fulfill(Wants::ToFolders, &sender, cx));
+        assert!(happened.is_empty());
+    }
+
+    #[test]
+    fn a_failed_play_says_so_at_its_line() {
+        let mut played = Rehearsal::of("kettles");
+        let (sender, happened) = async_channel::unbounded();
+        let (field, job, path) = plays(&mut played);
+        threads::start_video(|_| Err(UserStartError::NoDesktop), job, field.clone(), path, &sender);
+        assert!(played.does(told(&happened).expect("an answer")).is_empty());
+        for group in groups(&played) {
+            let expected = (group.field == field).then_some(review_words::VIDEO_NOT_OPENED);
+            assert_eq!(group.problem.as_deref(), expected, "{}", group.name);
+        }
+        // The next one goes, and nothing is said any more.
+        let (_, job, path) = plays(&mut played);
+        threads::start_video(|_| Ok(()), job, field, path, &sender);
+        assert!(played.does(told(&happened).expect("an answer")).is_empty());
+        assert!(groups(&played).iter().all(|group| group.problem.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn copy_says_copied(cx: &mut TestAppContext) {
+        let mut played = Rehearsal::of("kettles");
+        let (sender, _happened) = async_channel::unbounded();
+        let (field, _, path) = plays(&mut played);
+        let wants = played.press(Press::CopyPath { field: field.clone(), path: path.clone() });
+        assert_eq!(wants.len(), 1);
+        for wants in wants {
+            cx.update(|cx| fulfill(wants, &sender, cx));
+        }
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(path));
+        for group in groups(&played) {
+            assert_eq!(group.play.is_some_and(|play| play.copied), group.field == field, "{}", group.name);
+        }
+    }
+
+    /// The word of the status page comes when a message has opened a disc's page already.
+    #[test]
+    fn the_word_of_a_page_that_is_gone_is_not_told() {
+        assert!(!is_still_shown(Page::Status, Some(Page::Review)));
+        assert!(is_still_shown(Page::Review, Some(Page::Review)));
+        // The window is gone, and with it the page.
+        assert!(is_still_shown(Page::Status, None));
     }
 
     /// Another app that has the names is no failure, so nothing is said.

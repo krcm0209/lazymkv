@@ -55,6 +55,7 @@ mod token;
 mod top_bar;
 mod tray;
 mod user_start;
+mod videos;
 mod window;
 
 pub use app::DesktopApp;
@@ -93,6 +94,7 @@ pub use token::own_token;
 pub use top_bar::complete_top_bar;
 pub use tray::WinTray;
 pub use user_start::DesktopStarter;
+pub use videos::{open_video, show_in_folder};
 pub use window::{open_window_menu, restore_window};
 pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, token_of_process, Descriptor};
 #[cfg(test)]

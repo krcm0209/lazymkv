@@ -218,12 +218,14 @@ pub const PLAY_MOVIE: &str = "Play the movie";
 /// Under the button at a track: what to pick in the player to hear or see this one.
 pub const PLACE_OF_SOUND: &str = "In your player this is sound track {number}.";
 pub const PLACE_OF_SUBTITLES: &str = "In your player this is subtitle track {number}.";
-/// Under the button once it was pressed. The app cannot see whether a player opened.
+/// Under the button once it was pressed, at every video. Windows asks where no program is set for this kind of file.
+pub const WHICH_APP: &str = "If Windows asks which app to use, choose your video player.";
+/// After it. The app cannot see whether a player opened.
 pub const DID_NOT_OPEN: &str = "Did the video not open? The file is here: {path}";
 pub const BUTTON_COPY: &str = "Copy";
 pub const COPIED: &str = "Copied";
 pub const BUTTON_SHOW_IN_FOLDER: &str = "Show it in its folder";
-/// Windows does not start the player.
+/// The file is gone, or Windows does not start the player or show the folder.
 pub const VIDEO_NOT_OPENED: &str = "lazymkv could not open the file.";
 /// The whole disc was copied, and lazymkv knows no file in the copy that a player can open. For a DVD it never does:
 /// that copy is one image.

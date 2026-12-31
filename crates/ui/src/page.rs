@@ -135,6 +135,11 @@ impl MainPage {
         }
     }
 
+    /// The page that is shown now.
+    pub fn shown_page(&self) -> Page {
+        self.page
+    }
+
     /// Shows `status` on the status page. One that is equal to what is there draws nothing.
     pub fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
         if self.shown.show(status) {

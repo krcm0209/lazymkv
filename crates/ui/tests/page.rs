@@ -23,6 +23,8 @@ use gpui_kit::{
     Window, div, point, px, rgb, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::Banner;
 use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::{Body, Entry, PageButton, Press, Status};
 use lazymkv_app_model::words;
@@ -59,6 +61,16 @@ fn sample(name: &str) -> Status {
 /// The state that most tests open the page in: a sign that is lit, and three cards without a button.
 fn base() -> Status {
     sample("set_up_open")
+}
+
+/// The state in which the user's answers to a disc were just taken and another disc waits, without the line that says
+/// so, then with it, and the line.
+fn thanked() -> (Status, Status, Banner) {
+    let after = sample("thanks_for_the_answers");
+    let banner = after.banner.clone().expect("the line above the cards");
+    let mut before = after.clone();
+    before.banner = None;
+    (before, after, banner)
 }
 
 /// The last text of that state, far below what is seen of it in a small window. The focus never goes to it.
@@ -158,6 +170,11 @@ fn name_of(button: &PageButton, entry: Option<&Entry>) -> String {
 /// The buttons of this state in reading order, each with its name.
 fn buttons_of(status: &Status) -> Vec<(String, PageButton)> {
     let mut buttons = Vec::new();
+    if let Some(next) = status.banner.as_ref().and_then(|banner| banner.next.as_ref()) {
+        // Its label has the disc's title in it, which only its name shows here.
+        let label = words::review::BUTTON_NEXT_DISC;
+        buttons.push((next.label(), PageButton { label, press: next.press(), main: false, waits: false }));
+    }
     for card in &status.cards {
         if let Body::Entries { entries, .. } = &card.body {
             for entry in entries {
@@ -180,6 +197,10 @@ fn told(status: &Status) -> Vec<Part> {
     parts.extend(status.digits.rows.iter().flat_map(|(name, value)| [label(name), label(value)]));
     parts.extend(status.bulbs.iter().map(|_| part_of("ProgressIndicator", words::BULBS, "")));
     parts.extend(status.note.iter().map(|note| label(note)));
+    if let Some(Banner { text, next }) = &status.banner {
+        parts.extend([part_of("Group", text, ""), label(text)]);
+        parts.extend(next.iter().map(|next| part_of("Button", &next.label(), "")));
+    }
     for card in &status.cards {
         parts.extend(["Group", "Heading"].map(|role| part_of(role, &card.heading, "")));
         match &card.body {
@@ -1094,11 +1115,12 @@ fn every_state_fits_every_width(cx: &mut TestAppContext) {
             // The sign and the cards, each without its frame. A card's box for the tests is that of the focus ring.
             let frame = |bounds: Bounds<Pixels>, wide: f32| bounds.inset(px(wide * factor));
             let mut boxes = vec![(ElementId::from("the-sign"), frame(part(&mut cx, "sign"), 4.0 + 8.0 + 2.0))];
-            for card in &status.cards {
-                let bounds = part(&mut cx, card.id);
+            let banner = status.banner.iter().map(|_| "banner");
+            for id in banner.chain(status.cards.iter().map(|card| card.id)) {
+                let bounds = part(&mut cx, id);
                 let end = width - SCROLLBAR * factor;
                 assert!(f32::from(bounds.right()) - 6.0 * factor <= end + 0.5, "{at}: {bounds:?} is under the thumb");
-                boxes.push((ElementId::from(card.id), frame(bounds, 6.0 + 2.0)));
+                boxes.push((ElementId::from(id), frame(bounds, 6.0 + 2.0)));
             }
             let mut elsewhere = 0;
             for text in shown(&mut cx) {
@@ -1542,6 +1564,93 @@ fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
     show(&mut cx, &page, sample("disc_out"));
     assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: The disc is out");
+}
+
+/// What happened to the disc whose page was left (RP-R17).
+#[gpui_kit::test]
+fn the_banner_is_above_the_cards_and_is_said_once(cx: &mut TestAppContext) {
+    start(cx);
+    let (before, after, Banner { text, .. }) = thanked();
+    for width in [1280.0, 640.0] {
+        let (page, mut cx) = open_state(cx, (width, 900.0), 100, before.clone(), |_| ());
+        assert!(!sees(&mut cx, &text));
+        show(&mut cx, &page, after.clone());
+        assert!(sees(&mut cx, &text), "{width} px");
+        let [sign, line] = ["sign", "banner"].map(|name| part(&mut cx, name));
+        assert!(line.top() >= sign.bottom(), "{width} px: {sign:?} and {line:?}");
+        assert!(!after.cards.is_empty());
+        for card in &after.cards {
+            let bounds = part(&mut cx, card.id);
+            assert!(bounds.top() >= line.bottom(), "{width} px, {}: {line:?} and {bounds:?}", card.id);
+        }
+        assert_eq!(told_by_itself(&mut cx), text);
+        // The line stays while the sign goes on to something else, and is not said with that.
+        let mut goes_on = sample("disc_out");
+        goes_on.banner = after.banner.clone();
+        let sign = goes_on.said.clone();
+        show(&mut cx, &page, goes_on);
+        assert!(sees(&mut cx, &text), "{width} px");
+        let said = told_by_itself(&mut cx);
+        assert!(said.contains(&sign) && !said.contains(&text), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn its_button_opens_the_next_disc(cx: &mut TestAppContext) {
+    start(cx);
+    let (before, after, Banner { text, next }) = thanked();
+    let next = next.expect("another disc waits");
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let hears = pressed.clone();
+    let hear = move |press| hears.borrow_mut().push(press);
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, after.clone(), hear);
+    // It is the first thing below the bar that the keyboard comes to.
+    for _ in 0..3 {
+        press(&mut cx, "tab");
+    }
+    assert_eq!(focused_label(&mut cx), Some(next.label()));
+    press(&mut cx, "enter");
+    press(&mut cx, "space");
+    click(&mut cx, &next.label());
+    assert_eq!(pressed.take(), vec![Press::Answer(next.job); 3]);
+    // Somebody answers that disc in another place, and then the line goes.
+    let mut alone = after;
+    alone.banner = Some(Banner { text: text.clone(), next: None });
+    show(&mut cx, &page, alone);
+    assert_eq!(has_focus(&mut cx), part_of("Group", &text, ""));
+    let sign = before.sign.title.clone();
+    show(&mut cx, &page, before);
+    assert_eq!(has_focus(&mut cx), part_of("Group", &sign, ""));
+}
+
+/// The window says that Help is shown now, and the session leaves the line out from then on.
+#[gpui_kit::test]
+fn help_opened_from_the_bar_takes_the_banner_away(cx: &mut TestAppContext) {
+    start(cx);
+    cx.set_global(Skin::new(look(None), 100));
+    let (before, after, Banner { text, .. }) = thanked();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let hears = told.clone();
+    let mut made = None;
+    let window = cx.open_window(size(px(1280.0), px(900.0)), |window, cx| {
+        let on_page = move |page| hears.borrow_mut().push(page);
+        let page = cx.new(|cx| MainPage::new(after, |_| (), |_| (), on_page, window, cx));
+        made = Some(page.clone());
+        Root::new(page, window, cx)
+    });
+    let page = made.expect("the window has the page");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+    assert!(sees(&mut cx, &text));
+    click(&mut cx, words::PAGE_HELP);
+    assert!(!sees(&mut cx, &text) && sees(&mut cx, words::HELP_TEXT));
+    assert_eq!(*told.borrow(), [Page::Help]);
+    show(&mut cx, &page, before);
+    click(&mut cx, words::PAGE_STATUS);
+    assert_eq!(*told.borrow(), [Page::Help, Page::Status]);
+    assert!(cx.debug_bounds("banner").is_none() && !sees(&mut cx, &text));
+    // Nobody pressed anything on it, and it is not said as something new.
+    assert_eq!(told_by_itself(&mut cx), "");
 }
 
 /// SP-E74: what comes into "Waiting for you" while the sign goes on with its disc.

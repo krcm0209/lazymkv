@@ -1449,6 +1449,9 @@ fn the_path_can_be_read_and_wraps(cx: &mut TestAppContext) {
     assert!(left >= SIDE - 1.0 && right <= 320.0 - SIDE + 1.0, "from {left} to {right}");
     // No line has room for more than 29 of its letters, and each is more than 24 px high.
     assert!(bottom - top > 8.0 * 24.0, "from {top} to {bottom}");
+    // Above it stands what helps where Windows has a question of its own.
+    let which_app = edges(shown(&mut cx, words::WHICH_APP).bounds());
+    assert!(is_read(&first, words::WHICH_APP) && which_app[3] <= top + 1.0, "{which_app:?} and {top}: {first}");
 
     // "Copy" is pressed last, so it has the focus.
     let buttons = [words::PLAY_MOVIE, words::BUTTON_COPY, words::BUTTON_SHOW_IN_FOLDER];

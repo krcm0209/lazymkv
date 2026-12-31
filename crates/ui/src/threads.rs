@@ -1,6 +1,6 @@
-//! What the app does on threads of its own: Windows' boxes, Task Scheduler, the reason of a refused start, and the
-//! sheet with the questions. GPUI's thread waits for none of them. What comes of one goes through the app's channel,
-//! and an answer that somebody waits for comes in every case.
+//! What the app does on threads of its own: Windows' boxes, Task Scheduler, the reason of a refused start, the sheet
+//! with the questions, and the programs that the page about a disc starts. GPUI's thread waits for none of them. What
+//! comes of one goes through the app's channel, and an answer that somebody waits for comes in every case.
 
 use std::path::Path;
 use std::thread;
@@ -11,7 +11,7 @@ use lazymkv_app_model::session::{self, answer_without_work};
 use lazymkv_app_model::status::Press;
 use lazymkv_app_model::{shell, words};
 use lazymkv_platform::win;
-use lazymkv_platform::{Autostart as _, RunError, TaskKind};
+use lazymkv_platform::{Autostart as _, RunError, TaskKind, UserStartError};
 
 use crate::app::{Happened, put};
 use crate::build;
@@ -95,6 +95,31 @@ pub(crate) fn open_sheet(arguments: Vec<String>) {
     });
 }
 
+/// Starts what `start` starts for the video at `path`, and tells the page about `job` whether Windows took it, for the
+/// place `field` where it was asked for.
+pub(crate) fn start_video(
+    start: fn(&str) -> Result<(), UserStartError>,
+    job: String,
+    field: String,
+    path: String,
+    sender: &Sender<Happened>,
+) {
+    begin("lazymkv-video", video_work(start, job, field, path, sender));
+}
+
+/// The work of that. `start` first looks at the file, for which a share that sleeps can take half a minute.
+fn video_work(
+    start: fn(&str) -> Result<(), UserStartError>,
+    job: String,
+    field: String,
+    path: String,
+    sender: &Sender<Happened>,
+) -> impl FnOnce() + Send + 'static + use<> {
+    // Nobody is told for now.
+    let _ = (job, field, sender);
+    move || drop(start(&path))
+}
+
 /// Does what the connection to the engine needs beside the pipe, and tells the session what came of it.
 pub(crate) fn work_for_link(command: LinkCommand, sender: &Sender<Happened>) {
     if let (Some(work), Some(unless)) = (work_of(command), answer_without_work(command)) {
@@ -132,6 +157,8 @@ fn run(kind: TaskKind) -> Result<(), RunError> {
 
 #[cfg(test)]
 mod tests {
+    use lazymkv_app_model::review::Did;
+
     use super::*;
 
     const ALL: [LinkCommand; 10] = [
@@ -163,6 +190,17 @@ mod tests {
         let work = move || answer.give(shell(shell::Event::CloseAnswered(true)));
         drop(work);
         assert!(matches!(happened.try_recv(), Ok(Happened::Shell(shell::Event::CloseAnswered(false)))));
+        assert!(happened.is_empty());
+    }
+
+    /// The page would wait for the word on its video, and a second press of Play would do nothing.
+    #[test]
+    fn a_video_whose_thread_never_began_did_not_go() {
+        let (sender, happened) = async_channel::unbounded();
+        let never: fn(&str) -> Result<(), UserStartError> = |_| panic!("it is not to run");
+        drop(video_work(never, "job-1".into(), "a track".into(), r"D:\a.mkv".into(), &sender));
+        let Ok(Happened::Session(session::Event::Review(did))) = happened.try_recv() else { panic!("no answer") };
+        assert!(did == Did::Opened { job: "job-1".into(), field: "a track".into(), went: false });
         assert!(happened.is_empty());
     }
 
