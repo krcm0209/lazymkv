@@ -31,7 +31,7 @@
 # Then packaging/ffmpeg/inputs-digest.sh, packaging/menu-runtime/inputs-digest.sh and
 # packaging/menu-launch/inputs-digest.sh each run twice over the real tree and must print the same 64 hex digits both
 # times.
-# Prints "gate self-test: 66 passed" and exits 0 when every case passes; exits 1 at the first failure.
+# Prints "gate self-test: 67 passed" and exits 0 when every case passes; exits 1 at the first failure.
 # Usage: bash packaging/release/gate-selftest.sh
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo "usage: bash packaging/release/gate-selftest.sh" >&2; exit 2; }
@@ -114,6 +114,7 @@ check verified.json "" 0 publish refs/tags/v1.2.3 1.2.3
 check verified.json "refused: the workspace version is 0.0.0" 1 publish refs/tags/v0.0.0 0.0.0
 check verified.json "refused: the tag is not v1.2.3" 1 publish refs/tags/v1.2.4 1.2.3
 check verified.json "refused: the tag is not v1.2.3" 1 publish refs/heads/main 1.2.3
+check none.json "refused: ffmpeg: $no_build" 1 publish refs/tags/v1.2.3 1.2.3
 check unverified.json "refused: ffmpeg: unverified: the build was never verified on the target machine" 1 \
   publish refs/tags/v1.2.3 1.2.3
 check stale.json "refused: ffmpeg: unverified: the build's inputs changed after it was verified" 1 \

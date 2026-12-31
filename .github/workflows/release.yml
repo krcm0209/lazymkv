@@ -14,7 +14,7 @@ name: Release
 # inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
 # must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
 # FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
-# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# packaging/release/assemble.ps1 runs steps 4 to 6 and writes the zip and the assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find ffprobe and ffmpeg in resources
 # (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). At its end
@@ -71,8 +71,8 @@ jobs:
     uses: ./.github/workflows/menu-runtime.yml
 
   # The gate's scripts judge the parts on Windows in the package job, so their self-test runs on Windows as well as in
-  # the two jobs above. It takes over four minutes there, nearly as long as the release build, so it has a runner of
-  # its own. The publish job waits for it too.
+  # the two jobs above. It takes minutes there, so it has a runner of its own and the package job does not wait for it.
+  # The publish job does.
   gate-selftest:
     name: the release gate's self-test (Windows)
     runs-on: windows-latest
@@ -227,7 +227,7 @@ jobs:
       - name: Use main's kept downloads
         uses: ./.github/actions/kept-downloads
 
-      # Release steps 2 and 4 to 6, and the zip, the model files and SHA256SUMS of step 6.
+      # Release steps 4 to 6, with the zip, the model files and SHA256SUMS of step 6.
       - name: Assemble the release tree and its assets
         shell: pwsh
         run: |

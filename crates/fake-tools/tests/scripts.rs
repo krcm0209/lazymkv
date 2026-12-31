@@ -12,7 +12,9 @@
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
 //! `engine-task.ps1`'s list of a tree's files is held against its list.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line.
+//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. For the names that no release may
+//! hold, so are `archive.ps1`, `tree.ps1` and `gate.sh` beside them, the action `kept-downloads`, `engine-task.ps1`
+//! and the manifest, `packaging/tools.json`.
 
 use std::fs;
 #[cfg(windows)]
@@ -1652,8 +1654,9 @@ fn the_assembly_takes_the_launcher_from_its_own_build_alone() {
     assert!(checked < zipped, "the zip is made before the tree is checked");
 }
 
-/// Nothing in lazymkv runs `mkvmerge`: FFmpeg does its work. So the manifest pins no MKVToolNix, and no script that
-/// makes, checks or installs a release names it or asks for the sources of its libraries. Textual, on every system.
+/// Nothing in lazymkv runs `mkvmerge`: FFmpeg does its work. So the manifest pins no MKVToolNix, and no script or
+/// workflow that makes, checks or installs a release names it or asks for the sources of its libraries. Textual, on
+/// every system.
 #[test]
 fn a_release_holds_nothing_of_mkvtoolnix() {
     let read = |name: &str| {
@@ -1662,7 +1665,16 @@ fn a_release_holds_nothing_of_mkvtoolnix() {
     };
     let manifest: serde_json::Value = serde_json::from_str(&read("../tools.json")).expect("tools.json is JSON");
     assert!(manifest.get("mkvtoolnix").is_none(), "packaging/tools.json still pins MKVToolNix");
-    for name in ["assemble.ps1", "archive.ps1", "smoke.ps1", "tree.ps1", "gate.sh", "../../scripts/engine-task.ps1"] {
+    for name in [
+        "assemble.ps1",
+        "archive.ps1",
+        "smoke.ps1",
+        "tree.ps1",
+        "gate.sh",
+        "../../scripts/engine-task.ps1",
+        "../../.github/workflows/release.yml",
+        "../../.github/actions/kept-downloads/action.yml",
+    ] {
         let text = read(name).to_ascii_lowercase();
         for word in ["mkvmerge", "mkvtoolnix", "library_sources"] {
             assert!(!text.contains(word), "{name} still names {word}");
