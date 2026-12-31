@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: Which lazymkv is it?
-      placeholder: The name of the zip, or the commit you built
+      placeholder: The name of the Setup file or the zip, or the commit you built
     validations:
       required: true
   - type: input

@@ -180,7 +180,7 @@ name you type; this is tested on stand-in discs only.
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
 | TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature, or like a DVD's play-all of other titles, as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a DVD whose play-all is found by its length, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
-| Desktop app | **In the release, not yet tried on a real PC.** Setup installs `lazymkv.exe`, a status page and an icon beside the clock. It has no set-up page yet, so settings are made with `lazymkvctl`. |
+| Desktop app | **In the release, tried on one real PC.** Setup, which installs it, was tried on GitHub's Windows only. `lazymkv.exe` is a status page and an icon beside the clock. It has no set-up page yet, so settings are made with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you make the Setup file yourself (below). |
 | Start at sign-in | **Built, tried on GitHub's Windows only.** Setup sets it up. No real sign-in has been tried. |
 | Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
@@ -191,8 +191,7 @@ name you type; this is tested on stand-in discs only.
 You need:
 
 - A PC with Windows 11 on a 64-bit Intel or AMD processor, a Blu-ray or UHD drive that MakeMKV can read, and an
-  administrator account. It does not need to be
-  fast: lazymkv was built on a four-core Celeron with 8 GB of memory.
+  administrator account. It does not need to be fast: lazymkv was built on a four-core Celeron with 8 GB of memory.
 - [MakeMKV](https://www.makemkv.com/) 2.0.0 or later, installed and registered.
 - A free [TMDb](https://www.themoviedb.org/) account and its API read access token.
 - A folder for rips in progress and a folder for your film library, on a local disk or a network share.
@@ -201,20 +200,23 @@ Then:
 
 1. **Get the Setup file.** Until the first release is published, make it yourself: fork this repository, run the
    **Release** workflow from the fork's Actions tab, and download its `lazymkv-release-dry-run` artifact, which holds
-   `lazymkv-<version>-setup.exe`. The zip beside it is for people who want no installer, and does not set up the start
-   at sign-in. Or [build from source](CONTRIBUTING.md#building-and-running-from-source).
+   `lazymkv-<version>-setup.exe`. The zip beside it is for people who want no installer: extract it into a folder that
+   only administrators can write to. It does not set up the start at sign-in. Or [build from
+   source](CONTRIBUTING.md#building-and-running-from-source).
 
 2. **Run it.** Windows warns you first, since lazymkv is not signed, and asks whether it may make changes. Then click
    **Install**. lazymkv runs from then on and starts when you sign in. To remove it, use "Installed apps" in Windows'
    settings. That asks whether your settings, list of discs and passwords go too. Your movies and shows stay.
 
-3. **Tell it where things go.** In an elevated PowerShell (Run as administrator), go to lazymkv's `bin` folder, save
-   this as `my-settings.json` there with your own paths, and load it:
+3. **Tell it where things go.** Open an elevated PowerShell (Run as administrator), go to lazymkv's `bin` folder, and
+   make a file for your settings in your own user folder:
 
    ```powershell
    cd 'C:\Program Files\lazymkv\bin'
-   notepad my-settings.json
+   notepad "$HOME\my-settings.json"
    ```
+
+   Put this in it, with your own paths, and save it:
 
    ```json
    {
@@ -229,7 +231,7 @@ Then:
    set-up is finished; lazymkv starts no disc before.
 
    ```powershell
-   .\lazymkvctl.exe settings set my-settings.json
+   .\lazymkvctl.exe settings set "$HOME\my-settings.json"
    ```
 
 4. **Say what you want to keep.** lazymkv asks up to 18 short questions, says your answers back, and saves them when you

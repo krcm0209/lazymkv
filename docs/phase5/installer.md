@@ -43,7 +43,7 @@ A run that breaks off after step 2 starts lazymkv again (`StartAgain` in the scr
 |---|---|
 | 0 | Done |
 | 1 | Setup did not begin: another Setup or removal is open, or Windows or the processor is wrong |
-| 2 | Cancelled on the page before the installation |
+| 2 | Cancelled on the page before the installation, or "No" to Windows' question about administrator rights (source) |
 | 5 | A file could not be replaced |
 | 7 | Refused, or a disc is in work. Nothing was changed |
 | 100 | The files are there, the tasks are not |
@@ -106,8 +106,10 @@ process `_unins.tmp`.
 ## How the Setup file is built
 
 `packaging/release/assemble.ps1` calls `packaging/installer/build.ps1` with the release tree that it has checked.
-`Get-ReleaseFiles` in `packaging/release/tree.ps1` stays the one list of files. The script names only the two programs
-it calls, the one for the icon, and the folders, which a test holds against that list.
+`Get-ReleaseFiles` in `packaging/release/tree.ps1` stays the one list of files. The script names only `lazymkvctl.exe`
+and `lazymkv.exe`, which it calls, and the folders. Tests in `crates/fake-tools/tests/scripts.rs` hold `[Files]` to two
+lines, `lazymkvctl.exe` unpacked early and then the whole tree, and hold `[Dirs]` to the folders of that list, the
+second on Windows only.
 
 `build.ps1` takes the Inno Setup that `packaging/tools.json` pins under `inno_setup`, from `main`'s kept downloads or
 from its GitHub release. It checks the SHA-256, installs a portable copy and checks that `ISCC.exe` says the pinned
@@ -126,7 +128,8 @@ version. Any warning of the compiler fails the build.
 
 An update leaves an old file in place unless somebody names it. `packaging/release/retired.txt` names the files that an
 earlier release had and this one does not, one path below `bin\`, `resources\`, `menu-runtime\` or `licenses\` a line.
-It is empty today. It only grows, since a user can update from any version.
+It is empty today. It only grows, since a user can update from any version, with one exception: a file that comes back
+has to be taken off, and `earlier.ps1` asks for that.
 
 Setup deletes these files at each installation and writes a line to its log for one that stays. A line may hold letters,
 digits and a few marks only, since Windows reads more than the eye does as a wildcard or as another file.
@@ -141,7 +144,7 @@ The logs, and pictures of the screen, are the artifacts `lazymkv-install-<part>`
 
 | Part | What it tries | The script's own time on 2026-12-30 |
 |---|---|---|
-| `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal with and without `/ALL` beside a stranger's files and password | 12 steps, 77 s |
+| `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal without `/ALL` beside a stranger's password, and with `/ALL` beside a stranger's files and password | 12 steps, 77 s |
 | `refused` | Another folder, an earlier task with a data folder of its own, a disc in work, a missing program, each time with nothing changed | 9 steps, 31 s |
 | `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work | 16 steps, 124 s |
 
@@ -184,7 +187,7 @@ The plan has them in full. Where the code differs, the line says how.
 - **IN-R15.** Only one of Setup and the uninstaller runs. `SetupMutex` holds only Setup, so the uninstaller looks for
   its two names and takes them itself.
 - **IN-R16.** English only. The style follows Windows' light or dark setting. The icon is the app's.
-- **IN-R17.** `retired.txt` only grows and is held against every earlier tag.
+- **IN-R17.** `retired.txt` only grows and is held against every earlier tag. A file that comes back is taken off.
 - **IN-R18.** A retired file that could not be deleted is logged and is no failure.
 - **IN-R19.** `build.ps1` fails on any warning of the compiler.
 - **IN-R20.** Hidden files would be left out without a word, and the test would see it.
@@ -237,8 +240,8 @@ What comes from reading source and was not tried is marked so.
 - A caller can give Inno Setup switches such as `/DIR`, `/LOADINF` and `/CLOSEAPPLICATIONS` (source). Another folder
   is refused. `/CLOSEAPPLICATIONS` turns on again Inno Setup's own closing of programs that hold a file.
 - Under each refusal Inno Setup writes its own "Setup cannot continue. Please click Cancel to exit."
-- In a silent run the sentence about a disc in work ends with "the update follows by itself". That is true for "Wait"
-  only. The run ends with 7.
+- In a silent run the sentence about a disc in work says "the update follows by itself". That is true for "Wait" only.
+  The run ends with 7.
 - Setup that a deployment tool runs as SYSTEM would make the tasks for SYSTEM.
 - With "Administrator protection" on, a Windows 11 setting that is off by default, Setup refuses. The account on the
   page comes from `GetUserNameString` and would be Windows' hidden one (source). Not built.
@@ -249,7 +252,10 @@ What comes from reading source and was not tried is marked so.
 
 - A new engine that appears between two looks of `setup start` counts as the old one. After 3 silent minutes the words
   would be wrong.
-- `setup start` counts a start that Task Scheduler refuses as failed, also when an engine answers.
+- A hung engine costs six minutes before "Restart the PC": `setup stop` waits 3 minutes for it, then `setup start` 3
+  more (source).
+- An update switches the start at sign-in on again that somebody switched off in Task Scheduler, since the tasks are
+  made anew (source).
 
 **The removal**
 
@@ -260,6 +266,11 @@ What comes from reading source and was not tried is marked so.
   they were made again (source).
 - A removal started by hand has no log without `/LOG` (IN-R14).
 - A chosen folder behind a link that an ordinary program made leaves the data folder as it is (IN-R28, source).
+
+**The release run**
+
+- A `v*` tag on a commit without `packaging/release/tree.ps1` fails every release run until the tag is deleted
+  (source).
 
 **Windows**
 

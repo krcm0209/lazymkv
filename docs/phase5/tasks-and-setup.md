@@ -194,7 +194,7 @@ It took all of this. What it built is in [the installer's notes](installer.md).
 | Setup's step | Calls | On another code than 0 |
 |---|---|---|
 | Look | `setup check --installed <its own entry>` | 1: show the sentence, end with 7 |
-| Stop | `setup stop --watch <pid>` | 3: the box "Wait" / "Not now", then `setup stop --wait --watch <pid>`; silent: end with 7. 1: show the sentence, run `setup start`, end with 7 |
+| Stop | `setup stop --watch <pid>` | 3: the box "Wait" / "Not now", then `setup stop --wait --watch <pid>`; silent: end with 7. 1: show the sentence, run `setup start`, end with 7. The answer of `setup start` is shown after "Not now" if lazymkv could not be started again (IN-E8) |
 | Tasks | `lazymkv.exe --install-tasks --quiet` | show what it wrote, start again what can be started, end with 100 |
 | Start | `setup start` | show the sentence, end with 101 |
 | Cancelled | `setup start`, if the user cancels after the stop was asked for | its answer is not shown |
@@ -203,7 +203,8 @@ It took all of this. What it built is in [the installer's notes](installer.md).
 - The output is UTF-8. `setup check` runs from Setup's temporary folder and needs nothing beside it.
 - Setup always passes `--watch <its own process id>`.
 - Where `setup start` runs after a stop or tasks that failed, its answer is not shown. It asks for this version's
-  number, so an old engine that came back as it should counts as a failure there.
+  number, so an old engine that came back as it should counts as a failure there. Since pull request 5 there is one
+  exception: after "Not now" its answer is shown if lazymkv could not be started again (IN-E8).
 - A Setup that was killed can't run `setup start`. `--watch` then ends `setup stop`, and the engine takes a waiting stop
   back.
 - A stop with `--force` can take about 6 minutes 10 seconds at worst.
@@ -219,8 +220,8 @@ For pull requests 5 and 6, since CI can't check it:
 - the clearing of the real stored passwords;
 - `menu-remove` started by a raised `setup undo` at a desktop, after a real removal;
 - the event ending the app of another session;
-- `setup stop --watch` ending when Setup does, also when Setup is killed;
-- the engine's task starting after a real installation, and at sign-in;
+- `setup stop --watch` ending when Setup does, also when Setup is killed. Tried on GitHub's Windows by pull request 5;
+- the engine's task starting at sign-in. After an installation it starts: tried on GitHub's Windows by pull request 5;
 - whether Inno Setup reads what `lazymkv.exe --quiet` writes (the design, part 16). It does: tried on GitHub's Windows
   by pull request 5.
 

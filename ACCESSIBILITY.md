@@ -79,7 +79,7 @@ Windows' interface for them. We found nothing from its makers on which screen re
   is known, it begins with the drive, as in "The disc in drive D".
 - Messages go to a [webhook](docs/privacy.md#your-webhook), such as Home Assistant's. How they are shown or read
   out is up to the app on your phone.
-- The desktop app also shows them as Windows messages. **Not tried** on a real PC or with a screen reader.
+- The desktop app also shows them as Windows messages. One was seen on a real PC. **Not tried** with a screen reader.
 - The drive opens when the disc can come out.
 
 ### Movies and shows

@@ -317,7 +317,7 @@ So both files give our own crates the same version of every crate they name. The
   - `hello` and `ui_quit` are answered by the engine;
   - one version constant is in `core` (`lazymkv_core::VERSION`);
   - the engine's reason for not starting is in `start-refused.json`.
-- **Pull request 3:** done but for the first start on the owner's PC, see [its notes](app-status.md):
+- **Pull request 3:** done, see [its notes](app-status.md):
   - the pipe, the status page, the bulbs, titles that get smaller, the page for "not running";
   - the icon's state, tooltip and menu ([notes](app-status.md#the-icon));
   - Windows' messages with a click that leads to the disc (SH-E9, [notes](app-status.md#windows-messages));

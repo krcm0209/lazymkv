@@ -94,7 +94,8 @@ engine looks for ffprobe and ffmpeg in this order:
 
 A `resources` or `PATH` folder counts only when a process that is not elevated cannot write to it. From there, start
 `target\release\lazymkv-engine.exe` in an elevated PowerShell and leave that window open. Then follow the README's
-[Getting started](README.md#getting-started) from step 3, with your `target\release` as the `bin` folder.
+[Getting started](README.md#getting-started) from step 3, with your `target\release` as the `bin` folder. The
+self-test's row for the start at sign-in fails for a source build, since only Setup makes that task.
 
 **The desktop app** is a workspace of its own, which the command above does not build:
 
@@ -125,10 +126,10 @@ command. The launcher works on Windows only; on other systems only the tests' st
 
 ### Build the release zip
 
-The **Release** workflow (`.github/workflows/release.yml`) builds the zip that Setup is made from: the six programs, the
-desktop app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull
-requests that touch the code or the packaging and can be started by hand, and uploads the artifact
-`lazymkv-release-dry-run`. The same run makes `lazymkv-<version>-setup.exe` from that tree with Inno Setup, which
+The **Release** workflow (`.github/workflows/release.yml`) builds the zip and the Setup file from one release tree: the
+six programs, the desktop app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the
+licences. It runs on pull requests that touch the code or the packaging and can be started by hand, and uploads the
+artifact `lazymkv-release-dry-run`. The Setup file is `lazymkv-<version>-setup.exe`, made with Inno Setup, which
 `packaging/tools.json` pins (`inno_setup`), and the job `install` tries it on GitHub's Windows. Its logs and pictures
 are the artifacts `lazymkv-install-<part>` ([the installer's notes](docs/phase5/installer.md)). The files of the zip are
 listed in `packaging/release/tree.ps1`, and a file more or less fails the build. So a new program, tool or licence file
