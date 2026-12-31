@@ -1477,7 +1477,7 @@ const ARABIC: &str = "لم تعد أبدا إلى البيت القديم بعد
 #[gpui_kit::test]
 fn lines_from_right_to_left_stay_whole(cx: &mut TestAppContext) {
     start(cx);
-    let lines = ["إلى أين أنت ذاهب؟", "どこへ行くの？", ARABIC, "לאן אתה הולך?", "Put the kettle on."];
+    let lines = ["إلى أين؟", "どこへ行くの？", ARABIC, "לאן אתה הולך?", "Put the kettle on."];
     for width in [1280.0, 320.0] {
         let asked = Group { lines: lines.map(str::to_owned).to_vec(), ..track() };
         let (_, _, mut cx) = open_group(cx, (width, 900.0), asked);
@@ -1494,6 +1494,16 @@ fn lines_from_right_to_left_stay_whole(cx: &mut TestAppContext) {
             above = bottom;
         }
         assert!(edges(controls(&mut cx, Role::RadioButton)[0].bounds())[1] >= above, "{width} px");
+
+        // The long one begins at the right in its first row, and the last one of its 14 words is in its last row.
+        assert_eq!(ARABIC.split(' ').count(), 14);
+        let [left, top, right, bottom] = edges(shown(&mut cx, ARABIC).bounds());
+        let words = ["line 2, piece 0", "line 2, piece 1", "line 2, piece 13"];
+        let [first, second, last] = words.map(|word| edges(part(&mut cx, word)));
+        let at = format!("{width} px: {first:?}, {second:?}, {last:?} in {:?}", [left, top, right, bottom]);
+        assert!((first[2] - right).abs() <= 1.0 && (first[1] - top).abs() <= 1.0, "{at}");
+        assert!((second[1] - top).abs() <= 1.0 && second[2] < first[0] && second[2] > first[0] - 8.0, "{at}");
+        assert!((last[3] - bottom).abs() <= 1.0 && last[0] >= left - 1.0, "{at}");
     }
 }
 

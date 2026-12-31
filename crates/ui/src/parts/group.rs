@@ -10,6 +10,7 @@ use gpui_kit::{
     Window, div, relative,
 };
 use lazymkv_app_model::colors::Rgb;
+use lazymkv_app_model::direction::pieces_from_the_right;
 use lazymkv_app_model::review::{AnswerLine, Folded, Group, Press, TextLine};
 use lazymkv_app_model::words::review as text;
 
@@ -72,6 +73,10 @@ pub fn group(
 /// the left changes nothing in the one below it.
 fn said_by_the_track(lines: &[String], skin: &Skin) -> Div {
     let palette = &skin.look.palette;
+    let lines = lines.iter().enumerate().map(|(at, line)| match pieces_from_the_right(line) {
+        Some(pieces) => line_from_the_right(at, line, pieces).into_any_element(),
+        None => paragraph(("line", at), line).into_any_element(),
+    });
     div()
         .flex()
         .flex_col()
@@ -83,7 +88,28 @@ fn said_by_the_track(lines: &[String], skin: &Skin) -> Div {
         // In a contrast theme all grounds are the same.
         .when(!skin.look.decorated, |lines| lines.border(rem(2.0)).border_color(color(palette.tube_off)))
         .text_size(rem(17.0))
-        .children(paragraphs("line", lines))
+        .children(lines)
+}
+
+/// A line in its pieces, which begins at the right and goes on below in the order that it is read. A screen reader is
+/// given the line as it is.
+fn line_from_the_right(at: usize, line: &str, pieces: Vec<String>) -> impl IntoElement {
+    let line = SharedString::from(line);
+    let pieces = pieces.into_iter().enumerate().map(|(piece_at, piece)| {
+        let place = move || format!("line {at}, piece {piece_at}");
+        div().debug_selector(place).min_w_0().child(Text::new_inaccessible(piece.into()))
+    });
+    div()
+        .id(("line", at))
+        .role(Role::Label)
+        .aria_value(line.clone())
+        .flex()
+        .flex_row_reverse()
+        .flex_wrap()
+        // About as wide as the space between two words.
+        .gap_x(rem(4.5))
+        .children(pieces)
+        .test_text(line)
 }
 
 /// The answers of `group`, with "Look it up" beside those that have an address.
