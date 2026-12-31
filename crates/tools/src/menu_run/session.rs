@@ -440,11 +440,23 @@ fn not_started(what: &str, error: &io::Error) -> SessionRefused {
     SessionRefused::NotStarted(format!("{what}: {}", error.kind()))
 }
 
+/// The held session lock; the lock ends when this is dropped. Closing the file would not do: on Unix a program that
+/// another thread starts at that moment has a copy of it until its start is through, and the lock lives as long as the
+/// last copy.
+pub(crate) struct SessionLock(File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // A failure leaves the lock to the closing of the file.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Rule 3: `WORK/run` (made when missing; the work folder itself must exist) and its lock file, locked with the
-/// standard library's file lock; waits while another session of the same work folder holds it. The lock ends when the
-/// file is dropped, so the sessions of one work folder never overlap while the launcher runs; on Unix a process the
-/// launcher started may live on after the lock is dropped (A-M4).
-pub(crate) fn take_lock(run: &Path) -> Result<File, SessionRefused> {
+/// standard library's file lock; waits while another session of the same work folder holds it. The lock ends when what
+/// this gives is dropped, so the sessions of one work folder never overlap while the launcher runs; on Unix a process
+/// the launcher started may live on after the lock is dropped (A-M4).
+pub(crate) fn take_lock(run: &Path) -> Result<SessionLock, SessionRefused> {
     match fs::create_dir(run) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(not_started("the sessions folder cannot be made", &error));
@@ -459,7 +471,7 @@ pub(crate) fn take_lock(run: &Path) -> Result<File, SessionRefused> {
         .open(run.join(LOCK_NAME))
         .map_err(|error| not_started("the session lock cannot be opened", &error))?;
     file.lock().map_err(|error| not_started("the session lock cannot be taken", &error))?;
-    Ok(file)
+    Ok(SessionLock(file))
 }
 
 /// Rule 5: the session's parents and the session folder are made, and `script.txt` is written new with the script's
@@ -628,6 +640,20 @@ fn read_reason(error: &io::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lazymkv_core::testsupport::Scratch;
+
+    #[test]
+    fn a_dropped_session_lock_is_free_while_a_copy_of_its_file_is_open() {
+        let scratch = Scratch::new("session-lock-copy");
+        let run = scratch.0.join("run");
+        let lock = take_lock(&run).unwrap();
+        let other = OpenOptions::new().write(true).open(run.join(LOCK_NAME)).unwrap();
+        assert!(other.try_lock().is_err(), "the lock is held");
+        let copy = lock.0.try_clone().unwrap();
+        drop(lock);
+        assert!(other.try_lock().is_ok(), "the lock lived on in the copy");
+        drop(copy);
+    }
 
     #[test]
     fn the_waits_of_a_runtime_are_its_layouts() {
