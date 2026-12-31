@@ -714,12 +714,15 @@ mod tests {
             self.on(Event::Review(Did::Pressed { page, press }))
         }
 
-        /// The answers of the page about a disc go out, and the engine takes them.
+        /// The answers of the page about a disc go out, and the engine takes them. It tells of the disc before that.
         fn answers(&mut self) -> Vec<Command> {
             let commands = self.does(review::Press::Send);
             let [request] = &commands[..] else { panic!("one request, not {commands:?}") };
             let (id, request) = sent(request);
-            assert!(matches!(request, Request::ReviewAction { .. }), "{request:?}");
+            let Request::ReviewAction { job, .. } = request else { panic!("the answers, not {request:?}") };
+            let of_it = self.session.picture.jobs().find(|known| known.summary.id == job);
+            let summary = of_it.expect("the engine lists it").summary.clone();
+            assert_eq!(self.job(JobSummary { answered: true, ..summary }), []);
             self.came(answer(id, Ok(Value::Null)))
         }
 
@@ -1909,18 +1912,51 @@ mod tests {
             assert_eq!(app.page().banner, thanks(the_other()));
         }
         // A message about the disc that was just answered leads to this very page.
-        app.job(JobSummary { answered: true, ..held(&docs[0]) });
         for job in [&docs[0].job, "gone"] {
             assert_eq!(app.on(Event::OpenReview(job.to_string())), [Command::ShowPage(Page::Status)], "{job}");
             assert_eq!(app.page().banner, thanks(the_other()));
         }
-        // What becomes of the next disc takes its place.
-        app.opens(&docs[1]);
-        assert_eq!(app.page().banner, None);
+        // What becomes of the next disc takes its place, here before the window could show the page about it.
+        app.on(Event::OpenReview(OTHER.into()));
+        assert_eq!(app.page().banner, thanks(the_other()));
         let deleted = JobSummary { state: State::Discarded, ..held(&docs[1]) };
         assert_eq!(app.job(deleted), [Command::ShowPage(Page::Status)]);
         let banner = app.page().banner.expect("what became of it");
         assert!(banner.text.ends_with(" is deleted.") && banner.next.is_none(), "{banner:?}");
+    }
+
+    /// RP-E56. "lazymkv goes on with …" is not true above a card where that disc waits for an answer.
+    #[test]
+    fn the_thanks_go_when_their_disc_asks_again() {
+        let docs = two_discs();
+        let asks = || held(&docs[0]);
+        let is_answered = || JobSummary { answered: true, ..asks() };
+        let mut app = App::reviewing(&docs);
+        assert_eq!(app.answers(), [Command::ShowPage(Page::Status)]);
+        // For as long as it goes on, whatever else the engine tells of it.
+        for goes_on in [is_answered(), JobSummary { state: State::Remuxing, ..asks() }] {
+            app.job(goes_on);
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        app.job(asks());
+        assert_eq!(app.page().banner, None);
+        // Somebody answers that elsewhere. The line was about the answers before, and is over.
+        app.job(is_answered());
+        assert_eq!(app.page().banner, None);
+
+        // The engine could not save the answers. It has taken them all the same, and says nothing of the disc.
+        let mut app = App::reviewing(&docs);
+        let (id, _) = sent(&app.does(review::Press::Send)[0]);
+        assert_eq!(app.came(answer(id, Ok(Value::Null))), [Command::ShowPage(Page::Status)]);
+        assert_eq!((app.review(), app.page().banner), (None, None));
+
+        // The next connection is what tells of it.
+        let mut app = App::reviewing(&docs);
+        app.answers();
+        app.lost();
+        assert_eq!(app.page().banner, thanks(None));
+        app.connects(all_well(), docs.iter().map(held).collect());
+        assert_eq!(app.page().banner, None);
     }
 
     /// The disc that is offered can be answered elsewhere, and nothing is known of it without the engine.
@@ -1950,14 +1986,14 @@ mod tests {
         assert_eq!(app.page().banner, thanks(the_other()));
         app.job(JobSummary { answered: true, ..held(&other) });
         let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into() };
-        assert_eq!(app.page().banner, thanks(Some(the_third.clone())));
-        // Never the one that the line is about, though it asks something again.
-        app.job(held(&doc));
         assert_eq!(app.page().banner, thanks(Some(the_third)));
         // The title comes when the disc has one.
         app.job(JobSummary { title: Some("Winter at Tin Harbour".into()), review_reasons: Vec::new(), ..held(&other) });
         let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into() };
         assert_eq!(app.page().banner, thanks(Some(titled)));
+        // Never the one that the line is about: where that asks something again, there is no line (RP-E56).
+        app.job(held(&doc));
+        assert_eq!(app.page().banner, None);
     }
 
     /// The engine may not have said yet that it has the answers of a disc whose page was left meanwhile.
