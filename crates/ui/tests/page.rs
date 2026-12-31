@@ -1072,6 +1072,9 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     let mut plain = open(cx, 1280.0, 2000.0, 100, theme::contrast_look());
     assert!(plain.debug_bounds("carpet").is_none());
     assert!(plain.debug_bounds("sign").is_some());
+    // Nor below a page that is longer than the window.
+    let mut low = open(cx, 1280.0, 300.0, 100, theme::contrast_look());
+    assert!(low.debug_bounds("thumb").is_some() && low.debug_bounds("carpet").is_none());
     assert!(sees(&mut plain, words::NAME));
     let mut decorated = open(cx, 1280.0, 2000.0, 100, look(None));
     assert!(decorated.debug_bounds("carpet").is_some());

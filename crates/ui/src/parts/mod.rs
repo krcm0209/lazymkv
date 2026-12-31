@@ -41,7 +41,7 @@ pub use button::{ButtonKind, button, waiting_button};
 pub(crate) use button::{RING, button_row};
 pub(crate) use card::card_heading;
 pub use card::{card, paragraph};
-pub use carpet::carpet;
+pub use carpet::on_carpet;
 pub use entry::entry;
 pub(crate) use field::typing;
 pub use field::{field, new_field};

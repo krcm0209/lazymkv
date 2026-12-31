@@ -34,6 +34,9 @@ const CARPET: f32 = 112.0;
 /// The least height of the strip in the room that the page leaves, in pixels at 100%. With less room there is none.
 const LEAST_CARPET: f32 = 40.0;
 
+/// What a page can be longer than the window for no other reason than the rounding of its parts, in pixels at 100%.
+const HALF_A_PIXEL: f32 = 0.5;
+
 /// Whether the digits stand beside the sign's letters in a window this wide, in pixels at 100%.
 pub fn digits_beside(width: f32) -> bool {
     width >= DIGITS_BESIDE
@@ -84,13 +87,19 @@ pub fn bulbs(width: f32) -> usize {
 }
 
 /// Whether the page is longer than the window. `room` is what the window has left below all that stands on the page, in
-/// pixels at 100%, and below zero where that is too long.
+/// pixels at 100%, and below zero where that is too long. The strip of carpet does not count: if it did, a page could
+/// scroll only for its carpet, and the strip come and go from one drawing to the next.
 pub fn scrolls(room: f32) -> bool {
-    room < 0.0
+    room < -HALF_A_PIXEL
 }
 
-/// How high the strip of carpet is, in pixels at 100%, or None where there is none. `room` is that of [`scrolls`].
+/// How high the strip of carpet is, in pixels at 100%, or None where there is none. `room` is that of [`scrolls`]. A
+/// page that scrolls ends with all of the strip. One that fits has it at the bottom of the window, in the room that is
+/// left.
 pub fn carpet(room: f32) -> Option<f32> {
+    if scrolls(room) {
+        return Some(CARPET);
+    }
     (room >= LEAST_CARPET).then(|| room.min(CARPET))
 }
 

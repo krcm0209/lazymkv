@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
     Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Text, Window, canvas, div, point, px, relative,
+    Text, Window, canvas, div, point, px, relative, size,
 };
 use lazymkv_app_model::focus::{Place, item, place_after, places};
 use lazymkv_app_model::layout;
@@ -25,7 +25,7 @@ use crate::demo::Trial;
 use crate::in_view::InView;
 use crate::parts::{
     ButtonKind, GLOW_REACH, Live, Picture, RING, SCROLLBAR, Scrollbar, bar, button, button_row, can_have_focus, card,
-    carpet, checks, entry, paragraph, running, sign, steps, ticket, typing, waiting_button,
+    checks, entry, on_carpet, paragraph, running, sign, steps, ticket, typing, waiting_button,
 };
 use crate::review::Review;
 use crate::skin::{Skin, TEXT_FONT, color, rem};
@@ -478,7 +478,8 @@ impl Render for MainPage {
         let skin = Skin::now(window, cx);
         // Before anything is laid out: every size on the page is in rems, so it grows with the text.
         window.set_rem_size(px(16.0 * skin.factor()));
-        let width = f32::from(window.viewport_size().width) / skin.factor();
+        let window_size = window.viewport_size();
+        let width = f32::from(window_size.width) / skin.factor();
         let side = (width * 0.025).clamp(14.0, 32.0);
         let palette = &skin.look.palette;
         let two_rows = !layout::pages_in_bar(width);
@@ -488,10 +489,16 @@ impl Render for MainPage {
             .flex()
             .flex_col()
             .w_full()
-            .min_h_full()
             .children(two_rows.then(|| self.second_row(side, &skin, window, cx)))
-            .child(self.main(review, width, side, &skin, window))
-            .when(skin.look.decorated, |page| page.child(carpet(&self.carpet, !self.lights_out(&skin))));
+            .child(self.main(review, width, side, &skin, window));
+        let content = if skin.look.decorated {
+            // The page has all of the window but the bar.
+            let bar = skin.whole(if two_rows { ROW } else { BAR });
+            let view = size(window_size.width, window_size.height - bar);
+            on_carpet(content, view, &self.carpet, !self.lights_out(&skin)).into_any_element()
+        } else {
+            content.into_any_element()
+        };
         let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
         // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
         // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
@@ -565,7 +572,7 @@ fn cards(beside: bool, cards: Vec<Stateful<Div>>) -> Div {
 #[cfg(test)]
 mod tests {
     use gpui_kit::base::Root;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, size};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
     use lazymkv_app_model::colors::look;
     use lazymkv_app_model::samples::samples;
 

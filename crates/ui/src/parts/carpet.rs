@@ -1,35 +1,64 @@
 //! The strip of carpet at the bottom of the page: decoration, so it has neither a role nor an id.
 
 use gpui_kit::{
-    Bounds, ContainerQuery, ContentMask, Div, InteractiveElement as _, ParentElement as _, Styled as _, canvas,
-    container_query, div, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, Size, Styled as _, Window, canvas, div, point, px, size,
 };
+use lazymkv_app_model::layout;
 
 use super::Picture;
 use crate::skin::rem;
 
-/// The tile's width and height in the file; it repeats sideways. The strip is as high as this, in pixels at 100%.
+/// The tile's width and height in the file; it repeats sideways. The strip is at most as high as this, in pixels at
+/// 100%.
 const TILE: (f32, f32) = (420.0, 112.0);
-
-/// The least height of the strip, in pixels at 100%. With less room there is none.
-const LEAST: f32 = 40.0;
 
 /// How much of the carpet is seen while the sign is not lit.
 const FAINT: f32 = 0.3;
 
-/// The carpet, as wide as the page and at the bottom of it, on the page's own ground. It is the last child of the
-/// page's column and gets the room that the rest leaves in the window, which is none when the page is longer than that.
-/// So it never makes the page scroll: with too little room the strip is lower and its drawing smaller, not cut. It is
-/// faint unless `lit`.
-pub fn carpet(picture: &Picture, lit: bool) -> ContainerQuery {
-    let picture = picture.clone();
-    let room = container_query(move |room, window, _| {
-        let pixels = |length: f32| rem(length).to_pixels(window.rem_size());
-        let strip = (room.height >= pixels(LEAST)).then(|| tiles(picture).h(room.height.min(pixels(TILE.1))));
+/// All that stands on a page, with the strip of carpet below it.
+#[derive(IntoElement)]
+pub struct OnCarpet {
+    content: AnyElement,
+    view: Size<Pixels>,
+    picture: Picture,
+    lit: bool,
+}
+
+/// The page with the carpet: `content`, and below it the strip, as wide as the page and on the page's own ground. This
+/// is all that the page's scrolling element holds, and `view` is the size of that element.
+///
+/// A page that is longer than the window ends with the strip. On one that fits, the strip is at the bottom of the
+/// window and gets the room that is left there: with too little for all of it, it is lower and its drawing smaller, not
+/// cut, and with less than that there is none ([`layout::carpet`]). So it never makes a page scroll that fits without
+/// it. It is faint unless `lit`.
+pub fn on_carpet(content: impl IntoElement, view: Size<Pixels>, picture: &Picture, lit: bool) -> OnCarpet {
+    OnCarpet { content: content.into_any_element(), view, picture: picture.clone(), lit }
+}
+
+impl RenderOnce for OnCarpet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let OnCarpet { mut content, view, picture, lit } = self;
+        // The content is laid out by itself and before the strip. So its height is known in this drawing already, and
+        // the strip is not in it.
+        let space = size(AvailableSpace::Definite(view.width), AvailableSpace::MinContent);
+        let high = content.layout_as_root(space, window, cx).height;
+        let one = rem(1.0).to_pixels(window.rem_size());
+        let room = f32::from(view.height - high) / f32::from(one);
+        let strip = layout::carpet(room).map(|strip| tiles(picture).h(rem(strip)));
         let strip = strip.map(|strip| if lit { strip } else { strip.opacity(FAINT) });
-        div().size_full().flex().flex_col().justify_end().children(strip)
-    });
-    room.h_auto().flex_grow_1()
+        let content = canvas(
+            move |bounds, window, cx| {
+                content.prepaint_at(bounds.origin, window, cx);
+                content
+            },
+            |_, mut content, window, cx| content.paint(window, cx),
+        );
+        let page = div().flex().flex_col().justify_between().w_full();
+        // One that fits is exactly as high as the window, whatever the rounding adds.
+        let page = if layout::scrolls(room) { page } else { page.h_full() };
+        page.child(content.flex_none().w_full().h(high)).children(strip)
+    }
 }
 
 /// The tiles beside each other, as high as the element.
