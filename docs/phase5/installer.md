@@ -244,8 +244,8 @@ What comes from reading source and was not tried is marked so.
 - Inno Setup's box for a file that can't be replaced offers "Skip this file", which would leave an old file (source).
 - With a window, a file that another program holds was not tried. lazymkv stays stopped while that box stands there
   (source).
-- Setup that is killed after the stop leaves lazymkv stopped until the next sign-in, or until Setup runs again
-  (source).
+- Setup that is killed after the stop leaves lazymkv stopped until the next sign-in, until somebody starts it in the
+  app, or until Setup runs again (source).
 - A `lazymkvctl.exe` that somebody runs in a console, such as `watch`, holds its file. An update then ends with Inno
   Setup's box, or with 5. A removal leaves the file and says 0 (source).
 - A caller can give Inno Setup switches such as `/DIR`, `/LOADINF` and `/CLOSEAPPLICATIONS` (source). Another folder

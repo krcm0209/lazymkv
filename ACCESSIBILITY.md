@@ -110,8 +110,8 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
   still be there; do not close it.
 - **Setup and the uninstaller have not been tried with a screen reader.** A test on GitHub's Windows read their windows
   through Windows' UI Automation and pressed their buttons with Tab, Enter, Esc and Alt+N. Nobody has looked at them
-  with 200% scaling or in a contrast theme. They are made with Inno Setup. By its source they grow with the display's
-  scaling, but not with Windows' text size.
+  with 200% scaling or in a contrast theme. They are made with Inno Setup. By its source Setup's pages and the window
+  that waits grow with the display's scaling, but not with Windows' text size.
 - **The review sheet at the command line is wide.** It sets subtitle lines beside each other, so with large text its
   lines break. `lazymkvctl review JOB --json` gives the same in a fixed form.
 - **The set-up is long.** It needs an administrator's window, a settings file written by hand and a token from TMDb.
