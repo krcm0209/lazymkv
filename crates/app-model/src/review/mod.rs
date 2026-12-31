@@ -217,6 +217,8 @@ pub struct TextLine {
 /// The search for a movie or show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Search {
+    /// Above it. It speaks of the list only where there is one.
+    pub heading: &'static str,
     pub text: String,
     /// What came of it, where that is no list.
     pub said: Option<String>,
@@ -348,21 +350,34 @@ pub(crate) fn list(view: &View) -> Vec<ListLine> {
     lines
 }
 
+/// The video that `question` is about, in the words of a sentence. None where the disc has only one, as in `core`'s
+/// sentences, and for a question about the whole disc or its copy.
+fn video_of(view: &View, question: &Question) -> Option<String> {
+    let (QuestionId::Sound(key) | QuestionId::Subtitles(key) | QuestionId::Collision(key)) = &question.id else {
+        return None;
+    };
+    has_several(view).then(|| video_within(view, key))
+}
+
+/// Whether the disc has several videos, so that the page names the one that it speaks of.
+fn has_several(view: &View) -> bool {
+    view.flow.doc().titles.len() > 1
+}
+
 /// The name of `question` in the list.
 fn name_of(view: &View, question: &Question) -> String {
-    // As in `core`'s sentences, a video is named where the disc has several.
-    let of = |name: &str, of_a_video: &str, key: &str| match view.flow.doc().titles.len() {
-        0 | 1 => name.to_string(),
-        _ => filled(of_a_video, &[("video", &video_within(view, key))]),
+    let of = |name: &str, of_a_video: &str| match video_of(view, question) {
+        None => name.to_string(),
+        Some(video) => filled(of_a_video, &[("video", &video)]),
     };
     match &question.id {
         QuestionId::Identity => text::LIST_MOVIE.to_string(),
         QuestionId::Folder => text::LIST_FOLDER.to_string(),
         QuestionId::Titles if question.fields.iter().any(|field| field.id == WHOLE_ID) => text::LIST_WHOLE.to_string(),
         QuestionId::Titles => text::LIST_VERSION.to_string(),
-        QuestionId::Sound(key) => of(text::LIST_SOUND, text::LIST_SOUND_OF, key),
-        QuestionId::Subtitles(key) => of(text::LIST_SUBTITLES, text::LIST_SUBTITLES_OF, key),
-        QuestionId::Collision(key) => of(text::LIST_FILE, text::LIST_FILE_OF, key),
+        QuestionId::Sound(_) => of(text::LIST_SOUND, text::LIST_SOUND_OF),
+        QuestionId::Subtitles(_) => of(text::LIST_SUBTITLES, text::LIST_SUBTITLES_OF),
+        QuestionId::Collision(_) => of(text::LIST_FILE, text::LIST_FILE_OF),
         QuestionId::Damage => text::LIST_DAMAGE.to_string(),
         QuestionId::Episodes => review_words::asks(view.flow, question),
     }
@@ -403,13 +418,17 @@ fn is_answered(view: &View, question: &Question, lacking: &[&QuestionId]) -> boo
     question.fields.iter().all(is_settled) && (was_there || question.fields.iter().any(has_answer))
 }
 
-/// The three lines of the sign. `lit`: the app is connected to a running engine.
+/// The three lines of the sign. `lit`: the app is connected to a running engine. A question about one of several videos
+/// names it, since another one can have the same question.
 pub(crate) fn sign(view: &View, lit: bool) -> SignText {
     let called = known_as(view).unwrap_or_else(|| at_the_start(&view.disc.title));
     let (small, title) = match current(view) {
         Some((number, all, question)) => {
-            let places = [("title", called.as_str()), ("number", &number.to_string()), ("all", &all.to_string())];
-            (filled(text::SIGN_SMALL, &places), review_words::asks(view.flow, &question))
+            let (number, all, video) = (number.to_string(), all.to_string(), video_of(view, &question));
+            let small = if video.is_some() { text::SIGN_SMALL_OF } else { text::SIGN_SMALL };
+            let video = video.unwrap_or_default();
+            let places = [("title", called.as_str()), ("video", &video), ("number", &number), ("all", &all)];
+            (filled(small, &places), review_words::asks(view.flow, &question))
         }
         None => (called, text::LOOK_IT_OVER.to_string()),
     };
@@ -419,9 +438,10 @@ pub(crate) fn sign(view: &View, lit: bool) -> SignText {
 /// What a screen reader reads of the sign.
 pub(crate) fn reads(view: &View) -> String {
     let Some((number, all, question)) = current(view) else { return text::LOOK_IT_OVER.to_string() };
-    let asks = review_words::asks(view.flow, &question);
-    let places = [("number", number.to_string()), ("all", all.to_string()), ("question", asks)];
-    filled(text::SIGN_READS, &places.each_ref().map(|(place, text)| (*place, text.as_str())))
+    let (asks, video) = (review_words::asks(view.flow, &question), video_of(view, &question));
+    let reads = if video.is_some() { text::SIGN_READS_OF } else { text::SIGN_READS };
+    let (number, all, video) = (number.to_string(), all.to_string(), video.unwrap_or_default());
+    filled(reads, &[("number", number.as_str()), ("all", &all), ("video", &video), ("question", &asks)])
 }
 
 /// The question that the page is at, its place among all of them from 1, and how many there are. None at the end, and

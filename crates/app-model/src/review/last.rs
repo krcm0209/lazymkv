@@ -14,7 +14,9 @@ use lazymkv_core::review_words::{self, FiledTrack, Said};
 use serde_json::Value;
 
 use super::versions::after_the;
-use super::{at_the_start, does, known, known_as, named, question_of, video_within, Named, Step, View};
+use super::{
+    at_the_start, does, has_several, known, known_as, movie, named, question_of, video_within, Named, Step, View,
+};
 use crate::asks::{deleting, Aside};
 use crate::status::with_a_large_letter;
 use crate::words::{self, filled, review as text};
@@ -37,7 +39,7 @@ pub struct Last {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub title: String,
-    /// The year and the length, as far as they are known.
+    /// Which video it is, where the disc has several, and the year and the length, as far as they are known.
     pub under: String,
     pub rows: Vec<Row>,
 }
@@ -106,7 +108,10 @@ pub(crate) fn last(view: &View) -> Last {
         end.roles.iter().filter(|(_, _, role)| is_kept(role.as_ref())).partition(|(_, _, role)| is_the_movie(role));
     videos.extend(versions);
 
-    let lacks = end.missing.first().map(|missing| review_words::missing(flow, missing));
+    let lacks = end.missing.first().map(|missing| match missing {
+        Missing::Identity => movie::missing(view, question_of(&end.questions, missing)),
+        _ => review_words::missing(flow, missing),
+    });
     let mut notes = review_words::notes(flow);
     // It stands beside the button already.
     notes.retain(|note| Some(&note.text) != lacks.as_ref());
@@ -136,16 +141,18 @@ pub(crate) fn last(view: &View) -> Last {
             // What becomes of the other videos is told of once, at the first one.
             more.extend(others.iter().filter(|_| at == 0).cloned());
             let mut block = end.block(video, more, several);
+            block.rows.extend(end.copy(video.0, at == 0));
             block.rows.extend(old_ones.iter().filter(|_| at == 0).cloned());
             block
         })
         .collect();
     let taken = blocks.len() + end.extras().0;
     let foot = if blocks.is_empty() { Vec::new() } else { end.foot(taken > 1 || end.leaves_extras_open()) };
-    let missing = end.missing.first().zip(lacks).map(|(missing, sentence)| Lacks {
-        text: filled(text::BEFORE_THAT, &[("missing", &sentence)]),
-        at: step_of(flow, missing),
-        folders: matches!(missing, Missing::NoLibraryFolder(_)),
+    let missing = end.missing.first().zip(lacks).map(|(missing, sentence)| {
+        // That there is no folder yet says what is so, and not what to do.
+        let folders = matches!(missing, Missing::NoLibraryFolder(_));
+        let text = if folders { sentence } else { filled(text::BEFORE_THAT, &[("missing", &sentence)]) };
+        Lacks { text, at: step_of(flow, missing), folders }
     });
     Last { said, blocks, foot, missing }
 }
@@ -243,9 +250,10 @@ impl<'a> End<'a> {
         let of = several.then(|| video_within(self.view, &title.key));
         rows.iter_mut().filter(is_its_own).for_each(|row| row.of.clone_from(&of));
         let called = self.movie.as_ref().map(|movie| movie.title.clone());
+        let which = has_several(self.view).then(|| review_words::video(self.view.flow.doc(), &title.key));
         Block {
             title: called.unwrap_or_else(|| at_the_start(&self.view.disc.title)),
-            under: joined([year, title.seconds.map(review_words::length)]),
+            under: joined([which, year, title.seconds.map(review_words::length)]),
             rows,
         }
     }
@@ -453,6 +461,17 @@ impl<'a> End<'a> {
         Some(Row { replaces, ..line(text::ROW_FILE, said, Some(step(question))) })
     }
 
+    /// That the copy may be damaged and is used all the same, at each video that the user was asked about, and at the
+    /// `first` one where nobody knows which video it is. One answer goes for the whole copy, so the line names no
+    /// video.
+    fn copy(&self, title: &DocTitle, first: bool) -> Option<Row> {
+        let question = self.questions.iter().find(|question| question.id == QuestionId::Damage)?;
+        let is_of_it = if question.titles.is_empty() { first } else { question.titles.contains(&title.key) };
+        let field = question.fields.first().filter(|_| is_of_it)?;
+        let is_used = does(self.view, field) == Some(Does::UseAnyway);
+        is_used.then(|| line(text::ROW_COPY, vec![text::COPY_MAY_BE_DAMAGED.to_string()], Some(step(question))))
+    }
+
     /// A line for each file in the library that stays because the user chose it. The video of this disc that gives way
     /// to it has no block, so the line names that one.
     fn old_ones(&self) -> Vec<Row> {
@@ -502,7 +521,7 @@ fn step(question: &Question) -> Step {
 }
 
 /// What is known of `parts`, with commas between them.
-fn joined(parts: [Option<String>; 2]) -> String {
+fn joined<const PARTS: usize>(parts: [Option<String>; PARTS]) -> String {
     parts.into_iter().flatten().collect::<Vec<String>>().join(", ")
 }
 

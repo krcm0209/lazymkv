@@ -3,11 +3,12 @@
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::review_doc::{IdentityCandidate, IDENTITY_ID};
-use lazymkv_core::review_flow::{Choice, Does, Field, Question, COPIED_ID};
+use lazymkv_core::review_flow::{Choice, Does, Field, Missing, Question, COPIED_ID, WHOLE_ID};
 use lazymkv_core::review_words::{self, ChoiceText};
 
 use super::{
-    chosen, given, group, named, problem, proposed, under_the_sign, your_answer, AnswerLine, Asked, Group, Search, View,
+    chosen, does, given, group, named, problem, proposed, under_the_sign, your_answer, AnswerLine, Asked, Group, Search,
+    View,
 };
 use crate::words::{filled, review as text};
 
@@ -21,11 +22,13 @@ const WWW: &str = "www.";
 pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let mut open = Vec::new();
     let mut answer = Vec::new();
+    let has_a_list = has_a_list(view, question);
     for field in &question.fields {
         let mut group = group(view, question, field);
         match field.id.as_str() {
             IDENTITY_ID => {
-                group = Group { answers: movies(view, field), ..group };
+                let problem = group.problem.map(|sentence| if has_a_list { sentence } else { alone(view, sentence) });
+                group = Group { answers: movies(view, field), problem, ..group };
                 answer.extend(says(view, field));
             }
             COPIED_ID => {
@@ -37,13 +40,46 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
         open.push(group);
     }
     let typed = view.typed.get(SEARCH).cloned().unwrap_or_default();
+    let heading = if has_a_list { text::SEARCH_HEADING } else { text::SEARCH_ALONE };
+    let why = is_another_movie(view).then(|| text::WHY_ANOTHER_MOVIE.to_string());
     Asked {
-        said: under_the_sign(&review_words::says(view.flow, question), &[]),
+        said: why.into_iter().chain(under_the_sign(&review_words::says(view.flow, question), &[])).collect(),
         open,
         folded: None,
-        search: Some(Search { text: typed, said: problem(view, SEARCH), waits: view.waits }),
+        search: Some(Search { heading, text: typed, said: problem(view, SEARCH), waits: view.waits }),
         foot: vec![text::NAMES_FROM_TMDB.to_string()],
         your_answer: your_answer(answer),
+    }
+}
+
+/// Whether the user said that a movie which is too short for the disc is another one. lazymkv has no reason of its own
+/// for this question then.
+fn is_another_movie(view: &View) -> bool {
+    let questions = view.flow.questions();
+    let mut fields = questions.iter().flat_map(|question| &question.fields).filter(|field| field.id == WHOLE_ID);
+    fields.any(|field| does(view, field) == Some(Does::AnotherMovie))
+}
+
+/// Whether there is a movie or show to pick from.
+fn has_a_list(view: &View, question: &Question) -> bool {
+    let mut fields = question.fields.iter().filter(|field| field.id == IDENTITY_ID);
+    fields.any(|field| !movies(view, field).is_empty())
+}
+
+/// `sentence` where there is no list: `core`'s about a movie that has to be picked speaks of one.
+fn alone(view: &View, sentence: String) -> String {
+    match sentence == review_words::missing(view.flow, &Missing::Identity) {
+        true => text::SEARCH_FOR_IT.to_string(),
+        false => sentence,
+    }
+}
+
+/// What is said where nobody picked a movie yet, for the last page. `question` is the one about it.
+pub(super) fn missing(view: &View, question: Option<&Question>) -> String {
+    let sentence = review_words::missing(view.flow, &Missing::Identity);
+    match question.is_some_and(|question| !has_a_list(view, question)) {
+        true => alone(view, sentence),
+        false => sentence,
     }
 }
 

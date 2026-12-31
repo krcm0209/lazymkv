@@ -16,6 +16,7 @@ const BY_ITSELF: &str = "lazymkv chooses the sound and the subtitles by itself, 
 const THE_OTHERS: &str = "lazymkv does what you answered, and chooses the other sound and subtitles by itself.";
 const WHICH_FIRST: &str = "lazymkv chooses which sound track plays first.";
 const NOT_YET: &str = "Nothing is chosen yet.";
+const DAMAGED: &str = "It may be damaged, and is used as it is.";
 
 fn track(number: u32, kind: &str) -> String {
     format!("{} {kind}", key(number))
@@ -102,14 +103,16 @@ fn a_block_for_each_kept_video() {
         ]
         .into_iter()
         .map(|row| Row { of: (row.name != "Folder").then(|| format!("video {number}")), ..row })
+        // The answer about the copy goes for all of it, and only the second video may be damaged.
+        .chain((number == 2).then(|| row("Copy", &[DAMAGED], at(QuestionId::Damage))))
         .collect(),
     };
     let both = format!("Both files are kept: {FILE} 2.");
     let first = row("File", &[&both], at(QuestionId::Collision(key(1))));
     let second = row("File", &[&format!("{FILE} Extended Cut")], None);
     let expected = [
-        block(1, "1994, 2 h 12 min", "The movie.", first),
-        block(2, "1994, 2 h 26 min", "The Extended Cut.", second),
+        block(1, "Video 1, 1994, 2 h 12 min", "The movie.", first),
+        block(2, "Video 2, 1994, 2 h 26 min", "The Extended Cut.", second),
     ];
     assert_eq!(last.blocks, expected);
     // What a screen reader says for the buttons. The folder is the same for both videos.
@@ -120,6 +123,7 @@ fn a_block_for_each_kept_video() {
         "Change the sound of video 2",
         "Change the subtitles of video 2",
         "Change the file of video 2",
+        "Change the copy",
     ];
     assert_eq!(reads(&last.blocks[1]), expected);
 
@@ -143,11 +147,11 @@ fn every_video_is_told_of_once() {
     };
     let said = |under: &str, version: &str| (under.to_string(), version.to_string());
     // The fourth video was never taken from the copy, so nobody left it out.
-    let one = [said("1994, 2 h 12 min", "The movie. 2 videos are left out.")];
+    let one = [said("Video 1, 1994, 2 h 12 min", "The movie. 2 videos are left out.")];
     assert_eq!(versions(["feature", "not_wanted", "not_wanted"]), one);
     let turned = [
-        said("1994, 1 h 58 min", "The movie. A video of 2 h 12 min is left out."),
-        said("1994, 2 h 26 min", "The Extended Cut."),
+        said("Video 3, 1994, 1 h 58 min", "The movie. A video of 2 h 12 min is left out."),
+        said("Video 2, 1994, 2 h 26 min", "The Extended Cut."),
     ];
     assert_eq!(versions(["not_wanted", "cut Extended Cut", "feature"]), turned);
 
@@ -161,7 +165,7 @@ fn every_video_is_told_of_once() {
     doc.identity.candidates.clear();
     (doc.identity.year, doc.built_for.as_mut().unwrap().year) = (None, None);
     let last = Sample::of(doc).last();
-    assert_eq!((last.blocks[0].title.as_str(), last.blocks[0].under.as_str()), (KETTLES, ""));
+    assert_eq!((last.blocks[0].title.as_str(), last.blocks[0].under.as_str()), (KETTLES, "Video 1"));
     assert_eq!(lines(&last.blocks[0], "Version"), ["The movie.", "A video is left out."]);
 
     // Extras, where the user keeps them. After a whole copy a video that nobody named is one too, or only repeats
@@ -454,6 +458,31 @@ fn tracks_that_were_not_judged_are_not_listed() {
     assert_eq!(shown(&page.last(), 0), [by_itself("Sound", true), by_itself("Subtitles", true)]);
 }
 
+/// The engine asks no more about a copy that the user wants to use, so the page says what they said of it.
+#[test]
+fn a_damaged_copy_that_is_used_says_so() {
+    let copy = |page: &Sample| {
+        let blocks = page.last().blocks;
+        blocks.iter().map(|block| line(block, "Copy").cloned()).collect::<Vec<Option<Row>>>()
+    };
+    let used = Row {
+        name: "Copy",
+        text: vec![DAMAGED.to_string()],
+        change: at(QuestionId::Damage),
+        replaces: false,
+        of: None,
+    };
+    assert_eq!(copy(&ended("damaged", &[(DAMAGE_ID, "use")])), [Some(used.clone())]);
+    // Nothing is said before the user chose it, nor of a copy that is fine.
+    assert_eq!(copy(&ended("damaged", &[])), [None]);
+    assert_eq!(copy(&ended("kettles", &[])), [None]);
+    // An engine that does not say which video it is.
+    let mut doc = document("everything");
+    doc.points.last_mut().unwrap().title_key = None;
+    let page = all_answered().iter().fold(Sample::of(doc), |page, (field, word)| page.answered(field, word));
+    assert_eq!(copy(&page), [Some(used), None]);
+}
+
 #[test]
 fn who_plays_first_is_said_or_left_to_lazymkv() {
     let sound = |name: &str, answers: &[(&str, &str)]| {
@@ -499,8 +528,9 @@ fn the_button_waits_for_what_is_missing() {
     let settled = [(FOLDER_ID, "new"), (first.as_str(), "feature"), (second.as_str(), "cut Extended Cut")];
     let but_the_damage = [&settled[..], &[(file.as_str(), "keep_both")]].concat();
     let silent = [&settled[..], &silent].concat();
-    let rows: [(&str, &[(&str, &str)], &str, Option<Step>); 9] = [
+    let rows: [(&str, &[(&str, &str)], &str, Option<Step>); 10] = [
         ("unknown", &[], "Pick a movie or show from the list, or search for it.", at(QuestionId::Identity)),
+        ("no-name", &[], "Search for the movie or show.", at(QuestionId::Identity)),
         ("folders", &[], "Pick a folder from the list, or make a new one.", at(QuestionId::Folder)),
         ("no-library-folder", &[], "There is no folder for movies yet.", None),
         ("whole-copy", &[], "Choose the video that is the movie.", at(TITLES)),
@@ -522,13 +552,15 @@ fn the_button_waits_for_what_is_missing() {
             "There is already a file with the name of video 1. Choose which one you want.",
             at(QuestionId::Collision(key(1))),
         ),
-        ("everything", &but_the_damage, "Choose one of the answers.", at(QuestionId::Damage)),
-        ("too-short", &[], "Choose one of the answers.", at(TITLES)),
+        ("everything", &but_the_damage, "Say whether you want to use the copy.", at(QuestionId::Damage)),
+        ("too-short", &[], "Say whether this is the whole movie.", at(TITLES)),
     ];
     for (name, answers, sentence, step) in rows {
         let missing = end_of(name, answers).missing.unwrap_or_else(|| panic!("{name}: nothing is missing"));
-        assert_eq!((missing.text, missing.at), (format!("Before that: {sentence}"), step), "{name}");
         assert_eq!(missing.folders, name == "no-library-folder", "{name}");
+        // That there is no folder is nothing to do first, so it stands without the words before it.
+        let before = if missing.folders { "" } else { "Before that: " };
+        assert_eq!((missing.text, missing.at), (format!("{before}{sentence}"), step), "{name}");
     }
     // The rest, which stands behind something else or is a show's.
     let steps = [

@@ -38,8 +38,11 @@ pub const UNDER_LAST: &str = "Then lazymkv goes on";
 
 /// The small line of the sign: the movie, else what the status page calls the disc.
 pub const SIGN_SMALL: &str = "{title} · question {number} of {all}";
+/// The same for a question about one of several videos.
+pub const SIGN_SMALL_OF: &str = "{title} · {video} · question {number} of {all}";
 /// What a screen reader reads of the sign.
 pub const SIGN_READS: &str = "Question {number} of {all}. {question}";
+pub const SIGN_READS_OF: &str = "Question {number} of {all}, {video}. {question}";
 /// Beside the answer that lazymkv proposes.
 pub const GUESS: &str = "lazymkv's guess";
 /// Above the buttons.
@@ -72,8 +75,13 @@ pub const LOOK_IT_UP: &str = "Look it up";
 pub const LOOK_UP_READS: &str = "Look up {title}, {year}, in your browser";
 /// The same where TMDb has no year.
 pub const LOOK_UP_READS_BARE: &str = "Look up {title} in your browser";
+/// Under the sign, after [`IS_ANOTHER_MOVIE`].
+pub const WHY_ANOTHER_MOVIE: &str = "You said that it is another movie. Search for it by name.";
 /// The search under the list.
 pub const SEARCH_HEADING: &str = "Not in the list? Search by name";
+/// The same where the list is empty, and what is missing then, in the place of `core`'s sentence.
+pub const SEARCH_ALONE: &str = "Search by name";
+pub const SEARCH_FOR_IT: &str = "Search for the movie or show.";
 pub const SEARCH_FIELD: &str = "A name, or an address on themoviedb.org";
 pub const BUTTON_SEARCH: &str = "Search";
 pub const FOUND_NOTHING: &str = "TMDb found nothing for \"{text}\".";
@@ -116,7 +124,8 @@ pub const SHORTER: &str = "It is {length} shorter than the movie.";
 /// Under a video that has no answers, after a copy of the whole disc.
 pub const NOT_IN_COPY: &str = "This video is not in the copy.";
 pub const NOT_TAKEN: &str = "lazymkv did not take this video from the copy.";
-/// The field after "This is another version of it, called", and the names that can be picked for it.
+/// The field after "This is another version of it, called", and the names that can be picked for it. The last one is
+/// the movie as it came out first, so it is there only while no other video is chosen as the movie.
 pub const VERSION_NAME: &str = "Name of this version";
 pub const VERSION_EXTENDED: &str = "Extended Cut";
 pub const VERSION_DIRECTOR: &str = "Director's Cut";
@@ -159,7 +168,11 @@ pub const OTHER_SOUNDS: &str = "The other {number} sound tracks";
 pub const OTHER_SUBTITLE: &str = "The other subtitle track";
 pub const OTHER_SUBTITLES: &str = "The other {number} subtitle tracks";
 /// Under the sign, where several tracks show lines.
-pub const SAME_MOMENTS: &str = "These lines are from the same moments of the movie.";
+pub const SAME_MOMENTS: &str = "These lines are from the same moments of the movie, where a track has lines there.";
+/// At a simpler copy of a sound track, which goes with the track that the user left out. The answer that it names is
+/// `core`'s.
+pub const GOES_WITH_ITS_TRACK: &str =
+    "It is left out too, since it is a simpler copy of a track that you left out. To keep it, choose \"Keep it.\"";
 /// At a track, in the place of its lines.
 pub const NOT_READ: &str = "lazymkv could not read these subtitles.";
 /// After [`YOUR_ANSWER`] for up to three tracks, one after the other with commas between them: the first one's, and
@@ -215,6 +228,8 @@ pub const VIDEO_NOT_OPENED: &str = "lazymkv could not open the file.";
 /// The whole disc was copied, and lazymkv knows no file in the copy that a player can open. For a DVD it never does:
 /// that copy is one image.
 pub const PLAYED_ONCE_TAKEN: &str = "These videos can be played once lazymkv has taken them from the copy.";
+/// The same where the disc has one video.
+pub const ONE_PLAYED_ONCE_TAKEN: &str = "This video can be played once lazymkv has taken it from the copy.";
 
 // ---- Look it over ----
 
@@ -233,6 +248,7 @@ pub const ROW_SOUND: &str = "Sound";
 pub const ROW_SUBTITLES: &str = "Subtitles";
 pub const ROW_LEFT_OUT: &str = "Left out";
 pub const ROW_FILE: &str = "File";
+pub const ROW_COPY: &str = "Copy";
 /// At a line that has a question.
 pub const BUTTON_CHANGE: &str = "Change";
 /// The same for a screen reader, with the line's name.
@@ -277,6 +293,8 @@ pub const ONE_SUBTITLE_TRACK: &str = "1 subtitle track";
 /// At [`ROW_FILE`].
 pub const IS_REPLACED: &str = "The file that is there is replaced.";
 pub const BOTH_KEPT_AS: &str = "Both files are kept: {name}.";
+/// At [`ROW_COPY`].
+pub const COPY_MAY_BE_DAMAGED: &str = "It may be damaged, and is used as it is.";
 /// Under the videos.
 pub const ANSWERS_REMEMBERED: &str = "lazymkv remembers your answers for this disc.";
 /// The same after a copy of the whole disc.
@@ -287,7 +305,8 @@ pub const TAKES_THIS_VIDEO: &str =
 /// The button that sends the answers, and in its place after a copy of the whole disc.
 pub const BUTTON_PUT_IN_LIBRARY: &str = "Put it in my library";
 pub const BUTTON_GO_ON: &str = "Go on";
-/// Beside that button while something is missing, which is `core`'s sentence.
+/// Beside that button while something is missing, which is `core`'s sentence. Where no folder is set for movies that
+/// sentence stands alone.
 pub const BEFORE_THAT: &str = "Before that: {missing}";
 /// Leads to what is missing.
 pub const BUTTON_TO_QUESTION: &str = "Go to the question";

@@ -1135,8 +1135,13 @@ fn what_has_to_be_chosen_is_said_at_its_place() {
     assert_eq!(missing(&several, &row(2, "episode")), "Say what video 2 is.");
     let one = Flow::new(page::cards(&[7140], json!(["film_too_short"])));
     assert_eq!(missing(&one, &row(1, "title")), "Say what this video is.");
-    for field in [crate::review_flow::WHOLE_ID, crate::review_flow::DAMAGE_ID] {
-        assert_eq!(missing(&several, &choice(field.to_string())), "Choose one of the answers.");
+    for (field, expected) in [
+        (WHOLE_ID, "Say whether this is the whole movie."),
+        (DAMAGE_ID, "Say whether you want to use the copy."),
+        // No question like that is on the sheet of this lazymkv.
+        ("another", "Choose one of the answers."),
+    ] {
+        assert_eq!(missing(&several, &choice(field.to_string())), expected);
     }
 }
 
@@ -1154,7 +1159,8 @@ fn an_answer_that_lacks_is_told_by_its_place() {
         (Some(row.as_str()), video),
         // The engine names the title itself where nothing says what it is.
         (Some(page::key(2).as_str()), video),
-        (Some("damage"), any),
+        (Some(DAMAGE_ID), "Say whether you want to use the copy."),
+        (Some(WHOLE_ID), "Say whether this is the whole movie."),
         (Some("title 7 sub 3"), any),
         (None, any),
     ] {

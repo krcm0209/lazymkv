@@ -288,6 +288,38 @@ fn the_sign_has_the_disc_until_the_movie_is_known() {
     assert_eq!(last.reads(), "Look it over");
 }
 
+/// Two videos can have the same questions about their tracks, so the sign says which one a question is about.
+#[test]
+fn the_sign_names_the_video_of_a_question() {
+    let page = Sample::opened("everything").answered(FOLDER_ID, "new").answered(&row(1), "feature");
+    let page = page.answered(&row(2), "cut Extended Cut");
+    let questions = page.flow.questions();
+    let all = questions.len();
+    let mut seen = BTreeSet::new();
+    for (at, question) in questions.iter().enumerate() {
+        let page = page.clone().at(&question.id);
+        let (small, title, reads) = (page.sign().small, page.sign().title, page.reads());
+        let number = format!("uestion {} of {all}", at + 1);
+        assert!(small.contains(&number) && reads.contains(&number), "{small}, {reads}");
+        let without = [&small, &reads].map(|text| text.replace(&number, ""));
+        assert!(seen.insert((without[0].clone(), title)), "{small}");
+        assert!(seen.insert((without[1].clone(), String::new())), "{reads}");
+    }
+    assert_eq!((all, seen.len()), (8, 16));
+    let second = page.clone().at(&QuestionId::Sound(key(2)));
+    assert_eq!(second.sign().small, "Seven Quiet Kettles · video 2 · question 4 of 8");
+    assert_eq!(second.reads(), format!("Question 4 of 8, video 2. {}", second.sign().title));
+    let file = page.clone().at(&QuestionId::Collision(key(1)));
+    assert_eq!(file.sign().small, "Seven Quiet Kettles · video 1 · question 7 of 8");
+    // The question about the videos is about none of them, and the one about the copy has one answer for all of it.
+    assert_eq!(page.clone().at(&TITLES).sign().small, "Seven Quiet Kettles · question 2 of 8");
+    assert_eq!(page.at(&QuestionId::Damage).sign().small, "Seven Quiet Kettles · question 8 of 8");
+    // A disc with one video names none.
+    let tracks = Sample::opened("tracks");
+    assert_eq!(tracks.sign().small, "Seven Quiet Kettles · question 1 of 2");
+    assert!(tracks.reads().starts_with("Question 1 of 2. "), "{}", tracks.reads());
+}
+
 #[test]
 fn a_guess_is_chosen_and_says_so() {
     let guessed = Sample::opened("guessed");
@@ -475,7 +507,8 @@ fn a_movie_from_a_search_keeps_its_name() {
 #[test]
 fn a_search_says_what_came_of_it() {
     let page = Sample::opened("unknown");
-    let empty = Search { text: String::new(), said: None, waits: false };
+    let heading = "Not in the list? Search by name";
+    let empty = Search { heading, text: String::new(), said: None, waits: false };
     assert_eq!(page.asked().search, Some(empty));
     let typed = BTreeMap::from([(SEARCH.to_string(), "Kettels".to_string())]);
     let said = found_nothing(" Kettels ");
@@ -483,7 +516,7 @@ fn a_search_says_what_came_of_it() {
     let problems = vec![(SEARCH.to_string(), said.clone())];
     let searched = Sample { typed, problems, found: Some(Vec::new()), ..page };
     let asked = searched.asked();
-    assert_eq!(asked.search, Some(Search { text: "Kettels".to_string(), said: Some(said), waits: false }));
+    assert_eq!(asked.search, Some(Search { heading, text: "Kettels".to_string(), said: Some(said), waits: false }));
     // An empty answer takes no list away, and the text of the search is no answer.
     assert_eq!(group(&asked, IDENTITY_ID).answers.len(), 4);
     assert_eq!(asked.your_answer, "Your answer: nothing is chosen yet.");
@@ -491,6 +524,46 @@ fn a_search_says_what_came_of_it() {
     // No other question has a search.
     assert_eq!(Sample::opened("folders").asked().search, None);
     assert_eq!(Sample::opened("versions").asked().search, None);
+}
+
+/// Where there is nothing to pick from the page speaks of no list.
+#[test]
+fn without_a_list_there_is_only_the_search() {
+    let of_the_list = "Pick a movie or show from the list, or search for it.";
+    let problems = vec![(IDENTITY_ID.to_string(), of_the_list.to_string())];
+    let shown = |page: &Sample| {
+        let asked = page.asked();
+        let problem = group(&asked, IDENTITY_ID).problem.clone();
+        (asked.search.unwrap().heading, problem)
+    };
+    let page = Sample { problems, ..Sample::opened("no-name") };
+    let without = ("Search by name", Some("Search for the movie or show.".to_string()));
+    assert_eq!(shown(&page), without);
+    // Nothing was found: there is still no list.
+    assert_eq!(shown(&Sample { found: Some(Vec::new()), ..page.clone() }), without);
+    let with = ("Not in the list? Search by name", Some(of_the_list.to_string()));
+    let found = Some(vec![candidate(TmdbKind::Movie, 900_010, "Paper Lighthouse", Some(2001))]);
+    assert_eq!(shown(&Sample { found, ..page.clone() }), with);
+    // One that was named by its address stands in the list.
+    assert_eq!(shown(&page.clone().answered(IDENTITY_ID, "movie 900011")), with);
+    // Any other sentence stays.
+    let problems = vec![(IDENTITY_ID.to_string(), "lazymkv is busy at the moment.".to_string())];
+    let busy = group(&Sample { problems, ..page }.asked(), IDENTITY_ID).problem.clone();
+    assert_eq!(busy.as_deref(), Some("lazymkv is busy at the moment."));
+}
+
+/// The question about the movie comes back by an answer to another one, and says so.
+#[test]
+fn another_movie_says_why_it_is_asked() {
+    let why = "You said that it is another movie. Search for it by name.";
+    let page = Sample::opened("too-short").answered(WHOLE_ID, "another_movie").at(&QuestionId::Identity);
+    assert_eq!(page.asked().said, [why]);
+    // It stays while a movie is picked, so that no line moves under the pointer.
+    assert_eq!(page.clone().answered(IDENTITY_ID, "movie 900005").asked().said, [why]);
+    // Where lazymkv asks by itself it has its own reason.
+    for name in ["unknown", "guessed", "no-name", "too-long", "copied-as-a-show"] {
+        assert!(!Sample::opened(name).asked().said.iter().any(|said| said == why), "{name}");
+    }
 }
 
 #[test]
@@ -643,7 +716,14 @@ fn a_version_has_a_name_field_and_the_usual_names() {
     assert_eq!((chosen(second), guesses(second)), (vec!["cut"], vec!["cut"]));
     let usual: &[&str] = &["Extended Cut", "Director's Cut", "Theatrical Cut"];
     let field = second.text.clone().unwrap();
-    assert_eq!((field.label, field.text.as_str(), field.usual), ("Name of this version", "", usual));
+    // Another video is the movie as it came out first, so a version is none.
+    let beside_the_movie = &usual[..2];
+    assert_eq!((field.label, field.text.as_str(), field.usual), ("Name of this version", "", beside_the_movie));
+    let names = |page: &Sample, number: u32| group(&page.asked(), &row(number)).text.as_ref().unwrap().usual;
+    let no_movie = page.clone().answered(&row(1), "not_wanted");
+    assert_eq!(names(&no_movie, 2), usual);
+    let turned = no_movie.answered(&row(3), "feature");
+    assert_eq!(names(&turned, 2), beside_the_movie);
 
     // The answer has the name behind the word.
     let word = version_word(&page.question(), &row(2), " Extended Cut ").unwrap();
@@ -700,6 +780,12 @@ fn a_whole_copy_starts_with_the_favourite_alone() {
     };
     assert_eq!(plays("whole-copy"), (vec![true, true, true, true, false], false));
     assert_eq!(plays("dvd-copy"), (vec![false; 5], true));
+    // The disc has only one video.
+    let mut doc = document("dvd-copy");
+    doc.titles.truncate(1);
+    let only = "This video can be played once lazymkv has taken it from the copy.";
+    let said = Sample::of(doc).asked().said;
+    assert!(said.iter().any(|said| said == only) && !said.iter().any(|said| said == why), "{said:?}");
     // Where one video can be played, the others have their own reasons.
     assert_eq!(plays("versions"), (vec![true, true, true, false], false));
 }
@@ -939,7 +1025,8 @@ fn shown_on(page: &Sample) -> Vec<String> {
     }
     let Asked { said, open, folded, search, foot, your_answer } = page.asked();
     shown.extend(said.into_iter().chain(foot).chain([your_answer]));
-    shown.extend(search.into_iter().flat_map(|search| [Some(search.text), search.said]).flatten());
+    let of_the_search = |search: Search| [Some(search.heading.to_string()), Some(search.text), search.said];
+    shown.extend(search.into_iter().flat_map(of_the_search).flatten());
     let folded = folded.into_iter().flat_map(|folded| {
         shown.push(folded.name);
         folded.groups

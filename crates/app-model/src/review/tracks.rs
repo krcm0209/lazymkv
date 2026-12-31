@@ -8,7 +8,6 @@ use lazymkv_core::review_doc::{DocTitle, Item};
 use lazymkv_core::review_facts::{Became, DocTrack};
 use lazymkv_core::review_flow::{By, Does, Field, Question, QuestionId};
 use lazymkv_core::review_words::{self, FiledTrack};
-use lazymkv_core::tracks::audio::AudioDrop;
 use lazymkv_core::tracks::SoundKind;
 
 use super::{
@@ -144,10 +143,8 @@ impl Tracks<'_> {
         };
         let Some(now) = kept.iter().find(|each| each.stream == track.stream) else {
             return match &track.became {
-                // It goes with the track that it is a copy of.
-                Became::KeptSound { kind: Some(SoundKind::SimplerCopy) } => {
-                    Some(says(false, &Became::LeftOutSound { why: AudioDrop::Derived, by_rules: false }))
-                }
+                // It goes with the track that it is a copy of, which the user left out.
+                Became::KeptSound { kind: Some(SoundKind::SimplerCopy) } => Some(text::GOES_WITH_ITS_TRACK.to_string()),
                 Became::KeptSound { .. } | Became::KeptSubtitles { .. } => None,
                 as_decided => Some(says(false, as_decided)),
             };

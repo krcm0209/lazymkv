@@ -224,6 +224,10 @@ fn a_commentary_that_played_first_gives_the_place_away() {
     assert_eq!(became(&answered(&page, &[(1, "default")]), 1), Vec::<String>::new());
 }
 
+/// What a simpler copy says that went with the track that the user left out.
+const GOES_TOO: &str = "It is left out too, since it is a simpler copy of a track that you left out. To keep it, \
+    choose \"Keep it.\"";
+
 /// The tracks 1 to 3, where the second is a simpler copy of the first.
 fn with_a_copy() -> Sample {
     with("tracks", |doc| {
@@ -240,9 +244,14 @@ fn a_simpler_copy_goes_with_its_track() {
     assert_eq!(page.asked().your_answer, all_kept);
 
     let left = answered(&page, &[(1, "drop")]);
-    assert_eq!(became(&left, 2), ["It is left out. It is a simpler copy of another sound track."]);
+    assert_eq!(became(&left, 2), [GOES_TOO]);
+    // The answer that the sentence names is there.
+    assert_eq!(answer(&track(&left, &sound(2)), "keep").head, "Keep it.");
     let says = "Your answer: the first track is left out, the second is left out, the third is kept.";
     assert_eq!(left.asked().your_answer, says);
+    // One that lazymkv left out itself says why, as before.
+    let before = with("tracks", |doc| is_left_out(&mut doc.titles[0], 2, AudioDrop::Derived));
+    assert_eq!(became(&before, 2), ["It is left out. It is a simpler copy of another sound track."]);
     // It goes also when the user says that it stays as it is. Kept as the movie's own sound it needs no other track.
     let as_it_is = answered(&left, &[(2, "as_it_is")]);
     assert_eq!((became(&as_it_is, 2), as_it_is.asked().your_answer), (became(&left, 2), says.to_string()));
@@ -265,7 +274,7 @@ fn a_simpler_copy_of_a_commentary_is_one() {
     let mut doc = page.flow.doc().clone();
     doc.titles[0].items.iter_mut().for_each(|item| item.commentary_stays = false);
     let page = answered(&Sample::of(doc), &[(1, "commentary")]);
-    assert_eq!(became(&page, 2), ["It is left out. It is a simpler copy of another sound track."]);
+    assert_eq!(became(&page, 2), [GOES_TOO]);
     let says = "Your answer: the first track is left out, the second is left out, the third is kept.";
     assert_eq!(page.asked().your_answer, says);
 }
@@ -370,7 +379,7 @@ fn three_lines_and_how_many() {
     assert_eq!(director.lines, of_the_director);
     assert_eq!(movie.about, ["English, 1,224 lines", "It is kept as the usual subtitles."]);
     assert_eq!(director.about[0], "English, 1,410 lines");
-    let same_moments = "These lines are from the same moments of the movie.";
+    let same_moments = "These lines are from the same moments of the movie, where a track has lines there.";
     assert_eq!(asked.said.iter().filter(|said| *said == same_moments).count(), 1);
 
     // The lines as they are, in any writing.

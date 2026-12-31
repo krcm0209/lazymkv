@@ -46,7 +46,9 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Text | When |
 |---|---|
 | {title} · question {number} of {all} | the small line of the sign: "Seven Quiet Kettles · question 2 of 3". While nobody knows the movie, the disc's own name stands there, as on the status page: "The disc "PAPER LIGHTHOUSE"" |
+| {title} · {video} · question {number} of {all} | the same for a question about one of several videos: its sound, its subtitles or a file in its way: "Seven Quiet Kettles · video 2 · question 4 of 8" |
 | Question {number} of {all}. {question} | a screen reader reads this of the sign |
+| Question {number} of {all}, {video}. {question} | the same for a question about one of several videos |
 | lazymkv's guess | beside the answer that lazymkv proposes. It stays there when you choose another one |
 | Your answer: {answer} | above the buttons, with one of the sentences below |
 | Your answer: nothing is chosen yet. | lazymkv has no guess, or the answer may do harm and has to be yours |
@@ -78,7 +80,10 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Look it up | beside each movie or show; opens its page on themoviedb.org in your browser |
 | Look up {title}, {year}, in your browser | a screen reader says this for that button |
 | Look up {title} in your browser | the same, for one without a year |
+| You said that it is another movie. Search for it by name. | above the list, after "It is another movie." |
 | Not in the list? Search by name | above the search |
+| Search by name | in its place, when there is nothing to pick from |
+| Search for the movie or show. | in place of "Pick a movie or show from the list, or search for it.", when there is nothing to pick from |
 | A name, or an address on themoviedb.org | what can be typed into the search |
 | Search | the button of the search |
 | TMDb found nothing for "{text}". | nothing has that name; the list stays as it was |
@@ -128,7 +133,7 @@ with what was copied."
 | Name of this version | the field after "This is another version of it, called" |
 | Extended Cut | a usual name that you can pick |
 | Director's Cut | the same |
-| Theatrical Cut | the same |
+| Theatrical Cut | the same, but not while another video is chosen as the movie: that one is the movie as it came out first |
 
 ### Your answer
 
@@ -172,7 +177,8 @@ out."
 
 | Text | When |
 |---|---|
-| These lines are from the same moments of the movie. | above the tracks, when at least two of the tracks that it asks about show lines, so that you can compare them |
+| These lines are from the same moments of the movie, where a track has lines there. | above the tracks, when at least two of the tracks that it asks about show lines, so that you can compare them |
+| It is left out too, since it is a simpler copy of a track that you left out. To keep it, choose "Keep it." | at a sound track that is a simpler copy of another one, when you left that one out and chose nothing else here |
 | The other {number} sound tracks | lazymkv asks about some tracks only, and these are the ones it has no doubt about. They are folded away; a press opens them |
 | The other sound track | the same, when it is only one |
 | The other {number} subtitle tracks | the same for subtitles |
@@ -234,12 +240,14 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 | Show it in its folder | opens the folder with the file |
 | lazymkv could not open the file. | Windows did not open it |
 | These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |
+| This video can be played once lazymkv has taken it from the copy. | the same, on a disc with one video |
 
 ## Look it over
 
 The last page says what will happen, before anything is sent. The movie has a part of its own, and so has each other
 version of it that you keep. Above each part stands the movie, and under that the year and the length: "1994, 2 h 12
-min". Extras go to your library too. They have no part of their own, and the first part says how many there are.
+min". When the disc has several videos, the number of the video stands before that: "Video 2, 1994, 2 h 26 min". Extras
+go to your library too. They have no part of their own, and the first part says how many there are.
 
 ### Around the videos
 
@@ -257,12 +265,13 @@ min". Extras go to your library too. They have no part of their own, and the fir
 | Text | When |
 |---|---|
 | Movie | which movie it is: "Seven Quiet Kettles, 1994". Only when lazymkv asked for it |
-| Folder | your library and the folder in it: "Movies, Seven Quiet Kettles (1994)". When you chose another folder than lazymkv had, only the folder: "Seven Quiet Kettles (1995)". When lazymkv looks for the folder once more, it says "lazymkv looks for the folder again.", as above. Not there while no movie is chosen |
+| Folder | your library and the folder in it: "Movies, Seven Quiet Kettles (1994)". When you chose another folder than lazymkv had, only the folder: "Seven Quiet Kettles (1995)". When lazymkv looks for the folder once more, it says "lazymkv looks for the folder again.", as above. Not there while no movie is chosen, nor while lazymkv has no folder for movies |
 | Version | the movie or another version, and what becomes of the disc's other videos |
 | Sound | the sound tracks that are kept, in the order in which your player lists them |
 | Subtitles | the same for subtitles |
 | Left out | how many tracks are not kept |
 | File | the name of the new file, when lazymkv knows it already. When a file was in its way and is gone now, that stands here too |
+| Copy | that the copy of the video may be damaged, when you chose "Use it anyway." |
 | Change | the button at each line that has a question; opens that question |
 | Change the {row} | a screen reader says this for that button: "Change the folder" |
 | Change the {row} of {video} | the same, when you keep several videos: "Change the sound of video 2" |
@@ -304,13 +313,19 @@ A track has its language and the number of speakers, or the number of its lines:
 | The file that is there is replaced. | after the name of the file, when you chose "The new one." It has a mark |
 | Both files are kept: {name}. | when you chose "Both.": the name of the new file. When lazymkv does not know that name, it says "Both files are kept." |
 
+### The copy
+
+| Text | When |
+|---|---|
+| It may be damaged, and is used as it is. | at "Copy", when you chose "Use it anyway." |
+
 ### The button
 
 | Text | When |
 |---|---|
 | Put it in my library | sends your answers. While they delete the copy, the button says "Delete this copy" |
 | Go on | the same, when the whole disc was copied |
-| Before that: {missing} | beside the button, which waits until this has an answer: "Before that: Pick a folder from the list, or make a new one." |
+| Before that: {missing} | beside the button, which waits until this has an answer: "Before that: Pick a folder from the list, or make a new one." When lazymkv has no folder for movies, "There is no folder for movies yet." stands there alone |
 | Go to the question | opens the question that has no answer |
 | Choose a folder for movies | in its place, when lazymkv has no folder for movies; opens that step of the set-up |
 
@@ -328,7 +343,7 @@ are deleted too, and that sentence is the status page's as well.
 | Text | When |
 |---|---|
 | To have it in your library, you need to put the disc in again and copy it once more. | in place of the sentence about the movie, while nobody knows whether the disc is a movie or a show |
-| To have what is not there yet, you need to put the disc in again and copy it once more. | after "The movie in your library stays.", when you keep several videos and your library does not have all of them |
+| To have what is not there yet, you need to put the disc in again and copy it once more. | after "The movie in your library stays.", when your library does not have all that you keep of the disc: one of several videos, or the extras |
 | {count} older files that lazymkv moved aside stay until {day}. | this disc took the place of files in your library, and lazymkv still has the old ones: "2 older files that lazymkv moved aside stay until 5 January." |
 | 1 older file that lazymkv moved aside stays until {day}. | the same, for one file |
 | lazymkv remembers that this disc is the movie {title}. | you chose "Delete this copy and remember the movie." |

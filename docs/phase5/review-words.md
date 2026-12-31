@@ -77,7 +77,7 @@ lazymkv took this disc for a show and did not copy 1 video that could be the mov
 
 | Answer | Under it | When |
 | - | - | - |
-| This one. | | the list changed after you chose |
+| This one. | | the list changed after you chose, or you typed only the address of a movie |
 
 ## The folder
 
@@ -527,7 +527,8 @@ The page says this when you go on without an answer that lazymkv needs.
 | For video 2, keep at least one sound track with the show's own sound. | the same, on a disc with several videos |
 | Say what this video is. | nothing is chosen for a video whose number or length may be wrong |
 | Say what video 2 is. | the same, on a disc with several videos |
-| Choose one of the answers. | nothing is chosen for a copy that may be damaged, or for a movie that is too short |
+| Say whether you want to use the copy. | nothing is chosen for a copy that may be damaged |
+| Say whether this is the whole movie. | nothing is chosen for a movie that is too short |
 
 ## When an answer is not taken
 
@@ -562,6 +563,8 @@ video.
 | Keep at least one video as an episode. | the same, for a show |
 | Pick a movie or show from the list, or search for it. | no movie or show is picked |
 | Pick a folder from the list, or make a new one. | no folder is picked |
+| Say whether you want to use the copy. | nothing is chosen for a copy that may be damaged |
+| Say whether this is the whole movie. | nothing is chosen for a movie that is too short |
 | Say what this video is. | a video has no answer |
 | Choose which one you want. | nothing is chosen for a file in the way |
 | Choose one of the answers. | any other question has no answer |

@@ -13,8 +13,10 @@ use super::{
 };
 use crate::words::{filled, review as text};
 
-/// The names that versions usually have.
+/// The names that versions usually have, and those beside a video that is the movie: that one is the movie as it came
+/// out first, so no other version is.
 const USUAL: &[&str] = &[text::VERSION_EXTENDED, text::VERSION_DIRECTOR, text::VERSION_THEATRICAL];
+const BESIDE_THE_MOVIE: &[&str] = &[text::VERSION_EXTENDED, text::VERSION_DIRECTOR];
 
 /// So many videos are named one by one in "Your answer", and more are counted.
 const NAMED: usize = 3;
@@ -37,8 +39,14 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let keys: Vec<&str> = rows.iter().filter_map(|(_, title)| Some(title.as_ref()?.key.as_str())).collect();
     let mut above = under_the_sign(&said, &keys);
     if has_no_file_yet(doc, rows) {
-        above.push(text::PLAYED_ONCE_TAKEN.to_string());
+        let sentence = if rows.len() == 1 { text::ONE_PLAYED_ONCE_TAKEN } else { text::PLAYED_ONCE_TAKEN };
+        above.push(sentence.to_string());
     }
+    let movies: Vec<&str> = rows
+        .iter()
+        .filter(|(field, _)| does(view, field) == Some(Does::TheMovie))
+        .map(|(field, _)| field.id.as_str())
+        .collect();
     let mut open = Vec::new();
     open.extend(whole.map(|field| {
         let group = group(view, question, field);
@@ -47,7 +55,11 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
         Group { play, problem: group.problem.or(of_the_video), ..group }
     }));
     open.extend(rows.iter().map(|(field, title)| match title {
-        Some(title) => video(view, question, field, title, &said),
+        Some(title) => {
+            let video = video(view, question, field, title, &said);
+            let usual = if movies.iter().any(|movie| *movie != field.id) { BESIDE_THE_MOVIE } else { USUAL };
+            Group { text: name_field(view, field, usual), ..video }
+        }
         None => group(view, question, field),
     }));
     let of_the_whole = whole.and_then(|field| match does(view, field)? {
@@ -78,7 +90,6 @@ fn video(view: &View, question: &Question, field: &Field, title: &DocTitle, said
         head: Some(head),
         about,
         play: play(view, title, &field.id),
-        text: name_field(view, field),
         ..group(view, question, field)
     }
 }
@@ -121,14 +132,14 @@ fn has_no_file_yet(doc: &ReviewDoc, rows: &[(&Field, Option<&DocTitle>)]) -> boo
 
 // ---- The name of a version ----
 
-/// The field for the name, where "another version" is chosen.
-fn name_field(view: &View, field: &Field) -> Option<TextLine> {
+/// The field for the name, where "another version" is chosen, with the names that can be picked for it.
+fn name_field(view: &View, field: &Field, usual: &'static [&'static str]) -> Option<TextLine> {
     let chosen = chosen(view, field)?;
     let choice = chosen.choice.filter(|choice| choice.does == Does::Version)?;
     // As it was typed, with a space at the end too, since somebody may be typing.
     let typed = view.typed.get(&field.id).cloned();
     let text = typed.unwrap_or_else(|| shown_text(name_in(choice, &chosen.word).unwrap_or_default()));
-    Some(TextLine { label: text::VERSION_NAME, text, usual: USUAL })
+    Some(TextLine { label: text::VERSION_NAME, text, usual })
 }
 
 /// The name of the version that `word` is, by the choice "another version": empty while it has none, None for a word of
