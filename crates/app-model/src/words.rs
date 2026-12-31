@@ -1,6 +1,8 @@
 //! The app's own words, in one place (design part 6). What lazymkv says about a job or a check comes from the engine
 //! and from `core`.
 
+pub mod review;
+
 /// The program's name.
 pub const NAME: &str = "lazymkv";
 /// All the program says when it is built for another system.
