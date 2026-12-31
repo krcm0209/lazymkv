@@ -435,9 +435,11 @@ fn wants_a_token(message: Option<&str>) -> bool {
 const SHARE_AND_MAKEMKV: &str = "I cannot reach the network share, and MakeMKV hangs because of it and does not end. \
 Check that the storage is on, then restart the ripping PC. I go on by myself after that.";
 
-/// What a job waits for whose folder on staging cannot be emptied, though the share answers (T35-R36).
+/// What a job waits for whose folder on staging cannot be emptied, though the share answers (T35-R36). The details are
+/// the job's message, which begins with that folder.
 const HELD_FILE: &str = "the network storage holds on to an old file of this disc, so I cannot delete it. I try again \
-by myself. If that does not help within a few minutes, restart the storage.";
+by myself. If that does not help within a few minutes, delete the folder that the details name in the storage's own \
+web page, or restart the storage.";
 
 /// What a job waits for while another `makemkvcon` runs (T35-R33). It is mostly one that Windows cannot end; after a
 /// restart of the engine nobody can tell it from one that somebody else started, so the words fit both.
@@ -899,7 +901,8 @@ mod tests {
     fn a_share_that_holds_a_file_is_told_from_one_that_is_gone() {
         let why = format!("S:/staging/job did not answer within 30 s; {SHARE_HOLDS_A_FILE}");
         let said = "the network storage holds on to an old file of this disc, so I cannot delete it. I try again by \
-                    myself. If that does not help within a few minutes, restart the storage.";
+                    myself. If that does not help within a few minutes, delete the folder that the details name in the \
+                    storage's own web page, or restart the storage.";
         let text = format!("Casablanca: {said} Details: {why}");
         assert_eq!(told(waiting(WaitReason::Share), &with_message(film_job(), &why)), text);
         let gone = format!("{why}; {MAKEMKV_STAYS}");

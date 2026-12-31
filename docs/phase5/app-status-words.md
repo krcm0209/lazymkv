@@ -340,7 +340,7 @@ Where the old text says "film", the phone says "movie" now too. All other texts 
 |---|---|---|
 | I cannot reach the network share or write to it. Check that the storage is on. I try again by myself. | the network folder does not answer | |
 | I cannot reach the network share, and MakeMKV hangs because of it and does not end. Check that the storage is on, then restart the ripping PC. I go on by myself after that. | **new**: the network folder went away during a copy, and Windows cannot end MakeMKV | |
-| The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does not help within a few minutes, restart the storage. | **new**: the network folder answers, but does not let lazymkv delete what an earlier copy left there | |
+| The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does not help within a few minutes, delete the folder that the details name in the storage's own web page, or restart the storage. | **new**: the network folder answers, but does not let lazymkv delete what an earlier copy left there | |
 | There is not enough free space. Free some, and I go on by myself. | a folder is full | |
 | MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. | MakeMKV refuses to work | |
 | MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. | MakeMKV has no key for this disc yet | |

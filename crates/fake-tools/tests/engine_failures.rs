@@ -2377,6 +2377,7 @@ fn a_title_folder_that_the_share_holds_waits_and_rips_once_it_is_free() {
     waits(&h);
     let text = last_text(&h, &id);
     assert!(text.contains("the network storage holds on to an old file of this disc"), "{text}");
+    assert!(text.ends_with(&format!("Details: {message}")), "the folder to delete is not named: {text}");
 
     h.timers().fire_lasting(SHARE_CHECK_MINUTES);
     c.until_state(Some(&id), "Ripping");

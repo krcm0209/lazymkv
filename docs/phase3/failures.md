@@ -1225,7 +1225,7 @@ passed. CI on the later commits is shown on the pull request.
 ## A tool that cannot be ended (2026-12-31)
 
 A later fix, on a branch of its own. The rulings below (T35-R31 to T35-R36) were made while it was built. **The owner
-has not ruled on them yet**, nor on the new sentences.
+has not ruled on them yet**, nor on the new sentences, except the end of the third one.
 
 ### What went wrong
 
@@ -1312,10 +1312,11 @@ For the user:
 - `MakeMKV is still running from before, so I cannot start it again. If it does not end within a few minutes, restart
   the ripping PC. I go on by myself after that.`
 - `The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does
-  not help within a few minutes, restart the storage.` That a restart of the storage helps is an assumption. What did
-  help, on 2026-12-31: the file was deleted in the storage's own web page. The hung deletion on the ripping PC then
-  returned, and MakeMKV started by itself 14 seconds later, without a restart of anything. The sentence could name that
-  first; the owner decides.
+  not help within a few minutes, delete the folder that the details name in the storage's own web page, or restart the
+  storage.` The owner chose the end of this sentence on 2026-12-31. What did help that day: the file was deleted in the
+  storage's own web page. The hung deletion on the ripping PC then returned, and MakeMKV started by itself 14 seconds
+  later, without a restart of anything. That the deletion of the whole folder there helps too, and a restart of the
+  storage, are assumptions. The folder holds nothing but the copy that was cut off.
 
 They are on the owner's page too (`docs/phase5/app-status-words.md`).
 
