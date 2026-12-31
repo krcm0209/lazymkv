@@ -1628,7 +1628,8 @@ fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
 
 /// A part of a window can go away between two looks at it, and only a look inside the wait is made again. So the
 /// buttons are looked for there alone. The button that gives up the disc has a second line, so Setup's box is asked for
-/// a name that begins like it. Textual, on every system.
+/// a name that begins like it. The look leaves out a button that is turned off, so where there must be none the texts
+/// of the window are asked too. Textual, on every system.
 #[test]
 fn the_install_test_looks_for_buttons_only_while_it_waits() {
     let path = installer_file("install-test.ps1");
@@ -1637,6 +1638,12 @@ fn the_install_test_looks_for_buttons_only_while_it_waits() {
     let looks: Vec<&str> = test.iter().copied().filter(|line| line.contains("Get-Buttons")).collect();
     assert_eq!(looks, ["function Get-Buttons {", "$there = Get-Buttons"]);
     assert!(test.contains(&"if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -ne 0) {"));
+    let none = install_test_function("function Assert-NoButton([string]$Name) {").join(" ");
+    assert!(none.contains("Read-Window | Where-Object { $_.Replace('&', '') -ceq $Name }"), "{none}");
+    let steps = install_test_function("function Test-Window {");
+    for button in ["Assert-NoButton 'Back'", "Assert-NoButton 'Not now'"] {
+        assert_eq!(steps.iter().filter(|line| *line == button).count(), 1, "{button}: {steps:?}");
+    }
 }
 
 /// The code lines of one function of `install-test.ps1`, without its first line `head`.
@@ -1666,8 +1673,10 @@ fn the_install_test_opens_setup_first_on_a_pc_without_lazymkv() {
 }
 
 /// A key goes to whatever window is in front. So the install test presses none before it has seen that its own window
-/// is there and which part of it has the focus, and looks at the window once more in the last moment. A run in which
-/// nothing gets in between passes without that too. Textual, on every system.
+/// is there and which part of it has the focus, and looks at the window once more in the last moment. When another one
+/// came to the front there, nothing was pressed, and it begins again. Alt+F4 would close that other one, so there is no
+/// such key, and the window alone is asked to close. A run in which nothing gets in between passes without all that
+/// too. Textual, on every system.
 #[test]
 fn the_install_test_presses_keys_only_in_the_window_that_it_has_seen_in_front() {
     let path = installer_file("install-test.ps1");
@@ -1677,18 +1686,30 @@ fn the_install_test_presses_keys_only_in_the_window_that_it_has_seen_in_front() 
     assert_eq!(lines("SendInput("), [
         "public static extern uint SendInput(uint count, Input[] inputs, int size);",
         "SendInput(1, new Input[1], Marshal.SizeOf(typeof(Input)));",
-        "return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;",
+        "return (int)SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input)));",
     ]);
-    let last = code.iter().position(|line| line.starts_with("return SendInput(")).expect("it is there");
-    assert_eq!(code[last - 1], "if (GetForegroundWindow() != window) { return false; }");
+    let last = code.iter().position(|line| line.starts_with("return (int)SendInput(")).expect("it is there");
+    assert_eq!(code[last - 1], "if (GetForegroundWindow() != window) { return -1; }");
     assert_eq!(lines("::PressKeys(").len(), 1, "a key that is pressed elsewhere");
     let press = install_test_function("function Push-Keys([string[]]$Held, [string]$On) {");
-    assert_eq!(press[0], "$window = Wait-Focus $On");
-    assert!(press.iter().any(|line| line.contains("::PressKeys($window, $numbers)")), "{press:?}");
+    let at = press.iter().position(|line| line.starts_with("Wait-Until ")).unwrap_or_else(|| panic!("{press:?}"));
+    assert_eq!(press[at + 1..at + 6], [
+        "$window = Wait-Focus $On",
+        "$sent.Taken = [InstallTest.User32]::PressKeys($window, $numbers)",
+        "if ($sent.Taken -lt 0) { throw 'another window came to the front before the press' }",
+        "$true",
+        "}",
+    ]);
+    assert!(press[at + 6].starts_with("if ($sent.Taken -ne 2 * $numbers.Count) {"), "{press:?}");
+    let keys = lines("$keyNumbers = @{");
+    assert!(keys.len() == 1 && !keys[0].contains("F4"), "{keys:?}");
+    let steps = install_test_function("function Test-Window {").join(" ");
+    assert_eq!(steps.matches("::AskToClose((Wait-Focus $givesUp))").count(), 1, "{steps}");
 }
 
 /// WCAG 2.2, 2.1.1 and 2.1.4: a wait must end by Tab and Enter, by Alt+N and by Esc, and not by Enter, Space or N
-/// alone. A click in place of one of them would pass a run just the same. Textual, on every system.
+/// alone. Setup's own box must be answered by a key once too. A click in place of one of them would pass a run just the
+/// same. Textual, on every system.
 #[test]
 fn the_install_test_ends_a_wait_by_each_of_its_keys() {
     let steps = install_test_function("function Test-Window {").join(" ");
@@ -1697,9 +1718,45 @@ fn the_install_test_ends_a_wait_by_each_of_its_keys() {
         "Push-Keys @('Tab') $waiting Push-Keys @('Enter') 'Not now'",
         "Push-Keys @('Esc') $waiting",
         "Push-Keys @('Alt', 'N') $removalWaits",
+        "$end = Open-Waiting -ByKey",
     ] {
         assert_eq!(steps.matches(part).count(), 1, "{part}: {steps}");
     }
+    let open = install_test_function("function Open-Waiting([switch]$ByKey) {");
+    assert!(open.contains(&"return Start-Waiting $waiting -ByKey:$ByKey".to_owned()), "{open:?}");
+    let start = install_test_function("function Start-Waiting([string]$Text, [switch]$ByKey) {");
+    let press = "if ($ByKey) { Push-Keys @('Enter') 'Wait' } else { Push-Button 'Wait' }".to_owned();
+    assert!(start.contains(&press), "{start:?}");
+}
+
+/// `Start-BusyJob` wants a stop that is taken at once, and the engine refuses that while the job of the step before
+/// still ends. So the step that lets go of the job waits for that. A run on a fast PC passes without. Textual, on every
+/// system.
+#[test]
+fn the_install_test_waits_for_the_end_of_a_job_that_it_cancelled() {
+    let steps = install_test_function("function Test-Window {");
+    let at = |start: &str| -> usize {
+        steps.iter().position(|line| line.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {steps:?}"))
+    };
+    let begins = at("Write-Step '\"Not now\" in the moment in which the step ends'");
+    let next = at("Write-Step 'The uninstaller with its window while the engine works on a disc'");
+    assert_eq!(steps[next + 1], "Start-BusyJob");
+    let step = &steps[begins..next];
+    let asks = "if ($now.StartsWith('Inspecting, ')) { throw \"the job is $now\" }".to_owned();
+    assert!(step.contains(&asks), "{step:?}");
+}
+
+/// The log and the pictures of one run of Setup have the same number, also when another Setup and the uninstaller ran
+/// while it was open. Textual, on every system.
+#[test]
+fn a_picture_of_the_install_test_has_the_number_of_the_program_that_is_open() {
+    let start = install_test_function("function Start-Window([string]$Exe) {");
+    let open = "$script:open = @{ Process = $process; Log = $script:log; Number = $script:runs }".to_owned();
+    assert!(start.contains(&open), "{start:?}");
+    let save = install_test_function("function Save-Picture([string]$Name) {").join(" ");
+    let number = "$number = $script:runs if ($null -ne $script:open) { $number = $script:open.Number } \
+                  $file = '{0:d2}-{1}.png' -f $number, $Name";
+    assert!(save.contains(number), "{save}");
 }
 
 /// IN-R21: up to the tasks a removal can be broken off with nothing deleted, so lazymkv stops first, then the tasks go,

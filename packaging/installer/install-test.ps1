@@ -93,12 +93,12 @@ $alreadyOpen = "lazymkv's Setup or its removal is open already. Finish that firs
 # What engine.log says when nobody waits any more for the end of the disc's step.
 $takenBack = 'the stop was taken back'
 # The keys that the test presses, with Windows' numbers for them.
-$keyNumbers = @{ Tab = 0x09; Enter = 0x0D; Alt = 0x12; Esc = 0x1B; Space = 0x20; N = 0x4E; F4 = 0x73 }
+$keyNumbers = @{ Tab = 0x09; Enter = 0x0D; Alt = 0x12; Esc = 0x1B; Space = 0x20; N = 0x4E }
 # How many times Setup or the uninstaller ran, the log of the last time, and whether that is printed already.
 $script:runs = 0
 $script:log = ''
 $script:shown = $true
-# Setup or the uninstaller while it is open with a window: its process and its log.
+# Setup or the uninstaller while it is open with a window: its process, its log and the number of that run.
 $script:open = $null
 $script:step = 0
 # Whether the step that runs is one that can't be tried here.
@@ -639,8 +639,9 @@ public static bool Press(IntPtr button) {
 }
 
 // Presses keys as a keyboard does, and then lets go of them in the other order. They go to whatever window is in front,
-// so none is pressed when that is not this one. False then, and when Windows did not take them all.
-public static bool PressKeys(IntPtr window, ushort[] keys) {
+// so none is pressed when that is not this one: -1 then. Otherwise it is how many of these inputs Windows took, two for
+// each key.
+public static int PressKeys(IntPtr window, ushort[] keys) {
     var inputs = new Input[2 * keys.Length];
     for (int at = 0; at < keys.Length; at++) {
         int back = inputs.Length - 1 - at;
@@ -650,8 +651,15 @@ public static bool PressKeys(IntPtr window, ushort[] keys) {
         inputs[back].What.Key.Key = keys[at];
         inputs[back].What.Key.Flags = 2; // KEYEVENTF_KEYUP
     }
-    if (GetForegroundWindow() != window) { return false; }
-    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == inputs.Length;
+    if (GetForegroundWindow() != window) { return -1; }
+    return (int)SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input)));
+}
+
+// Asks this one window to close, as Windows does after Alt+F4 (WM_SYSCOMMAND with SC_CLOSE), and does not wait until
+// its program has dealt with it. The keys themselves would close another window that came to the front. False when this
+// one is gone.
+public static bool AskToClose(IntPtr window) {
+    return PostMessageW(window, 0x112, (IntPtr)0xF060, IntPtr.Zero);
 }
 '@
 }
@@ -753,7 +761,7 @@ function Start-Window([string]$Exe) {
     $name = 'setup'
     if ((Split-Path -Leaf $Exe) -like 'unins*') { $name = 'remove' }
     $process = Start-Logged $Exe $name
-    $script:open = @{ Process = $process; Log = $script:log }
+    $script:open = @{ Process = $process; Log = $script:log; Number = $script:runs }
     Write-Host "  $Exe $($process.StartInfo.Arguments) is open as process $($process.Id)"
     Wait-Until "a window of $Exe" { @(Get-OpenWindows).Count -ne 0 }
 }
@@ -782,6 +790,13 @@ function Wait-Buttons([string[]]$Wanted) {
     }
     if ($Wanted.Count -ne 0) { Write-Host "  it has the buttons: $($Wanted -join ', ')" }
     return $found.Buttons
+}
+
+# Fails when a window of the open program has a button $Name, also one that is turned off: Get-Buttons leaves that out.
+function Assert-NoButton([string]$Name) {
+    if (@(Read-Window | Where-Object { $_.Replace('&', '') -ceq $Name }).Count -ne 0) {
+        throw "the window has a button '$Name'"
+    }
 }
 
 function Push-Button([string]$Name) {
@@ -820,12 +835,20 @@ function Wait-Focus([string]$Name) {
     return $found.Window
 }
 
-# Presses the keys $Held together on the keyboard, once the part $On of the open program has the focus.
+# Presses the keys $Held together on the keyboard, once the part $On of the open program has the focus. When another
+# window comes to the front in the last moment, none is pressed, and it waits for the focus again. It fails when Windows
+# took only some of them.
 function Push-Keys([string[]]$Held, [string]$On) {
-    $window = Wait-Focus $On
     $numbers = [uint16[]]@($Held | ForEach-Object { $keyNumbers[$_] })
-    if (-not [InstallTest.User32]::PressKeys($window, $numbers)) {
-        throw "$($Held -join '+') was not pressed: another window came to the front, or Windows took no keys"
+    $sent = @{ Taken = 0 }
+    Wait-Until "the moment to press $($Held -join '+')" {
+        $window = Wait-Focus $On
+        $sent.Taken = [InstallTest.User32]::PressKeys($window, $numbers)
+        if ($sent.Taken -lt 0) { throw 'another window came to the front before the press' }
+        $true
+    }
+    if ($sent.Taken -ne 2 * $numbers.Count) {
+        throw "Windows took only $($sent.Taken) of the $(2 * $numbers.Count) inputs of $($Held -join '+')"
     }
     Write-Host "  on the keyboard: $($Held -join '+'), with the focus on '$On'"
 }
@@ -844,14 +867,16 @@ function Write-Page([string]$Picture) {
     Save-Picture $Picture
 }
 
-# Takes a picture of the whole screen for the job's artifact. Its name has the number of the run and $Name. That there
-# is none is only told.
+# Takes a picture of the whole screen for the job's artifact. Its name has $Name and the number of the open program's
+# run, as its log has, or of the last run when none is open. That there is none is only told.
 function Save-Picture([string]$Name) {
     try {
         Initialize-Windows
         # A new window can still be fading in.
         Start-Sleep -Milliseconds 500
-        $file = '{0:d2}-{1}.png' -f $script:runs, $Name
+        $number = $script:runs
+        if ($null -ne $script:open) { $number = $script:open.Number }
+        $file = '{0:d2}-{1}.png' -f $number, $Name
         $screen = [Windows.Forms.SystemInformation]::VirtualScreen
         $picture = New-Object System.Drawing.Bitmap -ArgumentList $screen.Width, $screen.Height
         try {
@@ -930,11 +955,11 @@ function Open-RemovalBox {
     Wait-RemovalBox
 }
 
-# Presses "Wait" in the box of Setup or the uninstaller, and waits for the window with $Text and until the engine knows
-# it. Gives where engine.log ended before that.
-function Start-Waiting([string]$Text) {
+# Presses "Wait" in the box of Setup or the uninstaller, with Enter where $ByKey says so, and waits for the window with
+# $Text and until the engine knows it. Gives where engine.log ended before that.
+function Start-Waiting([string]$Text, [switch]$ByKey) {
     $end = Get-EngineLogEnd
-    Push-Button 'Wait'
+    if ($ByKey) { Push-Keys @('Enter') 'Wait' } else { Push-Button 'Wait' }
     Wait-Window $Text
     [void](Wait-Buttons @('Not now'))
     Wait-Until 'the line of a stop that waits in engine.log' {
@@ -945,9 +970,9 @@ function Start-Waiting([string]$Text) {
 }
 
 # Opens Setup until it waits. Gives where engine.log ended before that.
-function Open-Waiting {
+function Open-Waiting([switch]$ByKey) {
     [void](Open-Box)
-    return Start-Waiting $waiting
+    return Start-Waiting $waiting -ByKey:$ByKey
 }
 
 # Whether the log of the open program has $Sentence.
@@ -1207,10 +1232,7 @@ function Test-Window {
     Write-Step 'Setup with its window on a PC without lazymkv'
     Start-Window $Setup
     Wait-Window $firstPage
-    # One that is turned off would be a fault too, so this looks at more than the buttons that can be pressed.
-    if (@(Read-Window | Where-Object { $_.Replace('&', '') -ceq 'Back' }).Count -ne 0) {
-        throw 'the first page has a button "Back"'
-    }
+    Assert-NoButton 'Back'
     Write-Page 'first-page'
     foreach ($name in @('Install', 'Cancel')) { Push-Keys @('Tab') $name }
 
@@ -1239,8 +1261,9 @@ function Test-Window {
     # Setup writes where it made its own temporary folder, so this part runs with the odd one.
     Assert-Said (Assert-PutOff $before) "temporary directory: $oddTemp\"
 
-    Write-Step 'Setup again, and "Wait"'
-    $end = Open-Waiting
+    Write-Step 'Setup again, and "Wait" with Enter'
+    # Of Windows' own box this expects only that "Wait" has the focus when it comes. Tab is tried in the last step.
+    $end = Open-Waiting -ByKey
     Write-Page 'waiting'
 
     Write-Step 'A second Setup and the uninstaller while the first Setup waits'
@@ -1322,6 +1345,13 @@ function Test-Window {
     }
     Wait-Until 'the answer of an engine' { [void](Get-EngineStart); $true }
     Write-Host "  $(Get-Engine)"
+    # The engine refuses the first stop of the next step until the job has ended.
+    Wait-Until 'the end of the job' {
+        $now = Get-BusyJob
+        if ($now.StartsWith('Inspecting, ')) { throw "the job is $now" }
+        Write-Host "  the job is $now"
+        $true
+    }
 
     Write-Step 'The uninstaller with its window while the engine works on a disc'
     Start-BusyJob
@@ -1366,7 +1396,9 @@ function Test-Window {
     Write-Page 'gives-up'
     $buttons = Wait-Buttons @()
     if ($buttons.Count -ne 0) { throw "the window has the buttons '$(@($buttons.Keys) -join "', '")'" }
-    foreach ($held in @('Esc'), @('Enter'), @('Alt', 'F4')) { Push-Keys $held $givesUp }
+    Assert-NoButton 'Not now'
+    if (-not [InstallTest.User32]::AskToClose((Wait-Focus $givesUp))) { throw 'the window was gone' }
+    foreach ($key in @('Esc', 'Enter')) { Push-Keys @($key) $givesUp }
     [void](Wait-Focus $givesUp)
     Write-Host '  the window is still there, and has no button'
     Wait-Window $removed
