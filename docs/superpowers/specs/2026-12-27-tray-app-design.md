@@ -274,6 +274,8 @@ A disc put in during the set-up is not copied. The engine has to learn this. Tod
 
 MakeMKV has five messages about its key, and lazymkv treats all five as a stop. Which of them a fresh install prints, and what each means, was never recorded. This is looked up and recorded before pull request 4 writes its words, since a trial that still runs must not read as "run out".
 
+**As built** (2026-12-31; notes in `docs/phase5/administrator-protection.md`). There are six messages: `5053` was added. MakeMKV 2.1.0 printed it on a PC where it found no key and no free trial had begun. The text above was written before that.
+
 lazymkv never types a key into MakeMKV. The app starts MakeMKV's window itself, outside any Job Object, so that it stays open when the app ends. Whether MakeMKV's installer may be started from here is a later question (D17). "How to get it" for Java opens a page in the documents. It names Eclipse Temurin 8 (64-bit), which passed the check of the menu runtime's step 3 (`docs/menu-agent/agent-harness.md`, point 9 of "Before you turn it on").
 
 ### 9.4 Step 2: folders
@@ -574,7 +576,7 @@ They change with the pull request that builds each point, not before.
 - With real tasks in Windows' Task Scheduler: a task of lazymkv reads as ready, one that is switched off as off, the older one counts for the engine, and one that is not there reads as missing.
 - With stand-ins for the shares, for MakeMKV and for TMDb: each word of a check and its sentence; a value that is tried is stored nowhere; a folder that stays closed after a start gives one message; a disc and a stop do not wait for a folder.
 
-**Corrected.** Part 11 names the word `key_expired`. As built, MakeMKV's five messages about its key share `licence_refused`, and pull request 4 splits it once they are looked up (EP-R14). Part 9.4 says that the engine sends a message if a folder no longer opens after a start. It sends it only if the folder is still closed two minutes later, and also if the folder opens but takes no file.
+**Corrected.** Part 11 names the word `key_expired`. As built, MakeMKV's six messages about its key (`5053` since 2026-12-31) share `licence_refused`, and pull request 4 splits it once they are looked up (EP-R14). Part 9.4 says that the engine sends a message if a folder no longer opens after a start. It sends it only if the folder is still closed two minutes later, and also if the folder opens but takes no file.
 
 **Not verified yet:**
 

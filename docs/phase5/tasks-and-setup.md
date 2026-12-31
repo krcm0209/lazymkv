@@ -40,7 +40,8 @@ working on a disc (`stop` alone); 4 not on Windows.
 
 1. no administrator rights;
 2. a Windows build below 22000, or a processor other than `AMD64`;
-3. the account that is signed in is another than the one that runs Setup;
+3. the account that is signed in is another than the user who runs Setup (with Administrator protection, the user
+   behind the hidden account);
 4. a task of lazymkv belongs to another account that is not gone;
 5. the earlier task has a data folder of its own;
 6. an ordinary program can change the program's folder, or `bin`, `resources`, `menu-runtime` or `licenses` in it;
@@ -78,6 +79,10 @@ after a failure and ends with code 1 and a line for each thing that is left.
 that is a chosen folder, or holds one, stays whole and is named, and `settings.json` stays with it. A chosen folder is
 recognised by name, and else by where both paths lead. With settings that can't be read or understood, nothing in the
 data folder is deleted.
+
+**`who`** and **`forget`** came with [Administrator protection](administrator-protection.md). `who` prints the user's
+name, which Setup shows. `forget` deletes the stored passwords of the account that runs it. With the protection
+`undo --all` also starts `forget` as the user.
 
 **`menu-remove`** ends with 10 to 18, one for each step that can fail; `why` in `menu_remove.rs` has the words, and
 `docs/menu-agent/agent-harness.md` the table. `--runs` deletes only the runs' folders, never through a link.
@@ -169,9 +174,8 @@ folder (TS-E14) came after it; its answer is the last run of the pull request.
 
 ## Known limits
 
-- **Administrator protection** (a Windows 11 setting, off by default): with it on, raised programs run as a hidden
-  account of their own. `setup check` then refuses with the sentence about another account's password, and
-  `check --remove` tells the user to sign in as the account that is in use. Not built; the owner decides.
+- **Administrator protection** (a Windows 11 setting, off by default): the limit that `setup check` refused there is
+  gone ([notes](administrator-protection.md); not tried yet on a PC with it). Agent mode does not work with it yet.
 - `undo --all` and the engine's start go by the names in the settings. A folder that the user chose once and has changed
   since, or gave as a share of this same PC, is not recognised. The engine, unlike `undo`, does not follow a link that
   leads into `work`: asking for the real place at its start could wait for a computer that is off.

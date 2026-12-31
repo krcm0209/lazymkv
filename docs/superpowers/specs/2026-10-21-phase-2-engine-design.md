@@ -193,6 +193,8 @@ Only elevated processes of the owner's account on the same machine may connect (
 
 `lazymkvctl` therefore runs elevated, from an SSH session or an elevated terminal at the desktop. Spec 4.3 left open whether a non-elevated process of the owner may connect; P6 answers no. Because every client is elevated, `settings_set` may change any key, the tool paths included: a client that could set a tool path could already run that program elevated itself.
 
+**As built** (2026-12-31; notes in `docs/phase5/administrator-protection.md`). With Windows' Administrator protection on, the account of the engine and of a raised `lazymkvctl` is Windows' hidden one, so "the owner's account" here means that one. A raised `lazymkvctl` over SSH is then the owner's own account, and the engine refuses it.
+
 ### 3.5 The data folder, the run folder and engine.log
 
 The elevated engine reads from `settings.json` which programs to run, and keeps jobs, sessions and remembered decisions beside it. If a non-elevated process could write there, it could choose what the engine runs. The engine therefore protects the folder [MISS-ARCH-18]:
@@ -218,7 +220,7 @@ On the mini PC, phase 2 uses the tools already installed there (P24). `makemkvco
 
 ### 3.7 The MakeMKV check
 
-The engine runs spec 6.1 step 1's call, `makemkvcon64 -r --cache=1 info disc:9999`, at three points [ARCH-9]: at engine start; after each insertion, as the drive listing before a job's first `makemkvcon` call, which part 5.4 runs after the fingerprint and the job lookup (R-A3); and at each self-test. From the output it reads the version in `MSG:1005` and any licence or key message spec 9.4 names: 5021, 5050, 5052, 5055 or 5095. Phase 0 never saw those messages, so their parsing is tested on stand-in output written by hand. The result goes into the snapshot's self-test results, with the program's path and how it was found. A self-test that comes while a `makemkvcon` runs reports the last check's result, marked busy, and starts no second `makemkvcon` (part 5.3).
+The engine runs spec 6.1 step 1's call, `makemkvcon64 -r --cache=1 info disc:9999`, at three points [ARCH-9]: at engine start; after each insertion, as the drive listing before a job's first `makemkvcon` call, which part 5.4 runs after the fingerprint and the job lookup (R-A3); and at each self-test. From the output it reads the version in `MSG:1005` and any licence or key message spec 9.4 names: 5021, 5050, 5052, 5053, 5055 or 5095 (5053 added 2026-12-31, `docs/phase5/administrator-protection.md`). Phase 0 never saw those messages, so their parsing is tested on stand-in output written by hand. The result goes into the snapshot's self-test results, with the program's path and how it was found. A self-test that comes while a `makemkvcon` runs reports the last check's result, marked busy, and starts no second `makemkvcon` (part 5.3).
 
 A failed check never refuses a disc. ARCH-9 proposed refusing it with a notification until phase 3, but phase 1's reducer already has AwaitingTool and AwaitingMakeMkv, so the job waits there (R-A3) and the owner sees the disc left in the drive with a `waiting` notification naming the reason:
 
@@ -910,7 +912,7 @@ The command set follows ENG-14, narrowed by P2 and R-A1, with P25's `approve`.
 | `licenses` | local | Prints lazymkv's licence; the ocrs models' CC-BY-SA-4.0 licence and attribution; TMDb's attribution; the compiled-in crates' notices; and the bundled tools' licences when a `licenses\` folder sits beside the release's `bin\` (part 11.4) |
 | `export-models DIR` | local | Writes the two embedded model files out unmodified |
 
-`setup check`, `setup stop`, `setup start` and `setup undo` are for the installer: `lazymkvctl --help` has one line for them, and the README leaves them out (added 2026-12-30, `docs/phase5/tasks-and-setup.md`).
+`setup check`, `setup who`, `setup stop`, `setup start`, `setup undo` and `setup forget` are for the installer: `lazymkvctl --help` has one line for them, and the README leaves them out (added 2026-12-30, `docs/phase5/tasks-and-setup.md`).
 
 `licenses` and `export-models` are D22's commands, hosted by `lazymkvctl` until the UI program exists [ARCH-17]. The engine commands exit 0 when the engine replied `ok`, 1 when it replied with an error, 2 on an argument error, and 4 when no engine was reached, with a message saying whether none is running, the connection was refused, or `lazymkvctl` is not elevated. `plan`, `decide` and `retune` keep `lazymkv-dev`'s codes 0 to 3, and use 4 when an engine form finds no engine. When the engine refuses their `command` with an error reply, for a second command or an unknown job, they exit 2, never 1 (part 9.5, RP24). A stale TMDb copy that cannot be fetched again exits 3 in all three, local and engine forms alike, with a message naming the copy; `plan` and `decide` gain 3 for this case, and their docs say so (part 8.4, K15). `retune`, local or relayed, takes its spec path from `--spec` or from `lazymkvctl`'s own working folder inside the repository, and without either exits 2 (part 9.5, K7).
 

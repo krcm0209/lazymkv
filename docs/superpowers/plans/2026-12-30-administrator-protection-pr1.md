@@ -115,7 +115,7 @@ Rulings made while building are AP-E1 onwards, in the notes.
 **Interfaces:**
 - Produces: `security::user_behind(own: &TokenFacts, linked: Option<&TokenFacts>) -> &str` (pure); `win::real_user_sid() -> io::Result<String>`, public as `own_token` is.
 
-- [ ] **Step 1: Failing test** in `security.rs`, with the tests' `peer(sid, elevated, type)`, `OWN` and `OTHER`:
+- [x] **Step 1: Failing test** in `security.rs`, with the tests' `peer(sid, elevated, type)`, `OWN` and `OTHER`:
 
 ```rust
 /// AP-R1.
@@ -135,16 +135,16 @@ fn the_user_behind_a_raised_process_is_the_one_of_its_ordinary_half() {
 }
 ```
 
-- [ ] **Step 2:** `CARGO test -p lazymkv-platform --features fakes --locked --offline the_user_behind`. Expected: it does not compile, `user_behind` is missing.
-- [ ] **Step 3: Implement** `user_behind`, and `real_user_sid` in `win/token.rs`: own facts; for an elevated `Full` token also `linked_token` and `token_facts` of it, whose error is returned (AP-R2); then `user_behind`. Windows test beside the token's others: `the_user_of_a_process_without_the_protection_is_its_own`, which asserts `real_user_sid().unwrap() == own_token().unwrap().user_sid`.
-- [ ] **Step 4: Use it.**
+- [x] **Step 2:** `CARGO test -p lazymkv-platform --features fakes --locked --offline the_user_behind`. Expected: it does not compile, `user_behind` is missing.
+- [x] **Step 3: Implement** `user_behind`, and `real_user_sid` in `win/token.rs`: own facts; for an elevated `Full` token also `linked_token` and `token_facts` of it, whose error is returned (AP-R2); then `user_behind`. Windows test beside the token's others: `the_user_of_a_process_without_the_protection_is_its_own`, which asserts `real_user_sid().unwrap() == own_token().unwrap().user_sid`.
+- [x] **Step 4: Use it.**
   - `SchTasks::install`: the specs' `user_sid`. The error keeps today's words, "this process's token could not be read: ...".
   - `instance.rs`, `show_event`: the SID in `show_event_sddl`.
   - `native.rs`, `run_watched`: `leave_given_up`. `run`: the SID for `protect_data_folder` is `real_user_sid()` when `options.token` is None, and the given token's `user_sid` when a test gives one.
   - `ui/src/start.rs`: the SID for `app::run`; the token itself still goes to `decide`.
   - Not changed: `win/{client,pipe,mutex,host}.rs` (AP-R4), and `win/open_up.rs`, which is agent mode's (pull request 2).
-- [ ] **Step 5:** The test passes; the Windows type check of the Global Constraints passes, and the same for `-p lazymkv-engine`.
-- [ ] **Step 6: Commit** `feat: lazymkv's tasks belong to the user behind a raised program`.
+- [x] **Step 5:** The test passes; the Windows type check of the Global Constraints passes, and the same for `-p lazymkv-engine`.
+- [x] **Step 6: Commit** `feat: lazymkv's tasks belong to the user behind a raised program`.
 
 ### Task 2: The set-up's check, and the check before a removal
 
@@ -155,7 +155,7 @@ fn the_user_behind_a_raised_process_is_the_one_of_its_ordinary_half() {
 - Consumes: `win::real_user_sid`.
 - Produces: `SetupPc::user_sid(&self) -> Result<String, String>`, "the user of this program: its own account, or with Administrator protection the one behind it". `own_sid` stays. `FakePc.user: Result<String, String>` (Ada in `fresh`), `FakePc::HIDDEN: &str = "S-1-5-21-1000-2000-3000-1009"`, named `ADMIN_Ada` in `accounts`, and `FakePc::protected(self) -> FakePc`, which sets `own` to `HIDDEN`. For Task 7: `lazymkvctl setup who`, 0 with the user's name as `SetupPc::account` gives it, 1 with the sentence, and the codes 2 and 4 as for the other `setup` commands.
 
-- [ ] **Step 1: Failing tests** in `check.rs`:
+- [x] **Step 1: Failing tests** in `check.rs`:
 
 ```rust
 #[test]
@@ -178,10 +178,10 @@ fn no_sentence_names_the_hidden_account() {
 ```
 
   And in the tests of `setup/mod.rs`, `who_names_the_user_and_never_the_hidden_account`: `fresh().protected()` gives 0 and "Ada\n"; with `user: Err("no token".into())` 1 and "Windows did not say which account this is: no token\n"; with an account that Windows does not name 1 and "Windows did not say which account this is: it has no name\n"; `setup who now` gives 2.
-- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup::`. Expected: it does not compile, `protected` is missing. With the trait and the stand-in in place, both fail with the sentence about another account.
-- [ ] **Step 3: Implement.** In `check.rs`, `own_account` asks `user_sid`; its error sentence stays, and `an_account_that_is_not_known_passes_no_check` sets `user` in place of `own`. `ThisPc::user_sid` is `real_user_sid`. The closure in `ThisPc::tasks` that gives "this program's own account" gives the user's. `setup who` joins the help's line and the usage error, as "check, who, stop, start or undo".
-- [ ] **Step 4:** All of `setup::` passes, and the Windows type check.
-- [ ] **Step 5: Commit** `feat: Setup's check knows the user behind Administrator protection`.
+- [x] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup::`. Expected: it does not compile, `protected` is missing. With the trait and the stand-in in place, both fail with the sentence about another account.
+- [x] **Step 3: Implement.** In `check.rs`, `own_account` asks `user_sid`; its error sentence stays, and `an_account_that_is_not_known_passes_no_check` sets `user` in place of `own`. `ThisPc::user_sid` is `real_user_sid`. The closure in `ThisPc::tasks` that gives "this program's own account" gives the user's. `setup who` joins the help's line and the usage error, as "check, who, stop, start or undo".
+- [x] **Step 4:** All of `setup::` passes, and the Windows type check.
+- [x] **Step 5: Commit** `feat: Setup's check knows the user behind Administrator protection`.
 
 ### Task 3: A program that is started as the user
 
@@ -193,7 +193,7 @@ fn no_sentence_names_the_hidden_account() {
 - Consumes: `win::real_user_sid`.
 - Produces: `cmdline::read_env_block(block: &[u16]) -> Vec<(String, String)>`; `win::user_start::user_variables() -> Option<Vec<(String, String)>>`, None without a desktop or when Windows does not give them; `AgentSeam.refused: Option<&'static str>`.
 
-- [ ] **Step 1: Failing tests** in `cmdline.rs`:
+- [x] **Step 1: Failing tests** in `cmdline.rs`:
 
 ```rust
 #[test]
@@ -224,15 +224,15 @@ fn an_environment_block_from_windows_is_read_to_its_end() {
 
   And in `selftest_menu.rs`, `the_launchers_row_says_that_agent_mode_waits`: with the same `refused` and all else in place, the launcher's row is `CheckCode::Failed` with the bare sentence.
 
-- [ ] **Step 2:** `CARGO test -p lazymkv-platform --features fakes --locked --offline environment_block`. Expected: it does not compile, `read_env_block` is missing.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2:** `CARGO test -p lazymkv-platform --features fakes --locked --offline environment_block`. Expected: it does not compile, `read_env_block` is missing.
+- [x] **Step 3: Implement.**
   - `user_start.rs`: a private `variables_of(process: HANDLE) -> io::Result<Vec<(String, String)>>` opens the process's token with `TOKEN_QUERY | TOKEN_DUPLICATE`, calls `CreateEnvironmentBlock` without inheriting, copies up to the two NULs, and frees with `DestroyEnvironmentBlock`.
   - `environment_block(base, extra)` takes the variables it starts from. `DesktopApp` gives the process's own, as today.
   - `start_lowered`: `lowered_verdict` compares with `real_user_sid()`. If that differs from the own SID, the base is `variables_of(shell)`, else the process's own (AP-R6).
   - `ThisPc::user_folder`: `LOCALAPPDATA` out of `user_variables()` if the two SIDs differ, else as today.
   - `AgentSeam::native`: `refused` is `Some(PROTECTED)` on Windows if the two SIDs differ, or if they can't be read; else None. The gate at line 501 looks at it before HOME, and so does the self-test's `launcher_check`, whose row is then `Failed` with the same sentence.
-- [ ] **Step 4:** The tests pass, `CARGO test -p lazymkv-engine --locked --offline menu_map` passes, and the Windows type check. In CI `the_native_start_either_starts_lowered_or_names_why_not` still passes.
-- [ ] **Step 5: Commit** `feat: a program started as the user has the user's own folders`.
+- [x] **Step 4:** The tests pass, `CARGO test -p lazymkv-engine --locked --offline menu_map` passes, and the Windows type check. In CI `the_native_start_either_starts_lowered_or_names_why_not` still passes.
+- [x] **Step 5: Commit** `feat: a program started as the user has the user's own folders`.
 
 ### Task 4: Passwords that stay, and passwords that go
 
@@ -244,7 +244,7 @@ fn an_environment_block_from_windows_is_read_to_its_end() {
 - Consumes: `SetupPc::user_sid`, `FakePc::protected`, a start as the user that works (Task 3).
 - Produces: `shares::stored_result(value: &str, read: Option<&str>) -> Result<(), String>`; `lazymkvctl setup forget`: 0 done, 1 with the sentence, and the codes 2 and 4 as for the other `setup` commands.
 
-- [ ] **Step 1: Failing tests.** In `shares.rs`:
+- [x] **Step 1: Failing tests.** In `shares.rs`:
 
 ```rust
 /// AP-R8.
@@ -295,10 +295,10 @@ fn passwords_that_stay_with_the_user_are_named() {
 ```
 
   In the tests of `setup/mod.rs`, `forget_says_what_became_of_the_passwords`: with `passwords: Ok(())` the code is 0 and the output "The stored passwords are gone.\n"; with `Err("Windows' error 5")` it is 1 and "The stored passwords are still there: Windows' error 5\n"; `setup forget now` gives 2. It works with `raised: false`.
-- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup`. Expected: the new tests fail, since nothing starts `setup forget` and the command is unknown.
-- [ ] **Step 3: Implement.** `CredentialStore::set` ends with `stored_result(value, self.get(name).as_deref())`. In `undo.rs` a function `forget(pc) -> Result<(), String>` calls `forget_passwords`, and if `own_sid` and `user_sid` differ also `as_user(own_program, ["setup", "forget"], MOST)`; both are tried, and the first error counts. An error of `user_sid` is a reason too. The help's line becomes `  setup check|who|stop|start|undo|forget  for the installer`. The usage error, which `a_wrong_word_is_an_argument_error` pins, becomes "the following arguments are required: check, who, stop, start, undo or forget".
-- [ ] **Step 4:** The tests pass, and the Windows type check. In CI the vault's tests in `win::creds` pass with the read-back in place.
-- [ ] **Step 5: Commit** `fix: a stored password is read back, and a removal finds the user's own`.
+- [x] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline setup`. Expected: the new tests fail, since nothing starts `setup forget` and the command is unknown.
+- [x] **Step 3: Implement.** `CredentialStore::set` ends with `stored_result(value, self.get(name).as_deref())`. In `undo.rs` a function `forget(pc) -> Result<(), String>` calls `forget_passwords`, and if `own_sid` and `user_sid` differ also `as_user(own_program, ["setup", "forget"], MOST)`; both are tried, and the first error counts. An error of `user_sid` is a reason too. The help's line becomes `  setup check|who|stop|start|undo|forget  for the installer`. The usage error, which `a_wrong_word_is_an_argument_error` pins, becomes "the following arguments are required: check, who, stop, start, undo or forget".
+- [x] **Step 4:** The tests pass, and the Windows type check. In CI the vault's tests in `win::creds` pass with the read-back in place.
+- [x] **Step 5: Commit** `fix: a stored password is read back, and a removal finds the user's own`.
 
 ### Task 5: MakeMKV's key
 
@@ -312,18 +312,18 @@ fn passwords_that_stay_with_the_user_are_named() {
 - Consumes: `win::real_user_sid`.
 - Produces: `Host::bring_makemkv_key(&self) -> Result<(), String>`, by default `Ok(())`; `security::is_key_text(text: &str) -> bool`; `FakeHost::set_key_trouble(&self, reason: &str)` and `FakeHost::key_brought(&self) -> usize`.
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
   - `lines.rs`: `each_licence_code_is_reported` expects `[5021, 5050, 5052, 5053, 5055, 5095]`. New, `a_disc_without_any_key_is_a_licence_problem`: a scan of `MSG:5053` and then `MSG:5010` gives `summary.licence` with the code 5053.
   - `security.rs`: `only_a_plain_text_counts_as_a_key`: true for `"T-abc_123@XYZ"` and for 128 letters; false for `""`, 129 letters, `"T abc"`, `"T-ü"` and `"T-a\n"`.
   - `makemkv_driver.rs`: `makemkv_gets_its_key_before_each_run`: a scan and a listing with the stand-in for makemkvcon bring it once each. A run that is refused because MakeMKV is open brings none. A run with `set_key_trouble` goes on and gives the same outcome.
   - `selftest.rs`: `a_licence_message_says_that_the_key_could_not_be_copied`: with a listing that prints `5053` and `set_key_trouble("access denied")`, the detail ends with "; MakeMKV's key could not be copied for lazymkv: access denied". Without trouble it ends as today. An `Ok` row never has it.
-- [ ] **Step 2:** `CARGO test -p lazymkv-core --locked --offline robot`, then `-p fake-tools --test makemkv_driver`. Expected: 5053 has no class; `key_brought` is missing.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2:** `CARGO test -p lazymkv-core --locked --offline robot`, then `-p fake-tools --test makemkv_driver`. Expected: 5053 has no class; `key_brought` is missing.
+- [x] **Step 3: Implement.**
   - The row `(5053, FailureClass::Licence)`, both arrays with 6 entries.
   - `WinHost::bring_makemkv_key`: nothing if the two SIDs are equal. Else it reads `app_Key` (`RRF_RT_REG_SZ | RRF_NOEXPAND`) below `HKEY_USERS` in `<user's SID>\Software\MakeMKV`. None there: `Ok` (AP-R11). Not `is_key_text`: Err "MakeMKV's key has an unusual form". If it differs from `app_key()`, `RegSetKeyValueW` writes it to `HKEY_CURRENT_USER\Software\MakeMKV`; its error is given with Windows' code and without the value.
   - `run_makemkv` calls it right after the look whether MakeMKV is open, and ignores an Err, with a comment that names AP-R12. The self-test asks again for the reason, only after a licence message.
-- [ ] **Step 4:** The tests pass, `CARGO test -p lazymkv-engine --locked --offline selftest` passes, and the Windows type check.
-- [ ] **Step 5: Commit** `feat: MakeMKV finds its key with Administrator protection on`.
+- [x] **Step 4:** The tests pass, `CARGO test -p lazymkv-engine --locked --offline selftest` passes, and the Windows type check.
+- [x] **Step 5: Commit** `feat: MakeMKV finds its key with Administrator protection on`.
 
 ### Task 6: Both names in the problem report
 
@@ -333,21 +333,21 @@ fn passwords_that_stay_with_the_user_are_named() {
 **Interfaces:**
 - Produces: `lazymkv_platform::account_names() -> Vec<String>`: the names, without the domain, of the process's own account and of its linked token's, each once; empty where Windows gives none, and on other systems. `this_pc(env, data, accounts: &[String])`.
 
-- [ ] **Step 1: Failing test:** in `what_is_private_about_this_pc_is_what_the_environment_and_the_data_folder_say`, `this_pc(&env, data, &["Zqhidden".to_string(), "Zqperson".to_string()])` gives `user_names` `["Zqperson", "zqunix", "Zqprofile", "zqhome", "Zqhidden"]`: a name that is there already is not added.
-- [ ] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline what_is_private`. Expected: it does not compile, one argument too many.
-- [ ] **Step 3: Implement** with `look_up_account` (`win/mutex.rs:146`). A Windows test asserts that `account_names()` holds the name that `ThisPc::account` gives for the own SID, and prints no name when it fails.
-- [ ] **Step 4:** The test passes, and the Windows type check.
-- [ ] **Step 5: Commit** `fix: a problem report cuts the names of both accounts`.
+- [x] **Step 1: Failing test:** in `what_is_private_about_this_pc_is_what_the_environment_and_the_data_folder_say`, `this_pc(&env, data, &["Zqhidden".to_string(), "Zqperson".to_string()])` gives `user_names` `["Zqperson", "zqunix", "Zqprofile", "zqhome", "Zqhidden"]`: a name that is there already is not added.
+- [x] **Step 2:** `CARGO test -p lazymkv-ctl --locked --offline what_is_private`. Expected: it does not compile, one argument too many.
+- [x] **Step 3: Implement** with `look_up_account` (`win/mutex.rs:146`). A Windows test asserts that `account_names()` holds the name that `ThisPc::account` gives for the own SID, and prints no name when it fails.
+- [x] **Step 4:** The test passes, and the Windows type check.
+- [x] **Step 5: Commit** `fix: a problem report cuts the names of both accounts`.
 
 ### Task 7: Setup's page, documents, review, CI
 
-- [ ] **Step 1: Setup's page,** after main with part 5 is merged in. In `packaging/installer/lazymkv.iss`, `CurPageChanged(wpReady)` extracts `lazymkvctl.exe`, as `PrepareToInstall` does, and runs `setup who` through `RunOurs`. Code 0: its answer stands in place of `GetUserNameString`. Any other, or an exception: "lazymkv will be installed on this PC. ..." with the rest as it is (AP-R15). The install test's part `window` looks for the runner's account on the page. Commit `feat: Setup names the user behind Administrator protection`.
-- [ ] **Step 2: Notes** in `docs/phase5/administrator-protection.md`: what was built, the trials' table, AP-R and AP-E, known limits, and what pull request 2 takes. The known limits:
+- [x] **Step 1: Setup's page,** after main with part 5 is merged in. In `packaging/installer/lazymkv.iss`, `CurPageChanged(wpReady)` extracts `lazymkvctl.exe`, as `PrepareToInstall` does, and runs `setup who` through `RunOurs`. Code 0: its answer stands in place of `GetUserNameString`. Any other, or an exception: "lazymkv will be installed on this PC. ..." with the rest as it is (AP-R15). The install test's part `window` looks for the runner's account on the page. Commit `feat: Setup names the user behind Administrator protection`.
+- [x] **Step 2: Notes** in `docs/phase5/administrator-protection.md`: what was built, the trials' table, AP-R and AP-E, known limits, and what pull request 2 takes. The known limits:
   - Over SSH a raised `lazymkvctl` is the user and the engine the hidden account, so the engine refuses it. At the PC's own screen it works.
   - MakeMKV's other settings do not reach the hidden account (AP-R10). MakeMKV's trial, begun without a key, was not tried there.
   - Why Windows loses a password is not known. One of nine was gone later in spite of the read-back.
   - A key for TMDb can't be stored by an engine from a start task, on any PC, until the app's set-up has part 9.9.
-- [ ] **Step 3: Older documents.**
+- [x] **Step 3: Older documents.**
   - `docs/phase5/tasks-and-setup.md:163`, and the same known limit in part 5's `docs/phase5/installer.md`: the limit is gone, with a link to the notes.
   - `docs/superpowers/specs/2026-10-04-lazymkv-design.md`: the row at 637 gets `5053`; 4.1 gets one sentence about the two accounts. `crates/fake-tools/tests/engine_command.rs:436` reads this document, so its tests are run.
   - `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md:220`: the list of codes gets `5053`; 9.6 names `setup forget`.
