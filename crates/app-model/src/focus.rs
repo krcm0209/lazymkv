@@ -1,6 +1,7 @@
 //! Which parts of the status page can have the focus, and which one has it after the page has changed. A part goes by
 //! what it is about and never by where it stands, so the focus stays with a job when an entry above it goes.
 
+use crate::review::{Banner, NextDisc};
 use crate::status::{Body, Card, PageButton, Press, Status};
 
 /// A part of the status page that can have the focus. The Tab key stops at buttons only. The others have it when the
@@ -9,6 +10,8 @@ use crate::status::{Body, Card, PageButton, Press, Status};
 pub enum Place {
     /// The sign.
     Sign,
+    /// The line above the cards that says what happened to a disc ([`Status::banner`]).
+    Banner,
     /// The card with this id.
     Card(&'static str),
     /// An entry or a ticket: the id of its card, and its key.
@@ -21,12 +24,15 @@ pub enum Place {
 /// Every part of the page that can have the focus, in the order it is read in.
 pub fn places(status: &Status) -> Vec<Place> {
     let mut places = vec![Place::Sign];
+    if let Some(Banner { next, .. }) = &status.banner {
+        add(&mut places, Place::Banner, next.iter().map(NextDisc::press));
+    }
     for card in &status.cards {
-        add(&mut places, Place::Card(card.id), card.body.button());
+        add(&mut places, Place::Card(card.id), presses(card.body.button()));
         match &card.body {
             Body::Entries { entries, .. } => {
                 for entry in entries {
-                    add(&mut places, Place::Item(card.id, entry.key.clone()), &entry.buttons);
+                    add(&mut places, Place::Item(card.id, entry.key.clone()), presses(&entry.buttons));
                 }
             }
             Body::Tickets(tickets) => {
@@ -38,12 +44,14 @@ pub fn places(status: &Status) -> Vec<Place> {
     places
 }
 
-/// Adds a part of the page and the buttons that are directly in it.
-fn add<'a>(places: &mut Vec<Place>, part: Place, buttons: impl IntoIterator<Item = &'a PageButton>) {
-    let buttons = buttons.into_iter().map(|button| Place::Button(Box::new(part.clone()), button.press.clone()));
-    let buttons: Vec<Place> = buttons.collect();
-    places.push(part);
-    places.extend(buttons);
+/// Adds a part of the page and the buttons for `presses`, which are directly in it.
+fn add(places: &mut Vec<Place>, part: Place, presses: impl IntoIterator<Item = Press>) {
+    places.push(part.clone());
+    places.extend(presses.into_iter().map(|press| Place::Button(Box::new(part.clone()), press)));
+}
+
+fn presses<'a>(buttons: impl IntoIterator<Item = &'a PageButton>) -> Vec<Press> {
+    buttons.into_iter().map(|button| button.press.clone()).collect()
 }
 
 /// The entry or the ticket with this key. What waits for the user comes before what was filed.
@@ -78,7 +86,8 @@ pub fn place_after(had: &Place, before: &Status, now: &Status) -> Place {
             let card = at.and_then(|at| now.cards.get(at)).or(now.cards.last());
             card.map_or(Place::Sign, |card| Place::Card(card.id))
         }
-        Place::Sign => Place::Sign, // every page has it
+        // Every page has the sign.
+        Place::Sign | Place::Banner => Place::Sign,
     }
 }
 
@@ -251,6 +260,27 @@ mod tests {
         let mut fewer = now.clone();
         fewer.cards.truncate(2);
         assert_eq!(place_after(&Place::Card("done"), &before, &fewer), Place::Card("waiting"));
+    }
+
+    /// RP-R17: it comes when the page does, so it is read before the cards.
+    #[test]
+    fn the_banner_can_have_the_focus() {
+        let next = || NextDisc { job: "kettles".into(), title: "Seven Quiet Kettles".into() };
+        let with = |next: Option<NextDisc>| {
+            let banner = Some(Banner { text: "Thank you.".into(), next });
+            Status { banner, ..sample("copying") }
+        };
+        let (alone, offers, without) = (with(None), with(Some(next())), sample("copying"));
+        let answer = button(Place::Banner, Press::Answer("kettles".into()));
+        assert_eq!(places(&offers)[..4], [Place::Sign, Place::Banner, answer.clone(), Place::Card("disc")]);
+        assert_eq!(places(&alone)[..3], [Place::Sign, Place::Banner, Place::Card("disc")]);
+        assert!(!places(&without).contains(&Place::Banner));
+        // The button goes first when that disc needs no answer any more, and the whole line at the next press.
+        assert_eq!(place_after(&answer, &offers, &offers), answer);
+        assert_eq!(place_after(&answer, &offers, &alone), Place::Banner);
+        for had in [&answer, &Place::Banner] {
+            assert_eq!(place_after(had, &offers, &without), Place::Sign);
+        }
     }
 
     /// SP-E51: the page is about something else now, which the sign tells first.

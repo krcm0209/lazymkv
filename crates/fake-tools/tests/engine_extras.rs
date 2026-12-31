@@ -3293,7 +3293,7 @@ fn a_long_extra_of_a_copied_disc_can_be_dropped_later() {
     for said in [
         format!("   title {long}   1:50:00   12 chapters   0.0 GB   an extra\n"),
         "\n3 more extras go beside the movie. They need no answer.\n".to_string(),
-        format!("\ntitle {long} is:  f the film   c a named cut   x an extra   n not wanted     [Enter = x]\n"),
+        format!("\ntitle {long} is:  f the movie   c a named cut   x an extra   n not wanted     [Enter = x]\n"),
         "\nYour answers change nothing, so the job stays as it is filed.\n".to_string(),
     ] {
         assert!(out.contains(&said), "{said}: {out}");

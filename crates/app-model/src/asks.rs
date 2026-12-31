@@ -6,17 +6,20 @@
 //! reads why, and the button works again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use lazymkv_core::record::job_id_shaped;
 use serde_json::{json, Value};
 
 use crate::checks::room;
+use crate::incoming::Refused;
 use crate::pipe::Ids;
 use crate::status::{Press, PressedDisc};
 use crate::words::{self, filled, with_detail};
 
-/// What the caller is to do.
-#[derive(Clone, Debug, PartialEq)]
+/// What the caller is to do. Its `Debug` names the number and the kind only: the rest holds the ID of a job, titles and
+/// what somebody typed.
+#[derive(Clone, PartialEq)]
 pub enum Do {
     /// Send a request to the engine. Its answer goes to [`Asks::answered`].
     Send {
@@ -52,6 +55,23 @@ pub enum Do {
     Checked,
 }
 
+impl fmt::Debug for Do {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Do::Send { id, kind, .. } => {
+                return f.debug_struct("Send").field("id", id).field("kind", kind).finish_non_exhaustive();
+            }
+            Do::Ask { id, .. } => return f.debug_struct("Ask").field("id", id).finish_non_exhaustive(),
+            Do::Open(_) => "Open",
+            Do::Tell(_) => "Tell",
+            Do::CopiesAgain(_) => "CopiesAgain",
+            Do::TriesAgain(_) => "TriesAgain",
+            Do::Checked => "Checked",
+        };
+        f.write_str(name)
+    }
+}
+
 /// In how many seconds the same "Answer" opens its questions once. Nothing tells when they are open, and a double click
 /// would open them twice (SP-E70).
 const OPENS_ONCE_IN_S: u64 = 2;
@@ -74,8 +94,8 @@ pub struct Asks {
 struct Sent {
     press: Press,
     /// Only for the request before the question of "Delete this copy", which asks how much that is: the disc that the
-    /// question is about.
-    then_ask: Option<PressedDisc>,
+    /// question is about, and the Unix time of the press.
+    then_ask: Option<(PressedDisc, u64)>,
 }
 
 impl Asks {
@@ -97,17 +117,21 @@ impl Asks {
             return Vec::new();
         }
         match &press {
-            Press::Answer(job) if job_id_shaped(job) => {
-                let arguments = vec!["review".into(), job.clone()];
-                self.open(arguments, press, now_unix)
+            Press::Answer(job) => {
+                let sheet = sheet_of(job);
+                if matches!(sheet, Do::Open(_)) {
+                    self.opened.insert(press, now_unix);
+                }
+                vec![sheet]
             }
-            // The arguments go through a command line, so nothing else may stand there (SP-R22).
-            Press::Answer(_) => vec![Do::Tell(words::SHEET_NOT_OPENED.into())],
-            Press::AnswerKeep => self.open(vec!["keep".into(), "ask".into()], press, now_unix),
+            Press::AnswerKeep => {
+                self.opened.insert(press, now_unix);
+                vec![Do::Open(vec!["keep".into(), "ask".into()])]
+            }
             Press::TryAgain(job) => self.send("retry", json!({ "job": job }), press, ids),
             Press::DeleteCopy(job) => {
                 let payload = json!({ "job": job });
-                let sent = Sent { press, then_ask: Some(disc.clone()) };
+                let sent = Sent { press, then_ask: Some((disc.clone(), now_unix)) };
                 self.send_for(sent, "discard_preview", payload, ids)
             }
             Press::CopyAgain(job) => self.send("rip_again", json!({ "job": job }), press, ids),
@@ -139,14 +163,14 @@ impl Asks {
     }
 
     /// The engine answered the request `id`: Err is why it refused. A number that is not of here changes nothing.
-    pub fn answered(&mut self, id: u64, result: Result<Value, String>) -> Vec<Do> {
+    pub fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Vec<Do> {
         let Some(Sent { press, then_ask }) = self.sent.remove(&id) else { return Vec::new() };
         self.pending.remove(&press);
-        match (result, then_ask, press) {
+        match (result.map_err(|refused| refused.message), then_ask, press) {
             (Err(reason), ..) if reason.trim().is_empty() => vec![Do::Tell(words::REFUSED.into())],
             (Err(reason), ..) => vec![Do::Tell(with_detail(words::REFUSED, &reason))],
             // The question takes over the number of its request, which is done.
-            (Ok(found), Some(disc), press) => self.ask(id, before_deleting(&disc, &found), press),
+            (Ok(found), Some((disc, at)), press) => self.ask(id, before_deleting(&disc, &found, at), press),
             (Ok(_), None, Press::CopyAgain(job)) => vec![Do::CopiesAgain(job)],
             (Ok(_), None, Press::TryAgain(job)) => vec![Do::TriesAgain(job)],
             (Ok(_), None, Press::CheckAgain(_)) => vec![Do::Checked],
@@ -179,35 +203,87 @@ impl Asks {
         vec![Do::Send { id, kind, payload }]
     }
 
-    fn open(&mut self, arguments: Vec<String>, press: Press, now_unix: u64) -> Vec<Do> {
-        self.opened.insert(press, now_unix);
-        vec![Do::Open(arguments)]
-    }
-
     fn ask(&mut self, id: u64, question: String, about: Press) -> Vec<Do> {
         self.asked.insert(id, about.clone());
         vec![Do::Ask { id, question, about }]
     }
 }
 
-/// The question before the copy of `disc` is deleted. `found` is the engine's answer to `discard_preview`. What it
-/// does not know is left out, and so is what it says in another way than this app reads: the question matters more.
-fn before_deleting(disc: &PressedDisc, found: &Value) -> String {
-    let number = |key: &str| found.get(key).and_then(Value::as_u64).filter(|number| *number > 0);
+/// Opens the text window with the questions about `job`. The arguments go through a command line, so nothing but a
+/// job's ID may stand there (SP-R22).
+pub(crate) fn sheet_of(job: &str) -> Do {
+    match job_id_shaped(job) {
+        true => Do::Open(vec!["review".into(), job.into()]),
+        false => Do::Tell(words::SHEET_NOT_OPENED.into()),
+    }
+}
+
+/// The question before the copy of `disc` is deleted. `found` is the engine's answer to `discard_preview`, which it was
+/// asked for at `now_unix`. What it does not know is left out, and so is what it says in another way than this app
+/// reads: the question matters more.
+fn before_deleting(disc: &PressedDisc, found: &Value, now_unix: u64) -> String {
+    let Deleting { frees, outcome, aside } = deleting(found, disc.in_library, disc.show, now_unix);
     let mut said = vec![filled(words::ASK_DELETE, &[("title", &disc.title)])];
-    said.extend(number("bytes").map(|bytes| filled(words::DELETE_FREES, &[("size", &room(bytes))])));
-    let outcome = match (disc.in_library, disc.show) {
+    said.extend(frees);
+    said.push(outcome.to_string());
+    said.extend(aside.map(|aside| aside.said));
+    said.join(" ")
+}
+
+/// What the deletion of a copy frees, costs and leaves, in the words that this question and the review page's have in
+/// common ([`crate::review`]). That one knows more, and has words of its own for it.
+pub(crate) struct Deleting {
+    /// None where the engine could not count it.
+    pub(crate) frees: Option<String>,
+    /// What the user has to do to have the movie or the episodes, or that the library has them.
+    pub(crate) outcome: &'static str,
+    /// The files beside the copy that lazymkv moved aside, if there are any.
+    pub(crate) aside: Option<Aside>,
+}
+
+/// Files of the library that this disc's took the place of.
+pub(crate) struct Aside {
+    pub(crate) count: u64,
+    /// Until when they stay, in Unix seconds. None where they are deleted with the copy, and where the engine names no
+    /// day.
+    pub(crate) until: Option<u64>,
+    /// Whether they stay or go, without the day.
+    pub(crate) said: String,
+}
+
+/// What is so much later than the question is a day that the user set, and not the moment in which it was asked.
+const SOON_S: u64 = 3600;
+
+/// `found` is the engine's answer to `discard_preview`, which came or was asked for at `now_unix`. `in_library`: the
+/// movie or the episodes are there already.
+///
+/// The engine deletes the files that were moved aside on the day that it names. Where they are kept for 0 days that is
+/// the moment in which it was asked, and then the pass that deletes the copy deletes them too, or the next one.
+pub(crate) fn deleting(found: &Value, in_library: bool, show: bool, now_unix: u64) -> Deleting {
+    let number = |key: &str| found.get(key).and_then(Value::as_u64).filter(|number| *number > 0);
+    let outcome = match (in_library, show) {
         (false, false) => words::DELETE_COSTS,
         (false, true) => words::DELETE_COSTS_SHOW,
         (true, false) => words::DELETE_LEAVES,
         (true, true) => words::DELETE_LEAVES_SHOW,
     };
-    said.push(outcome.into());
-    said.extend(number("kept_files").map(|count| match count {
-        1 => words::DELETE_KEEPS_ONE.into(),
-        _ => filled(words::DELETE_KEEPS, &[("count", &count.to_string())]),
-    }));
-    said.join(" ")
+    let until = found.get("aside_until_unix").and_then(Value::as_u64);
+    let stay = until.is_none_or(|until| until > now_unix.saturating_add(SOON_S));
+    let aside = |count: u64| {
+        let sentence = match (stay, count) {
+            (true, 1) => words::DELETE_KEEPS_ONE,
+            (true, _) => words::DELETE_KEEPS,
+            (false, 1) => words::DELETE_TAKES_ONE,
+            (false, _) => words::DELETE_TAKES,
+        };
+        let said = filled(sentence, &[("count", &count.to_string())]);
+        Aside { count, until: until.filter(|_| stay), said }
+    };
+    Deleting {
+        frees: number("bytes").map(|bytes| filled(words::DELETE_FREES, &[("size", &room(bytes))])),
+        outcome,
+        aside: number("kept_files").map(aside),
+    }
 }
 
 #[cfg(test)]
@@ -245,7 +321,7 @@ mod tests {
         }
 
         fn refused(&mut self, id: u64, reason: &str) -> Vec<Do> {
-            self.asks.answered(id, Err(reason.into()))
+            self.asks.answered(id, Err(Refused { message: reason.into(), code: None, about: None }))
         }
 
         fn pending(&self) -> Vec<Press> {
@@ -389,6 +465,28 @@ mod tests {
         assert_eq!(kept(2), format!("{whole} 2 older files that lazymkv moved aside stay for now."));
         assert_eq!(kept(1), format!("{whole} 1 older file that lazymkv moved aside stays for now."));
         assert_eq!(kept(0), whole);
+    }
+
+    /// Where they are kept for 0 days, the engine names the moment in which it was asked, and deletes them with the
+    /// copy.
+    #[test]
+    fn files_that_are_kept_for_no_day_are_deleted_too() {
+        let now = 1_799_150_400;
+        let kept = |files: u64, until: u64| {
+            let found = json!({ "bytes": 48_300_000_000_u64, "kept_files": files, "aside_until_unix": until });
+            let mut page = Page { now, ..Page::default() };
+            page.press(delete());
+            match page.asks.answered(1, Ok(found)).pop() {
+                Some(Do::Ask { question, .. }) => question.split_once("once more. ").expect("two parts").1.to_string(),
+                other => panic!("not the question: {other:?}"),
+            }
+        };
+        for today in [now - 60, now, now + 60] {
+            assert_eq!(kept(2, today), "2 older files that lazymkv moved aside are deleted too.");
+            assert_eq!(kept(1, today), "1 older file that lazymkv moved aside is deleted too.");
+        }
+        assert_eq!(kept(2, now + 86_400), "2 older files that lazymkv moved aside stay for now.");
+        assert_eq!(kept(1, now + 86_400), "1 older file that lazymkv moved aside stays for now.");
     }
 
     #[test]

@@ -21,6 +21,7 @@ use lazymkv_platform::TaskState;
 use crate::incoming::Incoming;
 use crate::link::Link;
 use crate::picture::{KnownJob, Picture};
+use crate::review::{Banner, NextDisc};
 use crate::status::{status, Status};
 use crate::times::Clock;
 use crate::words;
@@ -591,6 +592,15 @@ fn answered() -> Story {
     copied_to(0.62, EXPECTED).job(JobSummary { answered: true, ..question() })
 }
 
+/// The page about a disc was left with its answers, and another disc waits. [`status`] knows nothing of the banner, so
+/// it is put in here as `Session` does it.
+fn thanked() -> Status {
+    let text = words::filled(words::review::THANKS, &[("title", LIGHTHOUSE)]);
+    let next = Some(NextDisc { job: question().id, title: KETTLES.into() });
+    let goes_on = lighthouse(at(20, 17), State::Remuxing);
+    Status { banner: Some(Banner { text, next }), ..evening().job(question()).job(goes_on).page() }
+}
+
 /// The states in which something waits.
 fn waiting() -> Vec<(&'static str, Status)> {
     let waits = State::AwaitingSpace { return_to: Box::new(State::Remuxing) };
@@ -615,6 +625,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
     vec![
         ("waiting", evening().job(waits).page()),
         ("answered_and_waits", answered().page()),
+        ("thanks_for_the_answers", thanked()),
         ("an_earlier_try", an_earlier_try().page()),
         ("waits_for_its_disc", copied_to(0.31, Times::default()).drive(NOW - 60, E, DriveState::Empty, None).page()),
         (

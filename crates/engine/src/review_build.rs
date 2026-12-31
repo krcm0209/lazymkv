@@ -140,9 +140,10 @@ struct SheetRecord {
 /// (`suggest_by_label`), which can take up to the request's 10 s. The files in the job's way are looked at once, before
 /// the document is built, and only for a sheet that shows them (`in_the_way`). Then the document gets what only the
 /// engine knows (RF-R8): the files in the job's way and the names beside them, until when a file that is moved aside is
-/// kept, by the job's own `retention_days` from `now_unix` (RF-R13), and each track's place (`give_places`). What
-/// cannot be read is left out, and the document stays. Changed: phase 4 pull request 3, Task 7; PU-14; the library
-/// folders plan, Task 4; the review page's answers, task 5.
+/// kept, by the job's own `retention_days` from `now_unix` (RF-R13), and each track's place (`give_places`). With 0
+/// days there is no such day, since the cleanup's next round deletes the file. What cannot be read is left out, and the
+/// document stays. Changed: phase 4 pull request 3, Task 7; PU-14; the library folders plan, Task 4; the review page's
+/// answers, tasks 5 and 9.
 fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64) -> Built {
     let scanned = match job_scan(&job.context.job_dir, &job.context.record) {
         Ok(scanned) => scanned,
@@ -167,7 +168,8 @@ fn build_review(job: &ReviewJob, shares: &Arc<dyn ShareConnector>, now_unix: u64
             let Some(path) = &item.path else { continue };
             item.file = at_path(&found.files, path).copied();
             item.second_path = at_path(&found.free, path).cloned();
-            doc.aside_until_unix = Some(kept_until(now_unix, job.context.settings.retention_days));
+            let days = job.context.settings.retention_days;
+            doc.aside_until_unix = (days > 0).then(|| kept_until(now_unix, days));
         }
         give_places(&job.context, &scanned, doc);
         doc.stamp = Some(job.stamp.clone());
@@ -1095,6 +1097,10 @@ mod tests {
         assert_eq!(item.second_path, Some(numbered(&path, 2)));
         assert_eq!(doc.aside_until_unix, Some(NOW + 21 * DAY));
         assert_eq!((fake.listings(&library), fake.listings(&folder_of(&path))), (1, 1), "one bounded look");
+        // With 0 days the next round of the cleanup deletes it, so there is no day to give.
+        job.context.settings.retention_days = 0;
+        assert_eq!(collision_of(&job, &shares).0.aside_until_unix, None);
+        job.context.settings.retention_days = 21;
 
         fs::write(numbered(&path, 2), b"another").unwrap();
         assert_eq!(second(&job), Some(numbered(&path, 3)));

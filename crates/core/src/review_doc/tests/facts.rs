@@ -452,7 +452,7 @@ fn the_tracks_of_a_video_are_all_there() {
         ..sound(stream, language, "PGS", 0, became)
     };
     let kept = Became::KeptSound { kind: None };
-    let out = |why| Became::LeftOutSubtitles { why, by_rules: true };
+    let out = |why| Became::LeftOutSubtitles { why, by_rules: true, role: None };
     let said = |role, stream| Became::KeptSubtitles { role, commentary: false, how: how(stream), by_rules: true };
     let language = Became::LeftOutSound { why: AudioDrop::UnwantedLanguage, by_rules: true };
     let expected = [
@@ -470,6 +470,21 @@ fn the_tracks_of_a_video_are_all_there() {
     let first: Vec<u32> = tracks.iter().filter(|track| track.first).map(|track| track.stream).collect();
     let plays = decision.layout.tracks.iter().filter(|track| track.default && track.kind != StreamKind::Video);
     assert_eq!(first, plays.map(|track| track.stream).collect::<Vec<u32>>());
+}
+
+/// A track that is left out for its kind alone says which kind that is, since its reason does not.
+#[test]
+fn subtitles_of_the_kind_that_is_not_kept_say_what_they_are() {
+    let mut movie = Movie::of("en", &[ENG_TRUEHD_ATMOS, ENG_PGS, ENG_PGS]);
+    movie.events = BTreeMap::from([(2, dialogue()), (3, for_the_deaf())]);
+    let became = |kept: &str| -> Vec<Became> {
+        let keep = group(&[(Key::SubtitlesForDeaf, kept)]);
+        let doc = sheet_of(&movie.first(&keep), &movie.disc, Some(&keep));
+        doc.titles[0].tracks.iter().map(|track| track.became.clone()).collect()
+    };
+    let out = |role| Became::LeftOutSubtitles { why: SubtitleDrop::NotThatKind, by_rules: true, role: Some(role) };
+    assert_eq!(became("ordinary")[2], out(SubtitleRole::Sdh));
+    assert_eq!(became("for_deaf")[1], out(SubtitleRole::Regular));
 }
 
 /// What a track is, and whether the user's own word left it out, are as the decision has them.
@@ -492,7 +507,7 @@ fn a_track_says_what_it_is_and_who_left_it_out() {
     let all = became(&held);
     assert_eq!(all[1], Became::KeptSound { kind: Some(SoundKind::Commentary) });
     assert_eq!(all[2], Became::LeftOutSound { why: AudioDrop::Reviewed, by_rules: false });
-    assert_eq!(all[4], Became::LeftOutSubtitles { why: SubtitleDrop::Reviewed, by_rules: false });
+    assert_eq!(all[4], Became::LeftOutSubtitles { why: SubtitleDrop::Reviewed, by_rules: false, role: None });
     // A track that the decision does not speak of is listed, and nothing is said of it.
     decided(&mut held).audio.dropped.clear();
     assert_eq!(became(&held)[2], Became::Other);
