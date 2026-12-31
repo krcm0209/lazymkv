@@ -1365,14 +1365,17 @@ const TEXT_ROWS: &[(&str, Pass, &str)] = &[
          /actions/*/action /actions/*/note /actions/*/event/event /actions/*/event/reasons/* \
          /actions/*/event/reason /actions/*/event/class \
          /event/overrides/titles/*/role /event/overrides/audio/*/action /event/overrides/audio/*/default \
-         /event/overrides/subtitles/*/action /event/overrides/subtitles/*/role /event/overrides/collision/*/action",
+         /event/overrides/subtitles/*/action /event/overrides/subtitles/*/role /event/overrides/collision/*/action \
+         /event/overrides/stays/audio/*/action /event/overrides/stays/audio/*/default \
+         /event/overrides/stays/subtitles/*/action /event/overrides/stays/subtitles/*/role",
     ),
     (
         "review.json",
         Pass::Word,
         "/format /reviews/*/action /reviews/*/reasons/* /reviews/*/asked/* /overrides/identity/kind \
          /overrides/titles/*/role /overrides/audio/*/action /overrides/audio/*/default /overrides/subtitles/*/action \
-         /overrides/subtitles/*/role /overrides/collision/*/action",
+         /overrides/subtitles/*/role /overrides/collision/*/action /overrides/stays/audio/*/action \
+         /overrides/stays/audio/*/default /overrides/stays/subtitles/*/action /overrides/stays/subtitles/*/role",
     ),
     ("review.json", Pass::Answer, "/reviews/*/named/*"),
     (
