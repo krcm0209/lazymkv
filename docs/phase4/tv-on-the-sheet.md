@@ -730,7 +730,8 @@ In the order of the ledger, with the task that made each. T43-E55 to T43-E63 wer
   content changes.
 - **T43-E32 (Task 7, from its review).** A film identity answer is fetched each time, as T34-R11 says; only a show's
   record in hand is used without a fetch (T43-R13, T43-R14). If wrong: one request more per film identity answer, as
-  before this pull request.
+  before this pull request. (Amended 2026-12-30 by RF-E40, `docs/phase5/review-answers.md`: the plan's own film, when
+  the job has its record, is not fetched again.)
 - **T43-E33 (Task 7, from its review).** `Harness::miss_disc` is not built in Task 7: the scenario's `http.json` records
   the 404s and the search, so the helper would have no caller. Task 11 builds it if its second disc cannot be recorded
   the same way. If wrong: Task 11 writes one helper. (Task 11 built it.)

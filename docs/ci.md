@@ -8,10 +8,10 @@ losing a check.
 | Change | On the pull request | On `main` |
 |---|---|---|
 | Code, or any file no rule names | Tests on Linux and Windows, the menu programs, the notices, the guards | The same, and the tests on macOS |
-| Only the lazymkv design, `docs/phase1/rust-port-tests.md` or `docs/phase5/app-status-words.md`, with or without files no test needs | Tests on Linux, the notices, the guards | Everything |
+| Only the lazymkv design, `docs/phase1/rust-port-tests.md`, `docs/phase5/app-status-words.md` or `docs/phase5/review-words.md`, with or without files no test needs | Tests on Linux, the notices, the guards | Everything |
 | Only files no test needs | The guards | Everything |
 | Something the desktop app is built from | The app job too (`app.yml`) | The app job too |
-| Something the release is built from | The Release dry run too (`release.yml`) | No dry run; FFmpeg or the menu runtime when its inputs changed |
+| Something the release is built from | The Release dry run too, with its install job (`release.yml`) | No dry run; FFmpeg or the menu runtime when its inputs changed |
 
 GitHub's CodeQL runs on every pull request, whatever it changes: the rules of `main` let nothing in without its
 result. It takes about 13 minutes, so a pull request cannot be ready sooner than that.
@@ -27,11 +27,11 @@ To run the tests on all three systems for a branch, macOS included, start the **
 
 - **It lists what may be skipped, not what must run.** A new file or a new crate is tested without a change here.
 - **The list comes from the tests.** Removing `docs/`, `experiments/`, the readmes and `scripts/` and running every
-  test shows which of them a test needs: `scripts/`, the lazymkv design, `rust-port-tests.md` and
-  `app-status-words.md`. The design, the port table and the app's words are read as text, so one system is enough.
-  `scripts/` is not on the list: some of its tests run on Windows only.
+  test shows which of them a test needs: `scripts/`, the lazymkv design, `rust-port-tests.md`,
+  `app-status-words.md` and `review-words.md`. The design, the port table and the app's words are read as text, so
+  one system is enough. `scripts/` is not on the list: some of its tests run on Windows only.
 - **A test that begins to need a skipped file fails at once.** Each test job deletes the files on the list before it
-  builds, so the test fails on the pull request that adds it. The fix is to take the file off the list. The three
+  builds, so the test fails on the pull request that adds it. The fix is to take the file off the list. The four
   documents that are tested on Linux only have no such check: keep the tests that read them free of Windows.
 - **A few tests read more when the private evidence repository is there.** CI does not have it and skips them, so the
   list is right for CI and says nothing about a run on a developer's machine.
@@ -47,7 +47,11 @@ The other workflows run for these reasons:
 - **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print. The desktop
   app is in the release, so a change of it runs the dry run too, and its `app` job builds it once more. The trial run of
   the zip fails when the engine does not start the app. The zip is unpacked directly below `%ProgramFiles%` for that,
-  since the engine starts no app from below a folder that an ordinary program could change.
+  since the engine starts no app from below a folder that an ordinary program could change. The same run makes the Setup
+  file, and a second one for the test. Then the job `install` tries them with `packaging/installer/install-test.ps1`, in
+  three parts that run at the same time, each on a fresh Windows with a limit of 30 minutes: `update`, `refused` and
+  `window`. On 2026-12-31 the script itself took 64 s, 25 s and 137 s. The job that publishes a release waits for all
+  three ([what each part tries](phase5/installer.md#the-install-test)).
 - **`ffmpeg.yml` and `menu-runtime.yml`** run on their own only on `main`. On a pull request the Release dry run calls
   them, and a second run beside it would check nothing more.
 - **`menu-launch.yml`** runs for the launcher's own inputs, on any branch.
@@ -115,9 +119,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
 
 ## When a download server is down
 
-`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256: MKVToolNix and the
-source archives, 60 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes to the
-address only when it has no good copy.
+`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256: MKVToolNix, the source
+archives and Inno Setup, about 75 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes
+to the address only when it has no good copy.
 
 - **A copy is checked like a download.** Every use compares the file with its SHA-256 in the manifest, wherever it came
   from. A copy with other bytes is not used.

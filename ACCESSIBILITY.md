@@ -79,7 +79,7 @@ Windows' interface for them. We found nothing from its makers on which screen re
   is known, it begins with the drive, as in "The disc in drive D".
 - Messages go to a [webhook](docs/privacy.md#your-webhook), such as Home Assistant's. How they are shown or read
   out is up to the app on your phone.
-- The desktop app also shows them as Windows messages. **Not tried** on a real PC or with a screen reader.
+- The desktop app also shows them as Windows messages. One was seen on a real PC. **Not tried** with a screen reader.
 - The drive opens when the disc can come out.
 
 ### Movies and shows
@@ -106,11 +106,17 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
   Only the exit code tells you. `share-login` and `store-secret` show no sign for the letters of a password, a key or
   an address while you type it.
 - **The number of a job is long.** It has to be typed or pasted into `review`, `retry` and others.
-- **The engine's window has to stay open,** if you start it as the README says. Closing it stops the engine at once.
+- **An engine that you start by hand has a window that has to stay open.** Closing it stops the engine at once. Setup
+  starts the engine in the background. On a PC where Windows Terminal opens console windows, a minimised window may
+  still be there; do not close it.
+- **Setup and the uninstaller have not been tried with a screen reader.** A test on GitHub's Windows read their windows
+  through Windows' UI Automation and pressed their buttons with Tab, Enter, Esc and Alt+N. Nobody has looked at them
+  with 200% scaling or in a contrast theme. They are made with Inno Setup. By its source Setup's pages and the window
+  that waits grow with the display's scaling, but not with Windows' text size.
 - **The review sheet at the command line is wide.** It sets subtitle lines beside each other, so with large text its
   lines break. `lazymkvctl review JOB --json` gives the same in a fixed form.
 - **The set-up is long.** It needs an administrator's window, a settings file written by hand and a token from TMDb.
-  The app's set-up and an installer are planned to replace it.
+  A set-up page in the app is planned to replace it.
 - **The app's own look is dark only.** If you read dark letters on a light ground better, choose a light contrast
   theme in Windows. The app follows it.
 - **"Answer" in the app opens a console window.** The questions there are those of the command line.

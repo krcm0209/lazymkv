@@ -488,6 +488,9 @@ impl Running {
                 session::Command::Do(Do::Tell(text)) => threads::say(text),
                 // The pipe has carried out the first, and the session keeps the others.
                 session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_) | Do::Checked) => {}
+                // Neither comes yet: "Answer" still opens the text window. What the page wants done, and the way to it,
+                // come with the second half of the review page.
+                session::Command::Review(_) | session::Command::ShowPage(_) => {}
                 session::Command::TakeNamesBack => {
                     if !self.take_names_back() {
                         return false;

@@ -5156,18 +5156,25 @@ impl Owner {
     }
 
     /// Where the record `answers` need comes from (`answers_need`; T43-R13, T43-R14): nothing for answers that need
-    /// none; a fetch for a film identity, each time (T34-R11, ruling T43-E32); for a show, the job's lookup book when
-    /// it holds the show's record and every named season, answered or not there (`Saved`), else the record of the
-    /// job's last sheet when it holds them (`Held`), else a fetch of the show with `seasons_to_ask`. Def: phase 4 pull
-    /// request 3, Task 7.
+    /// none; for a film identity a fetch, each time (T34-R11, ruling T43-E32), but for the plan's own film whose record
+    /// the job's lookup book holds, which is saved already (`Saved`, ruling RF-E40); for a show, that book when it
+    /// holds the show's record and every named season, answered or not there (`Saved`), else the record of the job's
+    /// last sheet when it holds them (`Held`), else a fetch of the show with `seasons_to_ask`. Def: phase 4 pull
+    /// request 3, Task 7. Changed: the review page's answers, the review of its second half.
     fn record_source(&self, job_id: &str, answers: &Overrides) -> Option<RecordSource> {
         let job = self.jobs.get(job_id)?;
         let plan = job.record.plan.as_ref();
         let (identity, seasons) = answers_need(plan, answers)?;
-        // A film identity answer is fetched each time before it is taken (T34-R11, ruling T43-E32); only a show's
-        // record in hand is used without a fetch (T43-R13, T43-R14).
+        // A film identity answer is fetched each time before it is taken (T34-R11, ruling T43-E32). The job's own film
+        // says nothing new, and a user who only pressed Enter after a copy of the whole disc sends it too (RF-R16), so
+        // that one does not wait for TMDb (RF-E40). A record that only the job folder has does not count.
         if identity.kind == TmdbKind::Movie {
-            return Some(RecordSource::Fetch(identity, Seasons::None));
+            let is_own = plan.is_some_and(|plan| plan.identity.tmdb == Some(identity));
+            let is_booked = lock(&job.lookups).answers.record.as_ref().is_some_and(|held| held.identity == identity);
+            return Some(match is_own && is_booked {
+                true => RecordSource::Saved,
+                false => RecordSource::Fetch(identity, Seasons::None),
+            });
         }
         let book_holds = {
             let book = lock(&job.lookups);
@@ -6976,10 +6983,11 @@ impl Owner {
     /// show's sheet at the gate (T44-R20). It refuses no title answer (sentence 11), a track answer (sentence 15),
     /// answers that want no title (sentence 12) and every refusal of a title answer, and the approval is Some, with no
     /// label entry. After this, as at the gate, `review_action` asks `record_source` where the record the answers need
-    /// comes from: a film's identity is fetched each time, a show's when its record is not in hand. The answers kept
-    /// are named for every title by `take_approval` (`named_answers`): every title they do not name is not wanted
-    /// (T44-R19). Def: phase 3 pull request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull
-    /// request 6, Task 9; phase 4 pull request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
+    /// comes from: a film's identity is fetched each time, but for the job's own film whose record its lookup book
+    /// holds (RF-E40), and a show's when its record is not in hand. The answers kept are named for every title by
+    /// `take_approval` (`named_answers`): every title they do not name is not wanted (T44-R19). Def: phase 3 pull
+    /// request 4, Task 11 (from `review_action`, T26, P3-T8). Changed: phase 3 pull request 6, Task 9; phase 4 pull
+    /// request 3, Task 7; phase 4 pull request 4, Task 8; phase 4b, Tasks 5 and 8b.
     fn approval(
         &mut self,
         job_id: &str,
@@ -7173,9 +7181,10 @@ impl Owner {
     /// (`review_answers`, a TV identity refused with sentence 17), or a named word that does not (`asked_and_named`);
     /// and a labels file that does not read. Then the re-filing is kept in `refiles` and its rip is checked on a thread
     /// of its own, kept in `reviews`, which a stop does not wait for: by `spawn_check`, or, when the answers hold an
-    /// identity, by the worker of `spawn_fetch`, which fetches the film's record first and checks the rip
-    /// (`checked_rip`) only when the fetch succeeded (ruling T34-R11). Either asks also for the rip of an extra that
-    /// the answers make a main title (`named_main`). The request is answered when the worker ends (`refile_checked`).
+    /// identity that has to be fetched (`record_source`), by the worker of `spawn_fetch`, which fetches the film's
+    /// record first and checks the rip (`checked_rip`) only when the fetch succeeded (ruling T34-R11). Either asks also
+    /// for the rip of an extra that the answers make a main title (`named_main`). The request is answered when the
+    /// worker ends (`refile_checked`).
     /// Nothing is written before the file-phase slot is granted to the job (`save_refile`, ruling T33-E19): the fetched
     /// record waits in the pending re-filing. The reasons are the filed job's summary's, which its filed decision
     /// approved; `refile_kept` takes the reasons about lengths out of what is approved when another film or show is

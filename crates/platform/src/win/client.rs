@@ -1,12 +1,14 @@
 //! lazymkvctl's end of the engine's named pipe (design parts 3.3, 9.6; S38; Ruling W11): the open, which lets a server
 //! at most identify the client, the one wait for a busy pipe, and the check that the server is an elevated process of
 //! the client's own user, made before anything is sent. The stream halves are `pipe_stream`'s, as the server's are.
+//! Also why there is no engine behind the pipe, for the desktop app.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use lazymkv_core::ipc::StartRefused;
+use lazymkv_core::VERSION;
 use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
@@ -14,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 
 use super::pipe::pipe_stream;
-use super::{last_error, own_token, program_data, token_of_process, wide};
+use super::{last_error, look_at_data_folder, own_token, program_data, token_of_process, wide};
 use crate::security::{connect_error, token_verdict};
 use crate::{read_start_refused, ConnectError, IpcConnector, IpcStream};
 
@@ -53,7 +55,7 @@ impl PipeConnector {
     /// `new`, but `last_refusal` reads the data folder `data`. Def: the desktop app's engine part, task 6. Use: the
     /// same.
     #[cfg(test)]
-    pub(crate) fn new_over(name: &str, data: &std::path::Path) -> PipeConnector {
+    pub(crate) fn new_over(name: &str, data: &Path) -> PipeConnector {
         PipeConnector { data: Some(data.to_path_buf()), ..PipeConnector::new(name) }
     }
 
@@ -119,6 +121,26 @@ impl IpcConnector for PipeConnector {
     }
 }
 
+/// Why the engine's last start was refused, for the desktop app, which asks once after a start that failed and once
+/// after an engine went away. An engine that refuses its data folder can leave nothing in it, so the folder is looked
+/// at here: when the engine would refuse it, that is the reason, with what to do, and nothing in it is read. Otherwise
+/// it is what `PipeConnector::last_refusal` gives. `now_unix` is the time of the look.
+/// Def: the folder safety design (FS-4). Use: the desktop app.
+pub fn why_no_engine(now_unix: u64) -> Option<StartRefused> {
+    why_no_engine_in(&program_data()?, now_unix)
+}
+
+/// `why_no_engine` for the data folder `data`.
+fn why_no_engine_in(data: &Path, now_unix: u64) -> Option<StartRefused> {
+    let Err(reason) = look_at_data_folder(data) else { return read_start_refused(data) };
+    let message = format!(
+        "{reason}. Rename the folder {}, then start lazymkv again. It makes a new folder, without your settings and \
+         your list of discs.",
+        data.display()
+    );
+    Some(StartRefused { time: now_unix, version: VERSION.to_string(), message })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,7 +148,7 @@ mod tests {
     use crate::security::test_name;
     use crate::testutil::{line, within};
     use crate::win::pipe::{PIPE_BUFFER, PIPE_MODE};
-    use crate::win::{wide, PipeServer};
+    use crate::win::{protect_data_folder, wide, PipeServer};
     use crate::{ConnectError, IpcConnector, IpcStream, IpcTransport};
     use std::io::{self, Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -161,6 +183,38 @@ mod tests {
         assert!(raw != INVALID_HANDLE_VALUE && !raw.is_null(), "CreateNamedPipeW: {}", io::Error::last_os_error());
         // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
         unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+
+    #[test]
+    fn a_good_folder_gives_what_its_file_says() {
+        let scratch = Scratch::new("client-why");
+        let data = scratch.0.join("data");
+        assert_eq!(why_no_engine_in(&data, 9), None, "no folder");
+        protect_data_folder(&data, &own_token().unwrap().user_sid).unwrap();
+        assert_eq!(why_no_engine_in(&data, 9), None, "no file");
+        std::fs::write(data.join("start-refused.json"), r#"{"time":7,"version":"0.1.0","message":"no"}"#).unwrap();
+        let said = StartRefused { time: 7, version: "0.1.0".into(), message: "no".into() };
+        assert_eq!(why_no_engine_in(&data, 9), Some(said));
+    }
+
+    #[test]
+    fn a_refused_folder_is_the_reason_and_its_file_is_not_read() {
+        let scratch = Scratch::new("client-why-refused");
+        let data = scratch.0.join("data");
+        protect_data_folder(&data, &own_token().unwrap().user_sid).unwrap();
+        std::fs::write(data.join("start-refused.json"), r#"{"time":7,"version":"0.1.0","message":"no"}"#).unwrap();
+        // S-1-5-32-545 is the Users group.
+        let grant = ["/grant", "*S-1-5-32-545:(W)"];
+        let run = std::process::Command::new("icacls").arg(&data).args(grant).output().unwrap();
+        assert!(run.status.success(), "icacls: {}", String::from_utf8_lossy(&run.stdout));
+        let folder = data.display();
+        let message = format!(
+            "{folder} can be changed by S-1-5-32-545, which is neither Administrators nor SYSTEM; the engine will not \
+             use it (design part 3.5). Rename the folder {folder}, then start lazymkv again. It makes a new folder, \
+             without your settings and your list of discs."
+        );
+        let said = StartRefused { time: 9, version: VERSION.into(), message };
+        assert_eq!(why_no_engine_in(&data, 9), Some(said));
     }
 
     #[test]

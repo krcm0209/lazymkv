@@ -1,0 +1,6 @@
+{
+  "staging_root": "C:\\lazymkv-ci\\staging",
+  "movies_root": "C:\\lazymkv-ci\\library",
+  "keep_tuning_evidence": false,
+  "tool_paths": { "ffprobe": "C:\\lazymkv-ci\\ffprobe.cmd" }
+}

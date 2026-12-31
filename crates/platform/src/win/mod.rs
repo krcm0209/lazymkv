@@ -62,7 +62,7 @@ mod window;
 
 pub use app::DesktopApp;
 pub use awake::WinKeepAwake;
-pub use client::PipeConnector;
+pub use client::{why_no_engine, PipeConnector};
 pub use clock::{clock_time, short_date};
 pub use console::{hide_console_window, on_console_stop, open_in_console, set_input_echo};
 pub(crate) use container::{add_folder_entry, container_sid, folder_entry_present};
@@ -104,7 +104,7 @@ pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, to
 #[cfg(test)]
 pub(crate) use host::{owned, set_medium_integrity};
 #[cfg(test)]
-pub(crate) use token::{read_descriptor, read_handle, read_path, AclEntry, ReadBack};
+pub(crate) use token::{read_descriptor, read_handle, read_path, ReadBack};
 
 /// winnt.h's `MAXIMUM_ALLOWED`: an access check returns every right granted (design part 3.6). Def: T3-7. Use: T3-7.
 pub(crate) const MAXIMUM_ALLOWED: u32 = 0x0200_0000;

@@ -284,6 +284,8 @@ lazymkv asks before it stops a copy and before it deletes one. You answer with Y
 | The episodes in your library stay. | the same, for a show |
 | {count} older files that lazymkv moved aside stay for now. | you had lazymkv replace files in your library, and it still keeps the old ones; for example 2 older files that lazymkv moved aside stay for now. |
 | 1 older file that lazymkv moved aside stays for now. | the same, for one file |
+| {count} older files that lazymkv moved aside are deleted too. | in their place, when you chose that replaced files are kept for 0 days; for example 2 older files that lazymkv moved aside are deleted too. |
+| 1 older file that lazymkv moved aside is deleted too. | the same, for one file |
 | your disc | for `{title}` in these questions, when lazymkv has neither a sure title nor a name for the disc; for example Stop copying your disc? |
 
 A name that lazymkv has for the disc begins with a small letter there: Delete the copy of the disc "PAPER LIGHTHOUSE"?

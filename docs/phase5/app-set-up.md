@@ -84,7 +84,7 @@ The owner reads these before the merge. The sentences of the page itself come wi
 | a reason | Credential Manager took the entry but does not give it back |
 | `store-secret` typed in a window that can store nothing | Windows stores nothing from this window. Open the Start menu, type cmd and press Enter. In that window, go to the folder of lazymkvctl.exe and type the same command. |
 | `secret set`, when Windows stores nothing for the engine | {name} could not be stored: {Windows' words}; an elevated program cannot store it in this Windows session: run lazymkvctl store-secret {name} in a Command Prompt that is not elevated |
-| the README, step 6 | If one could not be stored, or step 7 finds none, open a Command Prompt that is **not** elevated, go to the `bin` folder and run `.\lazymkvctl.exe store-secret tmdb_token` (or `ha_webhook_url`). It asks for the value there. |
+| the README, step 5 | If one could not be stored, or step 6 finds none, open a Command Prompt that is **not** elevated, go to the `bin` folder and run `.\lazymkvctl.exe store-secret tmdb_token` (or `ha_webhook_url`). It asks for the value there. |
 | the privacy page | **Your MakeMKV key.** lazymkv reads it for two purposes: to remove it from the MakeMKV logs that it keeps, and to see whether there is a key and whether it changed. It stays on this PC, and lazymkv saves it nowhere. |
 | a wrong command line | NAME is one of tmdb_token, ha_webhook_url, webhook_url and share:\\server\share |
 | a wrong command line | it takes one NAME, and never the value as a word |

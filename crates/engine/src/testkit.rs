@@ -71,7 +71,7 @@ use std::thread::JoinHandle;
 #[cfg(windows)]
 use lazymkv_core::ipc::PROTOCOL_VERSION;
 #[cfg(windows)]
-use lazymkv_platform::win::{own_token, protect_data_folder, PipeConnector};
+use lazymkv_platform::win::{look_at_data_folder, own_token, protect_data_folder, PipeConnector};
 #[cfg(windows)]
 use lazymkv_platform::{ConnectError, IpcConnector};
 
@@ -2101,7 +2101,8 @@ impl Drop for Harness {
     /// test the same way (Ruling T3-23-c). A held console is released first (`release_console`), so no console mirror
     /// is left waiting (review round 1 of pull request 3, V5). A test that is already panicking prints `failure_report`
     /// before its job folders go. Any other one fails when the engine left something in the data folder that the
-    /// uninstaller does not know (`not_on_the_list`).
+    /// uninstaller does not know (`not_on_the_list`), or when a native run left something there that its next start
+    /// would refuse (the folder safety design, part 5).
     fn drop(&mut self) {
         self.unhold_console();
         #[cfg(windows)]
@@ -2113,6 +2114,8 @@ impl Drop for Harness {
         }
         let mut unknown = not_on_the_list(&self.data);
         unknown.retain(|name| !lock(&self.put).contains(name));
+        #[cfg(windows)]
+        let look = if self.native_slot.is_some() { look_at_data_folder(&self.data) } else { Ok(()) };
         let _ = fs::remove_dir_all(&self.root);
         if let Some(Err(error)) = stopped {
             if !thread::panicking() {
@@ -2122,6 +2125,10 @@ impl Drop for Harness {
         #[cfg(windows)]
         if let Some(outcome) = native.filter(|_| !thread::panicking()) {
             assert_eq!(outcome, Ok(0), "the harness's native engine stops");
+        }
+        #[cfg(windows)]
+        if !thread::panicking() {
+            assert_eq!(look, Ok(()), "the next start in the harness's data folder");
         }
         if !thread::panicking() {
             assert!(

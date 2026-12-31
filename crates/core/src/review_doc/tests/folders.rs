@@ -10,10 +10,10 @@ use crate::naming::{movie_path_in, tv_path_in};
 use crate::settings::EditionStyle;
 
 /// The film's folder as a person makes it, and the namer's own.
-const BY_HAND: &str = "Synthetic Movie (2001)";
+pub(crate) const BY_HAND: &str = "Synthetic Movie (2001)";
 const NAMERS: &str = "Synthetic Movie (2001) {tmdb-900001}";
 /// A second folder that looks like the film.
-const A_YEAR_OFF: &str = "Synthetic Movie (2002)";
+pub(crate) const A_YEAR_OFF: &str = "Synthetic Movie (2002)";
 /// Sentence 1 for one folder and for two.
 const ONE: &str = "Your library already has a folder that looks like this one.";
 const TWO: &str = "Your library already has 2 folders that look like this one.";
@@ -21,12 +21,12 @@ const TWO: &str = "Your library already has 2 folders that look like this one.";
 const BACK: &str =
     "If it has its name back by now, approve the job without answering this: lazymkv looks for it again.";
 
-fn film(id: i64) -> TmdbIdentity {
+pub(crate) fn film(id: i64) -> TmdbIdentity {
     TmdbIdentity { kind: TmdbKind::Movie, id }
 }
 
 /// The fixture's job as Synthetic Movie, held for the folder alone.
-pub(super) fn held_for_the_folder(disc: &Disc) -> JobRecord {
+pub(crate) fn held_for_the_folder(disc: &Disc) -> JobRecord {
     let mut held = record(disc);
     let identity = &mut held.plan.as_mut().unwrap().identity;
     identity.tmdb = Some(film(900001));
@@ -51,7 +51,7 @@ fn filed_job(disc: &Disc) -> JobRecord {
 }
 
 /// A job's folder.json with its question open, and these folders in its list.
-pub(super) fn asked_with(found: &[&str]) -> WorkFolder {
+pub(crate) fn asked_with(found: &[&str]) -> WorkFolder {
     WorkFolder {
         format: WORK_FOLDER_FORMAT.to_string(),
         identity: film(900001),
@@ -65,13 +65,13 @@ pub(super) fn asked_with(found: &[&str]) -> WorkFolder {
 }
 
 /// The same once it is answered: with the folder `using`, or with `new`.
-fn answered(using: Option<&str>, found: &[&str]) -> WorkFolder {
+pub(crate) fn answered(using: Option<&str>, found: &[&str]) -> WorkFolder {
     let how = using.map(|_| FolderHow::Answer);
     WorkFolder { using: using.map(str::to_string), how, open: false, ..asked_with(found) }
 }
 
 /// One that was picked and is gone, with its question open.
-pub(super) fn gone(name: &str, found: &[&str]) -> WorkFolder {
+pub(crate) fn gone(name: &str, found: &[&str]) -> WorkFolder {
     WorkFolder { gone: Some(name.to_string()), ..asked_with(found) }
 }
 
@@ -88,7 +88,7 @@ fn path_of(folder: Option<&str>, edition: Option<&str>, settings: &Settings) -> 
 }
 
 /// What a sheet of `record` is built from, with nothing read and no folder.
-pub(super) fn inputs_of<'a>(record: &'a JobRecord, disc: &'a Disc) -> DocInputs<'a> {
+pub(crate) fn inputs_of<'a>(record: &'a JobRecord, disc: &'a Disc) -> DocInputs<'a> {
     static NO_FILES: BTreeMap<String, String> = BTreeMap::new();
     static NO_LINES: BTreeMap<(String, u32), Vec<String>> = BTreeMap::new();
     static NONE_UNREAD: BTreeMap<(String, u32), String> = BTreeMap::new();
@@ -127,7 +127,7 @@ fn built_with(
 }
 
 /// The document of `job` for `with`'s film, with `film_of`'s record of it and `folder`, the look for it.
-fn sheet_for_another(job: &JobRecord, disc: &Disc, folder: &WorkFolder, with: ReviewWith) -> ReviewDoc {
+pub(crate) fn sheet_for_another(job: &JobRecord, disc: &Disc, folder: &WorkFolder, with: ReviewWith) -> ReviewDoc {
     let record_of_it = film_of(119);
     build(&DocInputs { with, tmdb: Some(&record_of_it), folder: Some(folder), ..inputs_of(job, disc) }).unwrap()
 }
@@ -138,13 +138,13 @@ fn doc_of(record: &JobRecord, disc: &Disc, folder: Option<&WorkFolder>) -> Revie
 }
 
 /// The document of the job held for the folder.
-fn held_doc(folder: &WorkFolder) -> ReviewDoc {
+pub(crate) fn held_doc(folder: &WorkFolder) -> ReviewDoc {
     let disc = film_disc();
     doc_of(&held_for_the_folder(&disc), &disc, Some(folder))
 }
 
 /// The document of the filed job.
-fn filed_doc(folder: &WorkFolder) -> ReviewDoc {
+pub(crate) fn filed_doc(folder: &WorkFolder) -> ReviewDoc {
     let disc = film_disc();
     doc_of(&filed_job(&disc), &disc, Some(folder))
 }
@@ -646,7 +646,7 @@ fn the_settled_folder_of_another_film_asks_nothing() {
         assert!(point.answerable && point.reasons.is_empty(), "{point:?}");
         let text = render(&filed);
         assert!(text.contains(" Nothing is open.\n"), "{text}");
-        assert!(text.contains("\n   Found for this film: the folder F (2000).\n"), "{text}");
+        assert!(text.contains("\n   Found for this movie: the folder F (2000).\n"), "{text}");
         assert!(!text.contains("As it stands: the folder"), "{text}");
         assert_eq!(enter(&filed), "[Enter = take it]");
         assert_eq!(answer(&filed, "1"), using(named));

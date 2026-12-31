@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{ConnectError, TaskKind, UserStartError};
+use crate::{ConnectError, TaskKind, UserStartError, READ_EXECUTE};
 
 /// The SID (security identifier) of the LocalSystem account (design part 3.5). Def: T3-2. Use: T3-2, T3-11.
 pub const SYSTEM_SID: &str = "S-1-5-18";
@@ -79,19 +79,52 @@ pub fn folder_sddl(reader_sid: &str) -> String {
     format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;{reader_sid})")
 }
 
-/// The run folder's access list, which `scripts/engine-task.ps1` sets on `C:\lazymkv\run`: the data folder's, with
-/// read and execute for `owner_sid` instead of read, so that `lazymkvctl share-login` starts from a Command Prompt that
-/// is not elevated (OR-3; the owner's ruling "Add execute" of 2026-12-14 on whole-branch review C1). Execute adds no
-/// write right, and the owner's account could already read, and so copy and run, every program there.
-/// Def: OR-3. Use: OR-3.
-pub fn run_folder_sddl(owner_sid: &str) -> String {
-    format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;{owner_sid})")
-}
-
 /// Whether `owner_sid` may own the data folder: Administrators or SYSTEM, compared exactly (design part 3.5).
 /// Def: T3-2. Use: T3-3.
 pub fn owner_allowed(owner_sid: &str) -> bool {
     owner_sid == ADMINISTRATORS_SID || owner_sid == SYSTEM_SID
+}
+
+/// One entry of an access list as `win::token` reads it. An entry that neither allows nor forbids plainly has no rights
+/// and no account here, since each type lays them out in its own way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct AclEntry {
+    /// The entry's type: `PLAIN_ALLOW`, `PLAIN_DENY` or another.
+    pub(crate) kind: u8,
+    /// The entry's inheritance flags.
+    pub(crate) flags: u8,
+    /// The rights the entry allows or denies.
+    pub(crate) mask: u32,
+    /// The SID the entry names, in its string form.
+    pub(crate) sid: String,
+}
+
+/// winnt.h's `ACCESS_ALLOWED_ACE_TYPE`, a plain entry that allows.
+pub(crate) const PLAIN_ALLOW: u8 = 0;
+/// winnt.h's `ACCESS_DENIED_ACE_TYPE`, a plain entry that forbids.
+pub(crate) const PLAIN_DENY: u8 = 1;
+/// What any account may have in lazymkv's own folders: to read and to run, also as Windows' general rights
+/// `GENERIC_READ` and `GENERIC_EXECUTE`, which stand in an entry for what is made later.
+const HARMLESS: u32 = READ_EXECUTE | 0x8000_0000 | 0x2000_0000;
+
+/// What is wrong with the access list `list` of one of lazymkv's own folders or of something in it, as the words that
+/// follow its path; None when nothing is (the folder safety design, part 2; FS-6). No account but Administrators and
+/// SYSTEM may have a right beyond `HARMLESS`, by whichever plain entry: an inherited one, one of its own, or one that
+/// only says what is made below gets. The first such account is named. `list` is None when there is no list at all.
+/// Def: the folder safety design. Use: `win::folder`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn list_fault(list: Option<&[AclEntry]>) -> Option<String> {
+    let Some(list) = list else {
+        return Some("has no access list, so every program can change it".to_string());
+    };
+    list.iter().find_map(|entry| match entry.kind {
+        PLAIN_ALLOW if entry.mask & !HARMLESS != 0 && !owner_allowed(&entry.sid) => {
+            Some(format!("can be changed by {}, which is neither Administrators nor SYSTEM", entry.sid))
+        }
+        PLAIN_ALLOW | PLAIN_DENY => None,
+        _ => Some("has an access list that can't be judged".to_string()),
+    })
 }
 
 /// A token's elevation type (design part 3.2): `Default` has no linked token (UAC, User Account Control, off, or a
@@ -324,16 +357,6 @@ mod tests {
         );
     }
 
-    /// OR-3, the owner's ruling on review C1: the run folder's list is the data folder's with execute added for the
-    /// owner, and nothing else changed.
-    #[test]
-    fn the_run_folder_descriptor_adds_execute_for_the_owner() {
-        assert_eq!(
-            run_folder_sddl(OWN),
-            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;S-1-5-21-1000-2000-3000-1001)"
-        );
-    }
-
     /// The user may read the folder in Task Scheduler and start what is in it, and make, change and remove nothing
     /// there. The owner is named, since an owner can change the list.
     #[test]
@@ -351,6 +374,84 @@ mod tests {
         assert!(!owner_allowed(OWN));
         assert!(!owner_allowed("S-1-5-32-545")); // the Users group
         assert!(!owner_allowed(""));
+    }
+
+    fn entry(kind: u8, flags: u8, mask: u32, sid: &str) -> AclEntry {
+        AclEntry { kind, flags, mask, sid: sid.to_string() }
+    }
+
+    fn changed_by(sid: &str) -> Option<String> {
+        Some(format!("can be changed by {sid}, which is neither Administrators nor SYSTEM"))
+    }
+
+    /// The `FA` and `FR` of SDDL.
+    const ALL: u32 = 0x001F_01FF;
+    const READ: u32 = 0x0012_0089;
+    const USERS: &str = "S-1-5-32-545";
+    const CREATOR_OWNER: &str = "S-1-3-0";
+
+    #[test]
+    fn the_list_that_lazymkv_sets_has_no_fault() {
+        // As `folder_sddl` has them, on the folder and as a file in it inherits them.
+        for flags in [0x03, 0x10] {
+            let list = [(SYSTEM_SID, ALL), (ADMINISTRATORS_SID, ALL), (OWN, READ)];
+            assert_eq!(list_fault(Some(&list.map(|(sid, mask)| entry(PLAIN_ALLOW, flags, mask, sid)))), None);
+        }
+    }
+
+    #[test]
+    fn others_may_have_no_right_but_to_read_and_to_run() {
+        // To list or read, to read the two kinds of attributes, to run, to read the list and to wait; then the general
+        // rights to read and to run.
+        let harmless = [0x1, 0x8, 0x20, 0x80, 0x2_0000, 0x10_0000, 0x8000_0000, 0x2000_0000];
+        for sid in [OWN, OTHER, USERS, "S-1-1-0", CREATOR_OWNER] {
+            for right in (0..32).map(|bit| 1u32 << bit) {
+                // Its own, for what is made in a folder too, for that alone, and inherited.
+                for flags in [0, 0x03, 0x0B, 0x10, 0x1B] {
+                    let expected = if harmless.contains(&right) { None } else { changed_by(sid) };
+                    let list = [entry(PLAIN_ALLOW, flags, right, sid)];
+                    assert_eq!(list_fault(Some(&list)), expected, "{sid} {right:#x} {flags:#x}");
+                    let with_reading = [entry(PLAIN_ALLOW, flags, right | READ, sid)];
+                    assert_eq!(list_fault(Some(&with_reading)), expected, "{sid} {right:#x} {flags:#x}");
+                }
+            }
+            let all_harmless = harmless.iter().fold(0, |all, right| all | right);
+            assert_eq!(list_fault(Some(&[entry(PLAIN_ALLOW, 0, all_harmless, sid)])), None);
+        }
+    }
+
+    #[test]
+    fn administrators_and_system_may_have_every_right() {
+        let list = [ADMINISTRATORS_SID, SYSTEM_SID].map(|sid| entry(PLAIN_ALLOW, 0x03, u32::MAX, sid));
+        assert_eq!(list_fault(Some(&list)), None);
+    }
+
+    #[test]
+    fn no_list_is_a_fault_and_an_empty_one_is_none() {
+        assert_eq!(list_fault(None).as_deref(), Some("has no access list, so every program can change it"));
+        assert_eq!(list_fault(Some(&[])), None);
+    }
+
+    /// An entry that forbids is passed over and makes up for none that allows.
+    #[test]
+    fn an_entry_that_forbids_changes_nothing() {
+        let forbids = entry(PLAIN_DENY, 0, u32::MAX, OWN);
+        assert_eq!(list_fault(Some(std::slice::from_ref(&forbids))), None);
+        assert_eq!(list_fault(Some(&[forbids, entry(PLAIN_ALLOW, 0, ALL, OWN)])), changed_by(OWN));
+    }
+
+    #[test]
+    fn an_entry_of_another_type_cannot_be_judged() {
+        for kind in 2..=u8::MAX {
+            let list = [entry(PLAIN_ALLOW, 0, ALL, SYSTEM_SID), entry(kind, 0, 0, "")];
+            assert_eq!(list_fault(Some(&list)).as_deref(), Some("has an access list that can't be judged"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_first_account_with_too_much_is_named() {
+        let list = [(OWN, READ), (USERS, ALL), (OTHER, ALL)].map(|(sid, mask)| entry(PLAIN_ALLOW, 0, mask, sid));
+        assert_eq!(list_fault(Some(&list)), changed_by(USERS));
     }
 
     #[test]

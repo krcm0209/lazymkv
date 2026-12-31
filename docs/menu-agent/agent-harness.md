@@ -118,7 +118,7 @@ second column.
 | `menu map: not made: the menu runtime beside the engine can be changed without administrator rights` | An ordinary user can write the `menu-runtime` folder beside the engine or something in it, or there is a link in it, or it cannot be read. A runtime that you name yourself is not held to this | Make the folder and all in it writable only by administrators, with no link in it |
 | `menu map: not made: the menu runtime file cannot be read: <sentence>` | The runtime file, named or beside the engine, is not there, is not of its form or holds something that is refused; the sentence says what | Mend the file; the sentences are in `docs/menu-agent/menu-command.md` ("The sentences of a file that does not read") |
 | `menu map: not made: <program> is not beside the engine`, with `lazymkv-menu-run`, `lazymkv-menu` or `lazymkv-ocr`, and with a runtime file of the second form also `lazymkv-menu-launch` | That program's file is not in the engine's folder | Put the programs of a release (or of a source build) in the engine's folder; the release package holds all six, no release has been published yet, and `CONTRIBUTING.md` says how to build them |
-| `menu map: not made: <program> can be changed without administrator rights`, with the same names | An ordinary user can write the file or its folder, so a program started for you could be swapped | Make the engine's folder writable only by administrators (`scripts/engine-task.ps1` shows the access list) |
+| `menu map: not made: <program> can be changed without administrator rights`, with the same names | An ordinary user can write the file or its folder, so a program started for you could be swapped | Make the engine's folder writable only by administrators; lazymkv's Setup installs it that way |
 | `menu map: not made: no Java 8 was found: no Java was found` | `tool_paths.java` names a file that is not there: when it is set, no other Java is looked for. Or it is not set, and neither the registry nor a `PATH` folder names a Java; one on `PATH` that an ordinary user can change is passed over | When the setting is set, correct it or empty it. Else install a 64-bit Java 8 and restart the engine, or name one in `tool_paths.java` |
 | `menu map: not made: no Java 8 was found: found Java <version>` | The Java that was looked at first is not a Java 8. When `tool_paths.java` is set, that is the Java it names, and no other is looked for | When the setting is set, name a Java 8 in it or empty it. Else install a 64-bit Java 8 and restart the engine |
 | `menu map: not made: no Java 8 was found: the Java 8 found is not 64-bit` | It is a 32-bit Java 8 | When `tool_paths.java` names it, name a 64-bit one there or empty the setting. Else install the 64-bit one and restart the engine |
@@ -441,6 +441,10 @@ icacls "C:\Tools\my-runtime" /grant "*S-1-15-2-...:(OI)(CI)(RX)"
 ```
 
 ## Taking the mode's set-up away
+
+If lazymkv's Setup installed lazymkv, removing lazymkv does this for you. The uninstaller runs `menu-remove` with your
+ordinary rights, and also `menu-remove --runs` when you answer "Yes" to the question about your settings
+([the installer's notes](../phase5/installer.md)). The commands below are for doing it by hand.
 
 ```text
 lazymkvctl menu-remove
