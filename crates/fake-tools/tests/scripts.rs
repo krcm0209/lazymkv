@@ -1162,6 +1162,15 @@ fn setup_procedure<'a>(code: &[&'a str], head: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Inno Setup takes each line that begins with `[` for the head of a section, in the code too, and compiles nothing
+/// when it is not one. So a list in the code must not begin a line. Textual, on every system.
+#[test]
+fn only_the_head_of_a_section_begins_with_a_bracket() {
+    let script = setup_script();
+    let heads: Vec<&str> = script.iter().map(String::as_str).filter(|line| line.starts_with('[')).collect();
+    assert_eq!(heads, ["[Setup]", "[Messages]", "[Dirs]", "[Files]", "[Icons]", "[InstallDelete]", "[Code]"]);
+}
+
 /// Setup and the removal delete only files they name: no section and no word of Inno Setup's that takes a whole folder,
 /// and no wildcard where something is deleted. The release's files are taken by one wildcard alone, since `tree.ps1`
 /// has their list. Textual, on every system.
@@ -1305,6 +1314,9 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
     assert!(icon.is_file(), "{} is not there", icon.display());
 }
 
+/// The title of the box that asks what to do about a disc in work, as it stands in the script.
+const BOX_TITLE: &str = "'lazymkv is working on a disc'";
+
 /// What Setup and the uninstaller say themselves is in their script once, in the plan's words, and what `lazymkvctl
 /// setup` and `lazymkv.exe` say is not: their sentences are shown as they come. The one exception is two words of
 /// `setup start`, by which the script knows an engine that is still starting. Every stop names the program to watch, or
@@ -1331,10 +1343,20 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
         "'A part of lazymkv is missing, so it can''t be removed. Run its Setup again, then remove it.'",
         "'Also delete your settings, lazymkv''s list of discs, and the stored passwords?'",
         "'Your movies and shows stay where they are in any case, and so do unfinished rips.'",
+        BOX_TITLE,
+        "'Stop now'#10'The disc in work is given up. You can put it in again later.'",
+        "'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'",
+        "'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.'",
+        "'lazymkv gives up the disc and stops. This can take some minutes.'",
+        "'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'",
+        "'Nothing was removed, and lazymkv goes on with the disc.'",
+        "'lazymkv did not say whether it stopped.'",
     ] {
         assert_eq!(code.matches(sentence).count(), 1, "{sentence}");
     }
     assert!(code.contains("'Starting lazymkv'"));
+    // The title of the box has words of a sentence that `setup stop` says.
+    let code = code.replace(BOX_TITLE, "");
     for theirs in ["has stopped", "working on a disc", "lazymkv runs", "did not start.", "was here before",
                    "data folder of its own", "set itself up", "can be removed", "is installed for", "to be deleted"] {
         assert!(!code.contains(theirs), "a sentence of our programs: {theirs}");
@@ -1348,6 +1370,134 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
 
     let stops = code.matches("setup stop").count();
     assert!(stops > 0 && stops == code.matches("setup stop --watch ").count(), "a stop without --watch");
+}
+
+/// The box about a disc in work has the sentence of `setup stop` and its own buttons, and only a removal can stop at
+/// once. Every other way out of it is "Not now": Esc, X, and 0 for a box that could not be shown. Textual, on every
+/// system.
+#[test]
+fn a_disc_in_work_is_given_up_only_by_the_button_that_says_so() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let body = setup_procedure(&code, "function AskAboutDisc(const Removal: Boolean; const Said: String): String;");
+    let body = body.join(" ");
+    for part in [
+        "Result := ''; if Removal then Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_YESNOCANCEL, \
+         ['Wait', 'Stop now'#10'The disc in work is given up. You can put it in again later.', 'Not now'], 0) else \
+         Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_OKCANCEL, ['Wait', 'Not now'], 0);",
+        "if (Button = IDOK) or (Button = IDYES) then Result := '--wait' else if Button = IDNO then Result := \
+         '--force'; end;",
+    ] {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+    }
+    assert_eq!(body.matches("Result := ").count(), 3, "{body}");
+    let whole = code.join(" ");
+    assert_eq!(whole.matches("TaskDialogMsgBox(").count(), 2, "a box of its own elsewhere");
+    assert!(whole.contains(&format!("DiscInWork = {BOX_TITLE};")), "the title");
+}
+
+/// After code 3 nothing was stopped, and a silent run ends there. "Not now" in the box leaves lazymkv alone. From the
+/// moment a stop is on its way, lazymkv has to be started again whatever comes back, "Not now" in the waiting window
+/// too, since the engine can end in that very second (Review Focus 1). Textual, on every system.
+#[test]
+fn lazymkv_is_started_again_after_every_stop_that_was_on_its_way() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let body = setup_procedure(&code, "function StopIt(const Removal: Boolean): String;");
+    let at = |start: &str| -> usize {
+        let found: Vec<usize> = (0..body.len()).filter(|at| body[*at].starts_with(start)).collect();
+        assert_eq!(found.len(), 1, "{start}: {body:?}");
+        found[0]
+    };
+    let places = [
+        "MustStart := True;",
+        "RunOurs(Ctl, 'setup stop --watch ' + IntToStr(GetCurrentProcessId) + Remove, Code, Said);",
+        "if Code = 3 then begin",
+        "MustStart := False;",
+        "if not Quiet then begin",
+        "Way := AskAboutDisc(Removal, Said);",
+        "MustStart := Way <> '';",
+        "GoesOn := WaitForStop('--force' + Remove,",
+        "GoesOn := WaitForStop('--wait' + Remove,",
+        "if not GoesOn then begin",
+        "if Code <> 0 then",
+    ]
+    .map(at);
+    assert!(places.is_sorted(), "{places:?} of {body:?}");
+    assert_eq!(body.iter().filter(|line| line.contains("MustStart")).count(), 3, "{body:?}");
+    let whole = body.join(" ");
+    for part in [
+        "GoesOn := False; if Way = '--force' then",
+        "'lazymkv gives up the disc and stops. This can take some minutes.', False, Code, Said) else if Way <> '' then",
+        "GoesOn := WaitForStop('--wait' + Remove, Text, True, Code, Said);",
+        "if not GoesOn then begin Code := 3;",
+    ] {
+        assert_eq!(whole.matches(part).count(), 1, "{part}: {whole}");
+    }
+}
+
+/// IN-R9: `lazymkvctl` is not waited for. A timer looks at its answer file while the waiting window is open, and ends
+/// with the window. The file has a name of its own each time and lies in the run's own folder. A program that did not
+/// start, or gave no answer, has failed. Textual, on every system.
+#[test]
+fn the_waiting_window_looks_for_the_answer_and_ends_its_timer() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let head = "function WaitForStop(const Words, Text: String; const MayEnd: Boolean; var Code: Integer; var Said: \
+                String): Boolean;";
+    let body = setup_procedure(&code, head);
+    let whole = body.join(" ");
+    for part in [
+        "AnswerFiles := AnswerFiles + 1; AnswerFile := ExpandConstant('{tmp}\\stop-') + IntToStr(AnswerFiles) + \
+         '.txt';",
+        "' ' + Words + ' --answer \"' + AnswerFile + '\"';",
+        "if not Exec(Ctl, All, '', SW_HIDE, ewNoWait, Code) then begin",
+        "Code := 1; Said := CouldNotRun(Ctl); Exit; end;",
+        "Timer := SetTimer(0, 0, 500, CreateCallback(@LookForAnswer)); if Timer = 0 then RaiseException(",
+        "try WaitForm.ShowModal; finally KillTimer(0, Timer); end;",
+        "finally WaitForm.Free; WaitForm := nil; WaitButton := nil; end; except Log(",
+        "Code := StrToIntDef(Answer[0], 1);",
+        "end else begin Code := 1; EndTheStop; end;",
+        "Result := not NotNow;",
+    ] {
+        assert_eq!(whole.matches(part).count(), 1, "{part}: {whole}");
+    }
+    let code = code.join(" ");
+    for once in ["SetTimer(0", "KillTimer(0", "ShowModal", "'.end', '', False)", "--answer"] {
+        assert_eq!(code.matches(once).count(), 1, "{once}");
+    }
+}
+
+/// The waiting window closes only when the look for the answer says so. X and Esc are "Not now", which writes the file
+/// that ends `lazymkvctl` and waits for its end, 15 seconds at most. Without the button nothing ends the wait. The
+/// timer's procedure lets no exception out, does nothing without a window, and a file that never comes ends the wait
+/// after 30 seconds. Textual, on every system.
+#[test]
+fn the_waiting_window_closes_only_with_an_answer_or_after_not_now() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let body = |head: &str| setup_procedure(&code, head).join(" ");
+    let look = body("procedure LookForAnswer(Wnd: HWND; Msg: UINT; Id: UINT_PTR; Time: DWORD);");
+    for part in [
+        "begin if WaitForm = nil then Exit; try Looks := Looks + 1; if LoadStringsFromFile(AnswerFile, Answer) then \
+         WaitOver := True else if NotNow then WaitOver := Looks >= 30 else WaitOver := (Looks >= 60) and not \
+         FileExists(AnswerFile); except",
+        "WaitOver := True; end; if WaitOver then WaitForm.Close; end;",
+    ] {
+        assert_eq!(look.matches(part).count(), 1, "{part}: {look}");
+    }
+    let close = body("procedure MayItClose(Sender: TObject; var CanClose: Boolean);");
+    assert!(close.contains("begin CanClose := WaitOver; if not WaitOver then PressNotNow(Sender); end;"), "{close}");
+    let press = body("procedure PressNotNow(Sender: TObject);");
+    assert!(press.contains("begin if NotNow or (WaitButton = nil) then Exit;"), "{press}");
+    for part in ["NotNow := True;", "Looks := 0;", "WaitButton.Enabled := False;", "EndTheStop;"] {
+        assert_eq!(press.matches(part).count(), 1, "{part}: {press}");
+    }
+    let whole = code.join(" ");
+    for once in ["WaitForm.Close;", "WaitForm.OnCloseQuery := @MayItClose;", "WaitButton.OnClick := @PressNotNow;",
+                 "WaitButton.Cancel := True;", "if not MayEnd then WaitForm.BorderIcons := [];"] {
+        assert_eq!(whole.matches(once).count(), 1, "{once}");
+    }
 }
 
 /// After an installation that was broken off, lazymkv is started before the box that says so, which waits for a click.

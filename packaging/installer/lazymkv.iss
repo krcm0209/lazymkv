@@ -16,6 +16,10 @@
 ; with nothing changed; 5 for files that could not be replaced; or 100 and 101 (NoTasks and NotStarted). Inno Setup's
 ; other codes stay possible, such as 1 for a wrong Windows, 2 for Cancel, and 3 and 4 for a fatal error.
 ;
+; While lazymkv works on a disc, a box asks whether to wait for it, and a small window then stands there until lazymkv
+; has stopped or somebody presses "Not now". That ends the run as a refusal does. A silent run asks nothing and never
+; waits: a disc in work refuses it.
+;
 ; The uninstaller runs the same code (the design, 5.7). It looks, asks whether the user's data goes too, stops lazymkv
 ; and removes the tasks. Then lazymkvctl setup undo deletes what lazymkv made itself, and Inno Setup the files. It has
 ; two codes: 0, and 1 for a removal that was broken off, with no file deleted. A silent one asks nothing. It keeps the
@@ -126,6 +130,8 @@ const
   NoTasks = 100;
   // The files and the tasks are there, and the engine did not start.
   NotStarted = 101;
+  // The title of the box while a disc is in work.
+  DiscInWork = 'lazymkv is working on a disc';
 
 var
   // The lazymkvctl.exe that this run calls: for Setup the new one, which it unpacks into its own temporary folder, and
@@ -148,8 +154,24 @@ var
   DataToo: Boolean;
   // What a removal could not delete beside the files, one line each.
   NotDeleted: String;
+  // The small window that waits for lazymkvctl, nil while there is none, and its button, nil while it has none.
+  WaitForm: TSetupForm;
+  WaitButton: TNewButton;
+  // The file in which lazymkvctl answers that window, how many names for it this run has used, and its lines.
+  AnswerFile: String;
+  AnswerFiles: Integer;
+  Answer: TArrayOfString;
+  // How often the window has looked for the answer, since it opened or since "Not now".
+  Looks: Integer;
+  // Whether "Not now" was pressed in that window, and whether it may close.
+  NotNow, WaitOver: Boolean;
 
 function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function SetTimer(Wnd: HWND; Id: UINT_PTR; Elapse: UINT; Proc: NativeInt): UINT_PTR;
+external 'SetTimer@user32.dll stdcall';
+
+function KillTimer(Wnd: HWND; Id: UINT_PTR): BOOL; external 'KillTimer@user32.dll stdcall';
 
 // Shows which step runs. Setup shows it on StepPage before the files and above the bar after them, and only one of the
 // two is ever seen. The uninstaller has one window, and none before usUninstall and after the files: the line is then
@@ -229,26 +251,214 @@ begin
   RunOurs(Ctl, 'setup start', Code, Said);
 end;
 
+// Asks what to do about the disc in work. Said is lazymkvctl's sentence about it. The result is the switch for another
+// stop, or '' for "Not now". Esc, X and a box that could not be shown mean "Not now" too.
+function AskAboutDisc(const Removal: Boolean; const Said: String): String;
+var
+  Button: Integer;
+begin
+  Result := '';
+  if Removal then
+    Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_YESNOCANCEL, ['Wait',
+      'Stop now'#10'The disc in work is given up. You can put it in again later.', 'Not now'], 0)
+  else
+    Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_OKCANCEL, ['Wait', 'Not now'], 0);
+  Log('The box about the disc in work gave ' + IntToStr(Button));
+  if (Button = IDOK) or (Button = IDYES) then
+    Result := '--wait'
+  else if Button = IDNO then
+    Result := '--force';
+end;
+
+// Asks the lazymkvctl that answers in AnswerFile to end. It looks for this file four times a second.
+procedure EndTheStop;
+begin
+  if not SaveStringToFile(AnswerFile + '.end', '', False) then
+    Log('This file could not be written: ' + AnswerFile + '.end');
+end;
+
+// "Not now" in the waiting window. The window stays until lazymkvctl has ended, or lazymkv would be started while it
+// is still asked to stop.
+procedure PressNotNow(Sender: TObject);
+begin
+  if NotNow or (WaitButton = nil) then
+    Exit;
+  Log('"Not now" was pressed.');
+  NotNow := True;
+  Looks := 0;
+  WaitButton.Enabled := False;
+  EndTheStop;
+end;
+
+// Asked before the waiting window closes, whoever closes it. X and Esc are "Not now".
+procedure MayItClose(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose := WaitOver;
+  if not WaitOver then
+    PressNotNow(Sender);
+end;
+
+// Windows calls this twice a second while the waiting window is open, and perhaps once more after KillTimer. The answer
+// can be read as soon as lazymkvctl has ended. After "Not now" that has 15 seconds, and the file itself has 30 to
+// appear. An exception must neither get out nor leave the window open.
+procedure LookForAnswer(Wnd: HWND; Msg: UINT; Id: UINT_PTR; Time: DWORD);
+begin
+  if WaitForm = nil then
+    Exit;
+  try
+    Looks := Looks + 1;
+    if LoadStringsFromFile(AnswerFile, Answer) then
+      WaitOver := True
+    else if NotNow then
+      WaitOver := Looks >= 30
+    else
+      WaitOver := (Looks >= 60) and not FileExists(AnswerFile);
+  except
+    Log('The look for the answer failed: ' + GetExceptionMessage);
+    WaitOver := True;
+  end;
+  if WaitOver then
+    WaitForm.Close;
+end;
+
+// Runs lazymkvctl setup stop with Words and shows a small window with Text until it has ended, which can take hours.
+// With MayEnd the window has the button "Not now". Without it nobody can close the window. False when "Not now" was
+// pressed. Code and Said are as those of RunOurs, and a program that ended without an answer has failed too.
+function WaitForStop(const Words, Text: String; const MayEnd: Boolean; var Code: Integer; var Said: String): Boolean;
+var
+  All: String;
+  Timer: UINT_PTR;
+  Shown: TNewStaticText;
+  Height, At: Integer;
+begin
+  Result := True;
+  Said := '';
+  SetArrayLength(Answer, 0);
+  Looks := 0;
+  NotNow := False;
+  WaitOver := False;
+  // No name twice, since the file that ends one stop would end the next one too.
+  AnswerFiles := AnswerFiles + 1;
+  AnswerFile := ExpandConstant('{tmp}\stop-') + IntToStr(AnswerFiles) + '.txt';
+  All := 'setup stop --watch ' + IntToStr(GetCurrentProcessId) + ' ' + Words + ' --answer "' + AnswerFile + '"';
+  Log('Running ' + Ctl + ' ' + All);
+  if not Exec(Ctl, All, '', SW_HIDE, ewNoWait, Code) then begin
+    Log('It could not be started. Windows gave the code ' + IntToStr(Code) + ': ' + SysErrorMessage(Code));
+    Code := 1;
+    Said := CouldNotRun(Ctl);
+    Exit;
+  end;
+  try
+    // Room for three lines of text, and the button below them.
+    Height := 72;
+    if MayEnd then
+      Height := 108;
+    WaitForm := CreateCustomForm(400, Height, True, True);
+    try
+      WaitForm.OnCloseQuery := @MayItClose;
+      if not MayEnd then
+        WaitForm.BorderIcons := [];
+      Shown := TNewStaticText.Create(WaitForm);
+      Shown.Parent := WaitForm;
+      Shown.Left := ScaleX(16);
+      Shown.Top := ScaleY(16);
+      Shown.Width := WaitForm.ClientWidth - ScaleX(2 * 16);
+      Shown.WordWrap := True;
+      Shown.Caption := Text;
+      if MayEnd then begin
+        WaitButton := TNewButton.Create(WaitForm);
+        WaitButton.Parent := WaitForm;
+        WaitButton.Caption := 'Not now';
+        WaitButton.Width := WaitForm.CalculateButtonWidth([WaitButton.Caption]);
+        WaitButton.Height := ScaleY(23);
+        WaitButton.Left := WaitForm.ClientWidth - ScaleX(16) - WaitButton.Width;
+        WaitButton.Top := WaitForm.ClientHeight - ScaleY(12) - WaitButton.Height;
+        WaitButton.Cancel := True;
+        WaitButton.OnClick := @PressNotNow;
+      end;
+      if IsUninstaller then begin
+        WaitForm.Caption := UninstallProgressForm.Caption;
+        WaitForm.FlipAndCenterIfNeeded(True, UninstallProgressForm, False);
+      end else begin
+        WaitForm.Caption := WizardForm.Caption;
+        WaitForm.FlipAndCenterIfNeeded(True, WizardForm, False);
+      end;
+      Timer := SetTimer(0, 0, 500, CreateCallback(@LookForAnswer));
+      if Timer = 0 then
+        RaiseException('Windows gave no timer.');
+      try
+        WaitForm.ShowModal;
+      finally
+        KillTimer(0, Timer);
+      end;
+    finally
+      WaitForm.Free;
+      WaitForm := nil;
+      WaitButton := nil;
+    end;
+  except
+    Log('The waiting window failed: ' + GetExceptionMessage);
+  end;
+  if GetArrayLength(Answer) > 0 then begin
+    Code := StrToIntDef(Answer[0], 1);
+    for At := 1 to GetArrayLength(Answer) - 1 do begin
+      if At > 1 then
+        Said := Said + #13#10;
+      Said := Said + Answer[At];
+    end;
+  end else begin
+    // One that still runs, or that Windows starts only now, must not stop lazymkv later.
+    Code := 1;
+    EndTheStop;
+  end;
+  if (Code <> 0) and (Said = '') then
+    Said := 'lazymkv did not say whether it stopped.';
+  Log('The wait ended with the code ' + IntToStr(Code) + ': ' + Said);
+  Result := not NotNow;
+end;
+
 // Stops lazymkv, for an update or, with Removal, for its removal. '' when it has stopped, else the sentence to end
-// with. The caller then calls StartAgain, since a stop that failed can have ended a part of lazymkv.
+// with. The caller then calls StartAgain, since a stop that failed can have ended a part of lazymkv. Each lazymkvctl
+// ends when this program does, and the engine then takes a waiting stop back.
 function StopIt(const Removal: Boolean): String;
 var
-  Words, Said: String;
+  Remove, Text, Way, Said: String;
   Code: Integer;
+  GoesOn: Boolean;
 begin
   Result := '';
   ShowLine('Stopping lazymkv');
-  // It ends when this program does, and the engine then takes a waiting stop back.
-  Words := 'setup stop --watch ' + IntToStr(GetCurrentProcessId);
-  if Removal then
-    Words := Words + ' --remove';
+  Remove := '';
+  Text := 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.';
+  if Removal then begin
+    Remove := ' --remove';
+    Text := 'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.';
+  end;
   MustStart := True;
-  RunOurs(Ctl, Words, Code, Said);
+  RunOurs(Ctl, 'setup stop --watch ' + IntToStr(GetCurrentProcessId) + Remove, Code, Said);
+  if Code = 3 then begin
+    // It works on a disc, so nothing was stopped.
+    MustStart := False;
+    if not Quiet then begin
+      Way := AskAboutDisc(Removal, Said);
+      // This stop may end lazymkv, also in the very second in which "Not now" is pressed.
+      MustStart := Way <> '';
+      GoesOn := False;
+      if Way = '--force' then
+        GoesOn := WaitForStop('--force' + Remove,
+          'lazymkv gives up the disc and stops. This can take some minutes.', False, Code, Said)
+      else if Way <> '' then
+        GoesOn := WaitForStop('--wait' + Remove, Text, True, Code, Said);
+      if not GoesOn then begin
+        Code := 3;
+        Said := 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.';
+        if Removal then
+          Said := 'Nothing was removed, and lazymkv goes on with the disc.';
+      end;
+    end;
+  end;
   if Code <> 0 then
     Result := Said;
-  // It works on a disc, so nothing was stopped.
-  if Code = 3 then
-    MustStart := False;
 end;
 
 // Looks whether lazymkv can be installed here, and changes nothing. '' when it can, else the sentence to end with.
