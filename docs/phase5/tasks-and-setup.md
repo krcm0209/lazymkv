@@ -66,7 +66,8 @@ starting." is code 0. If no engine appears within 30 seconds, or one that ran en
 
 Since pull request 5 it asks for the start again every 5 seconds while no new engine was seen, since Windows takes a
 start of a task whose program has just ended and does nothing (IN-E1). An engine that ran before the start is the old
-one until it is gone.
+one until it is gone. While it is there, a start that Windows refuses is no failure: somebody may have started that
+engine by hand, or switched the task off, and what counts is whether it answers.
 
 **`undo [--all]`** does nothing while the engine or the app runs. It starts `lazymkvctl menu-remove` with the user's
 ordinary rights (up to 2 minutes), then deletes the app's files by name. With `--all` it also starts

@@ -30,13 +30,15 @@ pub(crate) enum Started {
 /// Starts the engine's task and looks every half second whether the engine answers with the version `this`. Windows
 /// takes the start of a task whose program still runs, also one that just ended, and does nothing. So the start is
 /// asked for again until a new engine is there. An engine that ran before the start is the old one until it is gone.
+/// While it is there a start that Windows refuses is no failure, since somebody may have started it without the task.
 pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Started {
     // The loop reports an error of this look.
     let mut old = pc.running().is_ok_and(|running| running.engine);
     let from = pc.unix();
     let start_task = || pc.start_engine().map_err(|detail| format!("Windows did not start its task: {detail}"));
-    if let Err(reason) = start_task() {
-        return Started::Failed(reason);
+    match start_task() {
+        Err(reason) if !old => return Started::Failed(reason),
+        _ => {}
     }
     let mut began = pc.now();
     let mut asked = began;
@@ -277,6 +279,22 @@ mod tests {
         assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
         assert!(pc.now() >= secs(31) && pc.now() < secs(33), "{:?}", pc.now());
         assert_eq!(pc.engine_starts.get(), 7, "at 0, then at 1.5 seconds and every 5 seconds from there");
+    }
+
+    /// Somebody switched the task off, or started the engine by hand: lazymkv runs all the same.
+    #[test]
+    fn a_refused_start_is_no_failure_while_an_engine_answers() {
+        let pc = FakePc { start: Err("the task is switched off".into()), ..runs(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(2, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.now(), secs(1), "two looks without an answer");
+    }
+
+    #[test]
+    fn a_refused_start_is_a_failure_once_the_old_engine_is_gone() {
+        let pc = FakePc { start: Err("the task is switched off".into()), ..ending() };
+        let said = Started::Failed("Windows did not start its task: the task is switched off".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+        assert_eq!(pc.now(), Duration::from_millis(1500), "the old engine's end");
     }
 
     #[test]
