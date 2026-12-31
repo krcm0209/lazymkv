@@ -476,8 +476,8 @@ From the plan:
 
 - Drive letters that stand for a network folder, the helper with ordinary rights that stores a secret, and Windows' own
   dialog for a folder.
-- MakeMKV's five messages about its key (six since 2026-12-31, with `5053`) and the words for them. They share `licence_refused` now. "MakeMKV accepts its
-  key." becomes a line of its own.
+- MakeMKV's five messages about its key (six since 2026-12-31, with `5053`) and the words for them. They share
+  `licence_refused` now. "MakeMKV accepts its key." becomes a line of its own.
 - Whether the wait for `check_value` is felt (EP-R20): it waits its turn behind the check that runs.
 - A test of Windows' own message, from pull request 3.
 

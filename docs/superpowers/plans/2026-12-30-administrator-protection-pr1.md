@@ -353,9 +353,9 @@ fn passwords_that_stay_with_the_user_are_named() {
   - `docs/superpowers/specs/2026-10-21-phase-2-engine-design.md:220`: the list of codes gets `5053`; 9.6 names `setup forget`.
   - `docs/superpowers/specs/2026-12-29-installer-design.md`: "As built" at 5.6 and 5.7.
   - `docs/superpowers/specs/2026-12-27-tray-app-design.md:275`: a PC without key and trial prints `5053`, so there are six messages.
-- [ ] **Step 4: Shared notes** for the installer's session and the app's: `setup forget`, `5053`, and that Setup itself runs as the hidden account, so its script must use no folder or registry part of "the user".
+- [x] **Step 4: Shared notes** for the installer's session and the app's: `setup forget`, `5053`, and that Setup itself runs as the hidden account, so its script must use no folder or registry part of "the user".
 - [ ] **Step 5: Draft pull request**, CI green on three systems, `app.yml` and the release's dry run among it.
-- [ ] **Step 6: A review of the whole branch** by a fresh Opus reviewer with this plan. It builds nothing. It looks above all for a place that still takes its own account and means the user, for the reverse, and for a way in which an ordinary program chooses what a raised one writes. Fix what is real.
+- [x] **Step 6: A review of the whole branch** by a fresh Opus reviewer with this plan. It builds nothing. It looks above all for a place that still takes its own account and means the user, for the reverse, and for a way in which an ordinary program chooses what a raised one writes. Fix what is real.
 
 ### Task 8: The sitting at the spare PC
 

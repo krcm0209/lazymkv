@@ -13,8 +13,8 @@ use crate::{argument_error, Env};
 
 /// Where `share-login` stores a share's login, and how it hides the password as the owner types it (OR-3): the store
 /// is Credential Manager on Windows, and `echo(false)` turns the console's echo of typed input off, `echo(true)` on
-/// again; `echo` does nothing when standard input is not a console. `runs_as_the_user` says whether this program has the
-/// account of the user behind it, whose store is the one the engine reads. Def: OR-3. Use: OR-3.
+/// again; `echo` does nothing when standard input is not a console. `runs_as_the_user` says whether this program has
+/// the account of the user behind it, whose store is the one the engine reads. Def: OR-3. Use: OR-3.
 pub struct Vault<'a> {
     /// Where the login is stored.
     pub secrets: &'a dyn SecretStore,
@@ -29,9 +29,9 @@ pub struct Vault<'a> {
 /// Use: OR-3.
 pub const NO_VAULT: &str = "lazymkvctl share-login: no Credential Manager exists in this build";
 
-/// What `share-login` says, with exit 1, where a login it stored would not be the one the engine reads, or where nothing
-/// can be stored: before its first prompt when this program does not run as the user (Administrator protection), and
-/// after the store refused with `NO_LOGON_SESSION`.
+/// What `share-login` says, with exit 1, where a login it stored would not be the one the engine reads, or where
+/// nothing can be stored: before its first prompt when this program does not run as the user (Administrator
+/// protection), and after the store refused with `NO_LOGON_SESSION`.
 const CANNOT_STORE: &str = "lazymkvctl share-login: this prompt cannot store a login; \
     run lazymkvctl share-login in a Command Prompt that is not elevated";
 
