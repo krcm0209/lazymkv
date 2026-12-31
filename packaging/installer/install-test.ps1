@@ -345,6 +345,11 @@ function Test-Update {
 
     Write-Step "Setup beside a stranger's task, whose folder it needs"
     Invoke-Schtasks @('/Create', '/TN', 'lazymkv\theirs', '/TR', 'cmd.exe /c exit', '/SC', 'ONCE', '/ST', '23:59', '/F')
+    # By these rights lazymkv tells its own folder from a stranger's. In its own the other task would not matter.
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    # 7 is the owner, the group and the access list.
+    Write-Host "  the folder's rights: $($service.GetFolder('\lazymkv').GetSecurityDescriptor(7))"
     $said = Invoke-Setup $Setup 100
     Assert-Said $said 'something else: theirs'
     Assert-Files

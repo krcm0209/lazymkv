@@ -13,10 +13,11 @@
 //! `packaging/release/earlier.ps1`, which holds `packaging/release/retired.txt` against the earlier releases, is
 //! parsed on Windows, and the two functions it judges with, which `tree.ps1` has, are called there. That both files are
 //! there is checked on every system.
-//! `packaging/installer/lazymkv.iss`, the script of the Setup file, is read as text on every system; on Windows its
-//! folders are held against `tree.ps1`'s list. `packaging/installer/build.ps1`, which builds the Setup file, is parsed
-//! on Windows, and so is `packaging/installer/install-test.ps1`, which tries the Setup file in the release's run; the
-//! parts that it knows are read on every system.
+//! `packaging/installer/lazymkv.iss`, the script of the Setup file, is read as text on every system, and two words of
+//! its code are held against `lazymkvctl setup` in `crates/ctl/src/setup/mod.rs`; on Windows its folders are held
+//! against `tree.ps1`'s list. `packaging/installer/build.ps1`, which builds the Setup file, is parsed on Windows, and
+//! so is `packaging/installer/install-test.ps1`, which tries the Setup file in the release's run; the parts that it
+//! knows are read on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
 //! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
@@ -1292,6 +1293,48 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
     }
     let icon = installer_file("../../crates/ui/assets/icons/app.ico");
     assert!(icon.is_file(), "{} is not there", icon.display());
+}
+
+/// What Setup says itself is in its script once, in the plan's words, and what `lazymkvctl setup` and `lazymkv.exe` say
+/// is not: their sentences are shown as they come. The one exception is two words of `setup start`, by which the script
+/// knows an engine that is still starting. Every stop names the program to watch, or a Setup that was closed would
+/// leave a stop behind. Textual, on every system.
+#[test]
+fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
+    let script = setup_script();
+    // A sentence can be written in parts, over several lines.
+    let code = setup_section(&script, "Code").join(" ").replace("' + '", "");
+    for sentence in [
+        "lazymkv will be installed for ",
+        " on this PC. It starts by itself when you sign in. It also needs MakeMKV, a program of another maker. lazymkv \
+         shows you how to get it.",
+        "'Looking at this PC'",
+        "'Stopping lazymkv'",
+        "'Setting up the start at sign-in'",
+        "'lazymkv can only be installed in '",
+        "'The update did not finish. Run this file again.'",
+        "'The installation did not finish. Run this file again.'",
+        "'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'",
+        "'Run this file again.'",
+        "'A part of lazymkv, '",
+        "', could not run. Windows or a virus scanner may have blocked it.'",
+    ] {
+        assert_eq!(code.matches(sentence).count(), 1, "{sentence}");
+    }
+    assert!(code.contains("'Starting lazymkv'"));
+    for theirs in ["has stopped", "working on a disc", "lazymkv runs", "did not start.", "was here before",
+                   "data folder of its own", "set itself up"] {
+        assert!(!code.contains(theirs), "a sentence of our programs: {theirs}");
+    }
+
+    let still = "still starting";
+    assert_eq!(code.matches(still).count(), 1, "{still}");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ctl/src/setup/mod.rs");
+    let ctl = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(ctl.contains(&format!("(0, \"lazymkv is {still}.\"")), "setup start says it in other words");
+
+    let stops = code.matches("setup stop").count();
+    assert!(stops > 0 && stops == code.matches("setup stop --watch ").count(), "a stop without --watch");
 }
 
 /// The assembly builds the Setup file from the tree it has checked, after the signing step, since the programs in the

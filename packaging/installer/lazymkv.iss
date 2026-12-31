@@ -9,6 +9,11 @@
 ; folder or a part of the registry that belongs to one account: common places only, and no {auto...} constant.
 ;
 ; Setup and the removal delete only files they name and folders that are empty. lazymkv's data folder is not theirs.
+;
+; The code is at the end. It looks at the PC, stops lazymkv, and after the files makes the tasks and starts lazymkv
+; again (the design, 5.3). The decisions are not here but in lazymkvctl setup and lazymkv.exe: the code runs them, goes
+; by their exit codes and shows what they write (docs/phase5/tasks-and-setup.md). Setup's own exit codes are 0, 7 for a
+; refusal, with nothing changed, 5 for files that could not be replaced, and 100 and 101 (NoTasks and NotStarted).
 
 #ifndef Version
   #error Version is not given: this script is compiled by build.ps1
@@ -108,3 +113,274 @@ Type: files; Name: "{app}\{#RetiredLine}"
 #if RetiredFile
   #expr FileClose(RetiredFile)
 #endif
+
+[Code]
+const
+  // The files are there, and the tasks are not.
+  NoTasks = 100;
+  // The files and the tasks are there, and the engine did not start.
+  NotStarted = 101;
+
+var
+  // The lazymkvctl.exe that this run calls: the new one, which Setup unpacks into its own temporary folder.
+  Ctl: String;
+  // Whether this run shows no window and asks nothing.
+  Quiet: Boolean;
+  // Whether a stop was asked for and lazymkv was not started after it.
+  MustStart: Boolean;
+  // Whether Windows' list of apps had lazymkv before this run.
+  WasInstalled: Boolean;
+  // Whether the files have begun to change, and whether the steps after them are through, well or not.
+  FilesBegun, Finished: Boolean;
+  // The exit code of a run that got to its end, and the text of its last page.
+  EndCode: Integer;
+  LastPage: String;
+  // The page with the line of the step that runs, before the files.
+  StepPage: TOutputMarqueeProgressWizardPage;
+
+function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+// Shows which step runs: on StepPage before the files and above the bar after them. Only one of the two is ever seen.
+procedure ShowLine(const Line: String);
+begin
+  StepPage.SetText(Line, '');
+  WizardForm.StatusLabel.Caption := Line;
+end;
+
+// Writes Text to the log, and shows it in a box unless this run is silent.
+procedure Say(const Text: String);
+begin
+  Log(Text);
+  if not Quiet then
+    MsgBox(Text, mbError, MB_OK);
+end;
+
+// The sentence for a program of ours that did not start, or that failed without a word.
+function CouldNotRun(const Exe: String): String;
+begin
+  Result := 'A part of lazymkv, ' + ExtractFileName(Exe) +
+    ', could not run. Windows or a virus scanner may have blocked it.';
+end;
+
+// Runs one of our programs hidden and waits for its end. False when it did not start, and then Code is 1, as for one
+// that failed. Said is what it wrote, lines joined by #13#10, or the sentence of CouldNotRun when it failed and wrote
+// nothing. All of it goes to the log. No exception comes out of it.
+function RunOurs(const Exe, Words: String; var Code: Integer; var Said: String): Boolean;
+var
+  Output: TExecOutput;
+  Errors: String;
+begin
+  Said := '';
+  Log('Running ' + Exe + ' ' + Words);
+  try
+    Result := ExecAndCaptureOutput(Exe, Words, '', SW_HIDE, ewWaitUntilTerminated, Code, Output);
+    if Result then begin
+      Said := StringJoin(#13#10, Output.StdOut);
+      Errors := StringJoin(#13#10, Output.StdErr);
+      Log('It ended with the code ' + IntToStr(Code) + ' and wrote: ' + Said);
+      if Errors <> '' then
+        Log('Its standard error: ' + Errors);
+    end else
+      Log('It could not be started. Windows gave the code ' + IntToStr(Code) + ': ' + SysErrorMessage(Code));
+  except
+    Result := False;
+    Log('It could not be run: ' + GetExceptionMessage);
+  end;
+  if not Result then
+    Code := 1;
+  if (Code <> 0) and (Said = '') then
+    Said := CouldNotRun(Exe);
+end;
+
+// Starts lazymkv when it was stopped and not started since (IN-R8), up to 3 minutes. The answer goes to the log only.
+// lazymkvctl expects the engine of its own version. So after an update that was broken off early the log can have a
+// failure, "Another version of lazymkv answers", although the engine of before runs again, as it should. The installed
+// lazymkvctl is not asked in its place: one of an early build does not know the command.
+procedure StartAgain;
+var
+  Code: Integer;
+  Said: String;
+begin
+  if not MustStart then
+    Exit;
+  MustStart := False;
+  ShowLine('Starting lazymkv');
+  RunOurs(Ctl, 'setup start', Code, Said);
+end;
+
+// Stops lazymkv, for an update or, with Removal, for its removal. '' when it has stopped, else the sentence to end
+// with. The caller then calls StartAgain, since a stop that failed can have ended a part of lazymkv.
+function StopIt(const Removal: Boolean): String;
+var
+  Words, Said: String;
+  Code: Integer;
+begin
+  Result := '';
+  ShowLine('Stopping lazymkv');
+  // It ends when this program does, and the engine then takes a waiting stop back.
+  Words := 'setup stop --watch ' + IntToStr(GetCurrentProcessId);
+  if Removal then
+    Words := Words + ' --remove';
+  MustStart := True;
+  RunOurs(Ctl, Words, Code, Said);
+  if Code <> 0 then
+    Result := Said;
+  // It works on a disc, so nothing was stopped.
+  if Code = 3 then
+    MustStart := False;
+end;
+
+// Looks whether lazymkv can be installed here, and changes nothing. '' when it can, else the sentence to end with.
+function LookAtPC: String;
+var
+  Folder, Installed, Words, Said: String;
+  Code: Integer;
+begin
+  Result := '';
+  // No page asks for a folder, but the switch /DIR= sets one all the same.
+  Folder := ExpandConstant('{commonpf64}\lazymkv');
+  if not PathSame(RemoveBackslashUnlessRoot(WizardDirValue), Folder) then begin
+    Result := 'lazymkv can only be installed in ' + Folder + '.';
+    Exit;
+  end;
+  ShowLine('Looking at this PC');
+  // Only an installation by Setup has this entry (IN-R7).
+  Installed := '';
+  WasInstalled := RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\lazymkv_is1',
+    'DisplayVersion', Installed);
+  Words := 'setup check';
+  if Installed <> '' then
+    Words := Words + ' --installed ' + AddQuotes(Installed);
+  ExtractTemporaryFile('lazymkvctl.exe');
+  RunOurs(Ctl, Words, Code, Said);
+  if Code <> 0 then
+    Result := Said;
+end;
+
+// IN-R18: Inno Setup says nothing about a file of [InstallDelete] that it could not delete. That is no failure, since
+// no program of this version reads the file.
+procedure LookAfterRetired(const Name: String);
+begin
+  if FileExists(ExpandConstant('{app}\') + Name) then
+    Log('A file that this version no longer has could not be deleted: ' + Name);
+end;
+
+// One call for each line of the list, made as the entries of [InstallDelete] are.
+procedure LookAfterAllRetired;
+begin
+#sub LookAfterOne
+  #define RetiredLine = Trim(FileRead(RetiredFile))
+  #if RetiredLine != ""
+  LookAfterRetired('{#RetiredLine}');
+  #endif
+#endsub
+#for {RetiredFile = FileOpen(Retired); RetiredFile && !FileEof(RetiredFile); ""} LookAfterOne
+#if RetiredFile
+  #expr FileClose(RetiredFile)
+#endif
+end;
+
+// The steps after the files. A failure takes nothing back: the last page has the reason (IN-R13), and running Setup
+// again goes on from there. EndCode is set before each step, so it also holds when the step raises an exception.
+procedure SetUpAndStart;
+var
+  Code: Integer;
+  Said: String;
+begin
+  LookAfterAllRetired;
+  EndCode := NoTasks;
+  ShowLine('Setting up the start at sign-in');
+  RunOurs(ExpandConstant('{app}\bin\lazymkv.exe'), '--install-tasks --quiet', Code, Said);
+  if Code <> 0 then begin
+    LastPage := Said + #13#10#13#10 + 'Run this file again.';
+    StartAgain;
+  end else begin
+    EndCode := NotStarted;
+    ShowLine('Starting lazymkv');
+    RunOurs(Ctl, 'setup start', Code, Said);
+    MustStart := False;
+    if Code <> 0 then
+      LastPage := Said
+    else begin
+      EndCode := 0;
+      LastPage := 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.';
+      // It has two sentences for the code 0, and only this one belongs on the page.
+      if Pos('still starting', Said) > 0 then
+        LastPage := LastPage + ' ' + Said;
+    end;
+  end;
+  Log('The last page: ' + LastPage);
+  Finished := True;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Quiet := WizardSilent;
+  Ctl := ExpandConstant('{tmp}\lazymkvctl.exe');
+  Result := True;
+end;
+
+procedure InitializeWizard;
+begin
+  StepPage := CreateOutputMarqueeProgressPage(SetupMessage(msgWizardReady), '');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpReady then begin
+    WizardForm.ReadyLabel.Caption := 'lazymkv will be installed for ' + GetUserNameString +
+      ' on this PC. It starts by itself when you sign in. It also needs MakeMKV, a program of another maker. ' +
+      'lazymkv shows you how to get it.';
+    WizardForm.AdjustLabelHeight(WizardForm.ReadyLabel);
+  end else if CurPageID = wpFinished then begin
+    WizardForm.FinishedLabel.Caption := LastPage;
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+  end;
+end;
+
+// Everything before the first change. Only a refusal here ends Setup with 7, and an exception that got out would not
+// (IN-R6). Only the unpacking of lazymkvctl.exe is known to raise one.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  try
+    StepPage.Show;
+    try
+      Result := LookAtPC;
+      if Result = '' then
+        Result := StopIt(False);
+      if Result <> '' then
+        StartAgain;
+    finally
+      StepPage.Hide;
+    end;
+  except
+    Log('Setup could not go on: ' + GetExceptionMessage);
+    Result := CouldNotRun(Ctl);
+    StartAgain;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    FilesBegun := True
+  else if CurStep = ssPostInstall then
+    SetUpAndStart;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := EndCode;
+end;
+
+// Always runs, also after a refusal and after a file that could not be replaced.
+procedure DeinitializeSetup;
+begin
+  if FilesBegun and not Finished then begin
+    if WasInstalled then
+      Say('The update did not finish. Run this file again.')
+    else
+      Say('The installation did not finish. Run this file again.');
+  end;
+  StartAgain;
+end;
