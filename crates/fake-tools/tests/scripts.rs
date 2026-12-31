@@ -1295,7 +1295,8 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
         "ClickFinish=",
         "ConfirmUninstall=Remove lazymkv from this PC?",
         "WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel or AMD processor.",
-        "SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.",
+        "SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first, then click OK.",
+        "UninstallAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.",
     ];
     let script = setup_script();
     for (section, wanted) in [("Setup", &settings[..]), ("Messages", &messages[..])] {
@@ -1336,7 +1337,7 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
         "'lazymkv can only be installed in '",
         "'The update did not finish. Run this file again.'",
         "'The installation did not finish. Run this file again.'",
-        "'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'",
+        "'lazymkv is installed. You''ll find it in the Start menu and as an icon beside the clock.'",
         "'Run this file again.'",
         "'A part of lazymkv, '",
         "', could not run. Windows or a virus scanner may have blocked it.'",
@@ -1344,9 +1345,9 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
         "'Also delete your settings, lazymkv''s list of discs, and the stored passwords?'",
         "'Your movies and shows stay where they are in any case, and so do unfinished rips.'",
         BOX_TITLE,
-        "'Stop now'#10'The disc in work is given up. You can put it in again later.'",
-        "'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'",
-        "'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.'",
+        "'Stop now'#10'lazymkv gives up the disc it is working on. You can put it in again later.'",
+        "'lazymkv is finishing its current step. Then the update goes on by itself. You can use this PC meanwhile.'",
+        "'lazymkv is finishing its current step. Then the removal goes on by itself. You can use this PC meanwhile.'",
         "'lazymkv gives up the disc and stops. This can take some minutes.'",
         "'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'",
         "'Nothing was removed, and lazymkv goes on with the disc.'",
@@ -1388,7 +1389,8 @@ fn a_disc_in_work_is_given_up_only_by_the_button_that_says_so() {
     let body = body.join(" ");
     for part in [
         "Result := ''; if Removal then Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_YESNOCANCEL, \
-         ['Wait', 'Stop now'#10'The disc in work is given up. You can put it in again later.', 'Not now'], 0) else \
+         ['Wait', 'Stop now'#10'lazymkv gives up the disc it is working on. You can put it in again later.', \
+         'Not now'], 0) else \
          Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_OKCANCEL, ['Wait', 'Not now'], 0);",
         "if (Button = IDOK) or (Button = IDYES) then Result := '--wait' else if Button = IDNO then Result := \
          '--force'; end;",
@@ -1602,8 +1604,10 @@ fn setup_starts_lazymkv_before_it_says_that_it_did_not_finish() {
     assert!(says.iter().all(|say| starts[0] < *say), "the box comes before the start: {body:?}");
 }
 
-/// Inno Setup holds `SetupMutex` for Setup alone, so the uninstaller itself looks for the same names and takes them,
-/// and says Setup's sentence, which stays in one place (IN-R15). Textual, on every system.
+/// Inno Setup holds `SetupMutex` for Setup alone, so the uninstaller itself looks for the same names and takes them
+/// (IN-R15). Its box has only OK and ends it, so it does not say Setup's sentence, after which OK looks again (IN-E11).
+/// With an `AppMutex` Inno Setup would show the uninstaller's sentence in a box of its own too, where OK looks again.
+/// Textual, on every system.
 #[test]
 fn the_removal_and_setup_are_never_open_at_once() {
     let script = setup_script();
@@ -1616,22 +1620,30 @@ fn the_removal_and_setup_are_never_open_at_once() {
     taken.iter_mut().for_each(|name| *name = name.trim_end_matches("');"));
     assert!(body.contains(&look.as_str()), "{look}: {body:?}");
     assert_eq!(taken, names.split(',').collect::<Vec<_>>());
-    assert!(body.contains(&"Say(SetupMessage(msgSetupAppRunningError));"), "{body:?}");
+    assert!(body.contains(&"Say(SetupMessage(msgUninstallAppRunningError));"), "{body:?}");
+    assert!(!settings.iter().any(|line| line.starts_with("AppMutex")), "{settings:?}");
     assert!(!code.join(" ").contains("open already"), "the sentence belongs to [Messages]");
 }
 
 /// The engine works on a disc when the install test opens a second Setup and the uninstaller beside the first Setup,
-/// and Setup beside the uninstaller, so each would fail without the names too. Only the code 1 with the sentence of
-/// `[Messages]` in the log shows that one of the two was open already. Textual, on every system.
+/// and Setup beside the uninstaller, so each would fail without the names too. Only the code 1 with its sentence of
+/// `[Messages]` in the log shows that one of the two was open already. Neither sentence is in the other, or the check
+/// of one would take both. Textual, on every system.
 #[test]
 fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
     let script = setup_script();
     let messages = setup_section(&script, "Messages");
-    let sentence = messages.iter().find_map(|line| line.strip_prefix("SetupAppRunningError=")).expect("it is ours");
+    let sentence = |name: &str| messages.iter().find_map(|line| line.strip_prefix(name)).expect("it is ours");
+    let (setups, removers) = (sentence("SetupAppRunningError="), sentence("UninstallAppRunningError="));
+    assert!(!setups.contains(removers) && !removers.contains(setups), "{setups} {removers}");
     let path = installer_file("install-test.ps1");
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let test = code_lines(&text);
-    for line in [&format!("$alreadyOpen = \"{sentence}\""), "Assert-Said (Invoke-Remove 1) $alreadyOpen"] {
+    for line in [
+        &format!("$alreadyOpen = \"{setups}\""),
+        &format!("$removalRefused = \"{removers}\""),
+        "Assert-Said (Invoke-Remove 1) $removalRefused",
+    ] {
         assert_eq!(test.iter().filter(|other| *other == &line).count(), 1, "{line}");
     }
     let steps = install_test_function("function Test-Window {");
@@ -1642,6 +1654,26 @@ fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
     let beside = |open: &str| opened.windows(2).any(|two| two[0] == open && two[1].starts_with("Assert-Said "));
     assert!(beside("$end = Open-Waiting -ByKey"), "beside the first Setup: {opened:?}");
     assert!(beside("$end = Start-Waiting $removalWaits"), "beside the uninstaller: {opened:?}");
+}
+
+/// The install test knows a window by its sentence, so the script says each of these in one place, letter by letter.
+/// The line under "Stop now" begins like the window that comes after it, and must not pass for that window. An
+/// apostrophe is doubled in both languages. Textual, on every system.
+#[test]
+fn the_install_test_waits_for_the_words_of_the_script() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code").join(" ").replace("' + '", "");
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let test = code_lines(&text).join(" ").replace("' + '", "");
+    for name in ["waiting", "nothing", "lastPage", "removalWaits", "givesUp", "nothingRemoved"] {
+        let given = format!(" ${name} = '");
+        assert_eq!(test.matches(&given).count(), 1, "{given}");
+        let (_, rest) = test.split_once(&given).expect("it is there");
+        let sentence = rest.split(" $").next().expect("the sentence").trim_end_matches('\'');
+        assert!(sentence.ends_with('.'), "{name}: {sentence}");
+        assert_eq!(code.matches(sentence).count(), 1, "{name}: {sentence}");
+    }
 }
 
 /// The script takes an answer file that is not there after 60 looks for a program that never began. `lazymkvctl` holds

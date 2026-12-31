@@ -74,9 +74,9 @@ $firstPage = "lazymkv will be installed for $([Environment]::UserName) on this P
     'in. It also needs MakeMKV, a program of another maker. lazymkv shows you how to get it.'
 $question = 'lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. ' +
     'That can take an hour or more. Nothing is lost.'
-$waiting = 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'
+$waiting = 'lazymkv is finishing its current step. Then the update goes on by itself. You can use this PC meanwhile.'
 $nothing = 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'
-$lastPage = 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'
+$lastPage = 'lazymkv is installed. You''ll find it in the Start menu and as an icon beside the clock.'
 # What the uninstaller's windows say: the question of Inno Setup, the two sentences of ours about the settings, the box
 # while lazymkv works on a disc, the window that waits for it, the one after "Stop now", the box after "Not now", and
 # the last box, which is Inno Setup's too.
@@ -85,12 +85,15 @@ $settingsToo = "Also delete your settings, lazymkv's list of discs, and the stor
 $moviesStay = 'Your movies and shows stay where they are in any case, and so do unfinished rips.'
 $removalQuestion = 'lazymkv is working on a disc. It can finish the step it is at, and the removal follows by ' +
     'itself. That can take an hour or more. Nothing is lost.'
-$removalWaits = 'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.'
+$removalWaits = 'lazymkv is finishing its current step. Then the removal goes on by itself. ' +
+    'You can use this PC meanwhile.'
 $givesUp = 'lazymkv gives up the disc and stops. This can take some minutes.'
 $nothingRemoved = 'Nothing was removed, and lazymkv goes on with the disc.'
 $removed = 'lazymkv was successfully removed from your computer.'
-# What Setup and the uninstaller say while one of them is open already, from the script's [Messages].
-$alreadyOpen = "lazymkv's Setup or its removal is open already. Finish that first."
+# What Setup says while it or the uninstaller is open already, and what the uninstaller says then, from the script's
+# [Messages].
+$alreadyOpen = "lazymkv's Setup or its removal is open already. Finish that first, then click OK."
+$removalRefused = "lazymkv's Setup or its removal is open already. Finish that first."
 # What engine.log says when nobody waits any more for the end of the disc's step.
 $takenBack = 'the stop was taken back'
 # The keys that the test presses, with Windows' numbers for them.
@@ -1284,7 +1287,7 @@ function Test-Window {
     Write-Step 'A second Setup and the uninstaller while the first Setup waits'
     # Both would also fail over the disc in work, with other words.
     Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen
-    Assert-Said (Invoke-Remove 1) $alreadyOpen
+    Assert-Said (Invoke-Remove 1) $removalRefused
     Assert-Waits $waiting $end
 
     Write-Step 'Keys that do nothing while Setup waits, and "Not now" with Tab and Enter'

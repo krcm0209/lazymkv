@@ -84,8 +84,10 @@ ClickFinish=
 ConfirmUninstall=Remove lazymkv from this PC?
 ; Shown for a wrong processor too.
 WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel or AMD processor.
-; Shown by Setup, and by the code of the uninstaller, while one of the two is open already.
-SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.
+; While one of the two is open already, Setup shows the first of these, where OK looks again, and the code of the
+; uninstaller the second one, where OK ends it. Without an AppMutex Inno Setup shows neither for anything else.
+SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first, then click OK.
+UninstallAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.
 
 ; Each folder of the release. Without the flag, a folder that was there before Setup would stay after the removal.
 [Dirs]
@@ -280,7 +282,7 @@ begin
   Result := '';
   if Removal then
     Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_YESNOCANCEL, ['Wait',
-      'Stop now'#10'The disc in work is given up. You can put it in again later.', 'Not now'], 0)
+      'Stop now'#10'lazymkv gives up the disc it is working on. You can put it in again later.', 'Not now'], 0)
   else
     Button := TaskDialogMsgBox(DiscInWork, Said, mbConfirmation, MB_OKCANCEL, ['Wait', 'Not now'], 0);
   Log('The box about the disc in work gave ' + IntToStr(Button));
@@ -457,10 +459,10 @@ begin
   Result := '';
   ShowLine('Stopping lazymkv');
   Remove := '';
-  Text := 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.';
+  Text := 'lazymkv is finishing its current step. Then the update goes on by itself. You can use this PC meanwhile.';
   if Removal then begin
     Remove := ' --remove';
-    Text := 'lazymkv finishes the step it is at. Then the removal goes on by itself. You can use this PC meanwhile.';
+    Text := 'lazymkv is finishing its current step. Then the removal goes on by itself. You can use this PC meanwhile.';
   end;
   MustStart := True;
   RunOurs(Ctl, 'setup stop --watch ' + IntToStr(GetCurrentProcessId) + Remove, Code, Said);
@@ -578,7 +580,7 @@ begin
       LastPage := Said
     else begin
       EndCode := 0;
-      LastPage := 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.';
+      LastPage := 'lazymkv is installed. You''ll find it in the Start menu and as an icon beside the clock.';
       // It has two sentences for the code 0, and only this one belongs on the page.
       if Pos('still starting', Said) > 0 then
         LastPage := LastPage + ' ' + Said;
@@ -676,7 +678,7 @@ begin
     CreateMutex('lazymkv-setup');
     CreateMutex('Global\lazymkv-setup');
   end else
-    Say(SetupMessage(msgSetupAppRunningError));
+    Say(SetupMessage(msgUninstallAppRunningError));
 end;
 
 // Looks whether lazymkv can be removed, and changes nothing. '' when it can, else the sentence to end with.
