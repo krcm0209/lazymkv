@@ -61,7 +61,7 @@ use crate::incoming::Refused;
 use crate::link::Link;
 use crate::picture::{asks, sure_title};
 use crate::pipe::Ids;
-use crate::status::{within_a_sentence, PressedDisc};
+use crate::status::{self, within_a_sentence, PressedDisc};
 use crate::times::Clock;
 use crate::words::{self, filled, review as text};
 
@@ -128,6 +128,11 @@ impl NextDisc {
     /// The label of the button that opens its page.
     pub fn label(&self) -> String {
         filled(text::BUTTON_NEXT_DISC, &[("title", &self.title)])
+    }
+
+    /// What that button does. It is an "Answer" of the status page.
+    pub fn press(&self) -> status::Press {
+        status::Press::Answer(self.job.clone())
     }
 }
 
@@ -404,9 +409,9 @@ impl Reviews {
         Some(self.run(&job, jobs, ids, |talk, out| talk.hears(id, result, now_unix, out)))
     }
 
-    /// The engine tells of `job`.
-    pub fn told(&mut self, job: &JobSummary, ids: &mut Ids) -> Vec<Wants> {
-        self.run(&job.id, &[], ids, |talk, out| talk.told(job, out))
+    /// The engine tells of `job`. `jobs` are those that it lists, for the disc that is offered next (P24).
+    pub fn told(&mut self, job: &JobSummary, jobs: &[&JobSummary], ids: &mut Ids) -> Vec<Wants> {
+        self.run(&job.id, jobs, ids, |talk, out| talk.told(job, out))
     }
 
     /// The app is connected to an engine that has `jobs`: for the first time, or again.

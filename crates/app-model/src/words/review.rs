@@ -305,9 +305,6 @@ pub const DELETE_COSTS_THE_REST: &str =
 /// In the place of [`super::DELETE_KEEPS`] and [`super::DELETE_KEEPS_ONE`], since here the day is known.
 pub const SOME_STAY_UNTIL: &str = "{count} older files that lazymkv moved aside stay until {day}.";
 pub const ONE_STAYS_UNTIL: &str = "1 older file that lazymkv moved aside stays until {day}.";
-/// The same where replaced files are kept for 0 days.
-pub const SOME_ARE_DELETED: &str = "{count} older files that lazymkv moved aside are deleted too.";
-pub const ONE_IS_DELETED: &str = "1 older file that lazymkv moved aside is deleted too.";
 /// The copy is deleted since the disc is something else than what was copied.
 pub const REMEMBERS_MOVIE: &str = "lazymkv remembers that this disc is the movie {title}.";
 pub const REMEMBERS_SHOW: &str = "lazymkv remembers that this disc is the show {title}.";

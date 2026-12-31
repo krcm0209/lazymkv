@@ -152,7 +152,8 @@ impl Desk {
     /// The job of the sample changes, and the engine tells of it.
     fn told(&mut self, change: impl FnOnce(&mut JobSummary)) -> Vec<Wants> {
         change(&mut self.jobs[0]);
-        let wants = self.reviews.told(&self.jobs[0], &mut self.ids);
+        let jobs: Vec<&JobSummary> = self.jobs.iter().collect();
+        let wants = self.reviews.told(&self.jobs[0], &jobs, &mut self.ids);
         self.took(wants)
     }
 
@@ -1365,6 +1366,23 @@ fn the_next_disc_is_offered() {
     desk.press(Press::Send);
     let Some(Wants::Leave(Some(banner))) = desk.ok(Value::Null).pop() else { panic!("the page is left") };
     assert_eq!(banner.next, Some(NextDisc { job: doc.job, title: KETTLES.into() }));
+}
+
+/// P24: also when the page ended by itself.
+#[test]
+fn news_that_ends_a_page_offers_the_next_disc() {
+    let doc = document("everything");
+    for (change, text) in [
+        (State::Remuxing, "Seven Quiet Kettles needs no answer any more."),
+        (State::Discarded, "The copy of Seven Quiet Kettles is deleted."),
+    ] {
+        let mut desk = Desk::with(&[doc.clone(), disc("kettles", "job-2")]);
+        desk.open(&doc);
+        desk.comes(&doc);
+        let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+        let banner = Banner { text: text.to_string(), next };
+        assert_eq!(desk.told(|job| job.state = change), [Wants::Leave(Some(banner))]);
+    }
 }
 
 // ---- Play ----

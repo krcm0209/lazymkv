@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::versions::after_the;
 use super::{at_the_start, does, known, known_as, named, question_of, video_within, Named, Step, View};
-use crate::asks::deleting;
+use crate::asks::{deleting, Aside};
 use crate::status::with_a_large_letter;
 use crate::words::{self, filled, review as text};
 
@@ -577,16 +577,13 @@ pub(crate) fn before_deleting(view: &View, found: Option<&Value>, now_unix: u64)
         None => flow.doc().tv.then_some(true),
     };
     let (is_there, lacks_some) = in_library(view, work);
-    let costs = deleting(found.unwrap_or(&Value::Null), is_there, show.unwrap_or(view.disc.show));
+    let costs = deleting(found.unwrap_or(&Value::Null), is_there, show.unwrap_or(view.disc.show), now_unix);
     let called = known_as(view).unwrap_or_else(|| view.disc.title.clone());
 
     let mut said: Vec<String> = costs.frees.into_iter().collect();
     said.push(if is_there || show.is_some() { costs.outcome } else { text::DELETE_COSTS_UNKNOWN }.to_string());
     said.extend((is_there && lacks_some).then(|| text::DELETE_COSTS_THE_REST.to_string()));
-    said.extend(costs.aside.map(|(count, sentence)| {
-        let until = found.and_then(|found| found.get("aside_until_unix")).and_then(Value::as_u64);
-        until.map_or(sentence, |until| moved_aside(count, until, now_unix))
-    }));
+    said.extend(costs.aside.map(|Aside { count, until, said }| until.map_or(said, |until| stay_until(count, until))));
     said.extend(flow.remembers().map(|work| remembered(view, work)));
     Sure {
         question: filled(words::ASK_DELETE, &[("title", &called)]),
@@ -615,17 +612,9 @@ fn in_library(view: &View, work: Option<TmdbIdentity>) -> (bool, bool) {
     (is_there, roles.iter().any(|(title, _, role)| is_kept(role.as_ref()) && !has_a_file(title)))
 }
 
-/// What becomes of `count` files that lazymkv moved aside. Where they are kept for 0 days the engine names the moment
-/// in which it was asked, and then the pass that deletes the copy deletes them too, or the next one.
-fn moved_aside(count: u64, until: u64, now_unix: u64) -> String {
-    /// What is so much later is a day that the user set, and not the moment of the question.
-    const SOON: u64 = 3600;
-    let sentence = match (until > now_unix.saturating_add(SOON), count) {
-        (true, 1) => text::ONE_STAYS_UNTIL,
-        (true, _) => text::SOME_STAY_UNTIL,
-        (false, 1) => text::ONE_IS_DELETED,
-        (false, _) => text::SOME_ARE_DELETED,
-    };
+/// How long `count` files stay that lazymkv moved aside.
+fn stay_until(count: u64, until: u64) -> String {
+    let sentence = if count == 1 { text::ONE_STAYS_UNTIL } else { text::SOME_STAY_UNTIL };
     filled(sentence, &[("count", &count.to_string()), ("day", &review_words::day(until))])
 }
 

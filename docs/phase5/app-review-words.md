@@ -322,7 +322,8 @@ lazymkv asks once more before it deletes a copy or replaces a file.
 
 It begins with the texts of the status page: "Delete the copy of Seven Quiet Kettles? This frees 61 GB. To have the
 movie, you need to put the disc in again and copy it once more." When the movie is in your library already, the last
-sentence is "The movie in your library stays."
+sentence is "The movie in your library stays." When you chose that replaced files are kept for 0 days, the older files
+are deleted too, and that sentence is the status page's as well.
 
 | Text | When |
 |---|---|
@@ -330,8 +331,6 @@ sentence is "The movie in your library stays."
 | To have what is not there yet, you need to put the disc in again and copy it once more. | after "The movie in your library stays.", when you keep several videos and your library does not have all of them |
 | {count} older files that lazymkv moved aside stay until {day}. | this disc took the place of files in your library, and lazymkv still has the old ones: "2 older files that lazymkv moved aside stay until 5 January." |
 | 1 older file that lazymkv moved aside stays until {day}. | the same, for one file |
-| {count} older files that lazymkv moved aside are deleted too. | the same, when you chose that replaced files are kept for 0 days |
-| 1 older file that lazymkv moved aside is deleted too. | the same, for one file |
 | lazymkv remembers that this disc is the movie {title}. | you chose "Delete this copy and remember the movie." |
 | lazymkv remembers that this disc is the show {title}. | the same, for a show |
 | lazymkv remembers which movie this disc is. | the same, when lazymkv did not look up its name yet |

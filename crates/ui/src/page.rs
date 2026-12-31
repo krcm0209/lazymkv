@@ -233,7 +233,7 @@ impl MainPage {
             tubes.look.palette.pink = skin.look.palette.tube_off;
         }
         let ways = Page::ALL.into_iter().zip(&self.focus).map(|(page, focus)| {
-            let current = self.page == page;
+            let current = self.page.in_bar() == page;
             let kind = if page == Page::Help { ButtonKind::Quiet } else { ButtonKind::Nav { current } };
             let view = cx.weak_entity();
             let button = button(page.title(), kind, page.title(), &tubes, move |_, cx| {
@@ -302,6 +302,8 @@ impl MainPage {
                 let main = main.child(self.trial.card(skin));
                 main
             }
+            // Nothing leads there yet: it is drawn from task 12 of the review page's plan on.
+            Page::Review => main,
             Page::Help => {
                 let help = card("help-text", 1, words::PAGE_HELP, false, skin);
                 main.child(cards(beside, vec![help.child(paragraph("paragraph", words::HELP_TEXT))]))

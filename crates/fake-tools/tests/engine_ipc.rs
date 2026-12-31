@@ -128,6 +128,23 @@ fn two_clients_each_get_every_push() {
     assert_eq!(sa.first().map(String::as_str), Some("Detected"));
 }
 
+/// The desktop app's window can stand open for days while nobody presses anything. The engine drops a client that takes
+/// no lines (S52), and never one that only sends none: this one takes more lines than its queue of 256 holds, and its
+/// first request is answered.
+#[test]
+fn a_client_that_only_listens_stays() {
+    const PUSHES: usize = 300;
+    let h = scripted(vec![]);
+    let (mut asker, mut listener) = (Client::open(&h), Client::open(&h));
+    asker.snapshot();
+    listener.snapshot();
+    // Every client is told of each check, and the next one starts once this one is answered.
+    for _ in 0..PUSHES { asker.ok("run_selftest", json!({"names": ["start_at_sign_in"]})); }
+    let mut told = 0;
+    while told < PUSHES { told += usize::from(listener.push().kind == "selftest_result"); }
+    assert!(listener.ok("history", json!({})).as_array().unwrap().is_empty());
+}
+
 #[test]
 fn a_reconnect_gets_a_fresh_snapshot() {
     let h = scripted(main_line());
