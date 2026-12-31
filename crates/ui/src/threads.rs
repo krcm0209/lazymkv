@@ -7,6 +7,7 @@ use std::thread;
 
 use async_channel::Sender;
 use lazymkv_app_model::link::{LinkCommand, LinkEvent};
+use lazymkv_app_model::review::Did;
 use lazymkv_app_model::session::{self, answer_without_work};
 use lazymkv_app_model::status::Press;
 use lazymkv_app_model::{shell, words};
@@ -95,6 +96,16 @@ pub(crate) fn open_sheet(arguments: Vec<String>) {
     });
 }
 
+/// Opens `address` in the browser. When that does not go, as with User Account Control switched off, a box has the
+/// address, and the user can type it.
+pub(crate) fn open_address(address: String) {
+    begin("lazymkv-link", move || {
+        if win::open_link(&address).is_err() {
+            win::tell(words::NAME, &words::with_detail(words::LINK_NOT_OPENED, &address));
+        }
+    });
+}
+
 /// Starts what `start` starts for the video at `path`, and tells the page about `job` whether Windows took it, for the
 /// place `field` where it was asked for.
 pub(crate) fn start_video(
@@ -115,9 +126,13 @@ fn video_work(
     path: String,
     sender: &Sender<Happened>,
 ) -> impl FnOnce() + Send + 'static + use<> {
-    // Nobody is told for now.
-    let _ = (job, field, sender);
-    move || drop(start(&path))
+    let opened = |job, field, went| Happened::Session(session::Event::Review(Did::Opened { job, field, went }));
+    let answer = Answer::unless(opened(job.clone(), field.clone(), false), sender);
+    move || {
+        if start(&path).is_ok() {
+            answer.give(opened(job, field, true));
+        }
+    }
 }
 
 /// Does what the connection to the engine needs beside the pipe, and tells the session what came of it.
@@ -157,8 +172,6 @@ fn run(kind: TaskKind) -> Result<(), RunError> {
 
 #[cfg(test)]
 mod tests {
-    use lazymkv_app_model::review::Did;
-
     use super::*;
 
     const ALL: [LinkCommand; 10] = [

@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, Task, WeakEntity, WindowingRequest};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, ClipboardItem, GraphicalEnvironment, QuitMode, Task, WeakEntity, WindowingRequest,
+};
 use lazymkv_app_model::asks::Do;
 use lazymkv_app_model::colors::look;
 use lazymkv_app_model::link::LinkCommand;
@@ -605,8 +607,7 @@ impl Running {
 /// message about a disc can open its page while the word of the page before is still on its way, and the session would
 /// take that for the end of the new one. Without a window there is none.
 fn is_still_shown(told: Page, shown: Option<Page>) -> bool {
-    let _ = (told, shown);
-    true
+    shown.is_none_or(|shown| shown == told)
 }
 
 /// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
@@ -614,10 +615,13 @@ fn is_still_shown(told: Page, shown: Option<Page>) -> bool {
 fn fulfill(wants: Wants, sender: &Sender<Happened>, cx: &App) {
     match wants {
         Wants::OpenVideo { job, field, path } => threads::start_video(win::open_video, job, field, path, sender),
-        // Nothing else yet.
-        _ => {
-            let _ = cx;
-        }
+        Wants::ShowInFolder { job, field, path } => threads::start_video(win::show_in_folder, job, field, path, sender),
+        Wants::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+        Wants::LookUp(address) => threads::open_address(address),
+        // It leads to the set-up's folder step, which is not there yet (RP-R23).
+        Wants::ToFolders => {}
+        // The session has made other commands of these.
+        Wants::Send { .. } | Wants::OpenSheet(_) | Wants::Leave(_) => {}
     }
 }
 
@@ -703,16 +707,7 @@ impl Running {
             Wish::Message => self.message(trial::MESSAGE),
             // It is shown after this, as after everything that happens.
             Wish::NextIcon => self.icon = Some(crate::demo::icon_after(self.shown.icon)),
-            // On a thread of its own: Windows starts a program for it, and a box may follow. An address that was not
-            // opened, as with User Account Control switched off, is shown instead.
-            Wish::WebPage => {
-                let open = || {
-                    if win::open_link(trial::PAGE).is_err() {
-                        win::tell(words::NAME, &words::with_detail(words::LINK_NOT_OPENED, trial::PAGE));
-                    }
-                };
-                let _ = std::thread::Builder::new().name("lazymkv-link".into()).spawn(open);
-            }
+            Wish::WebPage => threads::open_address(trial::PAGE.into()),
             Wish::End => return false,
         }
         true

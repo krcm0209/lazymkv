@@ -86,6 +86,7 @@ impl Talk {
                 None
             }
             Press::ShowFolder { field, path } if self.has_path(&path) => {
+                self.tries_to_open(&field);
                 out.wants.push(Wants::ShowInFolder { job: self.job.clone(), field, path });
                 None
             }
@@ -313,12 +314,17 @@ impl Talk {
         }
         let path = self.flow.as_ref()?.doc().titles.iter().find(|title| title.key == video).and_then(path_of)?;
         self.copied = None;
-        self.problems.retain(|(at, sentence)| *at != field || sentence != text::VIDEO_NOT_OPENED);
+        self.tries_to_open(&field);
         self.played.insert(field.clone());
         Some(Wants::OpenVideo { job: self.job.clone(), field, path })
     }
 
-    /// Windows says whether a player took the video.
+    /// What was said at `field` of the last try to open its file is not true any more.
+    fn tries_to_open(&mut self, field: &str) {
+        self.problems.retain(|(at, sentence)| at != field || sentence != text::VIDEO_NOT_OPENED);
+    }
+
+    /// Whether Windows took the video that was to be played or shown in its folder.
     pub(super) fn opened(&mut self, field: &str, went: bool) {
         if !went && self.has_group(field) {
             self.stands_at(field, text::VIDEO_NOT_OPENED.to_string());

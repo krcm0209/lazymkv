@@ -5,25 +5,60 @@ use std::fmt;
 
 use crate::review::Wants;
 
-/// What was started and is not on the screen for sure. For now it only counts.
+/// In how many seconds after Windows took it the same button starts the same thing once. Nothing tells when a player
+/// is on the screen.
+const STARTS_ONCE_IN_S: u64 = 2;
+
+/// What was started and is not on the screen for sure.
 #[derive(Default)]
-pub(crate) struct Starts(usize);
+pub(crate) struct Starts(Vec<Start>);
+
+/// One [`Wants::OpenVideo`] or [`Wants::ShowInFolder`].
+struct Start {
+    wants: Wants,
+    /// When Windows took it. None before that: a share that sleeps takes up to half a minute to say whether the file is
+    /// there.
+    went: Option<u64>,
+}
 
 impl Starts {
     /// Whether `wants` is to be done now: not if it starts what is on its way already. Anything else always is.
-    pub fn begins(&mut self, _wants: &Wants, _now_unix: u64) -> bool {
-        self.0 += 1;
-        true
+    pub fn begins(&mut self, wants: &Wants, now_unix: u64) -> bool {
+        // The difference and not the order: the PC's clock can be set back.
+        self.0.retain(|start| start.went.is_none_or(|went| now_unix.abs_diff(went) < STARTS_ONCE_IN_S));
+        if !matches!(wants, Wants::OpenVideo { .. } | Wants::ShowInFolder { .. }) {
+            return true;
+        }
+        let is_new = self.0.iter().all(|start| start.wants != *wants);
+        if is_new {
+            self.0.push(Start { wants: wants.clone(), went: None });
+        }
+        is_new
     }
 
-    /// What was started at `field` on the page about `job` has its answer: Windows took it, or `went` is false.
-    pub fn ended(&mut self, _job: &str, _field: &str, _went: bool, _now_unix: u64) {}
+    /// What was started at `field` on the page about `job` has its answer: Windows took it, or `went` is false. Then
+    /// the next press tries again at once. Where a player and a folder are on their way from there, it is for the one
+    /// that was asked for first.
+    pub fn ended(&mut self, job: &str, field: &str, went: bool, now_unix: u64) {
+        let is_from_there = |start: &Start| match &start.wants {
+            Wants::OpenVideo { job: of, field: at, .. } | Wants::ShowInFolder { job: of, field: at, .. } => {
+                start.went.is_none() && of == job && at == field
+            }
+            _ => false,
+        };
+        let Some(place) = self.0.iter().position(is_from_there) else { return };
+        if went {
+            self.0[place].went = Some(now_unix);
+        } else {
+            self.0.remove(place);
+        }
+    }
 }
 
 /// Without what they are, since each holds a path.
 impl fmt::Debug for Starts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Starts({})", self.0)
+        write!(f, "Starts({})", self.0.len())
     }
 }
 

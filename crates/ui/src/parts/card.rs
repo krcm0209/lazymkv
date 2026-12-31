@@ -1,12 +1,13 @@
 //! A card: a heading, and below it what the page puts there.
 
-use gpui_kit::base::TestTextExt as _;
+use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Text, div, relative, text,
 };
 
+use super::button::button_row;
 use super::small_glow;
 use crate::skin::{Skin, color, rem};
 
@@ -55,6 +56,21 @@ pub(crate) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
 pub fn paragraph(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     text!(id = id, text.clone()).test_text(text)
+}
+
+/// What happened to a disc, above the cards of the status page, with the button that the page made for the next disc.
+/// The button stands beside the line, or below it where there is less room. For a screen reader it goes by its text.
+/// The page can give it the focus, as it does with a card.
+pub(crate) fn banner(text: &str, next: Option<Button>, skin: &Skin) -> Stateful<Div> {
+    let text = SharedString::from(text);
+    let line = frame("line", false, skin)
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .child(div().min_w_0().child(paragraph("paragraph", text.clone())))
+        .children(next.map(|next| button_row(vec![next]).min_w_0()));
+    div().id("banner").debug_selector(|| "banner".into()).role(Role::Group).aria_label(text).child(line)
 }
 
 #[cfg(test)]

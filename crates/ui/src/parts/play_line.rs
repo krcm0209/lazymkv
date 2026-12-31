@@ -12,7 +12,8 @@ use super::live::Live;
 use crate::skin::{color, rem};
 
 /// The button that plays the video of the group `field`, and where the player has what the group is about. After the
-/// first press also where the file is, in case that no player opened: the app cannot see whether one did.
+/// first press also what to do if Windows asks for an app, and where the file is, in case that no player opened: the
+/// app cannot see whether one did.
 pub fn play_line(
     field: &str,
     play: &PlayLine,
@@ -24,6 +25,7 @@ pub fn play_line(
     let start = around.button(field, "play", ButtonKind::Play, &play.label, press, &on_press);
     let place = play.place.as_ref().map(|place| aside().child(paragraph("place", place)));
     let file = play.path.as_ref().map(|path| {
+        let which_app = aside().child(paragraph("which-app", text::WHICH_APP));
         // One word that is longer than a line, as a path can be, goes on in the next line at any letter.
         let where_it_is = aside().child(paragraph("path", filled(text::DID_NOT_OPEN, &[("path", path)])));
         let button = |id: &'static str, label: &'static str, press: Press| {
@@ -37,7 +39,8 @@ pub fn play_line(
         // It is there as long as the buttons are, or a screen reader would not say it when it comes. It comes after
         // them, so neither moves.
         let copied = Live::new("copied", if play.copied { text::COPIED } else { "" });
-        div().flex().flex_col().gap(rem(10.0)).child(where_it_is).child(buttons.items_center().child(copied))
+        let buttons = buttons.items_center().child(copied);
+        div().flex().flex_col().gap(rem(10.0)).child(which_app).child(where_it_is).child(buttons)
     });
     div()
         .id(SharedString::from(format!("play {field}")))

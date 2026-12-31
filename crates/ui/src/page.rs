@@ -24,8 +24,8 @@ use lazymkv_app_model::words;
 use crate::demo::Trial;
 use crate::in_view::InView;
 use crate::parts::{
-    ButtonKind, GLOW_REACH, Live, Picture, RING, SCROLLBAR, Scrollbar, bar, button, button_row, can_have_focus, card,
-    checks, entry, on_carpet, paragraph, running, sign, steps, ticket, typing, waiting_button,
+    ButtonKind, GLOW_REACH, Live, Picture, RING, SCROLLBAR, Scrollbar, banner, bar, button, button_row, can_have_focus,
+    card, checks, entry, on_carpet, paragraph, running, sign, steps, ticket, typing, waiting_button,
 };
 use crate::review::Review;
 use crate::skin::{Skin, TEXT_FONT, color, rem};
@@ -358,7 +358,7 @@ impl MainPage {
             Page::Status => {
                 let shown = self.shown.status().cards.iter().map(|card| self.card(card, skin, window));
                 let shown = shown.collect::<Vec<_>>();
-                let main = main.child(self.sign(skin, window));
+                let main = main.child(self.sign(skin, window)).children(self.banner(skin, window));
                 let main = main.children((!shown.is_empty()).then(|| cards(beside, shown)));
                 #[cfg(feature = "demo")]
                 let main = main.child(self.trial.card(skin));
@@ -388,6 +388,18 @@ impl MainPage {
             note.as_deref(),
             skin,
         ))
+    }
+
+    /// What happened to the disc whose page was open, and the way to the next one (RP-R17). It has the focus when its
+    /// button had it and is gone. That it came is said by [`Shown`], once and together with the other news.
+    fn banner(&self, skin: &Skin, window: &Window) -> Option<Stateful<Div>> {
+        let shown = self.shown.status().banner.as_ref()?;
+        let next = shown.next.as_ref().map(|next| {
+            // The same disc stands in the card of what waits, and there its button is the main one.
+            let drawn = self.asks_for(next.press(), ButtonKind::Second, next.label().into(), skin);
+            self.in_its_place(&Place::Banner, next.press(), drawn, skin, window)
+        });
+        Some(self.with_focus(&Place::Banner, banner(&shown.text, next, skin), CARD_CORNER, skin, window))
     }
 
     /// A card of the status page. It has the focus when what had it in the card is gone.
@@ -444,20 +456,27 @@ impl MainPage {
         skin: &Skin,
         window: &Window,
     ) -> Button {
-        // By what it asks and not by its place among the others: were another button to come into its place while the
-        // mouse holds it down, that one would take the press for its own.
-        let id = SharedString::from(format!("{:?}", asks.press));
         let kind = if asks.main { ButtonKind::Main } else { ButtonKind::Second };
         let drawn = if asks.waits {
-            waiting_button(id, kind, asks.label, skin)
+            waiting_button(id_of(&asks.press), kind, asks.label, skin)
         } else {
-            let (on_press, press) = (self.on_press.clone(), asks.press.clone());
-            button(id, kind, asks.label, skin, move |_, _| on_press(press.clone()))
+            self.asks_for(asks.press.clone(), kind, asks.label.into(), skin)
         };
         let drawn = drawn.when_some(title, |button, title| {
             button.accessibility_label(words::filled(words::BUTTON_NAME, &[("button", asks.label), ("title", title)]))
         });
-        let focus = &self.places[&Place::Button(Box::new(around.clone()), asks.press.clone())];
+        self.in_its_place(around, asks.press.clone(), drawn, skin, window)
+    }
+
+    /// A button that tells the app of `press`.
+    fn asks_for(&self, press: Press, kind: ButtonKind, label: SharedString, skin: &Skin) -> Button {
+        let on_press = self.on_press.clone();
+        button(id_of(&press), kind, label, skin, move |_, _| on_press(press.clone()))
+    }
+
+    /// The button for `press` in the part `around`, with the focus that belongs to it.
+    fn in_its_place(&self, around: &Place, press: Press, drawn: Button, skin: &Skin, window: &Window) -> Button {
+        let focus = &self.places[&Place::Button(Box::new(around.clone()), press)];
         self.in_view.watched(drawn.track_focus(focus), focus, skin, window)
     }
 
@@ -526,6 +545,12 @@ impl Render for MainPage {
             // On every page.
             .child(Live::unseen("said", self.shown.said().to_owned()))
     }
+}
+
+/// The id of the button for `press`. By what it asks and not by its place among the others: were another button to come
+/// into its place while the mouse holds it down, that one would take the press for its own.
+fn id_of(press: &Press) -> SharedString {
+    SharedString::from(format!("{press:?}"))
 }
 
 /// The room to the right of Help in the bar, in pixels at 100%. The window's buttons are in the window's corner, which

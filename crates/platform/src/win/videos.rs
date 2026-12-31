@@ -5,10 +5,13 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::{fs, io};
 
 use super::folder::windows_folder;
-use super::user_start::invalid;
+use super::pass_front_on;
+use super::user_start::{invalid, start_lowered_line};
 use crate::cmdline::{explorer_line, InExplorer};
+use crate::videos::video_path;
 use crate::{UserSpawn, UserStartError};
 
 /// Opens the video at `path` in the program that the user has for its kind. A path that `video_path` does not give is
@@ -27,27 +30,32 @@ pub fn show_in_folder(path: &str) -> Result<(), UserStartError> {
     in_explorer(path, InExplorer::ShowInFolder)
 }
 
-/// For now it starts nothing, and looks at nothing.
 fn in_explorer(path: &str, how: InExplorer) -> Result<(), UserStartError> {
-    let _ = ready(path, how);
-    Ok(())
+    let (spawn, line) = ready(path, how)?;
+    pass_front_on();
+    start_lowered_line(&spawn, &line, |_| Ok(())).map(|_| ())
 }
 
 /// What `start_lowered_line` takes for `path`: the explorer.exe of the Windows folder, as Windows itself names that,
-/// and its whole command line.
+/// and its whole command line. The path in it is the one that `video_path` gave.
 fn ready(path: &str, how: InExplorer) -> Result<(UserSpawn, String), UserStartError> {
+    let path = video_path(path).ok_or_else(|| invalid("not the whole path of a video"))?;
+    // Without its file Explorer opens some other folder and says nothing. Only this answer stops it: this program may
+    // lack the sign-in to a share that the user has, and then Explorer can open what is refused here.
+    match fs::metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(UserStartError::Os(error)),
+        _ => {}
+    }
     let folder = windows_folder().ok_or_else(|| invalid("the Windows folder is not known"))?;
     let folder = PathBuf::from(OsString::from_wide(&folder));
     let explorer = folder.join("explorer.exe");
     let program = explorer.to_str().ok_or_else(|| invalid("the Windows folder is not Unicode"))?;
-    let line = explorer_line(program, path, how).map_err(invalid)?;
+    let line = explorer_line(program, &path, how).map_err(invalid)?;
     Ok((UserSpawn { program: explorer, args: Vec::new(), env: Vec::new(), cwd: folder }, line))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io};
-
     use super::*;
 
     /// The kind of the error with which `path` is refused, for playing and for showing it. Nothing was started then.
