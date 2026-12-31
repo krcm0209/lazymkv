@@ -34,7 +34,7 @@ Goals:
 - The app can be used by keyboard alone, with a screen reader, at 200% text size and in a Windows contrast theme.
 - Closing or crashing the app never touches a disc.
 
-A disc that lazymkv is not sure about is answered on the review page, which has a design of its own. Until that page is built (part 15), the status page opens today's text sheet in a console window, and the first goal holds only for discs that lazymkv recognizes. No release goes out in that state.
+A disc that lazymkv is not sure about is answered on the review page, which has a design of its own. It is there for a movie. Until its part for shows is built (part 15), a show's questions open today's text sheet in a console window, and the first goal does not hold for a show that lazymkv does not recognize. No release goes out in that state.
 
 Non-goals:
 
@@ -191,9 +191,9 @@ The installer registers both. The app can repair them. Registering them removes 
 | Nothing listens on the pipe | "lazymkv is not running. A disc you put in now is not copied." | Start lazymkv (runs the task) |
 | The task is missing | the same, with "Windows no longer starts it by itself" | Repair (registers both tasks, then starts) |
 | It does not start within 30 seconds | "lazymkv did not start", with the reason. The engine writes why it refused to start into a small file in its data folder; today it says so only in a hidden window | Start again, Help |
-| The Windows account is not an administrator | "lazymkv needs a Windows account that is an administrator. This one is not." The app sees this itself, before anything else | nothing here |
+| The Windows account is not an administrator | "lazymkv needs a Windows account that is an administrator. This one is not." The app sees this itself, before anything else. It says it in Windows' own box and ends: such an app has no icon and nothing to connect to (Ruling SP-R9) | nothing here |
 | The pipe is there but refuses the app, or the other end is not this user's engine | "lazymkv can't be reached. Perhaps another Windows user on this PC is running it." | Try again |
-| The engine goes away without `stopping` | the app tries to connect for 10 seconds, then runs the engine's task, at most 3 times in 10 minutes, then shows the first row. This is the part of PU-10's "a dead engine is started again" that the app can do | |
+| The engine goes away without `stopping` | the app looks for it for 30 seconds, then shows the first row. It never starts the engine by itself: the engine's own watcher does that, at most 3 times in 10 minutes (Ruling SP-R32; the installer's design, 6.2). This is PU-10's "a dead engine is started again" | Start lazymkv, once the first row is shown |
 | The engine says it is being replaced | "lazymkv is being updated. This takes about a minute." | nothing; the app ends itself, and the new engine starts the new app |
 | The engine's version is not the app's | "lazymkv was updated. Start it again to finish." | Restart lazymkv. While the engine works the button says "Restart when lazymkv is idle" and does so. It never forces a stop |
 | The messages have another protocol version | the same row, and nothing else is shown | the same |
@@ -214,7 +214,7 @@ The sign, then three cards: this disc, what waits for the user, and what was don
 | A disc is being read | the disc's own name, "Reading the disc" | the time since the start |
 | Copying | the title, "Copying from the disc" | percent; disc out; in your library |
 | The drive has trouble reading | the same, with "The drive has trouble with this disc. lazymkv keeps trying." | the same; the times are left out |
-| Disc out, work goes on | "Take the disc out", the title in the card below | in your library |
+| Disc out, work goes on | "The disc is out", the title in the card below. It stays true once the disc was taken, which no program can know of every drive. It shows only for a copy that the app saw end. "Take the disc out" is for a disc that the drive did not let go (Rulings SP-R12 and SP-E113) | in your library |
 | Waiting for a thing (space, share, key, internet, database, program) | "Waiting", the title, its plain sentence (part 11) | since when |
 | The disc was copied before | the title, "You already have this one. The disc comes out." | |
 | A disc could not be copied | the title, "Could not be copied", its plain sentence (part 11) | |
@@ -226,7 +226,7 @@ Once the set-up was finished, a check that fails later never takes the sign. It 
 
 **This disc** has four steps in plain words: read the disc, copy the movie, check the copy, put it in your library. Every action of the engine belongs to one of the four. The match is written out in full, so a new action does not compile until it has its place.
 
-**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens the review page. Until that page is built (part 15) it opens today's review sheet (`lazymkvctl review JOB`) in a window of its own. A held job that was answered and waits for its turn says "Answered. It goes on in a moment." in place of its question, and has no button (RC-14 of that page's design; the engine says it since krcm0209/lazymkv#154, the app does not show it yet). For a waiting job it is "Try again", for a failed one "Try again" and "Delete this copy". "Delete this copy" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
+**Waiting for you** lists held and waiting jobs, the oldest first, each with one sentence and one button. For a held job the button "Answer" opens the review page. Until that page's part for shows is built (part 15) it opens today's review sheet (`lazymkvctl review JOB`) for a show, in a window of its own. A held job that was answered and waits for its turn says "Answered. It goes on in a moment." in place of its question, and has no button (RC-14 of that page's design). For a waiting job it is "Try again", for a failed one "Try again" and "Delete this copy". "Delete this copy" asks first and says how much data it deletes (`discard_preview`). For a disc that was copied before there is "Copy it again" (`rip_again`).
 
 **Stopping.** While a disc is copied, "This disc" has the button "Stop this copy" (`cancel`). It asks first. The disc then waits under "Waiting for you" with "Try again" and "Delete this copy".
 
@@ -234,7 +234,7 @@ Once the set-up was finished, a check that fails later never takes the sign. It 
 
 ### 8.2 The two times
 
-"Disc out" and "In your library" come from the engine (the keep design, part 11). They are clock times in the form Windows is set to, rounded to 5 minutes, with "about" in sentences. When the engine has none, the line says "no estimate yet", as the keep design has it. That is so for most of the first disc: the copy itself gets a time after a twentieth of its work, the library not before the first job is through. The app never works out a time of its own.
+"Disc out" and "In your library" come from the engine (the keep design, part 11). They are clock times in the form Windows is set to, rounded to 5 minutes. A sentence has the minutes that are left, rounded to 5 as well: "The disc comes out in about 20 minutes." Below 5 it says "in a few minutes" (Ruling SP-R17). When the engine has none, the line says "no estimate yet", as the keep design has it. That is so for most of the first disc: the copy itself gets a time after a twentieth of its work, the library not before the first job is through. The app never works out a time of its own.
 
 ### 8.3 How often it changes
 
@@ -370,9 +370,9 @@ The value is never on a command line, in a file or in a log. If this fails too, 
 - **Menu:** the disc and its time as plain lines, "Open lazymkv", "Close this icon (discs still work)". It is Windows' own menu, so it follows the user's theme and works with the keyboard.
 - **A click** opens the window. If Explorer restarts, the icon is added again.
 
-**Messages.** The engine sends each notification to the app as well, with the words PU-3 makes. The app shows it if Windows messages are on. A message about a question opens the status page at that job. A message that came while the app was not running is not shown later; the status page has it.
+**Messages.** The engine sends each notification to the app as well, with the words PU-3 makes. The app shows it if Windows messages are on. A click on one opens the review page if its disc asks something at that moment, whatever the message said (RP-E60 in [that page's notes](../../phase5/app-review.md)). If it asks nothing, the status page opens at that job. A message that came while the app was not running is not shown later; the status page has it.
 
-A message appears for: the disc can come out, the movie is in the library, a question, a problem, a disc that was copied before, and a disc that must be taken out by hand. Two of them for the same job within 5 seconds become one.
+A message appears for: the disc can come out, the movie is in the library, a question, a problem, a disc that was copied before, and a disc that must be taken out by hand. Two of them for the same job within 5 seconds become one. For that every message waits five seconds before it is shown (Ruling SP-R26).
 
 ## 11. What the engine has to learn
 
@@ -453,7 +453,7 @@ A build feature `demo`, never in a release, feeds the app with made-up states. I
 The trial's build on the mini PC took 13 minutes for a debug build and 19 for a release build, and left 0.31 GB of memory free. So the app is not built there, and not on the Mac either.
 
 - A new job on `windows-latest` builds `ui`, runs its tests and keeps the program as an artifact. It runs only when `crates/ui`, `app-model`, `core` or `platform` changed, with a cache of its own.
-- `release.yml` builds `lazymkv.exe` beside the five programs of today, from the third pull request on, when the app has something to show.
+- `release.yml` builds `lazymkv.exe` beside the other six programs of `bin\`, since the third pull request, when the app had something to show. The folder of a release has 36 files (`Get-ReleaseFiles` in `packaging/release/tree.ps1`): these seven, three tools, four files of the menu runtime, and 22 licences and notices, four of them the app's. The zip and the Setup file both carry this folder, and they are two of the twelve files that a release has.
 - The job that collects the licences of all crates reads today's lock file only. It gets a second run for `ui`. If one of GPUI's crates has a licence that is not on the accepted list in `about.toml`, the owner decides.
 - What the job needs (the MSVC tools and the Windows SDK with `fxc.exe`) is on GitHub's Windows image. The first run took 14 minutes, without a cache; later runs with one take about 5 (measured on 2026-12-28).
 - While a task is built, a person or an agent compiles `app-model` only, in one target folder for the whole piece of work.
@@ -474,10 +474,10 @@ A person who has never seen lazymkv sets it up on a PC that never had it, and co
 
 ## 14. What the review page and 5b will need, and how it is kept open
 
-- The pages are one list in `app-model`. Review, History and Settings are added to it, and the bar at the top has room for five.
+- The pages are one list in `app-model`. History and Settings are added to it, and the bar at the top has room for five. The review page is about one disc, so it is not in the bar: "Status" stays lit while it is shown (RC-3 of its design).
 - Each step of the set-up is a panel that loads, checks and saves by itself. The settings pages use the same panels.
-- "Answer" goes through one function. First it opens today's sheet, then the review page over the same review document.
-- Messages open the app at a job, not at a page, so the review page's design decides where that leads.
+- "Answer" goes through one function. It opens the review page over the same review document, and today's sheet for a show until the page has its part for shows.
+- Messages open the app at a job, not at a page. The same function decides where that leads (part 10).
 - The buttons, fields, cards and the sign are parts of `ui` with no knowledge of a page.
 
 ## 15. The pull requests
@@ -510,7 +510,7 @@ The owner answered all six on 2026-12-27 as recommended ("Approve as recommended
 - **TC-4.** Two tasks, so that a start from the Start menu asks nothing (7.1).
 - **TC-5.** At sign-in only the icon appears; the window opens by itself only while the set-up is unfinished.
 - **TC-6.** "Close this icon (discs still work)" in place of the spec's "Quit".
-- **TC-7.** The engine starts a crashed app again at most 3 times in 10 minutes, and the app a crashed engine likewise.
+- **TC-7.** The engine starts a crashed app again at most 3 times in 10 minutes, and the app a crashed engine likewise. *Built otherwise:* a watcher beside the engine starts it again, and the app does not (7.3).
 - **TC-8.** After an update the app and the engine must have the same version; there is no mixed operation.
 - **TC-9.** The order in which one state wins on the sign (8.1).
 - **TC-10.** Four plain steps for all of the engine's work on a disc.
