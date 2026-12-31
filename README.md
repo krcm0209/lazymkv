@@ -35,7 +35,7 @@ through, and the disc comes out by itself when it is done.
   its missing title is read.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
-- **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
+- **Nothing to hunt down.** FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
   runs. MakeMKV is the one program you must install yourself. Java 8 is optional: MakeMKV uses it on some discs to tell
   the real movie from decoys, and agent mode needs it.
 
@@ -339,7 +339,7 @@ not part of this repository and is never shipped with lazymkv.
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge, a minimal FFmpeg build, and libbluray and FreeType in
+MIT; see [`LICENSE`](LICENSE). The release bundles a minimal FFmpeg build, and libbluray and FreeType in
 agent mode's menu runtime, each under its own licence, the ocrs OCR models, which are CC-BY-SA-4.0, and in the desktop
 app three fonts under the SIL Open Font License and the crates it is built from.
 `lazymkvctl licenses` prints every notice, and `lazymkvctl export-models` writes the model files out.

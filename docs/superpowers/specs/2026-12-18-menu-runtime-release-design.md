@@ -366,7 +366,7 @@ lazymkv-<version>\
     lazymkv-menu-run.exe  lazymkv-menu.exe
     <the launcher>.exe                       new
   resources\
-    ffmpeg.exe  ffprobe.exe  mkvmerge.exe
+    ffmpeg.exe  ffprobe.exe  mkvmerge.exe    (mkvmerge.exe left 2026-12-30)
   menu-runtime\                              new
     runtime.json
     menu-drive.exe

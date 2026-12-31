@@ -6,7 +6,7 @@
 #   Get-RuntimeNames <version>          the menu runtime's three files, for libbluray's version, written with /.
 #   Get-RuntimeText <version> <hashes>  the text of runtime.json: <hashes> are the three files' SHA-256 (Secure Hash
 #                                       Algorithm 256) values in lower-case hex, in the names' order.
-#   Get-ReleaseFiles <version>          the tree's 36 files, for libbluray's version, written with \, in ordinal order.
+#   Get-ReleaseFiles <version>          the tree's 34 files, for libbluray's version, written with \, in ordinal order.
 #   Get-ReleaseProblem <tree> <version> '' when the folder <tree> holds those files and nothing else; otherwise the
 #                                       first file it lacks, or else the first thing in it that no release ships.
 #   Get-Retired <file>                  the lines of retired.txt, empty ones left out; fails on a line that is no plain
@@ -53,16 +53,16 @@ function Get-RuntimeText([string]$Version, [string[]]$Hashes) {
     return ($lines -join "`n") + "`n"
 }
 
-# The 36 files of a release tree (MR4-R8), relative to its top folder.
+# The 34 files of a release tree (MR4-R8), relative to its top folder.
 function Get-ReleaseFiles([string]$Version) {
     $programs = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe',
         'lazymkv-menu.exe', 'lazymkv-menu-launch.exe', 'lazymkv.exe'
-    $resources = 'mkvmerge.exe', 'ffprobe.exe', 'ffmpeg.exe'
+    $resources = 'ffprobe.exe', 'ffmpeg.exe'
     $runtime = @('runtime.json') + @(Get-RuntimeNames $Version)
-    # The three texts of the repository, the seven of the bundled tools, the eight of the menu runtime (MR4-R9), and the
+    # The three texts of the repository, the six of the bundled tools, the eight of the menu runtime (MR4-R9), and the
     # four of the desktop app: the licences of its three fonts and the notices of its crates.
     $licences = 'lazymkv-LICENSE.txt', 'ocrs-models.txt', 'crate-notices.txt',
-        'mkvtoolnix-COPYING.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md', 'ffmpeg-build-settings.txt',
+        'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md', 'ffmpeg-build-settings.txt',
         'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt',
         'libbluray-COPYING.txt', 'asm-LICENSE.txt', 'freetype-LICENSE.TXT', 'freetype-FTL.TXT',
         'freetype-other-notices.txt', 'gcc-runtime-copyright.txt', 'menu-runtime-notice.txt',

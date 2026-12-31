@@ -5,8 +5,9 @@ the evidence repository included: subtitle text and audio proxies stay in the tu
 (decision D16).
 
 - `scenarios/` - replay scenarios for the stand-in executables (`crates/fake-tools`): a scenario file per tool
-  (`makemkvcon64.json`, `mkvmerge.json`, `ffprobe.json` and so on), whose responses are chosen by needles in the
-  arguments, and the output each response replays, with its timing when one was recorded. `disc-a-scan/` is Disc A's
+  (`makemkvcon64.json`, `ffprobe.json`, `ffmpeg.json` and so on), whose responses are chosen by needles in the
+  arguments, and the output each response replays, with its timing when one was recorded. A `<tool>-files.json`
+  beside one is asked first; it holds the answers about headers, copies and packets. `disc-a-scan/` is Disc A's
   online scan, with the machine user name in it replaced by `USER` and the drive's serial number by `SERIAL`.
   `movie-direct/` is a made-up movie disc for the engine's tests: every tool's scenario, `disc.json` (the volume the
   engine's test harness builds) and `http.json` (the TheDiscDB and TMDb answers it replays). Each `movie-direct-*/`

@@ -281,9 +281,9 @@ The log stays on this PC. It can name your account and folders.
 
 Building is different from running. Rust's tools download the compiler and the libraries that lazymkv uses, and the
 build downloads two text recognition models from their project's storage, unless you give it copies. The workflow that
-makes the release runs on GitHub's machines and also downloads FFmpeg, zlib, MKVToolNix, libbluray, FreeType and Inno
-Setup from their own sites. None of this knows anything about your discs. The tests ask no website anything, apart from
-a few that are marked to be run by hand.
+makes the release runs on GitHub's machines and also downloads FFmpeg, zlib, libbluray, FreeType and Inno Setup
+from their own sites. None of this knows anything about your discs. The tests ask no website anything, apart from a few
+that are marked to be run by hand.
 
 The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
 answer that is older than six months. `lazymkv-dev report replay` asks TMDb for all that a report needs. They do so only

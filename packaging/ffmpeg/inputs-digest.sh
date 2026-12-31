@@ -4,7 +4,7 @@
 #   jq -cS '[.ffmpeg.version, .ffmpeg.source, .ffmpeg.zlib, .ffmpeg.runner, .ffmpeg.apt]'
 # prints for the manifest, followed by the bytes of packaging/ffmpeg/build.sh. So the FFmpeg pin, the zlib pin, the
 # runner label, the apt pins and the build script are the inputs, and a change to any one of them changes the digest,
-# which un-verifies a recorded build (gate.sh status). The manifest's other parts (the built hashes, MKVToolNix, the
+# which un-verifies a recorded build (gate.sh status). The manifest's other parts (the built hashes, the
 # models) are not inputs.
 # The digest must be the same on Linux, macOS and Windows (Git Bash): .gitattributes keeps packaging/** at LF on every
 # checkout, and jq's output goes through tr -d '\r', since jq on Windows ends its lines with CRLF.

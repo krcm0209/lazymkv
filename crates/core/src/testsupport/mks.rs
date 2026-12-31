@@ -1,6 +1,7 @@
-//! A made-up Matroska writer (design part 10.3): the subtitle-only file mkvmerge writes, in the shapes its reader
-//! must handle (Void and CRC-32 elements, unknown-size clusters, Cues, Tags and Attachments around the clusters,
-//! block groups, zlib and header-stripping content encodings), so that no test byte comes from a real disc (RP21).
+//! A made-up Matroska writer (design part 10.3): a subtitle-only file as ffmpeg writes it, and mkvmerge in an older
+//! job, in the shapes its reader must handle (Void and CRC-32 elements, unknown-size clusters, Cues, Tags and
+//! Attachments around the clusters, block groups, zlib and header-stripping content encodings), so that no test byte
+//! comes from a real disc (RP21).
 
 /// The content encoding a made-up track declares, which the writer applies to its block payloads (scope 1): none,
 /// zlib (ContentCompAlgo 0), header stripping (3, of the given bytes), or another ContentCompAlgo number stored with
@@ -160,8 +161,8 @@ fn block(block: &MksBlock, tracks: &[MksTrack]) -> Vec<u8> {
     }
 }
 
-/// A made-up subtitle-only Matroska file in the shapes mkvmerge writes: the EBML header, one Segment of known size
-/// holding Info, Tracks (one TrackEntry per track, in order) and the Clusters (consecutive blocks of equal
+/// A made-up subtitle-only Matroska file in the shapes ffmpeg and mkvmerge write: the EBML header, one Segment of
+/// known size holding Info, Tracks (one TrackEntry per track, in order) and the Clusters (consecutive blocks of equal
 /// `cluster_ms` share one), with the optional shapes of `shape` (design part 10.3). Def: T5-3. Use: T5-3, T5-4, T5-8,
 /// T5-9, T5-13, T5-24.
 pub fn mks(tracks: &[MksTrack], blocks: &[MksBlock], shape: &MksShape) -> Vec<u8> {
