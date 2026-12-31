@@ -455,6 +455,11 @@ impl Running {
                     }
                 }
                 Command::LeadTo(job) => {
+                    // The shell has the window opened first. A disc that asks something now has its page, whatever the
+                    // message said.
+                    if !self.tell_session(session::Event::OpenReview(job.clone()), cx) {
+                        return false;
+                    }
                     if let Some((_, page)) = self.window() {
                         // The page may be older than the message, and only the newest one tells where the job is.
                         self.connection.show(page, cx);
@@ -615,9 +620,10 @@ fn show_page(page: Page, window: Option<&AppWindow>, sender: &Sender<Happened>, 
     }
 }
 
-/// Shows the status page at what it has under `key`, for a click on the message about that disc.
+/// Shows the status page at what it has under `key`, for a click on the message about that disc. Where the click opened
+/// the page about the disc, or it was open, the window stays there.
 fn lead_to(key: &str, window: Option<&AppWindow>, cx: &mut App) {
-    if let Some((window, main)) = window {
+    if let Some((window, main)) = window.filter(|_| page_shown(window, cx) != Some(Page::Review)) {
         // An error means that it was closed in this moment, which the channel tells of next.
         let _ = window.update(cx, |_, window, cx| main.update(cx, |main, cx| main.lead_to(key, window, cx)));
     }

@@ -508,6 +508,17 @@ impl Reviews {
         self.shown.as_ref().is_some_and(|job| self.talks.contains_key(job))
     }
 
+    /// Whether that is the page about the disc of `job`.
+    pub fn is_about(&self, job: &str) -> bool {
+        self.is_shown() && self.shown.as_deref() == Some(job)
+    }
+
+    /// Whether that page has no document yet and waits for it. Until then nobody knows whether the disc is a show's.
+    pub fn waits(&self) -> bool {
+        let talk = self.shown.as_ref().and_then(|job| self.talks.get(job));
+        talk.is_some_and(|talk| talk.flow.is_none() && talk.document.is_some())
+    }
+
     /// The page of the conversation that is shown.
     pub fn page(&self, link: &Link, clock: &dyn Clock) -> Option<ReviewPage> {
         Some(self.talks.get(self.shown.as_ref()?)?.page(link, clock))

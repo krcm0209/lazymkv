@@ -18,7 +18,7 @@ use lazymkv_core::VERSION;
 use lazymkv_platform::{RunError, TrayMessage, TrayView};
 use serde_json::{json, Value};
 
-use crate::asks::{sheet_of, Asks, Do};
+use crate::asks::{Asks, Do};
 use crate::icon::tray_view;
 use crate::incoming::{Incoming, Refused};
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
@@ -48,7 +48,9 @@ pub enum Event {
     Answered(LinkEvent),
     /// The user pressed a button of the status page.
     Pressed(Press),
-    /// "Answer" for the disc of this job: its page opens, or the status page if the disc asks nothing.
+    /// The way to the questions about the disc of this job, as for a click on a message about it. A movie's page opens,
+    /// and the text window for a show. If the disc asks nothing at this moment, it is the status page. The window has
+    /// to be there before this. "Answer" on the status page does the same.
     OpenReview(String),
     /// What the user did on the page about a disc, or what became of a [`Wants::OpenVideo`] or a
     /// [`Wants::ShowInFolder`]. One [`Did::Opened`] must follow each of those two.
@@ -153,6 +155,9 @@ pub struct Session {
     asks: Asks,
     /// The conversations about the discs.
     reviews: Reviews,
+    /// The disc whose conversation is open and whose page is not: it looks like a show's, and only the document that is
+    /// on its way says whether it is one (RP-E58). The status page stays until then.
+    looks_at: Option<String>,
     /// The videos and folders that they had opened.
     starts: Starts,
     /// What the status page says at its top: until another page is shown, the window is closed, something else is to be
@@ -184,6 +189,7 @@ impl Default for Session {
             picture: Picture::new(),
             asks: Asks::new(),
             reviews: Reviews::default(),
+            looks_at: None,
             starts: Starts::default(),
             ended: None,
             ids: Ids::new(),
@@ -209,6 +215,7 @@ impl Session {
     pub fn status(&self, clock: &dyn Clock, now_unix: u64) -> Status {
         let mut pending = self.asks.pending().clone();
         pending.extend(self.linker.waiting().map(Press::Link));
+        pending.extend(self.looks_at.clone().map(Press::Answer));
         let status = status(self.linker.link(), &self.picture, &pending, clock, now_unix);
         Status { banner: self.banner(), ..status }
     }
@@ -224,7 +231,7 @@ impl Session {
 
     /// The page about a disc as it is now. None while none is open.
     pub fn review(&self, clock: &dyn Clock) -> Option<ReviewPage> {
-        self.reviews.page(self.linker.link(), clock)
+        self.reviews.page(self.linker.link(), clock).filter(|_| self.looks_at.is_none())
     }
 
     /// The icon beside the clock at that moment. Before the first event it says that the app looks for the engine.
@@ -262,7 +269,7 @@ impl Session {
             }
             Event::Pressed(press) => self.pressed(press, now_unix),
             Event::Confirmed(about, yes) => self.confirmed(about, yes, now_unix),
-            Event::OpenReview(job) => self.open_review(&job),
+            Event::OpenReview(job) => self.open_review(&job, now_unix),
             Event::Review(did) => self.reviewed(did, now_unix),
             Event::PageShown(page) => self.page_shown(page),
             Event::Window(open) => {
@@ -283,10 +290,11 @@ impl Session {
             Event::Tick => {
                 self.timer = None;
                 let wants = self.reviews.tick(now_unix, &mut self.ids);
-                self.for_review(wants).into_iter().chain(self.link(LinkEvent::Tick, now_unix)).collect()
+                self.for_review(wants, now_unix).into_iter().chain(self.link(LinkEvent::Tick, now_unix)).collect()
             }
         };
         if matches!(self.end, End::NotAsked) {
+            commands.extend(self.ends_the_look());
             self.ends_the_line();
             commands.extend(self.next_message(now_unix));
             commands.extend(self.next_tick());
@@ -301,6 +309,10 @@ impl Session {
         // Whatever ended the connection: no answer comes any more.
         if before == Link::Live && *self.linker.link() != Link::Live {
             self.reviews.lost();
+            if self.looks_at.is_some() {
+                // Its document does not come any more, and no page is to open by itself with the next connection.
+                self.reviews.hide();
+            }
         }
         let changed = log_name(&before, self.linker.link()).map(Command::Log);
         changed.into_iter().chain(asked.into_iter().map(|command| self.for_link(command))).collect()
@@ -370,7 +382,7 @@ impl Session {
                 _ => Vec::new(),
             };
             self.picture.take(incoming, now_unix);
-            commands.extend(self.for_review(wants));
+            commands.extend(self.for_review(wants, now_unix));
         }
         commands
     }
@@ -380,7 +392,7 @@ impl Session {
             return self.link(LinkEvent::RestartAnswer(result.map(|_| ()).map_err(|refused| refused.message)), now_unix);
         }
         if let Some(wants) = self.reviews.answered(id, &result, now_unix, &mut self.ids) {
-            return self.for_review(wants);
+            return self.for_review(wants, now_unix);
         }
         let asked = self.asks.answered(id, result);
         self.for_page(asked)
@@ -390,8 +402,10 @@ impl Session {
         if !self.offers(&press, now_unix) {
             return Vec::new();
         }
-        if let Press::Link(press) = press {
-            return self.link(LinkEvent::Pressed(press), now_unix);
+        match press {
+            Press::Link(press) => return self.link(LinkEvent::Pressed(press), now_unix),
+            Press::Answer(job) => return self.open_review(&job, now_unix),
+            _ => {}
         }
         let disc = disc_of(&press, &self.picture);
         let asked = self.asks.press(press, &disc, &mut self.ids, now_unix);
@@ -405,17 +419,46 @@ impl Session {
         self.for_page(asked)
     }
 
-    fn open_review(&mut self, job: &str) -> Vec<Command> {
-        let Some(known) = self.picture.jobs().find(|known| known.summary.id == job) else {
+    fn open_review(&mut self, job: &str, now_unix: u64) -> Vec<Command> {
+        if self.reviews.is_about(job) {
+            // It is open, and whoever is there stays where they are.
+            return vec![Command::ShowPage(self.page_of_the_disc())];
+        }
+        let is_live = *self.linker.link() == Link::Live;
+        let Some(known) = self.picture.jobs().find(|known| is_live && known.summary.id == job) else {
             self.reviews.hide();
-            // Without the engine the app knows of no job. What it had of this one is still there to be read.
-            let opens = *self.linker.link() != Link::Live && self.reviews.opens_again(job);
+            // Without the engine nobody can be asked. What the app had of this disc is still there to be read.
+            let opens = !is_live && self.reviews.opens_again(job);
             return vec![Command::ShowPage(if opens { Page::Review } else { Page::Status })];
         };
         let disc = disc_of(&Press::Answer(job.to_string()), &self.picture);
+        let looks_like_a_show = disc.show;
         let wants = self.reviews.open(&known.summary, disc, &mut self.ids);
-        let opens = self.reviews.is_shown().then_some(Command::ShowPage(Page::Review));
-        opens.into_iter().chain(self.for_review(wants)).collect()
+        if !self.reviews.is_shown() {
+            // It asks nothing.
+            return self.for_review(wants, now_unix);
+        }
+        self.looks_at = (looks_like_a_show && self.reviews.waits()).then(|| job.to_string());
+        let mut commands = vec![Command::ShowPage(self.page_of_the_disc())];
+        commands.extend(self.for_review(wants, now_unix));
+        commands
+    }
+
+    /// The page that the window shows while the conversation that is open goes on.
+    fn page_of_the_disc(&self) -> Page {
+        if self.looks_at.is_some() { Page::Status } else { Page::Review }
+    }
+
+    /// Ends the look at a disc that looks like a show's. If its document says that it is none, or does not come, the
+    /// page opens: it asks, or says what went wrong. For a show the text window is on its way already. And if the user
+    /// went on to something else, nothing opens.
+    fn ends_the_look(&mut self) -> Option<Command> {
+        let is_open = self.reviews.is_about(self.looks_at.as_ref()?);
+        if is_open && self.reviews.waits() {
+            return None;
+        }
+        self.looks_at = None;
+        is_open.then_some(Command::ShowPage(Page::Review))
     }
 
     fn reviewed(&mut self, did: Did, now_unix: u64) -> Vec<Command> {
@@ -429,16 +472,17 @@ impl Session {
         }
         let mut wants = self.reviews.on(did, &mut self.ids);
         wants.retain(|wants| self.starts.begins(wants, now_unix));
-        self.for_review(wants)
+        self.for_review(wants, now_unix)
     }
 
     /// A conversation whose page is not shown goes on when its page is opened again (RP-R1), and changes no page.
     fn page_shown(&mut self, page: Page) -> Vec<Command> {
-        if page == Page::Review && !self.reviews.is_shown() {
+        let goes_on = self.reviews.is_shown() && page == self.page_of_the_disc();
+        if page == Page::Review && !goes_on {
             // The conversation ended before the window had its page.
             return vec![Command::ShowPage(Page::Status)];
         }
-        if page != Page::Review {
+        if !goes_on {
             self.reviews.hide();
         }
         if page != Page::Status {
@@ -487,20 +531,20 @@ impl Session {
     }
 
     /// What is left for the caller of what the pages about the discs want.
-    fn for_review(&mut self, wants: Vec<Wants>) -> Vec<Command> {
+    fn for_review(&mut self, wants: Vec<Wants>, now_unix: u64) -> Vec<Command> {
         let command = |want| match want {
-            Wants::Send { id, kind, payload } => Command::Do(Do::Send { id, kind, payload }),
-            Wants::OpenSheet(job) => Command::Do(sheet_of(&job)),
+            Wants::Send { id, kind, payload } => Some(Command::Do(Do::Send { id, kind, payload })),
+            Wants::OpenSheet(job) => self.asks.opens_sheet(&job, now_unix).map(Command::Do),
             Wants::Leave(ended) => {
                 // Without a word of its own it leaves the line about the disc before, if that is still there.
                 if ended.is_some() {
                     self.ended = ended;
                 }
-                Command::ShowPage(Page::Status)
+                Some(Command::ShowPage(Page::Status))
             }
-            other => Command::Review(other),
+            other => Some(Command::Review(other)),
         };
-        wants.into_iter().map(command).collect()
+        wants.into_iter().filter_map(command).collect()
     }
 
     /// An engine that has the app's hello starts it again when it goes without a word, so it hears that the user wants
@@ -2042,7 +2086,7 @@ mod tests {
         let id = looks_at(&app.on(Event::Pressed(press())));
         // No page opens for it. The button says that something happens, and another click asks for nothing more.
         assert_eq!(app.review(), None);
-        assert_eq!((button(&app).label, button(&app).waits), (words::SMALL_MOMENT, true));
+        assert_eq!((button(&app).label, button(&app).waits), (words::BUTTON_ONE_MOMENT, true));
         assert_eq!(app.on(Event::Pressed(press())), [Command::ShowPage(Page::Status)]);
         // The window says so, as after another page.
         assert_eq!(app.on(Event::PageShown(Page::Status)), []);
