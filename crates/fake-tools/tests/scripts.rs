@@ -1207,14 +1207,15 @@ fn the_setup_script_replaces_every_file_of_the_release() {
 
 /// Setup runs raised, and with Windows' "Administrator protection" its account may be a hidden one. So the script names
 /// no folder and no part of the registry that belongs to one account, none that Inno Setup chooses by the account's
-/// rights, and no environment variable, which may lead to such a folder. Textual, on every system.
+/// rights, and no environment variable, which may lead to such a folder. Nor does it take the account's own name, which
+/// with the protection is that of the hidden account: Setup asks `lazymkvctl setup who`. Textual, on every system.
 #[test]
 fn the_setup_script_uses_no_place_of_one_account() {
     for line in setup_script() {
-        // {username} is a name and no folder.
-        let lower = line.to_lowercase().replace("{username}", "");
+        let lower = line.to_lowercase();
         for place in ["{user", "{localappdata", "{auto", "{%", "getenv", "hkcu", "hka", "hkey_current_user",
-                      "hkey_auto"] {
+                      "hkey_auto",
+                      "getusernamestring"] {
             assert!(!lower.contains(place), "{place}: {line}");
         }
     }
@@ -1329,9 +1330,10 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
     // A sentence can be written in parts, over several lines.
     let code = setup_section(&script, "Code").join(" ").replace("' + '", "");
     for sentence in [
-        "lazymkv will be installed for ",
-        " on this PC. It starts by itself when you sign in. It also needs MakeMKV, a program of another maker. lazymkv \
-         shows you how to get it.",
+        "'lazymkv will be installed' + ForTheUser + ' on this PC. It starts by itself when you sign in. It also needs \
+         MakeMKV, a program of another maker. lazymkv shows you how to get it.'",
+        "' for '",
+        "RunOurs(Ctl, 'setup who', Code, Said)",
         "'Looking at this PC'",
         "'Stopping lazymkv'",
         "'Setting up the start at sign-in'",

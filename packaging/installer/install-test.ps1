@@ -1251,6 +1251,8 @@ function Test-Window {
     Write-Step 'Setup with its window on a PC without lazymkv'
     Start-Window $Setup
     Wait-Window $firstPage
+    # The name on the page is the one that lazymkvctl gave.
+    if (-not (Test-OpenSaid 'lazymkvctl.exe setup who')) { throw 'Setup did not ask lazymkvctl for the name' }
     Assert-NoButton 'Back'
     Write-Page 'first-page'
     # "Cancel" asks first, and has the focus again after "No".
