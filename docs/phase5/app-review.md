@@ -84,7 +84,8 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    that something changed until a press on that very page. RP-E19 is the one exception.
 5. **The page ends only by what the engine says of the job, or by its own request.** That is the job's line, a list
    without the job after a new connection, or the answer to a request of the page. A page about a show gives way to the
-   text window. "Answer later" and "Back to the status" only hide a page.
+   text window where a press waits for that, and else to the status page (RP-E62). "Answer later" and "Back to the
+   status" only hide a page.
 6. **Answers and the deletion are never sent again by themselves,** whatever the engine answered.
 7. **Nothing with a title, a path, a job ID, a subtitle line or a typed text goes into a log.** `Did`, `Wants`,
    `Reviews`, `Refused` and the status page's `Do` have a `Debug` text by hand without them, and the session's `Event`
@@ -271,18 +272,28 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   said, and there is no sentence for it. A second press takes the old "Copied" away first. The word has the number of
   its page, so a late one never lands on another page.
 - **RP-E58.** A disc that looks like a show's is looked at first: the status page stays, its button says "One moment…",
-  and the page or the text window opens once the document is there. What the engine tells of a job does not say for sure
-  what the disc is, and only the document does. A disc looks like a show's when the engine names its episodes or could
-  not map them. That can be wrong in both ways. A movie that was taken for a show gets its page a moment later. A show
-  that does not look like one has the page with "One moment" until the text window opens. If the document does not come,
-  the page opens and says why, with "Try again". Whoever goes on to another page or another disc meanwhile, or closes
-  the window, gets nothing opened, and neither does anybody after the connection was lost.
+  also the one beside the line of thanks, and the page or the text window opens once the document is there. What the
+  engine tells of a job does not say for sure what the disc is, and only the document does. A disc looks like a show's
+  when the engine names its episodes or could not map them. That can be wrong in both ways. A movie that was taken for a
+  show gets its page a moment later. A show that does not look like one has the page with "One moment" until the text
+  window opens. If the document does not come, the page opens and says why, with "Try again". Whoever goes on to another
+  page or another disc meanwhile, or closes the window, gets nothing opened. After the connection was lost the look is
+  over: the status page stays, and nothing opens with the next connection. A page that is open already asks for its
+  document again then, and that opens no text window either (RP-E62).
 - **RP-E59.** "Answer" or a message about the disc whose page is open changes nothing on it: the question, a second
   question, what was typed, the focus and the place all stay.
 - **RP-E60.** What counts for a message is whether its disc asks something at the moment of the click, whatever the
   message said. A disc that asks nothing leads to what the status page has of it, as before this page was there.
 - **RP-E61.** The two seconds of SP-E70 hold for what opens a text window, and count from the moment in which it opens.
   The page about a movie can be opened again at once.
+- **RP-E62.** A text window opens only as the answer to a press that waits for it: "Answer", also the one for the next
+  disc, a message, "Try again", Next and the other ways forward on the page. The app also asks for a document by itself:
+  after the job changed, after a new connection, or when an answer was refused because the disc had changed. If that
+  document is a show's, the status page opens, where "Answer" stands, and no text window. That can be hours after the
+  last press. The page does not say why it went, since there is no sentence for it. A show that is only picked in the
+  list is an answer like any other on that page. It stays picked when the document comes again, and is asked for once
+  Next is pressed. A movie that is picked still goes along with a document that the app asks for by itself: nothing
+  opens for it.
 
 ### Sentences that differ from the plan
 
