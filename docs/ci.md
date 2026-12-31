@@ -50,7 +50,7 @@ The other workflows run for these reasons:
   since the engine starts no app from below a folder that an ordinary program could change. The same run makes the Setup
   file, and a second one for the test. Then the job `install` tries them with `packaging/installer/install-test.ps1`, in
   three parts that run at the same time, each on a fresh Windows with a limit of 30 minutes: `update`, `refused` and
-  `window`. On 2026-12-30 the script itself took 77 s, 31 s and 124 s. The job that publishes a release waits for all
+  `window`. On 2026-12-31 the script itself took 64 s, 25 s and 137 s. The job that publishes a release waits for all
   three ([what each part tries](phase5/installer.md#the-install-test)).
 - **`ffmpeg.yml` and `menu-runtime.yml`** run on their own only on `main`. On a pull request the Release dry run calls
   them, and a second run beside it would check nothing more.

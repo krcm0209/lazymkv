@@ -99,7 +99,7 @@ The window is not opened by Setup. The engine starts the app, and the app opens 
 
 There is no licence page, since none of the licences asks for a click, and no page for a folder. The licences are in the program's folder, as in the zip.
 
-**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The last page says "lazymkv is installed. You find it in the Start menu and as an icon beside the clock.", with "lazymkv is still starting." after it where that holds. The window does not open by itself until the app has its set-up page, and never after an update (IN-R12).
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The last page says "lazymkv is installed. You'll find it in the Start menu and as an icon beside the clock." (IN-E11), with "lazymkv is still starting." after it where that holds. The window does not open by itself until the app has its set-up page, and never after an update (IN-R12).
 
 ### 5.2 Where things go
 

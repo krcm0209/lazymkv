@@ -58,10 +58,10 @@ them the test meets 1, for a second Setup.
 ### While lazymkv works on a disc
 
 A box shows the sentence of `setup stop` with the buttons "Wait" and "Not now". A removal also has "Stop now", with the
-line "The disc in work is given up. You can put it in again later."
+line "lazymkv gives up the disc it is working on. You can put it in again later."
 
-After "Wait", Setup shows a small window: "lazymkv finishes the step it is at. Then the update goes on by itself. You
-can use this PC meanwhile." It has the button "Not now". After "Stop now" the window says "lazymkv gives up the disc
+After "Wait", Setup shows a small window: "lazymkv is finishing its current step. Then the update goes on by itself.
+You can use this PC meanwhile." It has the button "Not now". After "Stop now" the window says "lazymkv gives up the disc
 and stops. This can take some minutes." It has no button.
 
 After "Not now" Setup says: "Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time."
@@ -143,11 +143,11 @@ file that is neither in this release nor in `retired.txt`. There is no tag yet, 
 The job `install` of `release.yml` runs `install-test.ps1` in three parts, each on a fresh Windows at the same time.
 The logs, and pictures of the screen, are the artifacts `lazymkv-install-<part>`.
 
-| Part | What it tries | The script's own time on 2026-12-30 |
+| Part | What it tries | The script's own time on 2026-12-31 |
 |---|---|---|
-| `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal without `/ALL` beside a stranger's password, and with `/ALL` beside a stranger's files and password | 12 steps, 77 s |
-| `refused` | Another folder, an earlier task with a data folder of its own, a disc in work, a missing program, each time with nothing changed | 9 steps, 31 s |
-| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work, and Setup started while one of the two is open | 16 steps, 124 s |
+| `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal without `/ALL` beside a stranger's password, and with `/ALL` beside a stranger's files and password | 12 steps, 64 s |
+| `refused` | Another folder, an earlier task with a data folder of its own, a disc in work, a missing program, each time with nothing changed | 9 steps, 25 s |
+| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work, and Setup started while one of the two is open | 16 steps, 137 s |
 
 The part `window` reads each window through Windows' UI Automation and presses keys as a keyboard does. No screen
 reader ran. One of its waits lasts 35 s, since only a wait over 30 s shows that the script knows a file that
@@ -157,7 +157,7 @@ while the version is 0.0.0.
 The part `update` also looks in the logs for the two ways in which `setup check` is called: `--installed` with the
 version that Windows lists, and the answer to `--remove`.
 
-On GitHub's Windows Setup took 7 to 9 s and a removal 2 s.
+On GitHub's Windows Setup took 6 to 9 s and a removal 2 s.
 
 ### The busy job
 
@@ -222,6 +222,7 @@ The plan has them in full. Where the code differs, the line says how.
 | IN-E8 | After "Not now", when lazymkv could not be started again, its sentence is shown and not "lazymkv goes on with the disc". | None seen. |
 | IN-E9 | The uninstaller's box after "Not now" has the information sign, since the person chose it. Refusals keep the error sign. | One constant. |
 | IN-E10 | Setup's page after "Not now" has no error sign, for the same reason. A refusal keeps it, and so does a lazymkv that could not be started again. | One line. |
+| IN-E11 | The owner changed texts of Setup (2026-12-31): the last page, the window after "Wait", the line under "Stop now", and Setup's sentence while one of the two is open already, which now ends with "then click OK". The uninstaller's box has only OK and ends it, so it keeps "Finish that first." | A few words. |
 
 One sentence is in no plan and not in the design. When the deletion after "Yes" could not run at all, the last box
 adds: "Your settings, lazymkv's list of discs and the stored passwords are still there."
@@ -276,7 +277,8 @@ What comes from reading source and was not tried is marked so.
 - After the box about what could not be deleted, Inno Setup still says that lazymkv was removed (source).
 - After "Yes" and a deletion that did not start, the program that could delete the data is gone. Install and remove
   again.
-- "The disc in work is given up" says too much for a disc whose copy is finished. Retry keeps what it needs.
+- "lazymkv gives up the disc it is working on" says too much for a disc whose copy is finished. Retry keeps what it
+  needs.
 - If Task Scheduler fails right after it deleted both tasks, the sentence ends with "its tasks are removed" although
   they were made again (source).
 - A removal started by hand has no log without `/LOG` (IN-R14).
