@@ -10,7 +10,7 @@
 #   Get-ReleaseProblem <tree> <version> '' when the folder <tree> holds those files and nothing else; otherwise the
 #                                       first file it lacks, or else the first thing in it that no release ships.
 #   Get-Retired <file>                  the lines of retired.txt, empty ones left out; fails on a line that is no plain
-#                                       path below a release's folder.
+#                                       path below a release's folder, or that is there twice.
 #   Get-RetiredProblem <retired> <today> <earlier>
 #                                       '' when <retired> names no file of <today> and every file of <earlier> is in
 #                                       one of the two; otherwise the first that is not so.
@@ -124,13 +124,14 @@ function Get-ReleaseProblem([string]$Tree, [string]$Version) {
 }
 
 # The files of retired.txt, in its order, without empty lines. Setup deletes what a line names, so each must be a plain
-# path to one file below bin\, resources\, menu-runtime\ or licenses\, in printable ASCII, and stand there once.
+# path to one file below bin\, resources\, menu-runtime\ or licenses\, and stand there once. The expression lists
+# what a line may hold, not what it may not: Windows reads more than the eye does as a wildcard or as another file
+# (< and >, a last dot or space, a short name as A~1.EXE), and Setup deletes with an administrator's rights.
 function Get-Retired([string]$File) {
     $seen = @()
     foreach ($line in @(Get-Content -LiteralPath $File -ErrorAction Stop)) {
         if ($line.Length -eq 0) { continue }
-        if ($line -notmatch '\A(bin|resources|menu-runtime|licenses)\\' -or $line -match '[*?/:"{]|\.\.|[^ -~]' -or
-            $line -match '\A | \z|\\\\|\\\.?\z|\\\.\\') {
+        if ($line -cnotmatch '\A(bin|resources|menu-runtime|licenses)(\\[0-9A-Za-z_+-]+([ .][0-9A-Za-z_+-]+)*)+\z') {
             throw "retired.txt has '$line', which is not a plain path below a folder of the release"
         }
         # -contains ignores letter case, as Windows does.

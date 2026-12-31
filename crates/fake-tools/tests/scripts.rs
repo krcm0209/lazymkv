@@ -136,8 +136,8 @@ fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
 }
 
 /// Notes calls 8 and 13 (pull request 6's Task 4): the release job's assembly script and the zip's smoke script, which
-/// the mini PC also runs under Windows PowerShell 5.1, and `archive.ps1` and `tree.ps1`, files of functions that are
-/// dot-sourced, parse there without errors; none runs here.
+/// the mini PC also runs under Windows PowerShell 5.1, `archive.ps1` and `tree.ps1`, files of functions that are
+/// dot-sourced, and the release job's `earlier.ps1` parse there without errors; none runs here.
 #[cfg(windows)]
 #[test]
 fn the_release_scripts_parse_without_errors() {
@@ -929,6 +929,13 @@ fn a_file_that_a_release_no_longer_has_must_be_named() {
         (r"@('bin\b.exe')", r"@('bin\a.exe')", r"@('bin\a.exe', 'bin\b.exe')", ""),
         (r"@('bin\b.exe')", r"@('bin\a.exe')", r"@('bin\B.exe')", ""),
         (r"@('bin\A.exe')", r"@('bin\a.exe')", "@()", r"retired.txt names bin\A.exe, which this release ships"),
+        ("@()", r"@('bin\a.exe')", r"@('bin\A.exe')", ""),
+        (
+            r"@('bin\a.exe')",
+            r"@('bin\a.exe')",
+            r"@('bin\c.exe')",
+            r"retired.txt names bin\a.exe, which this release ships",
+        ),
     ];
     // Numbered, since an answer may be empty and `define_and_call` trims what is printed.
     let call = cases
@@ -945,7 +952,8 @@ fn a_file_that_a_release_no_longer_has_must_be_named() {
 }
 
 /// `Get-Retired` gives the lines of a good file, empty ones left out, and refuses a line that is not a plain path
-/// below one of the release's four folders, or one that stands there twice.
+/// below one of the release's four folders, or one that stands there twice. Every file of today's release passes as a
+/// line, so that one with a name the list can't hold shows before it is ever retired.
 #[cfg(windows)]
 #[test]
 fn a_line_that_is_no_plain_path_is_refused() {
@@ -967,6 +975,10 @@ fn a_line_that_is_no_plain_path_is_refused() {
         r"bin\",
         r"bin\\a.exe",
         r"bin\.\a.exe",
+        r"bin\<",
+        r"bin\>.exe",
+        r"bin\a.exe.",
+        r"bin\A~1.EXE",
         "bin\\a.exe\t",
         "bin\\a.exe\r\nbin\\a.exe",
         "bin\\a.exe\r\nbin\\A.exe",
@@ -982,6 +994,9 @@ fn a_line_that_is_no_plain_path_is_refused() {
         "$folder = '{folder}'\r\n\
          'good:' + (@(Get-Retired \"$folder\\good\") -join '|')\r\n\
          'none:' + @(Get-Retired \"$folder\\none\").Count\r\n\
+         $today = @(Get-ReleaseFiles '1.5.0')\r\n\
+         Set-Content -LiteralPath \"$folder\\today\" -Value $today\r\n\
+         'today:' + (@(Get-Retired \"$folder\\today\").Count -eq $today.Count)\r\n\
          foreach ($n in 0..{last}) {{\r\n\
              try {{ Get-Retired \"$folder\\$n\" | Out-Null; \"${{n}}:accepted\" }}\r\n\
              catch {{ \"${{n}}:\" + ($_.Exception.Message -like 'retired.txt*') }}\r\n\
@@ -989,9 +1004,14 @@ fn a_line_that_is_no_plain_path_is_refused() {
         folder = quoted(&folder),
         last = refused.len() - 1,
     );
-    let printed = define_and_call(&release_file("tree.ps1"), &["Get-Retired"], &call);
+    let printed = define_and_call(
+        &release_file("tree.ps1"),
+        &["Get-Retired", "Get-ReleaseFiles", "Get-RuntimeNames"],
+        &call,
+    );
     let _ = fs::remove_dir_all(&folder);
-    let mut expected = vec![r"good:bin\old.exe|licenses\Old Font-OFL.txt".to_owned(), "none:0".to_owned()];
+    let good = r"good:bin\old.exe|licenses\Old Font-OFL.txt";
+    let mut expected = vec![good.to_owned(), "none:0".to_owned(), "today:True".to_owned()];
     expected.extend((0..refused.len()).map(|n| format!("{n}:True")));
     assert_eq!(printed.lines().map(str::trim).collect::<Vec<_>>(), expected, "{refused:?}");
 }
