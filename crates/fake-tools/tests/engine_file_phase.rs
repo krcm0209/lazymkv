@@ -3031,6 +3031,29 @@ fn a_job_approved_unchanged_writes_no_remembered_file() {
     assert!(!job_log(&h, &id).contains("remember:"));
 }
 
+/// RP-E82: to leave a track as it stands is no answer to remember for the disc either. The job is one from before the
+/// questions on what to keep, for which the words that the user named are not remembered.
+#[test]
+fn a_track_that_is_left_as_it_stands_writes_no_remembered_file() {
+    let h = harness(&[], json!({}));
+    let target = final_path(&h);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"already here").unwrap();
+    let id = begun_before_the_questions(&h);
+    h.wait("held", |h| h.state_of(&id) == "NeedsReview");
+    h.settle();
+    fs::remove_file(&target).unwrap();
+    let title = h.record(&id).titles[0].clone();
+    let kept = title.decision.unwrap().audio.kept[0].clone();
+    let keep = json!({"title": title.scan_title, "stream": kept.stream, "action": "keep", "order": 0,
+                      "default": kept.default});
+    approve_and_finish(&h, &id, json!({"stays": {"audio": [keep]}}));
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    let review = json_of(&h.job_dir(&id).join("review.json"));
+    assert_eq!(review["overrides"]["stays"]["audio"], json!([keep]), "{review}");
+    assert!(!h.data().join("remembered").exists(), "{:?}", files_under(h.data()));
+}
+
 /// Design part 6.6: a remembered file that cannot be written (a plain file stands where the folder should be) is one
 /// `remember: <error>` line in job.log and never fails the job.
 #[test]

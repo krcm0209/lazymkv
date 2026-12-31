@@ -3126,6 +3126,9 @@ fn the_letter_e_asks_each_title() {
     let heading = "To give these answers again without the questions:\n";
     let line = out.split(heading).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
     assert!(line.contains("--answer \"t01-00802 sub 4=regular\""), "{line}");
+    // On the line a word holds its track, which Enter does not. So Enter's word is on it only where the first title's
+    // answer would else be repeated (RP-E82).
+    assert!(!line.contains("sub 5"), "{line}");
     let words = shell_words(line);
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
