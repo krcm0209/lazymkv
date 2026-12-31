@@ -1191,6 +1191,33 @@ fn nothing_is_drawn_for_an_equal_page(cx: &mut TestAppContext) {
     assert_eq!(shows(&mut opened, "which_subtitles"), 0);
 }
 
+/// The picture of a path that was copied counts on these stops.
+#[gpui_kit::test]
+fn after_the_sign_the_keyboard_comes_to_the_first_track(cx: &mut TestAppContext) {
+    start(cx);
+    for size in [HIGH, (320.0, 910.0)] {
+        let mut opened = Opened::at(cx, size, 100, state("path_copied"));
+        assert_eq!(opened.at_focus().0, "Group");
+        for (role, name) in [
+            ("Button", text::PLAY_MOVIE),
+            ("Button", text::BUTTON_COPY),
+            ("Button", text::BUTTON_SHOW_IN_FOLDER),
+            ("RadioButton", "Keep it as the usual subtitles."),
+        ] {
+            press(&mut opened.cx, "tab");
+            assert_eq!(opened.at_focus(), (role.to_owned(), name.to_owned()), "{size:?}");
+        }
+        // All that belongs to "Play" is seen with that answer.
+        let play = ElementId::from("play t01-00801 sub 9");
+        let of_play = opened.seen().into_iter().filter(|shown| shown.path().contains(&play));
+        let said: Vec<_> = of_play.map(|shown| (shown.text().to_owned(), shown.bounds())).collect();
+        assert!(said.iter().any(|(text, _)| text == text::COPIED), "{said:?}");
+        for (text, bounds) in said {
+            assert!(is_in_page(&mut opened.cx, bounds), "{size:?}: {text}");
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn the_second_question_starts_at_the_safe_button(cx: &mut TestAppContext) {
     start(cx);
@@ -1209,10 +1236,13 @@ fn the_second_question_starts_at_the_safe_button(cx: &mut TestAppContext) {
         press(&mut opened.cx, "enter");
         let presses = [Did::Pressed { page: page.number, press: Press::Sure(false) }];
         assert!(*opened.told.did.borrow() == presses, "{name}");
-        // The other one stands before it.
+        // The other one stands before it, and can be pressed. How much room a deletion frees may not be known yet. The
+        // sentence says nothing of it then, and nobody has to wait for it.
         press(&mut opened.cx, "shift-tab");
-        let has = opened.at_focus().1;
-        assert_eq!(has == sure.yes, !sure.waits, "{name}: {has}");
+        assert_eq!(opened.focus(), button(sure.yes), "{name}");
+        press(&mut opened.cx, "enter");
+        let last = opened.told.did.borrow().last().cloned();
+        assert!(last == Some(Did::Pressed { page: page.number, press: Press::Sure(true) }), "{name}");
     }
 }
 

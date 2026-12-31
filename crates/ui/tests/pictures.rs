@@ -65,10 +65,8 @@ enum Shows {
     CloseButton,
     /// A track of the review page with subtitle lines in other scripts.
     Lines,
-    /// The page about a disc in the made-up state with this name, from its top.
-    Review(&'static str),
-    /// The same scrolled to its end.
-    ReviewEnd(&'static str),
+    /// The page about a disc in the made-up state with this name, after these keys.
+    Review(&'static str, &'static [&'static str]),
     /// The trial's card, which is on the status page.
     #[cfg(feature = "demo")]
     Trial,
@@ -166,15 +164,25 @@ fn shots() -> Vec<Shot> {
             shots.push(shot(&format!("state-{name}-text-200-{part}"), size, 200, false, shows, &state));
         }
     }
+    let mut review = |name: &'static str, part: &str, keys| {
+        let shows = Shows::Review(name, keys);
+        shots.push(shot(&format!("review-{name}-{part}"), size, 100, false, shows, &copying));
+        shots.push(shot(&format!("review-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &copying));
+    };
     for name in REVIEW {
-        for (shows, part) in [(Shows::Review(name), "top"), (Shows::ReviewEnd(name), "end")] {
-            shots.push(shot(&format!("review-{name}-{part}"), size, 100, false, shows, &copying));
-            shots.push(shot(&format!("review-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &copying));
-        }
+        // What is seen when it opens: in the narrow window that is the sign, and the list stands above it.
+        review(name, "top", &[]);
+        review(name, "end", &["end"]);
     }
+    // From the sign past "Play" and the two buttons under it to the first answer, so all that belongs to "Play" is seen
+    // above that.
+    review("path_copied", "play", &["tab", "tab", "tab", "tab"]);
+    let list = Shows::Review("which_movie", &["home"]);
+    shots.push(shot("review-which_movie-320-list", (320.0, 910.0), 100, false, list, &copying));
     for name in ["which_movie", "path_copied", "which_folder_missing"] {
-        shots.push(shot(&format!("review-{name}-contrast"), size, 100, true, Shows::Review(name), &copying));
-        shots.push(shot(&format!("review-{name}-text-200"), size, 200, false, Shows::Review(name), &copying));
+        let shows = Shows::Review(name, &[]);
+        shots.push(shot(&format!("review-{name}-contrast"), size, 100, true, shows, &copying));
+        shots.push(shot(&format!("review-{name}-text-200"), size, 200, false, shows, &copying));
     }
     shots
 }
@@ -306,7 +314,7 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     let page = move |window: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
         let main = cx.new(|cx| MainPage::new(state, |_| (), |_| (), |_| (), window, cx));
-        if let Shows::Review(name) | Shows::ReviewEnd(name) = shows {
+        if let Shows::Review(name, _) = shows {
             main.update(cx, |main, cx| {
                 main.show_review(Some(review_sample(name)), cx);
                 main.show_page(Page::Review, window, cx);
@@ -332,8 +340,9 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
         // By keyboard, so that the picture has the focus ring as well.
         let keys: &[&str] = match shows {
-            Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines | Shows::Review(_) => &[],
-            Shows::End | Shows::ReviewEnd(_) => &["end"],
+            Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines => &[],
+            Shows::End => &["end"],
+            Shows::Review(_, keys) => keys,
             Shows::Help => &["tab", "tab", "enter"],
             // To the card's first button, which brings the title above it into view too.
             #[cfg(feature = "demo")]
