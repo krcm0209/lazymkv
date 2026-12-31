@@ -1121,6 +1121,8 @@ fn row(name: &'static str, text: &str, change: Option<QuestionId>) -> Row {
     Row { name, text: vec![text.to_owned()], change, replaces: false, of: None }
 }
 
+const LONG_TITLE: &str = "Seven Quiet Kettles and the Lighthouse at the End of the World";
+
 /// The end of the page: a movie with five rows, of which three can be changed, and something is missing. Two rows have
 /// the same name and lead to the same question.
 fn the_end() -> Last {
@@ -1137,7 +1139,7 @@ fn the_end() -> Last {
     let under = "1994, 2 h 12 min".to_owned();
     Last {
         said: vec![words::GOES_TO_LIBRARY.to_owned()],
-        blocks: vec![Block { title: "Seven Quiet Kettles".to_owned(), under, rows }],
+        blocks: vec![Block { title: LONG_TITLE.to_owned(), under, rows }],
         foot: vec![words::ANSWERS_REMEMBERED.to_owned()],
         missing: Some(Lacks {
             text: "Before that: say which folder the movie goes to.".to_owned(),

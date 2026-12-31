@@ -36,7 +36,7 @@ pub(super) fn frame(id: impl Into<ElementId>, calls: bool, skin: &Skin) -> State
         .when(calls && skin.look.decorated, |card| card.shadow(small_glow(frame, 0.35, skin)))
 }
 
-/// The heading of a card, of this level.
+/// The heading of a card, of this level. Beside something else it is not wider than the room, so a long one wraps.
 pub(super) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
     let heading = SharedString::from(heading);
     div()
@@ -44,6 +44,7 @@ pub(super) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
         .role(Role::Heading)
         .aria_level(level)
         .aria_label(heading.clone())
+        .min_w_0()
         .text_size(rem(23.0))
         .line_height(relative(1.25))
         .font_weight(FontWeight::BOLD)
