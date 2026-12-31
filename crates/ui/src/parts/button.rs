@@ -25,6 +25,8 @@ pub enum ButtonKind {
     Second,
     /// A way out of the page's own matter, such as Help.
     Quiet,
+    /// Something small that belongs to the words beside it. It looks like a link in a text.
+    Link,
     /// A page of the app; the current one is underlined.
     Nav {
         /// Whether this page is shown now.
@@ -59,6 +61,7 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
         ButtonKind::Main => (palette.button_ink, Some(palette.text), Some(palette.button)),
         ButtonKind::Second => (palette.text, Some(palette.teal), Some(palette.black)),
         ButtonKind::Quiet => (palette.text, Some(palette.tube_off), Some(palette.black)),
+        ButtonKind::Link => (palette.teal, None, None),
         ButtonKind::Nav { current: true } => (palette.text, Some(palette.pink), None),
         ButtonKind::Nav { current: false } => (palette.dusk, None, None),
     };
@@ -80,6 +83,8 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
 /// its edge is the focus ring, and turns visible when the keyboard moves the focus there. The face is inside, so
 /// nothing moves when the ring appears. The box is what takes a click, so the face answers to the mouse on all of it.
 /// It must not be made `disabled`, as the kit's button can be: [`waiting_button`] is the one that takes no press.
+///
+/// It takes the first click of a series and not the others, so that a double click presses once.
 pub fn button(
     id: impl Into<ElementId>,
     kind: ButtonKind,
@@ -90,7 +95,11 @@ pub fn button(
     let on_click = Rc::new(on_click);
     let on_press = on_click.clone();
     drawn(id.into(), kind, label.into(), skin, colors(kind, &skin.look), skin.mouse_here)
-        .on_click(move |_, window, cx| on_click(window, cx))
+        .on_click(move |event, window, cx| {
+            if event.click_count() <= 1 {
+                on_click(window, cx);
+            }
+        })
         // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
         // button is scrolled out of view. With this listener it does not.
         .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
@@ -150,6 +159,13 @@ fn drawn(
             .border(rem(2.0))
             .text_size(rem(17.0))
             .font_weight(FontWeight::SEMIBOLD),
+        ButtonKind::Link => face
+            .min_h(rem(44.0))
+            .px(rem(8.0))
+            .rounded(rem(8.0))
+            .text_size(rem(18.0))
+            .font_weight(FontWeight::BOLD)
+            .underline(),
         ButtonKind::Nav { .. } => face
             .min_h(rem(44.0))
             .px(rem(6.0))
@@ -340,6 +356,18 @@ mod tests {
         let main = |ground| Colors { letters: NEON.button_ink, edge: Some(ground), ground: Some(ground) };
         let expected = [main(NEON.button), main(NEON.button_hover), main(NEON.button_pressed)];
         assert_eq!(colors(ButtonKind::Main, &look), expected);
+    }
+
+    /// Only its letters say what it is, so they have the color of what can be pressed.
+    #[test]
+    fn a_link_has_no_edge_and_no_ground_until_the_mouse_is_on_it() {
+        let [rest, hover, pressed] = colors(ButtonKind::Link, &look(None));
+        assert_eq!(rest, Colors { letters: NEON.teal, edge: None, ground: None });
+        assert_eq!(hover, Colors { letters: NEON.text, edge: None, ground: Some(NEON.hover) });
+        assert_eq!(pressed, Colors { letters: NEON.text, edge: None, ground: Some(NEON.pressed) });
+        // In a contrast theme they have the color of its links, and then the one that it has for its highlight.
+        let [rest, hover, _] = colors(ButtonKind::Link, &contrast_theme());
+        assert_eq!((rest.letters, hover.letters, hover.ground), (Rgb(3, 3, 3), Rgb(5, 5, 5), Some(Rgb(4, 4, 4))));
     }
 
     #[test]

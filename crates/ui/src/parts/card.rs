@@ -13,8 +13,12 @@ use crate::skin::{Skin, color, rem};
 /// A card with this heading, of this level. What is in it is added as its children. One that `calls` for the user has a
 /// pink frame that shines; its heading says the same in words.
 pub fn card(id: impl Into<ElementId>, level: usize, heading: &str, calls: bool, skin: &Skin) -> Stateful<Div> {
+    frame(id, calls, skin).child(card_heading(level, heading))
+}
+
+/// A card that has no heading yet.
+pub(super) fn frame(id: impl Into<ElementId>, calls: bool, skin: &Skin) -> Stateful<Div> {
     let palette = &skin.look.palette;
-    let heading = SharedString::from(heading);
     let frame = if calls { palette.pink } else { palette.tube_off };
     div()
         .id(id)
@@ -30,17 +34,20 @@ pub fn card(id: impl Into<ElementId>, level: usize, heading: &str, calls: bool, 
         .bg(color(palette.card))
         .text_color(color(palette.text))
         .when(calls && skin.look.decorated, |card| card.shadow(small_glow(frame, 0.35, skin)))
-        .child(
-            div()
-                .id("heading")
-                .role(Role::Heading)
-                .aria_level(level)
-                .aria_label(heading.clone())
-                .text_size(rem(23.0))
-                .line_height(relative(1.25))
-                .font_weight(FontWeight::BOLD)
-                .child(Text::new_inaccessible(heading.clone()).test_text(heading)),
-        )
+}
+
+/// The heading of a card, of this level.
+pub(super) fn card_heading(level: usize, heading: &str) -> Stateful<Div> {
+    let heading = SharedString::from(heading);
+    div()
+        .id("heading")
+        .role(Role::Heading)
+        .aria_level(level)
+        .aria_label(heading.clone())
+        .text_size(rem(23.0))
+        .line_height(relative(1.25))
+        .font_weight(FontWeight::BOLD)
+        .child(Text::new_inaccessible(heading.clone()).test_text(heading))
 }
 
 /// A paragraph of a card.

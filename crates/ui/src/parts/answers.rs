@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::base::{Button, TestTextExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AccessibleAction, AnyElement, App, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Text,
     Toggled, Window, div, relative, transparent_black,
 };
@@ -24,6 +24,9 @@ const BESIDE: f32 = 14.0;
 
 /// The words of an answer keep this much room, in pixels at 100%, before its mark goes below them.
 const WORDS: f32 = 200.0;
+
+/// An answer keeps this much room, in pixels at 100%, before the button beside it goes below it.
+const ANSWER: f32 = 300.0;
 
 /// An answer as the list shows it. It has no `Debug`, since a movie's title can be in it.
 #[derive(Clone)]
@@ -64,19 +67,45 @@ pub fn answers(
     skin: &Skin,
     on_choose: impl Fn(&str, bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let rows = Rows {
+    list(id, question, Rows {
         several,
         answers: answers.into(),
+        beside: Vec::new(),
         in_view: in_view.clone(),
         skin: *skin,
         on_choose: Rc::new(on_choose),
-    };
+    })
+}
+
+/// The same for answers of which one can be chosen, with something beside each that has it, such as a button that looks
+/// it up. That is no part of its answer: a press on it chooses nothing, and it is a stop of the Tab key of its own.
+pub(super) fn answers_beside(
+    id: impl Into<ElementId>,
+    question: &str,
+    answers: Vec<(Shown, Option<AnyElement>)>,
+    in_view: &InView,
+    skin: &Skin,
+    on_choose: impl Fn(&str, bool, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (answers, beside): (Vec<_>, Vec<_>) = answers.into_iter().unzip();
+    list(id, question, Rows {
+        several: false,
+        answers: answers.into(),
+        beside,
+        in_view: in_view.clone(),
+        skin: *skin,
+        on_choose: Rc::new(on_choose),
+    })
+}
+
+fn list(id: impl Into<ElementId>, question: &str, rows: Rows) -> Stateful<Div> {
+    let (several, number) = (rows.several, rows.answers.len());
     let list = div().id(id).aria_label(SharedString::from(question)).flex().flex_col().child(rows);
     if several {
         list.role(Role::Group)
     } else {
         // Each answer has its place, and Windows takes their number from the list.
-        list.role(Role::RadioGroup).aria_size_of_set(answers.len())
+        list.role(Role::RadioGroup).aria_size_of_set(number)
     }
 }
 
@@ -85,6 +114,8 @@ pub fn answers(
 struct Rows {
     several: bool,
     answers: Rc<[Shown]>,
+    /// What stands beside each of them. Empty where none has anything.
+    beside: Vec<Option<AnyElement>>,
     in_view: InView,
     skin: Skin,
     on_choose: Rc<dyn Fn(&str, bool, &mut Window, &mut App)>,
@@ -92,11 +123,12 @@ struct Rows {
 
 impl RenderOnce for Rows {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let Rows { several, answers, in_view, skin, on_choose } = self;
+        let Rows { several, answers, beside, in_view, skin, on_choose } = self;
         // Where the Tab key stops in a list of radio buttons: at the one that has the focus, so that the next press
         // leaves the list, or else at the chosen one, or else at the first.
         let focused = answers.iter().position(|answer| answer.focus.is_focused(window));
         let stop = focused.or_else(|| answers.iter().position(|answer| answer.chosen)).unwrap_or(0);
+        let mut beside = beside.into_iter();
         let rows = answers.iter().enumerate().map(|(at, answer)| {
             let (value, chosen, on_choose) = (answer.value.clone(), answer.chosen, on_choose.clone());
             let press = move |window: &mut Window, cx: &mut App| on_choose(&value, !several || !chosen, window, cx);
@@ -112,7 +144,15 @@ impl RenderOnce for Rows {
                 .aria_toggled(Toggled::from(chosen))
                 .when(!several, |row| row.aria_position_in_set(at))
                 .when(!about.is_empty(), |row| row.aria_description(about.join(". ")));
-            in_view.watched(row, &answer.focus, &skin, window)
+            let row = in_view.watched(row, &answer.focus, &skin, window);
+            match beside.next().flatten() {
+                None => row.into_any_element(),
+                Some(part) => {
+                    // The answer has all the room that the other one leaves.
+                    let row = row.flex_grow_1().flex_basis(rem(ANSWER));
+                    div().flex().flex_wrap().items_start().child(row).child(part).into_any_element()
+                }
+            }
         });
         // The faces stand on the lines of what is around them, not the boxes of their focus rings.
         let rows = div().flex().flex_col().m(rem(-RING)).children(rows);

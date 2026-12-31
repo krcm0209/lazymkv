@@ -25,6 +25,10 @@ pub(super) enum Mark {
     Warning,
     /// The sign on a button that switches something on and off.
     Power,
+    /// The head of an arrow to the right: a list that is folded away.
+    Closed,
+    /// The head of an arrow down: the same list while it is open.
+    Open,
 }
 
 /// This picture, `side` pixels wide and high at 100%. `line` is how wide its lines are, in units of its place.
@@ -76,6 +80,14 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
             pen.arc_to(point(unit * 8.0, unit * 8.0), px(0.0), true, false, place((17.4, 6.6)));
             Some(pen)
         }
+        Mark::Closed => {
+            along(&mut pen, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]);
+            Some(pen)
+        }
+        Mark::Open => {
+            along(&mut pen, &[(5.0, 9.0), (12.0, 16.0), (19.0, 9.0)]);
+            Some(pen)
+        }
     };
     // Only a path without a size or with a number that is none is an error.
     if let Some(path) = path.and_then(|path| path.build().ok()) {
@@ -95,6 +107,6 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
         }
         // The dot below the exclamation mark's line.
         Mark::Warning => window.paint_quad(circle((12.0, 17.65), line / 2.0).background(ink)),
-        Mark::Check | Mark::Dash | Mark::Power => {}
+        Mark::Check | Mark::Dash | Mark::Power | Mark::Closed | Mark::Open => {}
     }
 }
