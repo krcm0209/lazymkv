@@ -69,6 +69,7 @@ fn damaged_video(view: &View, title: &DocTitle, said: &[Said]) -> Group {
         head: Some(head.clone()),
         name: head,
         about: of_this_one.map(|said| said.text.clone()).collect(),
+        room: None,
         lines: Vec::new(),
         play: play(view, title, &title.key),
         answers: Vec::new(),

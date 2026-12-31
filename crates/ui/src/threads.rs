@@ -1,17 +1,18 @@
-//! What the app does on threads of its own: Windows' boxes, Task Scheduler, the reason of a refused start, and the
-//! sheet with the questions. GPUI's thread waits for none of them. What comes of one goes through the app's channel,
-//! and an answer that somebody waits for comes in every case.
+//! What the app does on threads of its own: Windows' boxes, Task Scheduler, the reason of a refused start, the sheet
+//! with the questions, and the programs that the page about a disc starts. GPUI's thread waits for none of them. What
+//! comes of one goes through the app's channel, and an answer that somebody waits for comes in every case.
 
 use std::path::Path;
 use std::thread;
 
 use async_channel::Sender;
 use lazymkv_app_model::link::{LinkCommand, LinkEvent};
+use lazymkv_app_model::review::Did;
 use lazymkv_app_model::session::{self, answer_without_work};
 use lazymkv_app_model::status::Press;
 use lazymkv_app_model::{shell, words};
 use lazymkv_platform::win;
-use lazymkv_platform::{Autostart as _, RunError, TaskKind};
+use lazymkv_platform::{Autostart as _, RunError, TaskKind, UserStartError};
 
 use crate::app::{Happened, put};
 use crate::build;
@@ -95,6 +96,42 @@ pub(crate) fn open_sheet(arguments: Vec<String>) {
     });
 }
 
+/// Opens `address` in the browser. When that does not go, as with User Account Control switched off, a box has the
+/// address, and the user can type it.
+pub(crate) fn open_address(address: String) {
+    begin("lazymkv-link", move || {
+        if win::open_link(&address).is_err() {
+            win::tell(words::NAME, &words::with_detail(words::LINK_NOT_OPENED, &address));
+        }
+    });
+}
+
+/// Does what starts a program for the page about a disc, and tells the page whether Windows took it. `opened` makes the
+/// answer of that.
+pub(crate) fn start_video(
+    start: impl FnOnce() -> Result<(), UserStartError> + Send + 'static,
+    opened: impl Fn(bool) -> Did,
+    sender: &Sender<Happened>,
+) {
+    begin("lazymkv-video", video_work(start, [true, false].map(opened), sender));
+}
+
+/// The work of that, with the answers for a Yes and for a No. `start` first looks at the file, for which a share that
+/// sleeps can take half a minute.
+fn video_work<S: FnOnce() -> Result<(), UserStartError> + Send + 'static>(
+    start: S,
+    answers: [Did; 2],
+    sender: &Sender<Happened>,
+) -> impl FnOnce() + Send + 'static + use<S> {
+    let [went, did_not] = answers.map(|did| Happened::Session(session::Event::Review(did)));
+    let answer = Answer::unless(did_not, sender);
+    move || {
+        if start().is_ok() {
+            answer.give(went);
+        }
+    }
+}
+
 /// Does what the connection to the engine needs beside the pipe, and tells the session what came of it.
 pub(crate) fn work_for_link(command: LinkCommand, sender: &Sender<Happened>) {
     if let (Some(work), Some(unless)) = (work_of(command), answer_without_work(command)) {
@@ -163,6 +200,17 @@ mod tests {
         let work = move || answer.give(shell(shell::Event::CloseAnswered(true)));
         drop(work);
         assert!(matches!(happened.try_recv(), Ok(Happened::Shell(shell::Event::CloseAnswered(false)))));
+        assert!(happened.is_empty());
+    }
+
+    /// The page would wait for the word on its video, and a second press of Play would do nothing.
+    #[test]
+    fn a_video_whose_thread_never_began_did_not_go() {
+        let (sender, happened) = async_channel::unbounded();
+        let opened = |went| Did::Opened { id: 7, job: "job-1".into(), field: "a track".into(), went };
+        drop(video_work(|| panic!("it is not to run"), [true, false].map(opened), &sender));
+        let Ok(Happened::Session(session::Event::Review(did))) = happened.try_recv() else { panic!("no answer") };
+        assert!(did == opened(false));
         assert!(happened.is_empty());
     }
 

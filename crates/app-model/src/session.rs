@@ -18,7 +18,7 @@ use lazymkv_core::VERSION;
 use lazymkv_platform::{RunError, TrayMessage, TrayView};
 use serde_json::{json, Value};
 
-use crate::asks::{sheet_of, Asks, Do};
+use crate::asks::{Asks, Do};
 use crate::icon::tray_view;
 use crate::incoming::{Incoming, Refused};
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
@@ -27,6 +27,7 @@ use crate::pages::Page;
 use crate::picture::{asks, Picture};
 use crate::pipe::{Ids, Pipe, PipeEvent};
 use crate::review::{Banner, Did, Ended, ReviewPage, Reviews, Wants};
+use crate::starts::Starts;
 use crate::status::{disc_of, key_of, status, NoTime, Press, Status};
 use crate::times::Clock;
 
@@ -47,11 +48,15 @@ pub enum Event {
     Answered(LinkEvent),
     /// The user pressed a button of the status page.
     Pressed(Press),
-    /// "Answer" for the disc of this job: its page opens, or the status page if the disc asks nothing.
+    /// The way to the questions about the disc of this job, as for a click on a message about it. A movie's page opens,
+    /// and the text window for a show. If the disc asks nothing at this moment, it is the status page. The window has
+    /// to be there before this. "Answer" on the status page does the same.
     OpenReview(String),
-    /// What the user did on the page about a disc, or what became of a [`Wants::OpenVideo`].
+    /// What the user did on the page about a disc, or what became of a [`Wants::OpenVideo`] or a
+    /// [`Wants::ShowInFolder`]. One [`Did::Opened`] must follow each of those two.
     Review(Did),
-    /// The window shows this page now (RP-R17). It may say the same again.
+    /// The window shows this page now (RP-R17). It may say the same again, but not of a page that it has left since
+    /// then. Where there is no window for [`Page::Review`], [`Page::Status`] is told.
     PageShown(Page),
     /// The box with the question about this press is gone; true is a Yes. One must follow each [`Do::Ask`], with false
     /// when the box could not be shown.
@@ -150,7 +155,14 @@ pub struct Session {
     asks: Asks,
     /// The conversations about the discs.
     reviews: Reviews,
-    /// What the status page says at its top, until the next press on it (RP-R17).
+    /// The disc whose conversation is open and whose page is not: it looks like a show's, and only the document that is
+    /// on its way says whether it is one (RP-E58). The status page stays until then.
+    looks_at: Option<String>,
+    /// The videos and folders that they had opened.
+    starts: Starts,
+    /// What the status page says at its top: until another page is shown, the window is closed, something else is to be
+    /// said there, or its disc asks something again (RP-R17, RP-E56). No press on that page takes it away, or all below
+    /// it would jump up under the mouse.
     ended: Option<Ended>,
     /// For all requests of the app's whole life.
     ids: Ids,
@@ -177,6 +189,8 @@ impl Default for Session {
             picture: Picture::new(),
             asks: Asks::new(),
             reviews: Reviews::default(),
+            looks_at: None,
+            starts: Starts::default(),
             ended: None,
             ids: Ids::new(),
             greeted: false,
@@ -201,22 +215,26 @@ impl Session {
     pub fn status(&self, clock: &dyn Clock, now_unix: u64) -> Status {
         let mut pending = self.asks.pending().clone();
         pending.extend(self.linker.waiting().map(Press::Link));
+        pending.extend(self.looks_at.clone().map(Press::Answer));
         let status = status(self.linker.link(), &self.picture, &pending, clock, now_unix);
         Status { banner: self.banner(), ..status }
     }
 
     /// The banner as it is now. The next disc is looked up each time: somebody can answer one elsewhere, and without
-    /// the engine nothing is known of any.
+    /// the engine nothing is known of any. Its button waits as the one in its card does.
     fn banner(&self) -> Option<Banner> {
         let Ended { job, text } = self.ended.clone()?;
         let is_live = *self.linker.link() == Link::Live;
-        let next = if is_live { self.reviews.next_disc(&job, &jobs_of(&self.picture)) } else { None };
+        let mut next = if is_live { self.reviews.next_disc(&job, &jobs_of(&self.picture)) } else { None };
+        if let Some(next) = &mut next {
+            next.waits = self.looks_at.as_ref() == Some(&next.job);
+        }
         Some(Banner { text, next })
     }
 
     /// The page about a disc as it is now. None while none is open.
     pub fn review(&self, clock: &dyn Clock) -> Option<ReviewPage> {
-        self.reviews.page(self.linker.link(), clock)
+        self.reviews.page(self.linker.link(), clock).filter(|_| self.looks_at.is_none())
     }
 
     /// The icon beside the clock at that moment. Before the first event it says that the app looks for the engine.
@@ -254,8 +272,8 @@ impl Session {
             }
             Event::Pressed(press) => self.pressed(press, now_unix),
             Event::Confirmed(about, yes) => self.confirmed(about, yes, now_unix),
-            Event::OpenReview(job) => self.open_review(&job),
-            Event::Review(did) => self.reviewed(did),
+            Event::OpenReview(job) => self.open_review(&job, now_unix),
+            Event::Review(did) => self.reviewed(did, now_unix),
             Event::PageShown(page) => self.page_shown(page),
             Event::Window(open) => {
                 // It says so again and again, also while the window opens for a disc.
@@ -275,10 +293,12 @@ impl Session {
             Event::Tick => {
                 self.timer = None;
                 let wants = self.reviews.tick(now_unix, &mut self.ids);
-                self.for_review(wants).into_iter().chain(self.link(LinkEvent::Tick, now_unix)).collect()
+                self.for_review(wants, now_unix).into_iter().chain(self.link(LinkEvent::Tick, now_unix)).collect()
             }
         };
         if matches!(self.end, End::NotAsked) {
+            commands.extend(self.ends_the_look());
+            self.ends_the_line();
             commands.extend(self.next_message(now_unix));
             commands.extend(self.next_tick());
         }
@@ -292,6 +312,10 @@ impl Session {
         // Whatever ended the connection: no answer comes any more.
         if before == Link::Live && *self.linker.link() != Link::Live {
             self.reviews.lost();
+            if self.looks_at.is_some() {
+                // Its document does not come any more, and no page is to open by itself with the next connection.
+                self.reviews.hide();
+            }
         }
         let changed = log_name(&before, self.linker.link()).map(Command::Log);
         changed.into_iter().chain(asked.into_iter().map(|command| self.for_link(command))).collect()
@@ -361,7 +385,7 @@ impl Session {
                 _ => Vec::new(),
             };
             self.picture.take(incoming, now_unix);
-            commands.extend(self.for_review(wants));
+            commands.extend(self.for_review(wants, now_unix));
         }
         commands
     }
@@ -371,21 +395,20 @@ impl Session {
             return self.link(LinkEvent::RestartAnswer(result.map(|_| ()).map_err(|refused| refused.message)), now_unix);
         }
         if let Some(wants) = self.reviews.answered(id, &result, now_unix, &mut self.ids) {
-            return self.for_review(wants);
+            return self.for_review(wants, now_unix);
         }
         let asked = self.asks.answered(id, result);
         self.for_page(asked)
     }
 
     fn pressed(&mut self, press: Press, now_unix: u64) -> Vec<Command> {
-        let is_offered = self.offers(&press, now_unix);
-        // Whoever presses something has seen it. That can be the button in it.
-        self.ended = None;
-        if !is_offered {
+        if !self.offers(&press, now_unix) {
             return Vec::new();
         }
-        if let Press::Link(press) = press {
-            return self.link(LinkEvent::Pressed(press), now_unix);
+        match press {
+            Press::Link(press) => return self.link(LinkEvent::Pressed(press), now_unix),
+            Press::Answer(job) => return self.open_review(&job, now_unix),
+            _ => {}
         }
         let disc = disc_of(&press, &self.picture);
         let asked = self.asks.press(press, &disc, &mut self.ids, now_unix);
@@ -399,41 +422,83 @@ impl Session {
         self.for_page(asked)
     }
 
-    fn open_review(&mut self, job: &str) -> Vec<Command> {
-        self.ended = None;
-        let Some(known) = self.picture.jobs().find(|known| known.summary.id == job) else {
+    fn open_review(&mut self, job: &str, now_unix: u64) -> Vec<Command> {
+        if self.reviews.stays_open(job) {
+            return vec![Command::ShowPage(self.page_of_the_disc())];
+        }
+        let is_live = *self.linker.link() == Link::Live;
+        let Some(known) = self.picture.jobs().find(|known| is_live && known.summary.id == job) else {
             self.reviews.hide();
-            return vec![Command::ShowPage(Page::Status)];
+            // Without the engine nobody can be asked. What the app had of this disc is still there to be read.
+            let opens = !is_live && self.reviews.opens_again(job);
+            return vec![Command::ShowPage(if opens { Page::Review } else { Page::Status })];
         };
         let disc = disc_of(&Press::Answer(job.to_string()), &self.picture);
+        let looks_like_a_show = disc.show;
         let wants = self.reviews.open(&known.summary, disc, &mut self.ids);
-        let opens = self.reviews.is_shown().then_some(Command::ShowPage(Page::Review));
-        opens.into_iter().chain(self.for_review(wants)).collect()
+        if !self.reviews.is_shown() {
+            // It asks nothing.
+            return self.for_review(wants, now_unix);
+        }
+        self.looks_at = (looks_like_a_show && self.reviews.waits()).then(|| job.to_string());
+        let mut commands = vec![Command::ShowPage(self.page_of_the_disc())];
+        commands.extend(self.for_review(wants, now_unix));
+        commands
     }
 
-    fn reviewed(&mut self, did: Did) -> Vec<Command> {
-        // As with the status page: a press that comes late can be for a button that is gone (RP-E3).
-        if let Did::Pressed { press, .. } = &did {
-            if !self.review(&NoTime).is_some_and(|page| page.offers(press)) {
+    /// The page that the window shows while the conversation that is open goes on.
+    fn page_of_the_disc(&self) -> Page {
+        if self.looks_at.is_some() { Page::Status } else { Page::Review }
+    }
+
+    /// Ends the look at a disc that looks like a show's. If its document says that it is none, or does not come, the
+    /// page opens: it asks, or says what went wrong. For a show the text window is on its way already. And if the user
+    /// went on to something else, nothing opens.
+    fn ends_the_look(&mut self) -> Option<Command> {
+        let is_open = self.reviews.is_about(self.looks_at.as_ref()?);
+        if is_open && self.reviews.waits() {
+            return None;
+        }
+        self.looks_at = None;
+        is_open.then_some(Command::ShowPage(Page::Review))
+    }
+
+    fn reviewed(&mut self, did: Did, now_unix: u64) -> Vec<Command> {
+        match &did {
+            // As with the status page: a press that comes late can be for a button that is gone (RP-E3).
+            Did::Pressed { press, .. } if !self.review(&NoTime).is_some_and(|page| page.offers(press)) => {
                 return Vec::new();
             }
+            Did::Opened { id, went, .. } if !self.starts.ended(*id, *went, now_unix) => return Vec::new(),
+            _ => {}
         }
-        let wants = self.reviews.on(did, &mut self.ids);
-        self.for_review(wants)
+        let mut wants = self.reviews.on(did, &mut self.ids);
+        wants.retain(|wants| self.starts.begins(wants, now_unix));
+        self.for_review(wants, now_unix)
     }
 
     /// A conversation whose page is not shown goes on when its page is opened again (RP-R1), and changes no page.
     fn page_shown(&mut self, page: Page) -> Vec<Command> {
-        if page == Page::Review {
-            // The conversation can have ended before the window had its page.
-            let is_over = !self.reviews.is_shown();
-            return is_over.then_some(Command::ShowPage(Page::Status)).into_iter().collect();
+        let goes_on = self.reviews.is_shown() && page == self.page_of_the_disc();
+        if page == Page::Review && !goes_on {
+            // The conversation ended before the window had its page.
+            return vec![Command::ShowPage(Page::Status)];
         }
-        self.reviews.hide();
+        if !goes_on {
+            self.reviews.hide();
+        }
         if page != Page::Status {
             self.ended = None;
         }
         Vec::new()
+    }
+
+    /// Lets go of what the status page says at its top once the engine lists that disc with a question. That lazymkv
+    /// goes on with it is not true then, and is over also when somebody answers that one elsewhere (RP-E56). The engine
+    /// tells of a disc before it answers a request about it, so the line about answers that were just taken stays.
+    fn ends_the_line(&mut self) {
+        let is_listed = |job: &str| self.picture.jobs().any(|known| known.summary.id == job && asks(&known.summary));
+        self.ended.take_if(|ended| is_listed(&ended.job));
     }
 
     /// Whether the page has a button for `press` at this moment (SP-E38). No button depends on how a time is written.
@@ -468,17 +533,20 @@ impl Session {
     }
 
     /// What is left for the caller of what the pages about the discs want.
-    fn for_review(&mut self, wants: Vec<Wants>) -> Vec<Command> {
+    fn for_review(&mut self, wants: Vec<Wants>, now_unix: u64) -> Vec<Command> {
         let command = |want| match want {
-            Wants::Send { id, kind, payload } => Command::Do(Do::Send { id, kind, payload }),
-            Wants::OpenSheet(job) => Command::Do(sheet_of(&job)),
+            Wants::Send { id, kind, payload } => Some(Command::Do(Do::Send { id, kind, payload })),
+            Wants::OpenSheet(job) => self.asks.opens_sheet(&job, now_unix).map(Command::Do),
             Wants::Leave(ended) => {
-                self.ended = ended;
-                Command::ShowPage(Page::Status)
+                // Without a word of its own it leaves the line about the disc before, if that is still there.
+                if ended.is_some() {
+                    self.ended = ended;
+                }
+                Some(Command::ShowPage(Page::Status))
             }
-            other => Command::Review(other),
+            other => Some(Command::Review(other)),
         };
-        wants.into_iter().map(command).collect()
+        wants.into_iter().filter_map(command).collect()
     }
 
     /// An engine that has the app's hello starts it again when it goes without a word, so it hears that the user wants
@@ -576,23 +644,26 @@ pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
 mod tests {
     use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{
-        parse_request, DiscPlace, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Plain, Progress,
-        Request, SelfTest, Snapshot, PROTOCOL_VERSION,
+        parse_request, DiscPlace, DiscWaiting, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview,
+        Plain, Progress, Request, SelfTest, Snapshot, PROTOCOL_VERSION,
     };
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
+    use lazymkv_core::keep::Key;
+    use lazymkv_core::refusal::RefusalCode;
     use lazymkv_core::review::ReviewReason;
-    use lazymkv_core::review_doc::{ReviewDoc, FOLDER_ID};
+    use lazymkv_core::review_doc::{ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID};
     use lazymkv_core::review_flow::DAMAGE_ID;
-    use lazymkv_platform::{ConnectError, TaskState, TrayIcon};
+    use lazymkv_platform::{ConnectError, TaskState, TrayEvent, TrayIcon};
 
     use super::*;
     use crate::link::LinkPress;
-    use crate::review::samples::{document, held};
+    use crate::review::samples::{document, held, FILES};
     use crate::review::{self, NextDisc};
     use crate::samples::{
-        all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
+        self, all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
         LIGHTHOUSE,
     };
+    use crate::shell::{self, Shell};
     use crate::status::{news, Body, Entry};
     use crate::words;
 
@@ -690,6 +761,7 @@ mod tests {
         fn opens(&mut self, doc: &ReviewDoc) {
             let commands = self.on(Event::OpenReview(doc.job.clone()));
             let [Command::ShowPage(Page::Review), request] = &commands[..] else { panic!("{commands:?}") };
+            assert_eq!(self.on(Event::PageShown(Page::Review)), []);
             let (id, asked) = sent(request);
             assert!(matches!(asked, Request::Review { job, .. } if job == doc.job));
             assert_eq!(self.came(answer(id, Ok(json!(doc)))), []);
@@ -701,12 +773,15 @@ mod tests {
             self.on(Event::Review(Did::Pressed { page, press }))
         }
 
-        /// The answers of the page about a disc go out, and the engine takes them.
+        /// The answers of the page about a disc go out, and the engine takes them. It tells of the disc before that.
         fn answers(&mut self) -> Vec<Command> {
             let commands = self.does(review::Press::Send);
             let [request] = &commands[..] else { panic!("one request, not {commands:?}") };
             let (id, request) = sent(request);
-            assert!(matches!(request, Request::ReviewAction { .. }), "{request:?}");
+            let Request::ReviewAction { job, .. } = request else { panic!("the answers, not {request:?}") };
+            let of_it = self.session.picture.jobs().find(|known| known.summary.id == job);
+            let summary = of_it.expect("the engine lists it").summary.clone();
+            assert_eq!(self.job(JobSummary { answered: true, ..summary }), []);
             self.came(answer(id, Ok(Value::Null)))
         }
 
@@ -865,9 +940,29 @@ mod tests {
         Some(Banner { text: "Thank you. lazymkv goes on with Seven Quiet Kettles.".into(), next })
     }
 
+    /// What there is to do when the page about a disc opens and its document is not there: the window shows the page,
+    /// and the engine is asked. Gives the number of the request, and the disc's job.
+    fn asked_of(commands: &[Command]) -> (u64, String) {
+        let [Command::ShowPage(Page::Review), request] = commands else { panic!("the page, not {commands:?}") };
+        let (id, Request::Review { job, .. }) = sent(request) else { panic!("the document, not {request:?}") };
+        (id, job)
+    }
+
+    /// The same for a disc that looks like a show's: the status page stays until its document is there.
+    fn looks_at(commands: &[Command]) -> u64 {
+        let [Command::ShowPage(Page::Status), request] = commands else { panic!("the status, not {commands:?}") };
+        let (id, Request::Review { .. }) = sent(request) else { panic!("the document, not {request:?}") };
+        id
+    }
+
+    /// The text window with the questions about `job`.
+    fn text_window(job: &str) -> Command {
+        Command::Do(Do::Open(vec!["review".into(), job.into()]))
+    }
+
     /// The second of [`two_discs`].
     fn the_other() -> Option<NextDisc> {
-        Some(NextDisc { job: OTHER.into(), title: "the disc \"KETTLES\"".into() })
+        Some(NextDisc { job: OTHER.into(), title: "the disc \"KETTLES\"".into(), waits: false })
     }
 
     #[test]
@@ -1821,6 +1916,430 @@ mod tests {
         assert!(app.page().offers(&Press::Answer(doc.job)));
     }
 
+    /// The button of the status page. No text window opens for a movie, whatever is asked about it.
+    #[test]
+    fn answer_opens_the_page() {
+        let doc = document("kettles");
+        let answer_it = || Event::Pressed(Press::Answer(doc.job.clone()));
+        let mut app = App::holding(std::slice::from_ref(&doc));
+        let (id, job) = asked_of(&app.on(answer_it()));
+        assert_eq!(job, doc.job);
+        // The second click of a double click, which came before the window had the page.
+        assert_eq!(app.on(answer_it()), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.came(answer(id, Ok(json!(doc)))), []);
+        assert!(matches!(app.review().expect("the page is open").body, review::Body::Question(_)));
+        // Whoever leaves it can come back at once. Only a text window is held back for two seconds.
+        assert_eq!(app.does(review::Press::Later), [Command::ShowPage(Page::Status)]);
+        let now = app.now;
+        assert_eq!(app.session.on(answer_it(), now).first(), Some(&Command::ShowPage(Page::Review)));
+        // The button is gone.
+        app.on(Event::PageShown(Page::Status));
+        app.job(JobSummary { answered: true, ..held(&doc) });
+        assert_eq!(app.on(answer_it()), []);
+
+        for (name, _) in FILES.iter().filter(|(name, _)| *name != "a-show") {
+            let doc = document(name);
+            let mut app = App::holding(std::slice::from_ref(&doc));
+            let mut commands = app.on(Event::Pressed(Press::Answer(doc.job.clone())));
+            let (id, _) = sent(&commands[1]);
+            commands.extend(app.came(answer(id, Ok(json!(doc)))));
+            let pages = |command: &&Command| matches!(command, Command::ShowPage(_));
+            assert_eq!(commands.iter().rfind(pages), Some(&Command::ShowPage(Page::Review)), "{name}");
+            assert!(app.review().is_some_and(|page| page.body != review::Body::Wait), "{name}");
+            let opens = |command: &Command| matches!(command, Command::Do(Do::Open(_) | Do::Tell(_)));
+            assert!(!commands.iter().any(opens), "{name}");
+        }
+    }
+
+    /// Somebody clicks on the message about `job`. The window comes first, and only once it is there the session hears
+    /// of the click. Gives what is to be done then, None where no window opens.
+    fn clicks(app: &mut App, shell: &mut Shell, job: &str, opens: bool) -> Option<Vec<Command>> {
+        let click = shell::Event::of_icon(&TrayEvent::MessageClicked(job.into())).expect("it is about a disc");
+        let mut todo = shell.on(click);
+        if todo == [shell::Command::OpenWindow] {
+            todo = shell.on(if opens { shell::Event::WindowOpened } else { shell::Event::OpenFailed });
+        }
+        match &todo[..] {
+            [shell::Command::FrontWindow, shell::Command::LeadTo(job)] => {
+                let commands = app.on(Event::OpenReview(job.clone()));
+                app.on(Event::Window(shell.is_open()));
+                Some(commands)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whatever the message said: what counts is whether the disc asks something at the moment of the click.
+    #[test]
+    fn a_message_of_a_disc_with_a_question_opens_it() {
+        let [doc, other] = two_discs();
+        let windows: [(&str, &[Event]); 5] = [
+            ("no window", &[Event::Window(false)]),
+            ("the status page", &[]),
+            ("Help", &[Event::PageShown(Page::Help)]),
+            ("another disc's page", &[Event::OpenReview(doc.job.clone()), Event::PageShown(Page::Review)]),
+            ("a window that was closed at a disc's page", &[
+                Event::OpenReview(doc.job.clone()),
+                Event::PageShown(Page::Review),
+                Event::Window(false),
+            ]),
+        ];
+        for (name, before) in windows {
+            let begins = || {
+                let mut app = App::holding(&[doc.clone(), other.clone()]);
+                app.job(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping)));
+                app.job(filed("harbour", HARBOUR, None, app.now));
+                before.iter().for_each(|event| drop(app.on(event.clone())));
+                let mut shell = Shell::new(true);
+                if before.last() != Some(&Event::Window(false)) {
+                    shell.begin(false);
+                    shell.on(shell::Event::WindowOpened);
+                }
+                (app, shell)
+            };
+            let (mut app, mut shell) = begins();
+            let commands = clicks(&mut app, &mut shell, OTHER, true).expect("the window is there");
+            assert_eq!(asked_of(&commands).1, OTHER, "{name}");
+            assert_eq!(app.review().map(|page| page.job).as_deref(), Some(OTHER), "{name}");
+
+            // One that failed asks nothing, and neither does a movie in the library, nor a disc that the engine does
+            // not list any more.
+            for job in ["lighthouse", "harbour", "gone"] {
+                let (mut app, mut shell) = begins();
+                let commands = clicks(&mut app, &mut shell, job, true);
+                assert_eq!(commands.as_deref(), Some(&[Command::ShowPage(Page::Status)][..]), "{name}, {job}");
+                assert_eq!(app.review(), None, "{name}, {job}");
+            }
+            // It was answered between the message and the click.
+            let (mut app, mut shell) = begins();
+            app.job(JobSummary { answered: true, ..held(&other) });
+            let commands = clicks(&mut app, &mut shell, OTHER, true);
+            assert_eq!(commands.as_deref(), Some(&[Command::ShowPage(Page::Status)][..]), "{name}");
+            assert_eq!((app.review(), app.page().banner), (None, None), "{name}");
+        }
+        // No window opens, and nothing goes on as if somebody saw the page.
+        let mut app = App::holding(&[doc, other]);
+        app.on(Event::Window(false));
+        assert_eq!(clicks(&mut app, &mut Shell::new(true), OTHER, false), None);
+        assert_eq!(app.review(), None);
+    }
+
+    /// The user is there already. Where they are, what they typed and a second question stay as they are.
+    #[test]
+    fn a_click_leaves_the_page_of_its_disc_as_it_is() {
+        let doc = document("file-there");
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        app.does(review::Press::Delete);
+        let before = app.review().expect("the page is open");
+        assert!(matches!(before.body, review::Body::Sure(_)));
+        let clicks = || Event::OpenReview(doc.job.clone());
+        assert_eq!(app.on(clicks()), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.review(), Some(before));
+        // Also while the engine is away.
+        app.lost();
+        let away = app.review();
+        assert_eq!(app.on(clicks()), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.review(), away);
+        assert!(away.is_some());
+    }
+
+    /// RP-E62. The app had asked by itself for a document. Whoever clicks on a message about that disc then waits for
+    /// it too, though the page stays as it is.
+    #[test]
+    fn a_click_about_the_open_page_waits_for_its_document() {
+        let doc = two_discs()[1].clone();
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let changed = || JobSummary { title: Some("Kettles".into()), ..held(&doc) };
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        let id = asked_by_itself(&app.job(changed()));
+        let before = app.review();
+        assert_eq!(app.on(Event::OpenReview(OTHER.into())), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.review(), before);
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+        // A click that has had its answer waits for nothing that comes later.
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        assert_eq!(app.on(Event::OpenReview(OTHER.into())), [Command::ShowPage(Page::Review)]);
+        let id = asked_by_itself(&app.job(changed()));
+        leads_to_the_status(&mut app, id, &show, "news after the click");
+    }
+
+    /// RP-R1. The answers so far wait in the app, with what was typed.
+    #[test]
+    fn a_click_about_another_disc_keeps_the_answers() {
+        let [_, typed_at] = two_discs();
+        let doc = document("everything");
+        let mut app = App::reviewing(&[typed_at.clone(), doc.clone()]);
+        let page = app.review().expect("the page is open").number;
+        let text = "Quiet harb".to_string();
+        app.on(Event::Review(Did::Typed { page, field: review::SEARCH.into(), text: text.clone() }));
+        let before = app.review().expect("the page is open").body;
+        let (id, job) = asked_of(&app.on(Event::OpenReview(doc.job.clone())));
+        assert_eq!((app.came(answer(id, Ok(json!(doc)))), job), (vec![], doc.job));
+        // A letter that was still on its way goes to nobody.
+        let other = app.review().expect("the other page is open");
+        app.on(Event::Review(Did::Typed { page, field: review::SEARCH.into(), text: text + "our" }));
+        assert_eq!(app.review(), Some(other));
+        app.on(Event::OpenReview(typed_at.job.clone()));
+        assert_eq!(app.review().expect("the first page is open again").body, before);
+    }
+
+    #[test]
+    fn the_keep_questions_still_open_their_window() {
+        let waits = DiscWaiting { drive: E.into(), label: Some("KETTLES".into()), reason: "It waits.".into() };
+        let overview = Overview { keep_open: vec![Key::Cuts], discs_waiting: vec![waits], ..all_well() };
+        let mut app = App::connected(overview, Vec::new());
+        app.on(Event::Window(true));
+        assert!(app.page().offers(&Press::AnswerKeep));
+        let opens = Command::Do(Do::Open(vec!["keep".into(), "ask".into()]));
+        assert_eq!(app.on(Event::Pressed(Press::AnswerKeep)), [opens.clone()]);
+        // SP-E70, for a double click.
+        assert_eq!(app.on(Event::Pressed(Press::AnswerKeep)), []);
+        assert_eq!(app.on(Event::Pressed(Press::AnswerKeep)), [opens]);
+    }
+
+    /// RP-R9, RP-E58. What the engine tells of a disc does not say for sure whether it is a show. Its document does.
+    #[test]
+    fn the_text_window_opens_for_a_show_alone() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let press = || Press::Answer(OTHER.into());
+        let to_the_window = [text_window(OTHER), Command::ShowPage(Page::Status)];
+        let mut app = App::holding(std::slice::from_ref(&show));
+        let button = |app: &App| app.entry(OTHER).expect("it waits").buttons[0].clone();
+        assert_eq!((button(&app).label, button(&app).waits), (words::BUTTON_ANSWER, false));
+        let id = looks_at(&app.on(Event::Pressed(press())));
+        // No page opens for it. The button says that something happens, and another click asks for nothing more.
+        assert_eq!(app.review(), None);
+        assert_eq!((button(&app).label, button(&app).waits), (words::BUTTON_ONE_MOMENT, true));
+        assert_eq!(app.on(Event::Pressed(press())), [Command::ShowPage(Page::Status)]);
+        // The window says so, as after another page.
+        assert_eq!(app.on(Event::PageShown(Page::Status)), []);
+        assert_eq!(app.came(answer(id, Ok(json!(show)))), to_the_window);
+        assert_eq!((app.review(), button(&app).waits), (None, false));
+        // SP-E70: the same questions do not open twice within two seconds, whichever way leads there.
+        for (event, opens) in [(Event::OpenReview(OTHER.into()), false), (Event::Pressed(press()), true)] {
+            let now = app.now;
+            let id = looks_at(&app.session.on(event, now));
+            let commands = app.came(answer(id, Ok(json!(show))));
+            assert_eq!(commands, to_the_window[usize::from(!opens)..]);
+        }
+
+        // It looks like a show and is a movie: the page opens as soon as that is known.
+        let doc = document("copied-as-a-show");
+        let mut app = App::holding(std::slice::from_ref(&doc));
+        let id = looks_at(&app.on(Event::Pressed(Press::Answer(doc.job.clone()))));
+        assert_eq!(app.came(answer(id, Ok(json!(doc)))), [Command::ShowPage(Page::Review)]);
+        assert!(matches!(app.review().expect("the page is open").body, review::Body::Question(_)));
+        // From then on it is known.
+        assert_eq!(app.on(Event::PageShown(Page::Status)), []);
+        let commands = app.on(Event::Pressed(Press::Answer(doc.job.clone())));
+        assert_eq!(commands, [Command::ShowPage(Page::Review)]);
+
+        // It does not look like a show and is one: an older engine does not name the episodes. The page has only
+        // "One moment" until then.
+        let nothing_known = JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..held(&show) };
+        let mut app = App::holding(&[]);
+        app.job(nothing_known);
+        let (id, _) = asked_of(&app.on(Event::Pressed(press())));
+        assert_eq!(app.review().expect("the page is open").body, review::Body::Wait);
+        assert_eq!(app.came(answer(id, Ok(json!(show)))), to_the_window);
+        assert_eq!(app.review(), None);
+    }
+
+    /// Nothing opens out of nowhere for somebody who went on to something else.
+    #[test]
+    fn a_disc_is_looked_at_only_while_somebody_waits_for_it() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let doc = document("kettles");
+        let begins = || {
+            let mut app = App::holding(&[doc.clone(), show.clone()]);
+            let id = looks_at(&app.on(Event::Pressed(Press::Answer(OTHER.into()))));
+            (app, id)
+        };
+        for goes_on in [Event::PageShown(Page::Help), Event::Window(false), Event::OpenReview(doc.job.clone())] {
+            let (mut app, id) = begins();
+            app.on(goes_on.clone());
+            let page = app.review();
+            assert_eq!(app.came(answer(id, Ok(json!(show)))), [], "{goes_on:?}");
+            assert_eq!(app.review(), page, "{goes_on:?}");
+            assert!(!app.entry(OTHER).expect("it still waits").buttons[0].waits, "{goes_on:?}");
+        }
+        // The engine goes, and comes back.
+        let (mut app, _) = begins();
+        let shows = |commands: &[Command]| commands.iter().any(|it| matches!(it, Command::ShowPage(_)));
+        assert!(!shows(&app.lost()));
+        assert_eq!(app.review(), None);
+        assert_eq!(app.connects(all_well(), vec![held(&show)]), [Command::Log("connected")]);
+        // Somebody answers it elsewhere, and the page says so.
+        let (mut app, _) = begins();
+        let is_answered = JobSummary { answered: true, ..held(&show) };
+        assert_eq!(app.job(is_answered), [Command::ShowPage(Page::Status)]);
+        assert!(app.review().is_none() && app.page().banner.is_some());
+    }
+
+    /// Without its document nobody knows whether it is a show. The page about it is what can say why there is none.
+    #[test]
+    fn why_a_disc_cannot_be_looked_at_is_said() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let mut app = App::holding(std::slice::from_ref(&show));
+        let id = looks_at(&app.on(Event::Pressed(Press::Answer(OTHER.into()))));
+        // It is too busy, and asked once more by itself.
+        let busy = || Err(Refused {
+            message: "busy".into(),
+            code: Some(lazymkv_core::refusal::RefusalCode::Busy),
+            about: None,
+        });
+        assert_eq!(app.came(Incoming::Answer { id, result: busy() }), []);
+        assert_eq!(app.review(), None);
+        let again = (0..5).flat_map(|_| app.on(Event::Tick)).filter(|command| !matches!(command, Command::TickIn(_)));
+        let again: Vec<Command> = again.collect();
+        let [request] = &again[..] else { panic!("one request, not {again:?}") };
+        let refused = app.came(Incoming::Answer { id: sent(request).0, result: busy() });
+        assert_eq!(refused, [Command::ShowPage(Page::Review)]);
+        let page = app.review().expect("the page is open");
+        assert!(page.notice.as_ref().is_some_and(|notice| notice.again), "{:?}", page.notice);
+        // "Try again" goes through this time.
+        let (id, _) = sent(&app.does(review::Press::Again)[0]);
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+    }
+
+    /// The page about `show` with "Try again": its document was refused, also the second time.
+    fn with_try_again(show: &ReviewDoc) -> App {
+        let refused = || Refused { message: "busy".into(), code: Some(RefusalCode::Busy), about: None };
+        let busy = |id| Incoming::Answer { id, result: Err(refused()) };
+        let mut app = App::holding(std::slice::from_ref(show));
+        let id = looks_at(&app.on(Event::Pressed(Press::Answer(show.job.clone()))));
+        assert_eq!(app.came(busy(id)), []);
+        let again: Vec<Command> = (0..3).flat_map(|_| app.on(Event::Tick)).collect();
+        assert_eq!(app.came(busy(asked_by_itself(&again))), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.on(Event::PageShown(Page::Review)), []);
+        assert!(app.review().and_then(|page| page.notice).is_some_and(|notice| notice.again));
+        app
+    }
+
+    /// The number of the one request among `commands`, which is for the job's own document, and the window shows no
+    /// other page for it.
+    fn asked_by_itself(commands: &[Command]) -> u64 {
+        assert!(!commands.iter().any(|command| matches!(command, Command::ShowPage(_))), "{commands:?}");
+        let mut requests = commands.iter().filter(|command| matches!(command, Command::Do(Do::Send { .. })));
+        let one = requests.next().filter(|_| requests.next().is_none()).expect("one request");
+        let (id, request) = sent(one);
+        assert!(matches!(request, Request::Review { with, .. } if with == ReviewWith::default()));
+        id
+    }
+
+    /// The document of `show` comes, which nobody waits for: the status page, and no text window. "Answer" stands there
+    /// and opens it.
+    fn leads_to_the_status(app: &mut App, id: u64, show: &ReviewDoc, name: &str) {
+        assert_eq!(app.came(answer(id, Ok(json!(show)))), [Command::ShowPage(Page::Status)], "{name}");
+        assert_eq!((app.review(), app.page().banner), (None, None), "{name}");
+        assert_eq!(app.on(Event::PageShown(Page::Status)), [], "{name}");
+        let press = Press::Answer(show.job.clone());
+        assert!(app.page().offers(&press), "{name}");
+        let commands = app.on(Event::Pressed(press));
+        let (id, _) = sent(commands.last().expect("a request"));
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(&show.job), Command::ShowPage(Page::Status)], "{name}");
+    }
+
+    /// RP-E62. The page stands there for hours, and the engine tells something of the disc.
+    #[test]
+    fn a_page_with_try_again_opens_no_text_window_by_itself() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        // The disc is taken out, which changes nothing that the page would show.
+        let mut app = with_try_again(&show);
+        let id = asked_by_itself(&app.job(held(&show)));
+        leads_to_the_status(&mut app, id, &show, "the disc was taken out");
+        let mut app = with_try_again(&show);
+        assert_eq!(asks_nothing(&app.lost()), []);
+        let id = asked_by_itself(&app.connects(all_well(), vec![held(&show)]));
+        leads_to_the_status(&mut app, id, &show, "a new connection");
+    }
+
+    /// RP-E62, for a disc that does not look like a show's.
+    #[test]
+    fn a_page_that_waited_for_the_engine_opens_no_text_window() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let nothing_known = JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..held(&show) };
+        let mut app = App::holding(&[]);
+        app.job(nothing_known.clone());
+        asked_of(&app.on(Event::Pressed(Press::Answer(OTHER.into()))));
+        assert_eq!(app.on(Event::PageShown(Page::Review)), []);
+        assert_eq!(app.review().expect("the page is open").body, review::Body::Wait);
+        assert_eq!(asks_nothing(&app.lost()), []);
+        let id = asked_by_itself(&app.connects(all_well(), vec![nothing_known]));
+        leads_to_the_status(&mut app, id, &show, "a new connection");
+    }
+
+    /// RP-E62. Next is what goes on with a show that is picked in the list.
+    #[test]
+    fn a_show_that_was_only_picked_stays_a_pick() {
+        let doc = two_discs()[1].clone();
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let news: [(&str, fn(&mut App, JobSummary) -> Vec<Command>); 2] = [
+            ("the job changed", |app, job| app.job(JobSummary { title: Some("Kettles".into()), ..job })),
+            ("a new connection", |app, job| {
+                assert_eq!(asks_nothing(&app.lost()), []);
+                app.connects(all_well(), vec![job])
+            }),
+        ];
+        for (name, comes) in news {
+            let mut app = App::reviewing(std::slice::from_ref(&doc));
+            let pick = review::Press::Choose { field: IDENTITY_ID.into(), word: "tv 900003".into() };
+            assert_eq!(app.does(pick), [], "{name}");
+            let before = app.review().expect("the page is open").body;
+            let id = asked_by_itself(&comes(&mut app, held(&doc)));
+            assert_eq!(app.came(answer(id, Ok(json!(doc)))), [], "{name}");
+            assert_eq!(app.review().expect("the page is open").body, before, "{name}");
+            let (id, request) = sent(&app.does(review::Press::Next)[0]);
+            let Request::Review { with, .. } = request else { panic!("{name}: {request:?}") };
+            assert_eq!(with.identity.map(|identity| identity.id), Some(900_003), "{name}");
+            let commands = app.came(answer(id, Ok(json!(show))));
+            assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)], "{name}");
+        }
+    }
+
+    /// What there is to do besides the timer and the log.
+    fn asks_nothing(commands: &[Command]) -> Vec<Command> {
+        let other = |command: &&Command| !matches!(command, Command::TickIn(_) | Command::Log(_) | Command::Link(_));
+        commands.iter().filter(other).cloned().collect()
+    }
+
+    /// RP-E58. The entry in the card below says it as well, and that can be out of view.
+    #[test]
+    fn the_way_to_the_next_disc_says_that_it_waits() {
+        let doc = document("nothing-asked");
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let mut app = App::reviewing(&[doc, show.clone()]);
+        assert_eq!(app.answers(), [Command::ShowPage(Page::Status)]);
+        let next = |app: &App| app.page().banner.and_then(|banner| banner.next).expect("another disc waits");
+        let before = next(&app);
+        assert!(!before.waits && before.label().starts_with("Answer the next one: "), "{before:?}");
+        let id = looks_at(&app.on(Event::Pressed(before.press())));
+        let now = next(&app);
+        assert_eq!((now.waits, now.label().as_str(), now.press()), (true, words::BUTTON_ONE_MOMENT, before.press()));
+        // The window opens, and the line stays with its button.
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+        assert_eq!(next(&app), before);
+        // Another disc that is looked at is none of its business.
+        let third = ReviewDoc { job: "third".into(), ..show };
+        app.job(JobSummary { created_unix: at(20, 10), ..held(&third) });
+        looks_at(&app.on(Event::Pressed(Press::Answer(third.job))));
+        assert_eq!(next(&app), before);
+    }
+
+    /// The window's own tests have this session, and nothing else shows them that it is right.
+    #[test]
+    fn the_session_of_the_samples_has_two_discs() {
+        let mut app = App { session: samples::session(), now: samples::NOW };
+        assert_eq!(app.session.key_of("lighthouse", app.now).as_deref(), Some("lighthouse"));
+        assert_eq!(app.on(Event::OpenReview("lighthouse".into())), [Command::ShowPage(Page::Status)]);
+        assert_eq!(app.session.key_of("kettles", app.now).as_deref(), Some("kettles"));
+        assert_eq!(asked_of(&app.on(Event::OpenReview("kettles".into()))).1, "kettles");
+    }
+
     #[test]
     fn a_disc_without_a_question_opens_the_status() {
         let [doc, other] = two_discs();
@@ -1875,24 +2394,71 @@ mod tests {
         let said = news(&before, &now, "").expect("somebody who does not see it hears it");
         assert!(said.starts_with("Thank you. lazymkv goes on with Seven Quiet Kettles."), "{said}");
         assert_eq!(news(&now, &now, &said), None);
-        // Any press on the page takes it away, also one on a button that is gone.
-        for press in [check(), stop()] {
-            let mut app = App::reviewing(&docs);
-            app.answers();
-            app.on(Event::Pressed(press));
-            assert_eq!(app.page().banner, None);
-        }
-
-        // "Answer the next one", which is an "Answer" like the one in the list.
+        // "Answer the next one", which is an "Answer" like the one in the list. The line goes with the page.
         let next = Press::Answer(OTHER.into());
         assert!(now.offers(&next));
-        let sheet = Command::Do(Do::Open(vec!["review".into(), OTHER.into()]));
-        assert_eq!(app.on(Event::Pressed(next)), [sheet]);
-        assert_eq!(app.page().banner, None);
+        assert_eq!(asked_of(&app.on(Event::Pressed(next))).1, OTHER);
+        assert_eq!(app.on(Event::PageShown(Page::Review)), []);
+        assert_eq!((app.review().map(|page| page.job), app.page().banner), (Some(OTHER.into()), None));
+    }
+
+    /// RP-E56. All that stands below the line would jump up under the mouse of whoever presses something there.
+    #[test]
+    fn the_thanks_stay_while_the_status_page_is_shown() {
+        let docs = [document("nothing-asked"), two_discs()[1].clone()];
         let mut app = App::reviewing(&docs);
         app.answers();
-        app.opens(&docs[1]);
-        assert_eq!((app.review().map(|page| page.job), app.page().banner), (Some(OTHER.into()), None));
+        // A button of the page, and one that is gone.
+        for press in [check(), stop()] {
+            app.on(Event::Pressed(press));
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        // A message about the disc that was just answered leads to this very page.
+        for job in [&docs[0].job, "gone"] {
+            assert_eq!(app.on(Event::OpenReview(job.to_string())), [Command::ShowPage(Page::Status)], "{job}");
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        // What becomes of the next disc takes its place, here before the window could show the page about it.
+        app.on(Event::OpenReview(OTHER.into()));
+        assert_eq!(app.page().banner, thanks(the_other()));
+        let deleted = JobSummary { state: State::Discarded, ..held(&docs[1]) };
+        assert_eq!(app.job(deleted), [Command::ShowPage(Page::Status)]);
+        let banner = app.page().banner.expect("what became of it");
+        assert!(banner.text.ends_with(" is deleted.") && banner.next.is_none(), "{banner:?}");
+    }
+
+    /// RP-E56. "lazymkv goes on with …" is not true above a card where that disc waits for an answer.
+    #[test]
+    fn the_thanks_go_when_their_disc_asks_again() {
+        let docs = two_discs();
+        let asks = || held(&docs[0]);
+        let is_answered = || JobSummary { answered: true, ..asks() };
+        let mut app = App::reviewing(&docs);
+        assert_eq!(app.answers(), [Command::ShowPage(Page::Status)]);
+        // For as long as it goes on, whatever else the engine tells of it.
+        for goes_on in [is_answered(), JobSummary { state: State::Remuxing, ..asks() }] {
+            app.job(goes_on);
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        app.job(asks());
+        assert_eq!(app.page().banner, None);
+        // Somebody answers that elsewhere. The line was about the answers before, and is over.
+        app.job(is_answered());
+        assert_eq!(app.page().banner, None);
+
+        // The engine could not save the answers. It has taken them all the same, and says nothing of the disc.
+        let mut app = App::reviewing(&docs);
+        let (id, _) = sent(&app.does(review::Press::Send)[0]);
+        assert_eq!(app.came(answer(id, Ok(Value::Null))), [Command::ShowPage(Page::Status)]);
+        assert_eq!((app.review(), app.page().banner), (None, None));
+
+        // The next connection is what tells of it.
+        let mut app = App::reviewing(&docs);
+        app.answers();
+        app.lost();
+        assert_eq!(app.page().banner, thanks(None));
+        app.connects(all_well(), docs.iter().map(held).collect());
+        assert_eq!(app.page().banner, None);
     }
 
     /// The disc that is offered can be answered elsewhere, and nothing is known of it without the engine.
@@ -1921,15 +2487,15 @@ mod tests {
         app.answers();
         assert_eq!(app.page().banner, thanks(the_other()));
         app.job(JobSummary { answered: true, ..held(&other) });
-        let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into() };
-        assert_eq!(app.page().banner, thanks(Some(the_third.clone())));
-        // Never the one that the line is about, though it asks something again.
-        app.job(held(&doc));
+        let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(the_third)));
         // The title comes when the disc has one.
         app.job(JobSummary { title: Some("Winter at Tin Harbour".into()), review_reasons: Vec::new(), ..held(&other) });
-        let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into() };
+        let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(titled)));
+        // Never the one that the line is about: where that asks something again, there is no line (RP-E56).
+        app.job(held(&doc));
+        assert_eq!(app.page().banner, None);
     }
 
     /// The engine may not have said yet that it has the answers of a disc whose page was left meanwhile.
@@ -1946,7 +2512,7 @@ mod tests {
         assert_eq!(app.page().banner, thanks(None));
         // They were refused, so it waits again.
         app.came(answer(on_its_way, Err("a step is running")));
-        let next = NextDisc { job: first.job, title: "Seven Quiet Kettles".into() };
+        let next = NextDisc { job: first.job, title: "Seven Quiet Kettles".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(next)));
     }
 
@@ -2065,6 +2631,145 @@ mod tests {
         let page = app.review().expect("the page is open").number;
         app.on(Event::PageShown(Page::Help));
         assert_eq!(app.on(Event::Review(Did::Pressed { page, press: looks(&there) })), []);
+    }
+
+    /// The group of the open question that has the first video to be played.
+    fn to_play(app: &App) -> review::Group {
+        match app.review().expect("the page is open").body {
+            review::Body::Question(asked) => {
+                let mut groups = asked.open.into_iter().filter(|group| group.play.is_some());
+                groups.next().expect("a video that can be played")
+            }
+            other => panic!("the question, not {other:?}"),
+        }
+    }
+
+    /// Plays that video in this second after nine, or shows its folder. Gives the number of what is started.
+    fn starts(app: &mut App, second: u64, in_folder: bool) -> Option<u64> {
+        let group = to_play(app);
+        let (field, play) = (group.field, group.play.expect("it can be played"));
+        let press = match in_folder {
+            true => review::Press::ShowFolder { field, path: play.path.expect("Play was pressed") },
+            false => review::Press::Play { field, video: play.video },
+        };
+        app.now = at(21, 0) + second;
+        match (&app.does(press)[..], in_folder) {
+            ([Command::Review(Wants::ShowInFolder { id, .. })], true) => Some(*id),
+            ([Command::Review(Wants::OpenVideo { id, .. })], false) => Some(*id),
+            ([], _) => None,
+            (other, _) => panic!("{other:?}"),
+        }
+    }
+
+    /// The app hears what became of the start `id`. Gives what the page says at the video then.
+    fn hears_of(app: &mut App, second: u64, id: u64, went: bool) -> Option<String> {
+        app.now = at(21, 0) + second;
+        let (job, field) = (app.review().expect("the page is open").job, to_play(app).field);
+        assert_eq!(app.on(Event::Review(Did::Opened { id, job, field, went })), []);
+        to_play(app).problem
+    }
+
+    const DID_NOT_GO: Option<&str> = Some(crate::words::review::VIDEO_NOT_OPENED);
+
+    /// RP-E50. A press that comes too soon still leaves the line with the path on the page.
+    #[test]
+    fn a_second_press_of_play_starts_no_second_player() {
+        let mut app = App::reviewing(&[document("kettles")]);
+        let id = starts(&mut app, 1, false).expect("the first press plays it");
+        // The share sleeps, so nothing is there for a while.
+        assert_eq!(starts(&mut app, 20, false), None);
+        assert_eq!(hears_of(&mut app, 30, id, true), None);
+        assert_eq!([31, 32].map(|second| starts(&mut app, second, false)), [None, None]);
+        let id = starts(&mut app, 33, false).expect("two seconds are over");
+        // One that did not go is tried again at once.
+        assert_eq!(hears_of(&mut app, 33, id, false).as_deref(), DID_NOT_GO);
+        assert!(starts(&mut app, 33, false).is_some());
+        // The folder is another button. Its answer is its own, also where it comes first.
+        let folder = starts(&mut app, 34, true).expect("the folder");
+        assert_eq!(starts(&mut app, 34, true), None);
+        assert_eq!(hears_of(&mut app, 34, folder, false).as_deref(), DID_NOT_GO);
+        assert_eq!(starts(&mut app, 34, false), None);
+        assert!(starts(&mut app, 34, true).is_some());
+        assert!(to_play(&app).play.is_some_and(|play| play.path.is_some()));
+    }
+
+    /// Windows can hold the look at a file on a share that is gone for minutes.
+    #[test]
+    fn a_start_that_hangs_can_be_tried_again() {
+        let mut app = App::reviewing(&[document("kettles")]);
+        let first = starts(&mut app, 0, false).expect("the first press plays it");
+        assert_eq!(starts(&mut app, 59, false), None);
+        let second = starts(&mut app, 60, false).expect("a minute is over");
+        // The share is back, and only then the first look fails. The page waits for the second one.
+        assert_eq!(hears_of(&mut app, 61, first, false), None);
+        assert_eq!(starts(&mut app, 61, false), None);
+        assert_eq!(hears_of(&mut app, 62, second, true), None);
+        // Whoever did not press again still hears of the first one.
+        let only = starts(&mut app, 70, false).expect("it plays once more");
+        assert_eq!(hears_of(&mut app, 200, only, false).as_deref(), DID_NOT_GO);
+    }
+
+    /// The engine is gone, and somebody clicks on a message of its last minute.
+    #[test]
+    fn without_the_engine_a_page_opens_as_it_was() {
+        let [doc, other] = two_discs();
+        let mut app = App::reviewing(&[doc.clone(), other]);
+        let before = app.review().expect("the page is open");
+        app.on(Event::PageShown(Page::Status));
+        app.lost();
+        let opens = |app: &mut App, job: &str| app.on(Event::OpenReview(job.to_string()));
+        assert_eq!(opens(&mut app, &doc.job), [Command::ShowPage(Page::Review)]);
+        let away = app.review().expect("the page is open again");
+        assert_eq!((&away.body, away.sign.lit), (&before.body, false));
+        // Nothing is known of the other one, whose page was never open.
+        assert_eq!(opens(&mut app, OTHER), [Command::ShowPage(Page::Status)]);
+        assert_eq!(app.review(), None);
+        // The engine is back, and the page that is shown goes on.
+        opens(&mut app, &doc.job);
+        app.on(Event::Pipe(PipeEvent::Connected));
+        let snapshot = Snapshot { jobs: vec![held(&doc)], overview: all_well() };
+        let commands = app.came(Incoming::Snapshot(Box::new(snapshot)));
+        let [Command::Log("connected"), request] = &commands[..] else { panic!("{commands:?}") };
+        assert!(matches!(sent(request).1, Request::Review { job, .. } if job == doc.job));
+        // One that was left before its document came has nothing to show.
+        let mut app = App::holding(std::slice::from_ref(&doc));
+        opens(&mut app, &doc.job);
+        app.on(Event::PageShown(Page::Status));
+        app.lost();
+        assert_eq!(opens(&mut app, &doc.job), [Command::ShowPage(Page::Status)]);
+        assert_eq!(app.review(), None);
+    }
+
+    /// An engine that says that it stops is away too, though the app still has what it told.
+    #[test]
+    fn an_engine_that_stops_opens_no_page_that_was_never_open() {
+        let docs = two_discs();
+        let mut app = App::reviewing(&docs);
+        app.on(Event::PageShown(Page::Status));
+        app.came(Incoming::Stopping(StopReason::Update));
+        assert_eq!(app.on(Event::OpenReview(OTHER.into())), [Command::ShowPage(Page::Status)]);
+        assert_eq!(app.review(), None);
+        assert_eq!(app.on(Event::OpenReview(docs[0].job.clone())), [Command::ShowPage(Page::Review)]);
+        assert!(app.review().is_some_and(|page| !page.sign.lit));
+    }
+
+    /// The disc still stands under "Waiting for you" then, and its page says why when it opens.
+    #[test]
+    fn a_refusal_that_nobody_saw_is_said_when_the_page_opens() {
+        let doc = document("nothing-asked");
+        let mut app = App::reviewing(std::slice::from_ref(&doc));
+        let (id, _) = sent(&app.does(review::Press::Send)[0]);
+        app.does(review::Press::Later);
+        let status = app.page();
+        assert_eq!(app.came(answer(id, Err("a step is running"))), []);
+        assert_eq!(app.page().cards, status.cards);
+        assert!(app.page().offers(&Press::Answer(doc.job.clone())));
+        assert_eq!(app.on(Event::OpenReview(doc.job.clone())), [Command::ShowPage(Page::Review)]);
+        let page = app.review().expect("the page is open");
+        let notice = page.notice.as_ref().expect("it says why");
+        assert!(notice.text.contains("a step is running"), "{notice:?}");
+        // The answers can go out again.
+        assert!(page.offers(&review::Press::Send));
     }
 
     #[test]

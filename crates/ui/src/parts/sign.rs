@@ -36,7 +36,8 @@ pub struct Sign {
 }
 
 /// The sign over the page: its letters, the digits beside or below them, and under both the bulbs and a note. The title
-/// is the page's first heading. An empty line below the title is not there, and neither are digits that say nothing.
+/// is the page's first heading. An empty line above or below the title is not there, and neither are digits that say
+/// nothing.
 pub fn sign(text: &SignText, digits: &Digits, bulbs: Option<&Bulbs>, note: Option<&str>, skin: &Skin) -> Sign {
     Sign {
         text: text.clone(),
@@ -138,7 +139,7 @@ fn letters(text: &SignText, width: f32, skin: &Skin) -> Div {
         .py(rem(14.0))
         .line_height(relative(1.08))
         .child(Fitted::new(title.clone(), layout::TITLE).test_text(title));
-    let has_line = !text.line.is_empty();
+    let (has_small, has_line) = (!text.small.is_empty(), !text.line.is_empty());
     div()
         .debug_selector(|| "sign-panel".into())
         .rounded(rem(4.0))
@@ -148,14 +149,14 @@ fn letters(text: &SignText, width: f32, skin: &Skin) -> Div {
         .pb(rem(14.0))
         .font_family(SIGN_FONT)
         .text_color(color(palette.ink))
-        .child(
+        .children(has_small.then(|| {
             line("sign-small", &text.small)
                 .pt(rem(4.0))
                 .pb(rem(8.0))
                 .border_b(rem(2.0))
                 .border_color(rule)
-                .text_color(color(small_ink)),
-        )
+                .text_color(color(small_ink))
+        }))
         .child(title.when(has_line, |title| title.border_b(rem(2.0)).border_color(rule)))
         .children(has_line.then(|| line("sign-line", &text.line).pt(rem(10.0))))
 }
@@ -288,5 +289,24 @@ mod tests {
         assert_eq!(shown, ["OPEN", "READY"]);
         assert!(cx.debug_bounds("digits").is_none());
         assert!(cx.debug_bounds("bulbs").is_none());
+    }
+
+    /// The page about a disc has nothing above the disc's name before the engine has told of it.
+    #[gpui_kit::test]
+    fn there_is_no_room_for_an_empty_line_above_the_title(cx: &mut TestAppContext) {
+        start(cx);
+        let mut heights = Vec::new();
+        for small in ["Open", ""] {
+            let mut cx = open(cx, (1280.0, 600.0), Skin::new(look(None), 100), move |skin| {
+                let (small, title) = (small.to_owned(), "Ready".to_owned());
+                let text = SignText { small, title, line: String::new(), lit: true };
+                let digits = Digits { large: String::new(), rows: Vec::new(), lit: true };
+                sign(&text, &digits, None, None, skin).into_any_element()
+            });
+            let texts = cx.update(|window, _| texts(window));
+            assert_eq!(texts.len(), if small.is_empty() { 1 } else { 2 }, "{texts:?}");
+            heights.push(f32::from(cx.debug_bounds("sign-panel").expect("the panel").size.height));
+        }
+        assert!(heights[1] < heights[0] - 20.0, "{heights:?}");
     }
 }

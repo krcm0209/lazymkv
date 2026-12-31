@@ -78,12 +78,12 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Text | When |
 |---|---|
 | Look it up | beside each movie or show; opens its page on themoviedb.org in your browser |
-| Look up {title}, {year}, in your browser | a screen reader says this for that button |
-| Look up {title} in your browser | the same, for one without a year |
+| Look it up: {title}, {year}, in your browser | a screen reader says this for that button |
+| Look it up: {title}, in your browser | the same, for one without a year |
 | You said that it is another movie. Search for it by name. | above the list, after "It is another movie." |
 | Not in the list? Search by name | above the search |
 | Search by name | in its place, when there is nothing to pick from |
-| Search for the movie or show. | in place of "Pick a movie or show from the list, or search for it.", when there is nothing to pick from |
+| Search for the movie or show. | in place of "Pick a movie or show from the list, or search for it.", when there is nothing to pick from; it stands at the search then |
 | A name, or an address on themoviedb.org | what can be typed into the search |
 | Search | the button of the search |
 | TMDb found nothing for "{text}". | nothing has that name; the list stays as it was |
@@ -234,11 +234,12 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 | Play the movie | the same, on a disc with one video |
 | In your player this is sound track {number}. | under the button at a sound track: which one to pick in the player to hear it |
 | In your player this is subtitle track {number}. | the same at subtitles |
-| Did the video not open? The file is here: {path} | under the button, once you pressed it |
+| If Windows asks which app to use, choose your video player. | under the button, once you pressed it; not when lazymkv could not open the file |
+| Did the video not open? The file is here: {path} | below that; when lazymkv could not open the file, only the path stands there |
 | Copy | copies the place of the file |
-| Copied | in its place after that |
+| Copied | after the two buttons, once the path was copied |
 | Show it in its folder | opens the folder with the file |
-| lazymkv could not open the file. | Windows did not open it |
+| lazymkv could not open the file. | the file is gone, or Windows did not open it or its folder |
 | These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |
 | This video can be played once lazymkv has taken it from the copy. | the same, on a disc with one video |
 
@@ -327,7 +328,7 @@ A track has its language and the number of speakers, or the number of its lines:
 | Go on | the same, when the whole disc was copied |
 | Before that: {missing} | beside the button, which waits until this has an answer: "Before that: Pick a folder from the list, or make a new one." When lazymkv has no folder for movies, "There is no folder for movies yet." stands there alone |
 | Go to the question | opens the question that has no answer |
-| Choose a folder for movies | in its place, when lazymkv has no folder for movies; opens that step of the set-up |
+| Choose a folder for movies | in its place, when lazymkv has no folder for movies; opens that step of the set-up. It is not there yet: it comes with the set-up |
 
 ## Are you sure?
 

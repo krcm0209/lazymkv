@@ -48,7 +48,8 @@ pub enum Command {
     OpenWindow,
     /// Bring the window that is there to the front.
     FrontWindow,
-    /// Lead the page of the window that is there to what it shows of this job.
+    /// Lead the window that is there to this job: to its questions if it has some at this moment, else to what the
+    /// status page shows of it.
     LeadTo(String),
     /// Ask [`words::CLOSE_QUESTION`], and report [`Event::CloseAnswered`].
     AskClose,

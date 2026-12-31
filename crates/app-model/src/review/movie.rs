@@ -13,7 +13,7 @@ use super::{
 use crate::words::{filled, review as text};
 
 /// The search's place in `View.typed` and `View.problems`. No field of a `Flow` has this name.
-pub(crate) const SEARCH: &str = "search";
+pub const SEARCH: &str = "search";
 
 /// The site whose addresses are answers, and what its address can begin with.
 const SITE: &str = "themoviedb.org";
@@ -23,12 +23,12 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let mut open = Vec::new();
     let mut answer = Vec::new();
     let has_a_list = has_a_list(view, question);
-    for field in &question.fields {
+    // Without a movie to pick from there is nothing to stand in its group.
+    for field in question.fields.iter().filter(|field| has_a_list || field.id != IDENTITY_ID) {
         let mut group = group(view, question, field);
         match field.id.as_str() {
             IDENTITY_ID => {
-                let problem = group.problem.map(|sentence| if has_a_list { sentence } else { alone(view, sentence) });
-                group = Group { answers: movies(view, field), problem, ..group };
+                group = Group { answers: movies(view, field), ..group };
                 answer.extend(says(view, field));
             }
             COPIED_ID => {
@@ -40,13 +40,16 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
         open.push(group);
     }
     let typed = view.typed.get(SEARCH).cloned().unwrap_or_default();
+    // The search is what answers the question then, so what lacks stands there.
+    let of_the_movie = problem(view, IDENTITY_ID).filter(|_| !has_a_list).map(|sentence| alone(view, sentence));
+    let said = problem(view, SEARCH).or(of_the_movie);
     let heading = if has_a_list { text::SEARCH_HEADING } else { text::SEARCH_ALONE };
     let why = is_another_movie(view).then(|| text::WHY_ANOTHER_MOVIE.to_string());
     Asked {
         said: why.into_iter().chain(under_the_sign(&review_words::says(view.flow, question), &[])).collect(),
         open,
         folded: None,
-        search: Some(Search { heading, text: typed, said: problem(view, SEARCH), waits: view.waits }),
+        search: Some(Search { heading, text: typed, said, waits: view.waits }),
         foot: vec![text::NAMES_FROM_TMDB.to_string()],
         your_answer: your_answer(answer),
     }

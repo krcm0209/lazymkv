@@ -5,6 +5,7 @@
 mod common;
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -82,11 +83,11 @@ fn it_writes_its_files_runs_its_commands_and_answers_last() {
     assert!(out.contains(&format!("agent work={}", work.display())), "{out}");
     assert_eq!(fs::read_to_string(work.join("scripts/s01.txt")).unwrap(), "key ENTER\nstate\n");
     // The stand-in command stands beside no state in the build folder, so it refuses; its refusal comes before the
-    // line that ends it, and a program that cannot be started is `exit=none`.
+    // line that ends it, and a program that cannot be started is `exit=none` with the kind of its error.
     let first = out.find("lazymkv-menu: not bound to a job").expect("the command's own output");
     let cmd1 = out.find("CMD 1 exit=64").expect("CMD 1");
     assert!(first < cmd1, "{out}");
-    assert!(out.contains("CMD 2 exit=none"), "{out}");
+    assert!(out.contains(&format!("CMD 2 exit=none error={}\n", ErrorKind::NotFound)), "{out}");
     let answer: serde_json::Value = serde_json::from_str(&fs::read_to_string(work.join("answer.json")).unwrap()).unwrap();
     assert_eq!(answer["form"], "lazymkv menu agent answer v1");
 
@@ -188,4 +189,25 @@ fn the_stand_in_command_says_it_is_not_bound_when_no_state_stands_beside_it() {
     assert_eq!(output.status.code(), Some(64));
     let all = format!("{}{}", text(&output), String::from_utf8_lossy(&output.stderr));
     assert!(all.lines().any(|l| l == "lazymkv-menu: not bound to a job"), "{all}");
+}
+
+/// Linux refuses to start a program while any process holds its file open for writing, as another test's fork does for
+/// a moment with a fresh copy. The stand-in starts such a command again, and says so when it stays refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_command_is_started_again_until_its_tries_are_used_up() {
+    let scratch = Scratch::new();
+    let program = scratch.root.join("fake-menu-command");
+    common::copy_settled(env!("CARGO_BIN_EXE_fake-menu-command"), &program);
+    let plan = serde_json::json!({ "commands": [[program, "status"]] }).to_string();
+    let held = fs::OpenOptions::new().write(true).open(&program).unwrap();
+    let out = text(&scratch.run(&plan));
+    assert!(out.contains(&format!("CMD 1 exit=none error={}\n", ErrorKind::ExecutableFileBusy)), "{out}");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let out = text(&scratch.run(&plan));
+    release.join().unwrap();
+    assert!(out.contains("CMD 1 exit=64\n"), "{out}");
 }

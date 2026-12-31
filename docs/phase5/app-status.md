@@ -21,7 +21,9 @@ The app talks to the engine, and shows what lazymkv is doing. All of its sentenc
   added today.
 - Buttons go on with a waiting disc, stop a copy, delete a failed copy, copy a disc once more, check again, and start
   or restart lazymkv. Before it stops or deletes, lazymkv asks.
-- "Answer" opens the questions in a console window, as `lazymkvctl review` and `lazymkvctl keep ask` show them.
+- "Answer" opens the questions. Since the [review page](app-review.md) a movie's questions stand on a page of the app.
+  Those about a show, and the one on what to keep, open in a console window, as `lazymkvctl review` and `lazymkvctl keep
+  ask` show them.
 - A screen reader is told once of a new state, of a disc or a question that comes to wait for you, and of a check of
   yours that ended. It is never told the percentage by itself.
 - There is a scrollbar, and the app remembers its own zoom.
@@ -127,9 +129,10 @@ messages from them:
   connection takes back none, since what the engine said stays true. When the app is connected again within that time,
   it takes back each question and each wait that is over by then.
 
-**A click** opens the window or brings it to the front, and leads to what the page has of that job at that moment: its
-entry in "Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no
-window yet, `Shell` keeps the job until the window is there. A message about no job only opens the window.
+**A click** opens the window or brings it to the front. Since the review page it opens the questions of that job, if it
+asks something at that moment ([RP-E60](app-review.md)). Else it leads to what the page has of the job: its entry in
+"Waiting for you", or the entry of its disc, else its ticket, else the page from its top. When there is no window yet,
+`Shell` keeps the job until the window is there. A message about no job only opens the window.
 
 **Which message was clicked** Windows does not say. It says when one comes on the screen (`NIN_BALLOONSHOW`), but not
 which one either. So `MessageTags` in `platform` keeps the jobs of the messages that Windows took, in their order, and a
@@ -233,7 +236,7 @@ The owner approved the plan with these. SP-R25, R26 and R28 came with 3b. A dash
 | SP-R19 | The last check has four lines, and a fifth, "Parts of lazymkv", only when it has a problem. | – |
 | SP-R20 | Until the set-up exists, a failed check gets "Check again", a disc that waits on what to keep gets "Answer", and "Finish the set-up first" has no button. | Three places that pull request 4 changes. |
 | SP-R21 | The questions before "Stop this copy" and "Delete this copy" are Windows' own boxes. | A box in our look, later. |
-| SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. | – |
+| SP-R22 | The questions open as `lazymkvctl` in a console window of its own, which waits for a key at its end. Since the review page that is so for a show and for what to keep. | – |
 | SP-R23 | The app's zoom is remembered. | One file. |
 | SP-R24 | A new state is said once, with title and state and never the percentage. Widened by SP-E74. | – |
 | SP-R25 | The engine sends its messages in parts as well, beside the whole text ([notes](app-engine.md#a-message-in-its-parts)). A command to type is wrong beside a button, and cutting it out in the app would break with the next change of a word. | One optional key. |
@@ -321,7 +324,7 @@ The owner has not ruled on these, but for SP-E8, which records the owner's word.
 | SP-E67 | "Try again" for the connection says "One moment…" until its look is answered and the next tick has come. "Restart lazymkv" says it while the engine has not answered, or while the app's own task is started. Else both took a press and showed nothing. | Nothing. |
 | SP-E68 | "Try again" on a failed disc can only put it in line behind other work, and the engine does not tell that. The entry then says "lazymkv tries this one again when the work before it is done." in place of the button, until the job's state changes, a snapshot or a loss. | One more sentence. |
 | SP-E69 | A pipe that opens and sends no snapshot counts as refused after 30 s, not 10 (SP-R2). The engine opens it before MakeMKV's first look at the drives, which took 5 to 12 s in 80 recorded starts. The page blamed another Windows user meanwhile. | An engine that hangs is told of 20 s later. |
-| SP-E70 | The same "Answer" counts once in two seconds, since a double click would open two consoles with the same questions. | Nothing. |
+| SP-E70 | The same "Answer" counts once in two seconds, since a double click would open two consoles with the same questions. Since the review page this holds only for what opens a console, a show's questions and those on what to keep, and counts from the moment in which it opens ([RP-E61](app-review.md)). | Nothing. |
 | SP-E71 | The app hands on its right to come to the front before it starts its own task for "Restart lazymkv". Else the new window could open behind the others. | Nothing. Not tried on a real PC yet. |
 | SP-E72 | A job that failed after its copy was done never takes the sign with "Could not be copied", and is in the card only. The copy is good, and the sign would send the user to clean the disc. | Nothing. |
 | SP-E73 | "You already have this one" and "Done" show only when the disc's job is filed. For any other disc that was copied before, the line is "This one was copied before. The disc comes out." and the digits say "Out". One whose copy failed stays as in SP-E30. | One more sentence. |
@@ -417,7 +420,6 @@ The page and its values:
 
 Words and looks:
 
-- The review sheet, which "Answer" opens, says "film" in places where the page says "movie", until the review page.
 - A refusal can show the engine's text with a job's number or a command (SP-E37, SP-E86).
 - "If it stops again" says to choose Help, which "shows what went wrong". The Help page does not do that yet. It has to
   before a release.
@@ -494,8 +496,9 @@ keep in the app, a button for a wrong setting, and a test of Windows' messages. 
 "Needs you: A setting" and not "Cannot work: open to see why", since the missing folder is an entry in "Waiting for you"
 and an entry for a person comes first. The words have to fit the set-up (SP-E90).
 
-**The review page:** "Answer" leads there instead of to the console window, "Change something" on a ticket, and "movie"
-in the rest of the sheet.
+**The review page:** done for a movie, by the review page's second pull request ([its notes](app-review.md)). Its third
+one brings the questions about a show, and "Change something" on a ticket. The review sheet says "movie" since
+krcm0209/lazymkv#154.
 
 **The installer:** it removes the files of `lazymkv-app` by name, `app-zoom` among them. Done by `lazymkvctl setup undo`,
 by the list `APP_FILES` in `core` ([the set-up's notes](tasks-and-setup.md)).

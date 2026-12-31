@@ -76,11 +76,14 @@ impl Connection {
         self.session.key_of(job, unix_now())
     }
 
-    /// Has `page` show the status page as it is now.
+    /// Has `page` show the status page and the page about a disc as they are now.
     pub fn show(&self, page: &WeakEntity<MainPage>, cx: &mut App) {
-        let status = self.status();
+        let (status, review) = (self.status(), self.session.review(&WindowsClock));
         // An error means that the window was closed in this moment, which the channel tells of next.
-        let _ = page.update(cx, |page, cx| page.show_status(status, cx));
+        let _ = page.update(cx, |page, cx| {
+            page.show_status(status, cx);
+            page.show_review(review, cx);
+        });
     }
 }
 

@@ -298,7 +298,7 @@ When a button could not do its work:
 | Text | When |
 |---|---|
 | lazymkv could not do that. | something has changed since you looked, or something went wrong; the reason stands below it |
-| lazymkv could not open the questions. | "Answer" was pressed, and the window with the questions did not open |
+| lazymkv could not open the questions. | "Answer" was pressed for a show or for what to keep, and the window with the questions did not open |
 
 ### For a screen reader only
 

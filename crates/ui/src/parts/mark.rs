@@ -15,8 +15,10 @@ const PLACE: f32 = 24.0;
 pub(super) enum Mark {
     /// A check mark.
     Check,
-    /// A circle with a triangle in it, as on a button that plays a movie.
+    /// A circle with a triangle in it.
     Play,
+    /// A triangle alone, on a button that plays a video.
+    Triangle,
     /// An empty circle.
     Circle,
     /// A short line.
@@ -25,6 +27,10 @@ pub(super) enum Mark {
     Warning,
     /// The sign on a button that switches something on and off.
     Power,
+    /// The head of an arrow to the right: a list that is folded away.
+    Closed,
+    /// The head of an arrow down: the same list while it is open.
+    Open,
 }
 
 /// This picture, `side` pixels wide and high at 100%. `line` is how wide its lines are, in units of its place.
@@ -58,6 +64,11 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
             triangle.close();
             Some(triangle)
         }
+        Mark::Triangle => {
+            along(&mut pen, &[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5)]);
+            pen.close();
+            Some(pen)
+        }
         Mark::Circle => None,
         Mark::Dash => {
             along(&mut pen, &[(6.0, 12.0), (18.0, 12.0)]);
@@ -74,6 +85,14 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
             pen.move_to(place((6.6, 6.6)));
             // The long way round, below the line.
             pen.arc_to(point(unit * 8.0, unit * 8.0), px(0.0), true, false, place((17.4, 6.6)));
+            Some(pen)
+        }
+        Mark::Closed => {
+            along(&mut pen, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]);
+            Some(pen)
+        }
+        Mark::Open => {
+            along(&mut pen, &[(5.0, 9.0), (12.0, 16.0), (19.0, 9.0)]);
             Some(pen)
         }
     };
@@ -95,6 +114,6 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
         }
         // The dot below the exclamation mark's line.
         Mark::Warning => window.paint_quad(circle((12.0, 17.65), line / 2.0).background(ink)),
-        Mark::Check | Mark::Dash | Mark::Power => {}
+        Mark::Check | Mark::Triangle | Mark::Dash | Mark::Power | Mark::Closed | Mark::Open => {}
     }
 }

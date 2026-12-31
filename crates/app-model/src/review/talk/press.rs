@@ -1,6 +1,8 @@
 //! What the user does on the page: a press, a text, and what becomes of an answer. What leads forward goes through the
 //! gate ([`super::gate`]).
 
+use std::collections::BTreeSet;
+
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review_doc::{IdentityCandidate, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Does, Field, QuestionId};
@@ -8,7 +10,7 @@ use lazymkv_core::review_words;
 
 use super::gate::says;
 use super::page::NoClock;
-use super::{Comes, End, Goal, Out, Talk, Wants, What};
+use super::{Comes, Copied, End, Goal, Out, Talk, Wants, What};
 use crate::review::movie::{address, word_of, SEARCH};
 use crate::review::versions::name_in;
 use crate::review::{choice_of, chosen, given, list, path_of, typed_version, Group, Press, Step};
@@ -24,8 +26,8 @@ impl Talk {
             press,
             Press::Fold
                 | Press::Play { .. }
-                | Press::CopyPath(_)
-                | Press::ShowFolder(_)
+                | Press::CopyPath { .. }
+                | Press::ShowFolder { .. }
                 | Press::LookUp(_)
                 | Press::ToFolders
         );
@@ -41,7 +43,7 @@ impl Talk {
         let end = match press {
             Press::Open(step) => self.opens_line(step, out),
             Press::Choose { field, word } => {
-                self.chooses(&field, &word);
+                self.chooses(&field, &word, out);
                 None
             }
             Press::Fold => {
@@ -53,7 +55,7 @@ impl Talk {
                 None
             }
             Press::Back => {
-                self.goes_back();
+                self.goes_back(out);
                 None
             }
             Press::Next if self.can_go_on(out) && self.at != Step::LookItOver => {
@@ -77,16 +79,17 @@ impl Talk {
                 None
             }
             Press::Play { field, video } => {
-                out.wants.extend(self.plays(field, &video));
+                self.plays(field, &video, out);
                 None
             }
-            Press::CopyPath(path) if self.has_path(&path) => {
-                self.copied = Some(path.clone());
-                out.wants.push(Wants::CopyText(path));
+            Press::CopyPath { field, path } if self.has_path(&path) => {
+                self.copied = Some(Copied { field: field.clone(), path: path.clone(), is_there: false });
+                out.wants.push(Wants::CopyText { page: self.number(), field, text: path });
                 None
             }
-            Press::ShowFolder(path) if self.has_path(&path) => {
-                out.wants.push(Wants::ShowInFolder(path));
+            Press::ShowFolder { field, path } if self.has_path(&path) => {
+                self.tries_to_open(&field);
+                out.wants.push(Wants::ShowInFolder { id: out.ids.next(), job: self.job.clone(), field, path });
                 None
             }
             Press::LookUp(address) => {
@@ -104,10 +107,11 @@ impl Talk {
             | Press::Send
             | Press::Delete
             | Press::Again
-            | Press::CopyPath(_)
-            | Press::ShowFolder(_) => None,
+            | Press::CopyPath { .. }
+            | Press::ShowFolder { .. } => None,
         };
-        if end.is_none() {
+        if end.is_none() && !self.waits() {
+            // What the press led to needs none, so nobody waits for this one.
             self.renews(out);
         }
         end
@@ -138,40 +142,40 @@ impl Talk {
         if place > here {
             return self.passes(Goal::To(step), Comes::Pressed, out);
         }
-        self.stays();
+        self.stays(out.old);
         self.goes_to(step);
         None
     }
 
-    fn goes_back(&mut self) {
+    fn goes_back(&mut self, out: &mut Out) {
         let Some(flow) = self.flow.as_ref().filter(|_| self.sure.is_none()) else { return };
         let mut before: Vec<QuestionId> = flow.questions().into_iter().map(|question| question.id).collect();
         if let Some(here) = before.iter().position(|id| self.at == Step::Question(id.clone())) {
             before.truncate(here);
         }
         if let Some(id) = before.pop() {
-            self.stays();
+            self.stays(out.old);
             self.goes_to(Step::Question(id));
         }
     }
 
     /// The user leaves the page. It is as it was when they come back (RP-R1).
-    pub(super) fn hides(&mut self) {
-        self.stays();
+    pub(super) fn hides(&mut self, old: &mut BTreeSet<u64>) {
+        self.stays(old);
         self.one_more = None;
     }
 
     // ---- Answers and texts ----
 
     /// An answer is pressed. Only what the page shows can be.
-    fn chooses(&mut self, field: &str, word: &str) {
+    fn chooses(&mut self, field: &str, word: &str, out: &mut Out) {
         let is_shown = self.groups().iter().any(|group| {
             group.field == field && group.answers.iter().any(|answer| answer.word == word)
         });
         if self.sure.is_some() || !is_shown {
             return;
         }
-        self.stays();
+        self.stays(out.old);
         self.clears(field);
         if let Some((name, is_another)) = self.version_so_far(field, word) {
             self.typed.entry(field.to_string()).or_insert(name);
@@ -219,7 +223,7 @@ impl Talk {
     }
 
     /// A text changes. Only a field that is on the page takes one.
-    pub(super) fn types(&mut self, field: &str, text: String) {
+    pub(super) fn types(&mut self, field: &str, text: String, old: &mut BTreeSet<u64>) {
         let has_field = match field {
             SEARCH => self.at == Step::Question(QuestionId::Identity),
             _ => self.groups().iter().any(|group| group.field == field && group.text.is_some()),
@@ -227,7 +231,7 @@ impl Talk {
         if self.sure.is_some() || self.sent.is_some() || !has_field {
             return;
         }
-        self.stays();
+        self.stays(old);
         self.clears(field);
         if field == SEARCH && self.typed.get(SEARCH) != Some(&text) {
             // It is typed after the last answer, also when it was there before that.
@@ -250,14 +254,23 @@ impl Talk {
         (!typed.is_empty() && self.settled.as_deref() != Some(typed)).then_some(typed)
     }
 
+    /// Whether a search is on its way and "Search" does nothing: no other text stands in the field. Enter that comes
+    /// twice asks once, and an address that became the answer leaves an empty field behind it.
+    pub(super) fn is_searching(&self) -> bool {
+        let typed = self.typed.get(SEARCH).map_or("", |typed| typed.trim());
+        self.search.as_ref().is_some_and(|search| typed.is_empty() || typed == search.query)
+    }
+
     /// "Search". An address is an answer, and the engine takes a name (RP-R18). It is always what stands in the field,
-    /// also if an answer was clicked since it was typed, or the same was searched for.
+    /// also if an answer was clicked since it was typed, or the same was searched for before. Another text takes the
+    /// place of the one that is on its way.
     fn wants_search(&mut self, out: &mut Out) {
-        if self.at != Step::Question(QuestionId::Identity) || self.sure.is_some() || out.away {
+        let is_there = self.at == Step::Question(QuestionId::Identity) && self.sure.is_none();
+        if !is_there || out.away || self.is_searching() {
             return;
         }
         // Whoever looks for another movie does not want to go on with this one.
-        self.stays();
+        self.stays(out.old);
         self.clears(SEARCH);
         let typed = self.typed.get(SEARCH).map(|typed| typed.trim().to_string()).unwrap_or_default();
         if typed.is_empty() {
@@ -297,21 +310,40 @@ impl Talk {
 
     // ---- Play ----
 
-    fn plays(&mut self, field: String, video: &str) -> Option<Wants> {
+    fn plays(&mut self, field: String, video: &str, out: &mut Out) {
         let plays_it = |group: &Group| group.play.as_ref().is_some_and(|play| play.video == video);
         if !self.groups().iter().any(|group| group.field == field && plays_it(group)) {
-            return None;
+            return;
         }
-        let path = self.flow.as_ref()?.doc().titles.iter().find(|title| title.key == video).and_then(path_of)?;
+        let mut titles = self.flow.iter().flat_map(|flow| &flow.doc().titles);
+        let Some(path) = titles.find(|title| title.key == video).and_then(path_of) else { return };
         self.copied = None;
-        self.problems.retain(|(at, sentence)| *at != field || sentence != text::VIDEO_NOT_OPENED);
+        self.tries_to_open(&field);
         self.played.insert(field.clone());
-        Some(Wants::OpenVideo { job: self.job.clone(), field, path })
+        out.wants.push(Wants::OpenVideo { id: out.ids.next(), job: self.job.clone(), field, path });
     }
 
-    /// Windows says whether a player took the video.
+    /// The clipboard has what was to be copied at `field` last. After another press in between there is no such text.
+    pub(super) fn has_copied(&mut self, field: &str) {
+        if let Some(copied) = self.copied.as_mut().filter(|copied| copied.field == field) {
+            copied.is_there = true;
+        }
+    }
+
+    /// What was said at `field` of the last try to open its file is not true any more.
+    fn tries_to_open(&mut self, field: &str) {
+        self.not_opened.remove(field);
+        self.problems.retain(|(at, sentence)| at != field || sentence != text::VIDEO_NOT_OPENED);
+    }
+
+    /// Whether Windows took the video that was to be played or shown in its folder.
     pub(super) fn opened(&mut self, field: &str, went: bool) {
-        if !went && self.has_group(field) {
+        if went {
+            return;
+        }
+        // An answer takes the sentence away, and the file is still not there.
+        self.not_opened.insert(field.to_string());
+        if self.has_group(field) {
             self.stands_at(field, text::VIDEO_NOT_OPENED.to_string());
         }
     }

@@ -449,9 +449,10 @@ without a role choice and the largest disc are question 4's three further discs,
   code was not at fault. The five new test files now copy a stand-in through `copy_settled` (in the tests' shared
   module), which starts the copy once through `retry_busy` before a test uses it. Once one start has got through, no
   handle on that copy is left and none can come, so a later start needs no retry, also one by the verb's own guard.
-  Not changed: the copy of the menu command that the bind makes is started by the stand-in agent without a retry,
-  some milliseconds later, and the made-up runtime's launcher of step 4's tests is copied as before. Neither has
-  failed.
+  Not changed then: the copy of the menu command that the bind makes was started by the stand-in agent without a retry,
+  some milliseconds later, and the made-up runtime's launcher of step 4's tests was copied as before. On 2026-12-31 a
+  run on Linux failed because one of the two did not start, most likely the command. The stand-in agent now starts a
+  busy command again, and the launcher goes through `copy_settled`.
 - **The macOS job of that run was cancelled after 15 minutes without a runner;** no step of it ran.
 
 ## The proof on Windows

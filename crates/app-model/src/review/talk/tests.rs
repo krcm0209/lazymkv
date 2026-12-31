@@ -396,6 +396,15 @@ fn left(text: &str) -> Vec<Wants> {
     vec![Wants::Leave(Some(Ended { job: JOB.to_string(), text: text.to_string() }))]
 }
 
+fn copies(field: &str, path: &str) -> Press {
+    Press::CopyPath { field: field.to_string(), path: path.to_string() }
+}
+
+/// "Show it in its folder" at that field.
+fn shows(field: &str, path: &str) -> Press {
+    Press::ShowFolder { field: field.to_string(), path: path.to_string() }
+}
+
 /// What can be pressed on `page`, the button for "Try again" beside its notice too. A second question has no button for
 /// "Answer later", and the page is left all the same.
 fn presses(page: &ReviewPage) -> Vec<Press> {
@@ -414,8 +423,7 @@ fn presses(page: &ReviewPage) -> Vec<Press> {
                 }
                 if let Some(PlayLine { video, path, .. }) = play {
                     all.push(Press::Play { field: field.clone(), video: video.clone() });
-                    let path = path.iter();
-                    all.extend(path.flat_map(|path| [Press::CopyPath(path.clone()), Press::ShowFolder(path.clone())]));
+                    all.extend(path.iter().flat_map(|path| [copies(field, path), shows(field, path)]));
                 }
             }
             all.extend(asked.folded.iter().map(|_| Press::Fold));
@@ -915,6 +923,62 @@ fn an_old_search_changes_nothing() {
     assert_eq!(list(&desk), ["movie 900007", "movie 900009"]);
 }
 
+/// Enter that comes twice, or is held, asks once. A search is dropped only for another one.
+#[test]
+fn what_is_searched_for_is_not_searched_for_again() {
+    let mut desk = Desk::opens("unknown");
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    let first = desk.last().id;
+    let goes_on = |desk: &Desk, count: usize, after: &str| {
+        let search = desk.asked().search.unwrap();
+        assert_eq!((search.said, search.waits, desk.kinds().len()), (None, true, count), "{after}");
+    };
+    goes_on(&desk, 2, "the first time");
+    desk.press(Press::Search);
+    goes_on(&desk, 2, "the same text");
+    for typed in [" Kettles ", "", "  "] {
+        desk.types(SEARCH, typed);
+        desk.press(Press::Search);
+        goes_on(&desk, 2, typed);
+    }
+    // An address is an answer and takes itself out of the field, so what comes after it is an empty text.
+    desk.types(SEARCH, "https://www.themoviedb.org/movie/900011");
+    for _ in 0..2 {
+        desk.press(Press::Search);
+        assert_eq!(desk.given(IDENTITY_ID), Some(("movie 900011", By::User)));
+        assert_eq!(desk.asked().search.unwrap().text, "");
+        goes_on(&desk, 2, "an address");
+    }
+    // The same while the engine is asked once more a little later.
+    desk.refuses(RefusalCode::Busy, None);
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    goes_on(&desk, 2, "the engine was busy");
+    desk.wait(3);
+    goes_on(&desk, 3, "it is asked once more");
+    let second = desk.last().id;
+    assert_ne!(second, first);
+
+    // Another text takes the place of the search that waits, whose answer counts no more. The button waits only for
+    // what stands in the field.
+    desk.types(SEARCH, "Harbour");
+    assert!(!desk.asked().search.unwrap().waits);
+    desk.press(Press::Search);
+    goes_on(&desk, 4, "another text");
+    assert_eq!(desk.last().request, Request::IdentitySearch { job: JOB.into(), query: "Harbour".into() });
+    let third = desk.last().id;
+    let before = desk.group(IDENTITY_ID);
+    assert_eq!(desk.answers(second, Ok(results(&[found(900_007, "Kettles, Again")]))), Some(vec![]));
+    assert_eq!(desk.group(IDENTITY_ID), before);
+    assert_eq!(desk.answers(third, Ok(results(&[found(900_009, "Winter at Tin Harbour")]))), Some(vec![]));
+    assert!(desk.group(IDENTITY_ID).answers.iter().any(|answer| answer.word == "movie 900009"));
+    // When its answer is there, the same can be searched for again.
+    assert!(!desk.asked().search.unwrap().waits);
+    desk.press(Press::Search);
+    goes_on(&desk, 5, "the same text, later");
+}
+
 #[test]
 fn a_silent_tmdb_keeps_the_list() {
     let mut desk = Desk::opens("unknown");
@@ -933,6 +997,25 @@ fn a_silent_tmdb_keeps_the_list() {
     assert_eq!(chosen(&desk.group(IDENTITY_ID)), ["movie 900004"]);
     desk.next();
     assert_eq!(desk.kinds(), ["review", "identity_search", "review", "review"]);
+}
+
+/// Without a movie to pick from, what is refused about the movie stands at the search. It takes the place of what stood
+/// there, and goes as that does.
+#[test]
+fn without_a_list_all_is_said_at_the_search() {
+    let said = |desk: &Desk| (desk.asked().search.unwrap().said, desk.notice());
+    let sentence = |text: &str| (Some(text.to_string()), None);
+    let mut desk = Desk::opens("no-name");
+    desk.types(SEARCH, "Paper Lighthouse");
+    desk.press(Press::Search);
+    desk.ok(results(&[]));
+    assert_eq!(said(&desk), sentence("TMDb found nothing for \"Paper Lighthouse\"."));
+    // The engine tells of something new on the disc, and can't make the document.
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    desk.refuses(RefusalCode::TmdbSilent, Some(IDENTITY_ID));
+    assert_eq!(said(&desk), sentence("TMDb did not answer. Please try again in a moment."));
+    desk.types(SEARCH, "Paper Lighthouse, Again");
+    assert_eq!(said(&desk), (None, None));
 }
 
 /// An address in place of a name is an answer, and no search.
@@ -1379,7 +1462,7 @@ fn the_next_disc_is_offered() {
     // A movie that lazymkv is sure of has its title, and nobody is offered the only disc.
     desk.jobs.remove(2);
     desk.jobs.remove(0);
-    let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+    let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into(), waits: false });
     assert_eq!((desk.next_after(JOB), desk.next_after("job-2")), (next, None));
 }
 
@@ -1395,7 +1478,7 @@ fn news_that_ends_a_page_offers_the_next_disc() {
         desk.open(&doc);
         desk.comes(&doc);
         assert_eq!(desk.told(|job| job.state = change), left(text));
-        let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+        let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into(), waits: false });
         assert_eq!(desk.next_after(JOB), next);
     }
 }
@@ -1407,23 +1490,45 @@ fn play_names_a_video_and_gets_its_path() {
     let path = r"\\homeserver\media\lazymkv-staging\job-1\extract\t01-00801\title_t01.mkv";
     let play = |field: &str, number: u32| Press::Play { field: field.to_string(), video: key(number) };
     let mut desk = Desk::opens("versions");
-    let opens = |field: &str, path: &str| {
-        vec![Wants::OpenVideo { job: JOB.into(), field: field.into(), path: path.into() }]
+    // What a press starts: whether it is the folder, its job, its field and its path. No two have the same number.
+    let mut numbers = BTreeSet::new();
+    let mut started = |wants: Vec<Wants>| match &wants[..] {
+        [Wants::OpenVideo { id, job, field, path } | Wants::ShowInFolder { id, job, field, path }] => {
+            assert!(numbers.insert(*id), "{id} once more");
+            (matches!(wants[0], Wants::ShowInFolder { .. }), [job, field, path].map(String::clone))
+        }
+        other => panic!("{other:?}"),
     };
-    assert_eq!(desk.press(play(&row(1), 1)), opens(&row(1), path));
+    let of_the_first = [JOB.to_string(), row(1), path.to_string()];
+    assert_eq!(started(desk.press(play(&row(1), 1))), (false, of_the_first.clone()));
     let line = |desk: &Desk, field: &str| desk.group(field).play.expect("it can be played");
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(2)).path), (Some(path), None));
-    assert_eq!(desk.press(Press::ShowFolder(path.into())), [Wants::ShowInFolder(path.into())]);
-    assert_eq!(desk.press(Press::CopyPath(path.into())), [Wants::CopyText(path.into())]);
+    assert_eq!(started(desk.press(shows(&row(1), path))), (true, of_the_first.clone()));
+    let page = desk.number();
+    assert_eq!(desk.press(copies(&row(1), path)), [Wants::CopyText { page, field: row(1), text: path.into() }]);
+    desk.does(Did::Copied { page, field: row(1) });
     assert!(line(&desk, &row(1)).copied);
     // The line stays, and a player that does not start says so there.
-    let opened = |job: &str, field: &str, went| Did::Opened { job: job.into(), field: field.into(), went };
+    let opened = |job: &str, field: &str, went| Did::Opened { id: 0, job: job.into(), field: field.into(), went };
+    assert!(!line(&desk, &row(1)).failed);
     desk.does(opened(JOB, &row(1), false));
     assert_eq!(desk.problem(&row(1)).as_deref(), Some("lazymkv could not open the file."));
-    assert_eq!(desk.press(play(&row(1), 1)), opens(&row(1), path));
-    assert_eq!(desk.problem(&row(1)), None);
+    // The line does not say then that the file is there, also when the sentence has gone with an answer.
+    assert!(line(&desk, &row(1)).failed);
+    desk.choose(&row(1), "feature");
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, true));
+    assert_eq!(started(desk.press(play(&row(1), 1))), (false, of_the_first));
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, false));
     desk.does(opened(JOB, &row(1), true));
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(1)).copied), (Some(path), false));
+    // The folder that is not shown, for example since the file is gone, says the same there until the next try.
+    desk.press(shows(&row(1), path));
+    desk.does(opened(JOB, &row(1), false));
+    assert_eq!(desk.problem(&row(1)).as_deref(), Some("lazymkv could not open the file."));
+    assert!(line(&desk, &row(1)).failed);
+    desk.press(shows(&row(1), path));
+    assert_eq!((desk.problem(&row(1)), line(&desk, &row(1)).failed), (None, false));
+    desk.does(opened(JOB, &row(1), true));
     // The answer for another disc's page is none for this one.
     desk.does(opened("job-2", &row(1), false));
     assert_eq!(desk.problem(&row(1)), None);
@@ -1434,8 +1539,8 @@ fn play_names_a_video_and_gets_its_path() {
     let mut desk = Desk::of(doc);
     assert_eq!(desk.group(&row(1)).play, None);
     assert_eq!(desk.press(play(&row(1), 1)), []);
-    assert_eq!(desk.press(Press::CopyPath(r"D:\copy\title.exe".into())), []);
-    assert_eq!(desk.press(Press::ShowFolder(r"C:\Windows".into())), []);
+    assert_eq!(desk.press(copies(&row(1), r"D:\copy\title.exe")), []);
+    assert_eq!(desk.press(shows(&row(1), r"C:\Windows")), []);
 
     // At a track the line stands at that track alone, and a problem at a folded one folds the others open.
     let mut desk = Desk::opens("tracks");
@@ -1453,6 +1558,77 @@ fn play_names_a_video_and_gets_its_path() {
     assert!(desk.asked().folded.unwrap().is_open && desk.problem(&other).is_some());
 }
 
+/// The tracks of one video have the same path. The user looks for "Copied" where they pressed "Copy".
+#[test]
+fn only_the_group_where_the_path_was_copied_says_so() {
+    let mut desk = Desk::opens("tracks");
+    desk.press(Press::Fold);
+    let asked = desk.asked();
+    let mut fields = groups(&asked).filter(|group| group.play.is_some()).map(|group| group.field.clone());
+    let [one, other, third] = [(); 3].map(|()| fields.next().expect("a track that can be played"));
+    for field in [&one, &other] {
+        desk.press(Press::Play { field: field.clone(), video: key(1) });
+    }
+    let lines = |desk: &Desk| [&one, &other].map(|field| desk.group(field).play.expect("it can be played"));
+    let path = lines(&desk)[0].path.clone().expect("Play was pressed there");
+    assert_eq!(lines(&desk).map(|line| (line.path, line.copied)), [(); 2].map(|()| (Some(path.clone()), false)));
+    for (field, says) in [(&one, [true, false]), (&other, [false, true]), (&one, [true, false])] {
+        assert!(desk.page().offers(&copies(field, &path)), "{field}");
+        let page = desk.number();
+        let copy = Wants::CopyText { page, field: field.clone(), text: path.clone() };
+        assert_eq!(desk.press(copies(field, &path)), [copy], "{field}");
+        desk.does(Did::Copied { page, field: field.clone() });
+        assert_eq!(lines(&desk).map(|line| line.copied), says, "{field}");
+    }
+    // Nobody pressed Play at the third one, so it has no path to copy.
+    assert!(!desk.page().offers(&copies(&third, &path)));
+}
+
+/// RP-E57. Another program can hold the clipboard in that moment, and then nobody says that it has the path.
+#[test]
+fn copied_is_said_once_the_clipboard_has_it() {
+    let mut desk = Desk::opens("tracks");
+    desk.press(Press::Fold);
+    let asked = desk.asked();
+    let mut fields = groups(&asked).filter(|group| group.play.is_some()).map(|group| group.field.clone());
+    let [one, other] = [(); 2].map(|()| fields.next().expect("a track that can be played"));
+    let plays = |field: &str| Press::Play { field: field.to_string(), video: key(1) };
+    desk.press(plays(&one));
+    desk.press(plays(&other));
+    let line = |desk: &Desk, field: &str| desk.group(field).play.expect("it can be played");
+    let says = |desk: &Desk| [&one, &other].map(|field| line(desk, field).copied);
+    let path = line(&desk, &one).path.expect("Play was pressed there");
+    let copied = |page: u64, field: &str| Did::Copied { page, field: field.to_string() };
+    let page = desk.number();
+    desk.press(copies(&one, &path));
+    assert_eq!(says(&desk), [false, false]);
+    desk.does(copied(page, &one));
+    assert_eq!(says(&desk), [true, false]);
+    // A second press takes it away until that one is there too.
+    desk.press(copies(&one, &path));
+    assert_eq!(says(&desk), [false, false]);
+    desk.does(copied(page, &one));
+    assert_eq!(says(&desk), [true, false]);
+    // One that comes after the next press is for a text that nobody looks for any more.
+    desk.press(copies(&one, &path));
+    desk.press(copies(&other, &path));
+    desk.does(copied(page, &one));
+    assert_eq!(says(&desk), [false, false]);
+    desk.press(copies(&one, &path));
+    desk.press(plays(&one));
+    desk.does(copied(page, &one));
+    assert_eq!(says(&desk), [false, false]);
+    // Or it comes when another question is open, or this one again.
+    desk.press(copies(&one, &path));
+    let before = desk.page().number;
+    desk.next();
+    desk.does(copied(before, &one));
+    desk.press(Press::Back);
+    desk.does(copied(before, &one));
+    desk.press(Press::Fold);
+    assert_eq!(says(&desk), [false, false]);
+}
+
 #[test]
 fn a_video_of_several_damaged_ones_says_that_it_did_not_open() {
     let mut doc = document("everything");
@@ -1464,7 +1640,7 @@ fn a_video_of_several_damaged_ones_says_that_it_did_not_open() {
     desk.jump(&QuestionId::Damage);
     let wants = desk.press(Press::Play { field: key(2), video: key(2) });
     assert!(matches!(&wants[..], [Wants::OpenVideo { field, .. }] if *field == key(2)));
-    desk.does(Did::Opened { job: JOB.into(), field: key(2), went: false });
+    desk.does(Did::Opened { id: 0, job: JOB.into(), field: key(2), went: false });
     assert_eq!(desk.problem(&key(2)).as_deref(), Some("lazymkv could not open the file."));
 }
 
@@ -1481,7 +1657,7 @@ fn no_private_word_in_a_debug_text() {
     desk.does(typed);
     let presses = presses(&desk.page()).into_iter().chain([
         Press::Play { field: row(1), video: key(1) },
-        Press::CopyPath(r"\\homeserver\media\lazymkv-staging\job-1\rip\t01-00801\title_t01.mkv".into()),
+        copies(&row(1), r"\\homeserver\media\lazymkv-staging\job-1\rip\t01-00801\title_t01.mkv"),
         Press::LookUp("https://www.themoviedb.org/movie/900001".into()),
         Press::Choose { field: row(2), word: "cut Secret Cut".into() },
     ]);
@@ -1497,14 +1673,15 @@ fn no_private_word_in_a_debug_text() {
     let wants = [
         Wants::Send { id: 7, kind: "review_action", payload: json!({"job": JOB, "named": {"x": "Secret Cut"}}) },
         Wants::OpenSheet(JOB.into()),
-        Wants::OpenVideo { job: JOB.into(), field: row(1), path: r"\\homeserver\a.mkv".into() },
-        Wants::ShowInFolder(r"\\homeserver\a.mkv".into()),
-        Wants::CopyText(r"\\homeserver\a.mkv".into()),
+        Wants::OpenVideo { id: 8, job: JOB.into(), field: row(1), path: r"\\homeserver\a.mkv".into() },
+        Wants::ShowInFolder { id: 9, job: JOB.into(), field: row(1), path: r"\\homeserver\a.mkv".into() },
+        Wants::CopyText { page: 1, field: row(1), text: r"\\homeserver\a.mkv".into() },
         Wants::LookUp("https://www.themoviedb.org/movie/900001".into()),
         Wants::Leave(Some(Ended { job: JOB.into(), text: format!("The copy of {KETTLES} is deleted.") })),
     ];
     said += &format!("{wants:?} {:?}", desk.reviews);
-    said += &format!("{:?}", Did::Opened { job: JOB.into(), field: row(1), went: false });
+    said += &format!("{:?}", Did::Opened { id: 8, job: JOB.into(), field: row(1), went: false });
+    said += &format!("{:?}", Did::Copied { page: 1, field: row(1) });
     said += &format!("{:?}", refused(RefusalCode::Busy, Some(&row(1))));
     for private in ["Kettles", "homeserver", "Secret", "job-1", "t01", "900001", "lazymkvctl"] {
         assert!(!said.contains(private), "{private}: {said}");

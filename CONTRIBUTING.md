@@ -358,5 +358,6 @@ Only the maintainer makes a release:
 2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
    draft release with that section as its text. It makes none, and says why, while something a release needs is
    missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the version's section
-   in `CHANGELOG.md`.
+   in `CHANGELOG.md`, or while the tag has a release or a draft already. It fails when the draft lacks a file, as after
+   an upload that broke off. Then delete that draft by hand and run the job again.
 3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.

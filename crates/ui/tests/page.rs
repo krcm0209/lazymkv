@@ -9,6 +9,7 @@
 //! `TRIAL_BUTTONS`, which are empty in the plain build, and by the last tests of this file.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 #[cfg(feature = "demo")]
 use std::time::Duration;
@@ -23,16 +24,22 @@ use gpui_kit::{
     Window, div, point, px, rgb, size,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::Banner;
 use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::{Body, Entry, PageButton, Press, Status};
 use lazymkv_app_model::words;
 #[cfg(feature = "demo")]
 use lazymkv_ui::demo::{Wish, Wishes};
 use lazymkv_ui::parts::{GLOW_REACH, SCROLLBAR};
-use lazymkv_ui::{MainPage, Skin, open_window, register};
+use lazymkv_ui::{MainPage, Skin, open_window};
 
+#[path = "support/app.rs"]
+mod app;
 #[path = "support/theme.rs"]
 mod theme;
+
+use app::{Part, WINDOW_BUTTONS, draw, has_focus, is_in_page, part, part_of, press, read, start, told_of_bar, tree};
 
 /// The names of the trial card's buttons, in their order.
 #[cfg(feature = "demo")]
@@ -46,11 +53,6 @@ const TRIAL_BUTTONS: [&str; 0] = [];
 /// How many texts the trial's card has: two above its buttons, and one on each.
 const TRIAL_TEXTS: usize = if cfg!(feature = "demo") { 8 } else { 0 };
 
-fn start(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    cx.update(register).expect("GPUI takes the app's fonts");
-}
-
 /// The made-up state with this name.
 fn sample(name: &str) -> Status {
     let found = samples().into_iter().find(|(other, _)| *other == name);
@@ -60,6 +62,16 @@ fn sample(name: &str) -> Status {
 /// The state that most tests open the page in: a sign that is lit, and three cards without a button.
 fn base() -> Status {
     sample("set_up_open")
+}
+
+/// The state in which the user's answers to a disc were just taken and another disc waits, without the line that says
+/// so, then with it, and the line.
+fn thanked() -> (Status, Status, Banner) {
+    let after = sample("thanks_for_the_answers");
+    let banner = after.banner.clone().expect("the line above the cards");
+    let mut before = after.clone();
+    before.banner = None;
+    (before, after, banner)
 }
 
 /// The last text of that state, far below what is seen of it in a small window. The focus never goes to it.
@@ -103,7 +115,7 @@ fn open_at(
     cx.set_global(skin);
     let mut made = None;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let page = cx.new(|cx| MainPage::new(status, on_press, window, cx));
+        let page = cx.new(|cx| MainPage::new(status, on_press, |_| (), |_| (), window, cx));
         made = Some(page.clone());
         Root::new(around(page, cx), window, cx)
     });
@@ -118,19 +130,6 @@ fn show(cx: &mut VisualTestContext, page: &Entity<MainPage>, status: Status) {
     draw(cx);
 }
 
-fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.render_frame(cx));
-}
-
-/// Presses a key. The page is drawn once more after it, since it scrolls to a control only when the key is done with.
-fn press(cx: &mut VisualTestContext, key: &str) {
-    cx.update(|window, cx| window.press(key, cx));
-    draw(cx);
-}
-
-/// The names of the window's own buttons, from the left. GPUI's test window never fills the screen.
-const WINDOW_BUTTONS: [&str; 3] = [words::MINIMIZE, words::MAXIMIZE, words::CLOSE];
-
 /// Every button but the window's own, from the top to the bottom and from the left to the right.
 fn controls(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
     buttons(cx).0
@@ -144,11 +143,6 @@ fn window_buttons(cx: &mut VisualTestContext) -> Vec<ElementSnapshot> {
 fn buttons(cx: &mut VisualTestContext) -> (Vec<ElementSnapshot>, Vec<ElementSnapshot>) {
     let all = cx.update(|window, _| window.find_all_by_role(Role::Button));
     all.into_iter().partition(|button| !button.label().is_some_and(|label| WINDOW_BUTTONS.contains(&label)))
-}
-
-/// Where a part of the page is, by the name it has for the tests.
-fn part(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
-    cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"))
 }
 
 /// The button that has the focus.
@@ -166,51 +160,6 @@ fn sees(cx: &mut VisualTestContext, text: &str) -> bool {
     shown(cx).iter().any(|shown| shown.text() == text && shown.visible())
 }
 
-/// A part of the page as a screen reader is given it: its role, its name or else its value, and its description.
-type Part = [String; 3];
-
-/// What a screen reader is given, in its order.
-fn read(cx: &mut VisualTestContext) -> Vec<Part> {
-    let tree = tree(cx);
-    let mut parts = Vec::new();
-    walk(&tree["nodes"], tree["root"].as_str().expect("the tree's root"), &mut parts);
-    parts
-}
-
-/// What a screen reader is told has the focus: a button, or a part that only the page gives it to.
-fn has_focus(cx: &mut VisualTestContext) -> Part {
-    let tree = tree(cx);
-    let focus = tree["gpui_focus"].as_str().unwrap_or_else(|| panic!("nothing has the focus: {tree}"));
-    as_part(&tree["nodes"][focus])
-}
-
-fn tree(cx: &mut VisualTestContext) -> Value {
-    cx.simulate_accessibility_activation();
-    draw(cx);
-    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
-    serde_json::from_str(&tree).expect("the tree as JSON")
-}
-
-fn walk(nodes: &Value, id: &str, parts: &mut Vec<Part>) {
-    let node = &nodes[id];
-    parts.push(as_part(node));
-    for child in node["children"].as_array().into_iter().flatten() {
-        walk(nodes, child.as_str().expect("the id of a part"), parts);
-    }
-}
-
-fn as_part(node: &Value) -> Part {
-    let aria = &node["aria"];
-    let role = aria["role"].as_str().expect("a role");
-    let name = aria["label"].as_str().or(aria["value"].as_str()).unwrap_or_default();
-    let description = aria["description"].as_str().unwrap_or_default();
-    [role, name, description].map(str::to_owned)
-}
-
-fn part_of(role: &str, name: &str, description: &str) -> Part {
-    [role, name, description].map(str::to_owned)
-}
-
 /// The name of a button of this entry, or of a card's own.
 fn name_of(button: &PageButton, entry: Option<&Entry>) -> String {
     match entry {
@@ -222,6 +171,11 @@ fn name_of(button: &PageButton, entry: Option<&Entry>) -> String {
 /// The buttons of this state in reading order, each with its name.
 fn buttons_of(status: &Status) -> Vec<(String, PageButton)> {
     let mut buttons = Vec::new();
+    if let Some(next) = status.banner.as_ref().and_then(|banner| banner.next.as_ref()) {
+        // Its label has the disc's title in it, which only its name shows here.
+        let label = words::review::BUTTON_NEXT_DISC;
+        buttons.push((next.label(), PageButton { label, press: next.press(), main: false, waits: next.waits }));
+    }
     for card in &status.cards {
         if let Body::Entries { entries, .. } = &card.body {
             for entry in entries {
@@ -244,6 +198,10 @@ fn told(status: &Status) -> Vec<Part> {
     parts.extend(status.digits.rows.iter().flat_map(|(name, value)| [label(name), label(value)]));
     parts.extend(status.bulbs.iter().map(|_| part_of("ProgressIndicator", words::BULBS, "")));
     parts.extend(status.note.iter().map(|note| label(note)));
+    if let Some(Banner { text, next }) = &status.banner {
+        parts.extend([part_of("Group", text, ""), label(text)]);
+        parts.extend(next.iter().map(|next| part_of("Button", &next.label(), "")));
+    }
     for card in &status.cards {
         parts.extend(["Group", "Heading"].map(|role| part_of(role, &card.heading, "")));
         match &card.body {
@@ -278,20 +236,6 @@ fn told(status: &Status) -> Vec<Part> {
         parts.extend(TRIAL_BUTTONS.map(|name| part_of("Button", name, "")));
     }
     parts
-}
-
-/// The same of the bar: the window and the name, then the names of the pages, then the window's buttons.
-fn told_of_bar(current: &str, running: Option<&str>) -> [Vec<Part>; 3] {
-    let page = |name: &str| part_of("Button", name, if name == current { words::CURRENT_PAGE } else { "" });
-    let mut pages = vec![page(words::PAGE_STATUS)];
-    pages.extend(running.map(|running| part_of("Label", running, "")));
-    pages.push(page(words::PAGE_HELP));
-    [
-        // The test's window has no title.
-        vec![part_of("Window", "", ""), part_of("Image", words::NAME, "")],
-        pages,
-        WINDOW_BUTTONS.map(|name| part_of("Button", name, "")).to_vec(),
-    ]
 }
 
 /// The line that a screen reader says by itself when it changes. It is the last part of the window.
@@ -898,41 +842,175 @@ fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
     }
 }
 
-/// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and
-/// the page scrolls for its content alone.
+/// The room that the window has left below what stands on the page, without the carpet, and how high the strip of
+/// carpet is then, both in pixels at 100%. Below zero the page is longer than the window.
+const CARPETS: [(f32, Option<f32>); 11] = [
+    (300.0, Some(112.0)),
+    (112.0, Some(112.0)),
+    (80.0, Some(80.0)),
+    (41.0, Some(41.0)),
+    (39.0, None),
+    (1.0, None),
+    (0.0, None),
+    (-1.0, Some(112.0)),
+    (-20.0, Some(112.0)),
+    (-100.0, Some(112.0)),
+    (-112.0, Some(112.0)),
+];
+
+/// Where what stands on the page ends, without the carpet, while the page is at its top.
+fn end_of_content(cx: &mut VisualTestContext) -> f32 {
+    f32::from(part(cx, "main").bottom())
+}
+
+/// Checks the page from its top and then at its end, in a window of this size. `content` is its
+/// [`end_of_content`], and `strip` how high its carpet has to be, in the window's pixels.
+fn has_carpet(
+    cx: &mut VisualTestContext,
+    (width, height): (f32, f32),
+    content: f32,
+    strip: Option<f32>,
+    at: &str,
+) {
+    let scrolls = content - height > 0.5;
+    let check = |carpet: Option<Bounds<Pixels>>, bottom: f32| {
+        assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
+        if let (Some(carpet), Some(strip)) = (carpet, strip) {
+            assert!((f32::from(carpet.size.height) - strip).abs() <= 1.0, "{at}: {carpet:?}, not {strip} px high");
+            assert!((f32::from(carpet.bottom()) - bottom).abs() <= 1.0, "{at}: {carpet:?} does not end at {bottom}");
+            assert_eq!((carpet.left(), carpet.right()), (px(0.0), px(width)), "{at}");
+        }
+    };
+    // At the bottom of the window, or right below what stands on a page that is longer than that.
+    check(cx.debug_bounds("carpet"), if scrolls { content + strip.unwrap_or(0.0) } else { height });
+    // The carpet makes no page scroll that fits without it.
+    assert_eq!(cx.debug_bounds("thumb").is_some(), scrolls, "{at}: the scrollbar");
+    press(cx, "end");
+    // The last that is seen of a long page is the carpet's lower edge. A page that fits stays where it is.
+    check(cx.debug_bounds("carpet"), height);
+    let (end, expected) = (end_of_content(cx), if scrolls { height - strip.unwrap_or(0.0) } else { content });
+    assert!((end - expected).abs() <= 1.0, "{at}: the content ends at {end}, not {expected}");
+}
+
+/// A page that is longer than the window ends with the carpet. In a window that has room left below the page it gets
+/// that room. Where that is little it is lower, then it is gone.
 #[gpui_kit::test]
 fn the_carpet_never_makes_the_page_scroll(cx: &mut TestAppContext) {
     start(cx);
     for (width, text_percent) in [(1280.0, 100), (640.0, 200)] {
-        // How high the page is without its carpet, whatever the window's height is.
-        let mut any = open(cx, width, 700.0, text_percent, look(None));
-        let content = f32::from(any.debug_bounds("main").expect("the content").bottom());
-        // The room below that in the window and the strip's height, in pixels at 100%.
-        for (room, strip) in [
-            (300.0, Some(112.0)),
-            (112.0, Some(112.0)),
-            (80.0, Some(80.0)),
-            (41.0, Some(41.0)),
-            (39.0, None),
-            (0.0, None),
-            (-100.0, None),
-        ] {
-            let factor = text_percent as f32 / 100.0;
+        // The same whatever the window's height is.
+        let content = end_of_content(&mut open(cx, width, 700.0, text_percent, look(None)));
+        let factor = text_percent as f32 / 100.0;
+        for (room, strip) in CARPETS {
             let height = content + room * factor;
-            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
             let mut cx = open(cx, width, height, text_percent, look(None));
-            let carpet = cx.debug_bounds("carpet");
-            assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
-            if let (Some(carpet), Some(strip)) = (carpet, strip) {
-                assert!((f32::from(carpet.size.height) - strip * factor).abs() <= 1.0, "{at}: {carpet:?}");
-                assert!((f32::from(carpet.bottom()) - height).abs() <= 1.0, "{at}: {carpet:?}");
-                assert_eq!((carpet.left(), carpet.right()), (px(0.0), px(width)), "{at}");
-            }
-            // As far down as the page goes: not at all where the content fits, else to the content's end.
-            press(&mut cx, "end");
-            let end = f32::from(cx.debug_bounds("main").expect("the content").bottom());
-            assert!((end - content.min(height)).abs() <= 1.0, "{at}: {end}, not {}", content.min(height));
+            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
+            has_carpet(&mut cx, (width, height), content, strip.map(|strip| strip * factor), &at);
         }
+    }
+}
+
+/// The carpet itself makes a long page longer. If that counted, the strip could come and go with each drawing.
+#[gpui_kit::test]
+fn the_carpet_stays_as_it_is_when_the_page_is_drawn_again(cx: &mut TestAppContext) {
+    start(cx);
+    let content = end_of_content(&mut open(cx, 1280.0, 700.0, 100, look(None)));
+    // The room below the content, whether there is a strip, and whether the page scrolls. Half a pixel is one of the
+    // screen here, which is what the rounding can add.
+    for (room, strip, scrolls) in [
+        (-1.0, true, true),
+        (-0.5, false, false),
+        (0.0, false, false),
+        (0.5, false, false),
+        (39.5, false, false),
+        (40.0, true, false),
+        (111.5, true, false),
+        (112.5, true, false),
+    ] {
+        let mut cx = open(cx, 1280.0, content + room, 100, look(None));
+        let parts = |cx: &mut VisualTestContext| ["carpet", "main", "thumb"].map(|part| cx.debug_bounds(part));
+        // From its top and at its end.
+        for key in ["home", "end"] {
+            press(&mut cx, key);
+            let first = parts(&mut cx);
+            assert_eq!((first[0].is_some(), first[2].is_some()), (strip, scrolls), "{room} px of room, {key}");
+            for _ in 0..5 {
+                draw(&mut cx);
+                assert_eq!(parts(&mut cx), first, "{room} px of room, {key}");
+            }
+        }
+    }
+}
+
+/// The page, and how often it was drawn.
+struct Counted(Entity<MainPage>, Rc<Cell<usize>>);
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.1.set(self.1.get() + 1);
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// The strip's height comes from how high the content is, which is known only while the page is drawn. GPUI draws a new
+/// window once while it opens it. The other tests draw at least once more before they look.
+#[gpui_kit::test]
+fn the_first_drawing_has_the_carpet_already(cx: &mut TestAppContext) {
+    start(cx);
+    let content = end_of_content(&mut open(cx, 1280.0, 700.0, 100, look(None)));
+    for (room, strip) in [(-100.0, 112.0), (60.0, 60.0)] {
+        let height = content + room;
+        let drawn = Rc::new(Cell::new(0));
+        let counts = drawn.clone();
+        let window = cx.open_window(size(px(1280.0), px(height)), |window, cx| {
+            let page = cx.new(|cx| MainPage::new(base(), |_| (), |_| (), |_| (), window, cx));
+            Root::new(cx.new(|_| Counted(page, counts)), window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let (main, carpet) = (part(&mut cx, "main"), part(&mut cx, "carpet"));
+        let thumb = cx.debug_bounds("thumb");
+        assert_eq!(drawn.get(), 1, "{room} px of room: how often the window was drawn");
+        assert!((f32::from(main.bottom()) - content).abs() <= 1.0, "{room} px of room: {main:?}");
+        assert!((f32::from(carpet.size.height) - strip).abs() <= 1.0, "{room} px of room: {carpet:?}");
+        let bottom = content.max(height - strip) + strip;
+        assert!((f32::from(carpet.bottom()) - bottom).abs() <= 1.0, "{room} px of room: {carpet:?}, not {bottom}");
+        assert_eq!(thumb.is_some(), room < 0.0, "{room} px of room: the scrollbar");
+    }
+}
+
+/// One window that is made lower step by step, from much room below the page to a page that is longer than the window,
+/// and then higher again.
+#[gpui_kit::test]
+fn the_carpet_goes_by_the_windows_height(cx: &mut TestAppContext) {
+    start(cx);
+    let width = 1280.0;
+    let mut cx = open(cx, width, 700.0, 100, look(None));
+    let content = end_of_content(&mut cx);
+    for (step, (room, strip)) in CARPETS.into_iter().chain(CARPETS.into_iter().rev()).enumerate() {
+        let height = content + room;
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(&mut cx);
+        has_carpet(&mut cx, (width, height), content, strip, &format!("step {step}, {room} px of room"));
+        press(&mut cx, "home");
+    }
+}
+
+/// The page of Help is much shorter than that of the status.
+#[gpui_kit::test]
+fn the_page_of_help_has_the_carpet_too(cx: &mut TestAppContext) {
+    start(cx);
+    let width = 1280.0;
+    let mut cx = open(cx, width, 700.0, 100, look(None));
+    cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
+    draw(&mut cx);
+    assert!(sees(&mut cx, words::HELP_TEXT));
+    let content = end_of_content(&mut cx);
+    for (room, strip) in [(200.0, Some(112.0)), (60.0, Some(60.0)), (20.0, None), (-20.0, Some(112.0))] {
+        let height = content + room;
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(&mut cx);
+        has_carpet(&mut cx, (width, height), content, strip, &format!("{room} px of room"));
+        press(&mut cx, "home");
     }
 }
 
@@ -970,8 +1048,10 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!(sees(&mut cx, words::PAGE_HELP) && !sees(&mut cx, LAST_TEXT));
     press(&mut cx, "end");
     assert!(!sees(&mut cx, words::PAGE_HELP));
-    let main = cx.debug_bounds("main").expect("the content");
-    assert!((f32::from(main.bottom()) - 480.0).abs() < 1.0, "{main:?}");
+    // The page's end is that of the carpet, which stands right below the content.
+    let (main, carpet) = (part(&mut cx, "main"), part(&mut cx, "carpet"));
+    assert!((f32::from(carpet.bottom()) - 480.0).abs() < 1.0, "{carpet:?}");
+    assert!(f32::from(carpet.top() - main.bottom()).abs() < 1.0, "{main:?} and {carpet:?}");
     // A button that gets the focus comes back into view, all of it.
     press(&mut cx, "tab");
     let (bounds, bar) = (focused(&mut cx).bounds(), part(&mut cx, "bar"));
@@ -1049,10 +1129,72 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     let mut plain = open(cx, 1280.0, 2000.0, 100, theme::contrast_look());
     assert!(plain.debug_bounds("carpet").is_none());
     assert!(plain.debug_bounds("sign").is_some());
+    // Nor below a page that is longer than the window.
+    let mut low = open(cx, 1280.0, 300.0, 100, theme::contrast_look());
+    assert!(low.debug_bounds("thumb").is_some() && low.debug_bounds("carpet").is_none());
     assert!(sees(&mut plain, words::NAME));
     let mut decorated = open(cx, 1280.0, 2000.0, 100, look(None));
     assert!(decorated.debug_bounds("carpet").is_some());
     assert!(!sees(&mut decorated, words::NAME));
+}
+
+/// Without the carpet a page that is longer than the window ends with what stands on it, and below one that fits there
+/// is only room.
+#[gpui_kit::test]
+fn a_page_in_a_contrast_theme_ends_with_its_content(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(1280.0, 100), (640.0, 200)] {
+        let content = end_of_content(&mut open(cx, width, 700.0, text_percent, theme::contrast_look()));
+        let factor = text_percent as f32 / 100.0;
+        for (room, _) in CARPETS {
+            let height = content + room * factor;
+            let mut cx = open(cx, width, height, text_percent, theme::contrast_look());
+            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
+            has_carpet(&mut cx, (width, height), content, None, &at);
+        }
+    }
+}
+
+/// What a screen reader knows the parts of the window by: the number that GPUI makes of a part's id and of the ids
+/// around it, each with the part's role and name. Then the number of what has the focus.
+fn known_by(cx: &mut VisualTestContext) -> (BTreeMap<String, String>, String) {
+    let tree = tree(cx);
+    let number = |node: &Value| node["accesskit_id"].as_str().expect("a part's number").to_owned();
+    let parts = tree["nodes"].as_object().expect("the parts").values();
+    let parts = parts.map(|node| (number(node), format!("{} {}", node["aria"]["role"], node["aria"]["label"])));
+    let focus = tree["gpui_focus"].as_str().expect("something has the focus");
+    (parts.collect(), number(&tree["nodes"][focus]))
+}
+
+/// Windows' theme can change while the window is open. If the parts of the page had other ids then, a screen reader
+/// would be given a whole new page, and whoever uses it would lose their place.
+#[gpui_kit::test]
+fn a_change_of_the_theme_keeps_every_id(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (640.0, 480.0), 100, sample("could_not_be_copied"), |_| ());
+    let keeps_all = |cx: &mut VisualTestContext, at: &str| {
+        let (before, focus) = known_by(cx);
+        for (theme, look) in [("a contrast theme", theme::contrast_look()), ("the app's own look", look(None))] {
+            cx.update(|_, cx| cx.set_global(Skin::new(look, 100)));
+            let (now, focus_now) = known_by(cx);
+            let gone: Vec<_> = before.iter().filter(|(id, part)| now.get(*id) != Some(*part)).collect();
+            assert!(gone.is_empty(), "{at}, {theme}: a screen reader does not find these again: {gone:?}");
+            assert_eq!(now.len(), before.len(), "{at}, {theme}");
+            assert_eq!(focus_now, focus, "{at}, {theme}: what has the focus");
+        }
+    };
+    go_to(&mut cx, "Try again, The Paper Lighthouse");
+    keeps_all(&mut cx, "the status page");
+    let button = focused(&mut cx);
+    assert_eq!(button.label(), Some("Try again, The Paper Lighthouse"));
+    assert!(is_in_page(&mut cx, button.bounds()), "{button:?}");
+    // The page about a disc, whose sign gets the focus.
+    let mut discs = lazymkv_app_model::review::samples::states().into_iter();
+    let (_, disc) = discs.find(|(name, _)| *name == "which_movie").expect("the made-up state");
+    page.update(&mut cx, |page, cx| page.show_review(Some(disc), cx));
+    cx.update(|window, cx| page.update(cx, |page, cx| page.show_page(Page::Review, window, cx)));
+    draw(&mut cx);
+    keeps_all(&mut cx, "the page about a disc");
 }
 
 /// Every state at the widths where the page changes, and with the room that the smallest window has at 200%.
@@ -1068,11 +1210,12 @@ fn every_state_fits_every_width(cx: &mut TestAppContext) {
             // The sign and the cards, each without its frame. A card's box for the tests is that of the focus ring.
             let frame = |bounds: Bounds<Pixels>, wide: f32| bounds.inset(px(wide * factor));
             let mut boxes = vec![(ElementId::from("the-sign"), frame(part(&mut cx, "sign"), 4.0 + 8.0 + 2.0))];
-            for card in &status.cards {
-                let bounds = part(&mut cx, card.id);
+            let banner = status.banner.iter().map(|_| "banner");
+            for id in banner.chain(status.cards.iter().map(|card| card.id)) {
+                let bounds = part(&mut cx, id);
                 let end = width - SCROLLBAR * factor;
                 assert!(f32::from(bounds.right()) - 6.0 * factor <= end + 0.5, "{at}: {bounds:?} is under the thumb");
-                boxes.push((ElementId::from(card.id), frame(bounds, 6.0 + 2.0)));
+                boxes.push((ElementId::from(id), frame(bounds, 6.0 + 2.0)));
             }
             let mut elsewhere = 0;
             for text in shown(&mut cx) {
@@ -1219,11 +1362,15 @@ fn focused_label(cx: &mut VisualTestContext) -> Option<String> {
 
 /// Presses the Tab key until the button with this name has the focus.
 fn go_to(cx: &mut VisualTestContext, name: &str) {
+    go_by(cx, "tab", name);
+}
+
+fn go_by(cx: &mut VisualTestContext, key: &str, name: &str) {
     for _ in 0..50 {
         if focused_label(cx).as_deref() == Some(name) {
             return;
         }
-        press(cx, "tab");
+        press(cx, key);
     }
     panic!("the keyboard does not come to {name}");
 }
@@ -1368,12 +1515,6 @@ fn nothing_is_drawn_for_an_equal_status(cx: &mut TestAppContext) {
     }
 }
 
-/// Whether all of this is in the part of the window that is the page's.
-fn is_in_page(cx: &mut VisualTestContext, bounds: Bounds<Pixels>) -> bool {
-    let page = part(cx, "page");
-    bounds.top() >= page.top() - px(1.0) && bounds.bottom() <= page.bottom() + px(1.0)
-}
-
 #[gpui_kit::test]
 fn a_zoom_keeps_the_focus_in_view(cx: &mut TestAppContext) {
     start(cx);
@@ -1490,7 +1631,7 @@ fn lead_to_shows_the_job(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_window_that_was_just_made_leads_to_a_job(cx: &mut TestAppContext) {
     start(cx);
-    let opened = cx.update(|cx| open_window(twelve_without(&[]), |_| (), cx)).await;
+    let opened = cx.update(|cx| open_window(twelve_without(&[]), |_| (), |_| (), |_| (), cx)).await;
     let (window, page) = opened.expect("the window opens");
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.update(|window, cx| page.update(cx, |page, cx| page.lead_to("job 11", window, cx)));
@@ -1518,6 +1659,123 @@ fn a_state_is_announced_without_its_share(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
     show(&mut cx, &page, sample("disc_out"));
     assert_eq!(told_by_itself(&mut cx), "The Paper Lighthouse: The disc is out");
+}
+
+/// What happened to the disc whose page was left (RP-R17).
+#[gpui_kit::test]
+fn the_banner_is_above_the_cards_and_is_said_once(cx: &mut TestAppContext) {
+    start(cx);
+    let (before, after, Banner { text, .. }) = thanked();
+    for width in [1280.0, 640.0] {
+        let (page, mut cx) = open_state(cx, (width, 900.0), 100, before.clone(), |_| ());
+        assert!(!sees(&mut cx, &text));
+        show(&mut cx, &page, after.clone());
+        assert!(sees(&mut cx, &text), "{width} px");
+        let [sign, line] = ["sign", "banner"].map(|name| part(&mut cx, name));
+        assert!(line.top() >= sign.bottom(), "{width} px: {sign:?} and {line:?}");
+        assert!(!after.cards.is_empty());
+        for card in &after.cards {
+            let bounds = part(&mut cx, card.id);
+            assert!(bounds.top() >= line.bottom(), "{width} px, {}: {line:?} and {bounds:?}", card.id);
+        }
+        assert_eq!(told_by_itself(&mut cx), text);
+        // The line stays while the sign goes on to something else, and is not said with that.
+        let mut goes_on = sample("disc_out");
+        goes_on.banner = after.banner.clone();
+        let sign = goes_on.said.clone();
+        show(&mut cx, &page, goes_on);
+        assert!(sees(&mut cx, &text), "{width} px");
+        let said = told_by_itself(&mut cx);
+        assert!(said.contains(&sign) && !said.contains(&text), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn its_button_opens_the_next_disc(cx: &mut TestAppContext) {
+    start(cx);
+    let (before, after, Banner { text, next }) = thanked();
+    let next = next.expect("another disc waits");
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let hears = pressed.clone();
+    let hear = move |press| hears.borrow_mut().push(press);
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, after.clone(), hear);
+    // It is the first thing below the bar that the keyboard comes to.
+    for _ in 0..3 {
+        press(&mut cx, "tab");
+    }
+    assert_eq!(focused_label(&mut cx), Some(next.label()));
+    press(&mut cx, "enter");
+    press(&mut cx, "space");
+    click(&mut cx, &next.label());
+    assert_eq!(pressed.take(), vec![Press::Answer(next.job); 3]);
+    // Somebody answers that disc in another place, and then the line goes.
+    let mut alone = after;
+    alone.banner = Some(Banner { text: text.clone(), next: None });
+    show(&mut cx, &page, alone);
+    assert_eq!(has_focus(&mut cx), part_of("Group", &text, ""));
+    let sign = before.sign.title.clone();
+    show(&mut cx, &page, before);
+    assert_eq!(has_focus(&mut cx), part_of("Group", &sign, ""));
+}
+
+/// As the button in the card below does, which can be out of view.
+#[gpui_kit::test]
+fn its_button_says_that_its_press_waits(cx: &mut TestAppContext) {
+    start(cx);
+    let (_, after, _) = thanked();
+    let pressed = Rc::new(RefCell::new(0));
+    let counts = pressed.clone();
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, after.clone(), move |_| *counts.borrow_mut() += 1);
+    for _ in 0..3 {
+        press(&mut cx, "tab");
+    }
+    press(&mut cx, "enter");
+    assert_eq!(pressed.take(), 1);
+    let mut waits = after.clone();
+    waits.banner.as_mut().and_then(|banner| banner.next.as_mut()).expect("another disc waits").waits = true;
+    show(&mut cx, &page, waits);
+    // It keeps the focus and takes no press.
+    let button = focused(&mut cx);
+    assert_eq!((button.label(), button.disabled()), (Some(words::BUTTON_ONE_MOMENT), Some(true)));
+    press(&mut cx, "enter");
+    press(&mut cx, "space");
+    click(&mut cx, words::BUTTON_ONE_MOMENT);
+    assert_eq!(pressed.take(), 0);
+    // The text window is there, and the button is what it was.
+    show(&mut cx, &page, after);
+    assert_ne!(focused(&mut cx).disabled(), Some(true));
+    press(&mut cx, "enter");
+    assert_eq!(pressed.take(), 1);
+}
+
+/// The window says that Help is shown now, and the session leaves the line out from then on.
+#[gpui_kit::test]
+fn help_opened_from_the_bar_takes_the_banner_away(cx: &mut TestAppContext) {
+    start(cx);
+    cx.set_global(Skin::new(look(None), 100));
+    let (before, after, Banner { text, .. }) = thanked();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let hears = told.clone();
+    let mut made = None;
+    let window = cx.open_window(size(px(1280.0), px(900.0)), |window, cx| {
+        let on_page = move |page| hears.borrow_mut().push(page);
+        let page = cx.new(|cx| MainPage::new(after, |_| (), |_| (), on_page, window, cx));
+        made = Some(page.clone());
+        Root::new(page, window, cx)
+    });
+    let page = made.expect("the window has the page");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+    assert!(sees(&mut cx, &text));
+    click(&mut cx, words::PAGE_HELP);
+    assert!(!sees(&mut cx, &text) && sees(&mut cx, words::HELP_TEXT));
+    assert_eq!(*told.borrow(), [Page::Help]);
+    show(&mut cx, &page, before);
+    click(&mut cx, words::PAGE_STATUS);
+    assert_eq!(*told.borrow(), [Page::Help, Page::Status]);
+    assert!(cx.debug_bounds("banner").is_none() && !sees(&mut cx, &text));
+    // Nobody pressed anything on it, and it is not said as something new.
+    assert_eq!(told_by_itself(&mut cx), "");
 }
 
 /// SP-E74: what comes into "Waiting for you" while the sign goes on with its disc.
@@ -1603,14 +1861,26 @@ fn next_state_goes_through_all_of_them(cx: &mut TestAppContext) {
     let (_, first) = states[0].clone();
     let (_, mut cx) = open_state(cx, (1280.0, 700.0), 100, first, |_| ());
     go_to(&mut cx, words::trial::NEXT_STATE);
-    // After the last one the first comes again.
-    for (name, status) in states.iter().skip(1).chain(&states[..1]) {
-        press(&mut cx, "enter");
-        let parts = read(&mut cx);
-        let page = told(status);
+    let is_shown = |cx: &mut VisualTestContext, name: &str, status: &Status| {
+        let (parts, page) = (read(cx), told(status));
         assert!(parts.windows(page.len()).any(|parts| parts == page), "{name}: {parts:?}");
+    };
+    for (name, status) in states.iter().skip(1) {
+        press(&mut cx, "enter");
+        is_shown(&mut cx, name, status);
         assert_eq!(focused_label(&mut cx).as_deref(), Some(words::trial::NEXT_STATE), "{name}");
     }
+    // The page about a disc is next. Its sign gets the focus, or the safe button of a second question, and the card is
+    // the last part of the page: backwards the keyboard comes to it over the bar.
+    for (name, disc) in lazymkv_app_model::review::samples::states() {
+        press(&mut cx, "enter");
+        let parts = read(&mut cx);
+        assert!(parts.contains(&part_of("Group", &disc.reads, "")), "{name}: {parts:?}");
+        go_by(&mut cx, "shift-tab", words::trial::NEXT_STATE);
+    }
+    // After the last one the first comes again.
+    press(&mut cx, "enter");
+    is_shown(&mut cx, states[0].0, &states[0].1);
 }
 
 /// "Change every second" starts a made-up copy and stops it.
