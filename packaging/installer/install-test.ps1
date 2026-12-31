@@ -69,6 +69,8 @@ $question = 'lazymkv is working on a disc. It can finish the step it is at, and 
 $waiting = 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'
 $nothing = 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'
 $lastPage = 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'
+# What Setup and the uninstaller say while one of them is open already, from the script's [Messages].
+$alreadyOpen = "lazymkv's Setup or its removal is open already. Finish that first."
 # How many times Setup or the uninstaller ran, the log of the last time, and whether that is printed already.
 $script:runs = 0
 $script:log = ''
@@ -699,21 +701,24 @@ function Wait-Window([string]$Text) {
     Write-Host "  a window says: $Text"
 }
 
-# Waits until each button of $Wanted can be pressed.
+# Waits until each button of $Wanted can be pressed, and gives all buttons as that look found them. Another look could
+# fail, or miss one, while the window changes.
 function Wait-Buttons([string[]]$Wanted) {
+    $found = @{ Buttons = $null }
     Wait-Until "the buttons '$($Wanted -join "' and '")'" {
         $there = Get-Buttons
+        $found.Buttons = $there
         if (@($Wanted | Where-Object { -not $there.ContainsKey($_) }).Count -ne 0) {
             throw "it has the buttons '$(@($there.Keys) -join "', '")'"
         }
         $true
     }
     Write-Host "  it has the buttons: $($Wanted -join ', ')"
+    return $found.Buttons
 }
 
 function Push-Button([string]$Name) {
-    Wait-Buttons @($Name)
-    $button = (Get-Buttons)[$Name]
+    $button = (Wait-Buttons @($Name))[$Name]
     if (-not (Invoke-Press $button)) { throw "the button $Name was gone before it was pressed" }
     Write-Host "  pressed: $Name"
 }
@@ -771,21 +776,21 @@ function Test-EngineSaid([string]$Sentence, [int]$End) {
     return @($new | Where-Object { $_.Contains($Sentence) }).Count -ne 0
 }
 
-# Opens Setup and presses Install, while the engine works on a disc. Setup must then ask what to do.
+# Opens Setup and presses Install, while the engine works on a disc. Setup must then ask what to do. Gives the buttons.
 function Open-Box {
     Start-Window $Setup
     Push-Button 'Install'
     Wait-Window $question
-    Wait-Buttons @('Wait', 'Not now')
+    return Wait-Buttons @('Wait', 'Not now')
 }
 
 # The same, and then "Wait", until Setup waits and the engine knows it. Gives where engine.log ended before that.
 function Open-Waiting {
-    Open-Box
+    [void](Open-Box)
     $end = Get-EngineLogEnd
     Push-Button 'Wait'
     Wait-Window $waiting
-    Wait-Buttons @('Not now')
+    [void](Wait-Buttons @('Not now'))
     Wait-Until 'the line of a stop that waits in engine.log' {
         Test-EngineSaid "a stop waits for the running steps of $job" $end
     }
@@ -1005,8 +1010,11 @@ function Test-Window {
     Set-Setting
     Start-BusyJob
     $before = @(Get-Whole)
-    Open-Box
-    if ((Get-Buttons).ContainsKey('Stop now')) { throw 'Setup offers to give up the disc, which only the removal does' }
+    $buttons = Open-Box
+    # In the removal's box that button has a second line.
+    if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -ne 0) {
+        throw 'Setup offers to give up the disc, which only the removal does'
+    }
     Save-Picture 'box'
 
     Write-Step '"Not now" in the box'
@@ -1023,12 +1031,11 @@ function Test-Window {
     Save-Picture 'waiting'
 
     Write-Step 'A second Setup and the uninstaller while the first Setup waits'
-    if ((Invoke-Silent $Setup 'setup' @('/SP-')) -eq 0) { throw 'a second Setup ran beside the first' }
-    $code = Invoke-Silent (Join-Path $app 'unins000.exe') 'remove' @()
-    Wait-Remover
-    if ($code -eq 0) { throw 'the uninstaller ran beside Setup' }
+    # Both would also fail over the disc in work, with other words.
+    Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen
+    Assert-Said (Invoke-Remove 1) $alreadyOpen
     Wait-Window $waiting
-    Wait-Buttons @('Not now')
+    [void](Wait-Buttons @('Not now'))
     if (Test-EngineSaid $takenBack $end) { throw 'the first Setup does not wait any more: its stop was taken back' }
 
     Write-Step '"Not now" while Setup waits'
@@ -1069,7 +1076,7 @@ function Test-Window {
     Write-Step '"Not now" in the moment in which the step ends'
     Start-BusyJob
     [void](Open-Waiting)
-    $button = (Get-Buttons)['Not now']
+    $button = (Wait-Buttons @('Not now'))['Not now']
     [void](Invoke-Ctl "cancel $job")
     $pressed = Invoke-Press $button
     $way = @{ Text = '' }

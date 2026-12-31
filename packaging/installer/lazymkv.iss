@@ -173,6 +173,14 @@ external 'SetTimer@user32.dll stdcall';
 
 function KillTimer(Wnd: HWND; Id: UINT_PTR): BOOL; external 'KillTimer@user32.dll stdcall';
 
+function GetKeyState(Key: Integer): Integer; external 'GetKeyState@user32.dll stdcall';
+
+// Whether the key with this number of Windows is held down. Windows' answer has 16 bits, and the highest one says it.
+function IsDown(const Key: Integer): Boolean;
+begin
+  Result := (GetKeyState(Key) and $8000) <> 0;
+end;
+
 // Shows which step runs. Setup shows it on StepPage before the files and above the bar after them, and only one of the
 // two is ever seen. The uninstaller has one window, and none before usUninstall and after the files: the line is then
 // left out, since no exception may come out of here.
@@ -235,20 +243,24 @@ begin
     Said := CouldNotRun(Exe);
 end;
 
-// Starts lazymkv when it was stopped and not started since (IN-R8), up to 3 minutes. The answer goes to the log only.
-// lazymkvctl expects the engine of its own version. So after an update that was broken off early the log can have a
-// failure, "Another version of lazymkv answers", although the engine of before runs again, as it should. The installed
-// lazymkvctl is not asked in its place: one of an early build does not know the command.
-procedure StartAgain;
+// Starts lazymkv when it was stopped and not started since (IN-R8), up to 3 minutes. '' unless that failed, else what
+// lazymkvctl says. Only "Not now" shows that, and for all others it goes to the log only. lazymkvctl expects the engine
+// of its own version. So in an update that is broken off early it takes the engine of before for a failure, although
+// that runs again, as it should. The installed lazymkvctl is not asked in its place: one of an early build does not
+// know the command.
+function StartAgain: String;
 var
   Code: Integer;
   Said: String;
 begin
+  Result := '';
   if not MustStart then
     Exit;
   MustStart := False;
   ShowLine('Starting lazymkv');
   RunOurs(Ctl, 'setup start', Code, Said);
+  if (Code <> 0) and (Pos('Another version of lazymkv answers', Said) = 0) then
+    Result := Said;
 end;
 
 // Asks what to do about the disc in work. Said is lazymkvctl's sentence about it. The result is the switch for another
@@ -283,6 +295,11 @@ procedure PressNotNow(Sender: TObject);
 begin
   if NotNow or (WaitButton = nil) then
     Exit;
+  // The window takes the letter N alone for Alt+N, and a stray one must not end a wait of hours.
+  if IsDown($4E) and not IsDown($12) then begin
+    Log('The letter N without Alt does not press "Not now".');
+    Exit;
+  end;
   Log('"Not now" was pressed.');
   NotNow := True;
   Looks := 0;
@@ -365,10 +382,13 @@ begin
       Shown.Width := WaitForm.ClientWidth - ScaleX(2 * 16);
       Shown.WordWrap := True;
       Shown.Caption := Text;
+      // The text has the focus, not the button. So a key that is still held from the box, or a stray one hours later,
+      // presses nothing, and a screen reader reads the text.
+      WaitForm.ActiveControl := Shown;
       if MayEnd then begin
         WaitButton := TNewButton.Create(WaitForm);
         WaitButton.Parent := WaitForm;
-        WaitButton.Caption := 'Not now';
+        WaitButton.Caption := '&Not now';
         WaitButton.Width := WaitForm.CalculateButtonWidth([WaitButton.Caption]);
         WaitButton.Height := ScaleY(23);
         WaitButton.Left := WaitForm.ClientWidth - ScaleX(16) - WaitButton.Width;
@@ -411,7 +431,7 @@ begin
     Code := 1;
     EndTheStop;
   end;
-  if (Code <> 0) and (Said = '') then
+  if (Code <> 0) and (Said = '') and not NotNow then
     Said := 'lazymkv did not say whether it stopped.';
   Log('The wait ended with the code ' + IntToStr(Code) + ': ' + Said);
   Result := not NotNow;
@@ -451,9 +471,13 @@ begin
         GoesOn := WaitForStop('--wait' + Remove, Text, True, Code, Said);
       if not GoesOn then begin
         Code := 3;
-        Said := 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.';
-        if Removal then
-          Said := 'Nothing was removed, and lazymkv goes on with the disc.';
+        // It goes on only when it runs.
+        Said := StartAgain;
+        if Said = '' then begin
+          Said := 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.';
+          if Removal then
+            Said := 'Nothing was removed, and lazymkv goes on with the disc.';
+        end;
       end;
     end;
   end;

@@ -1318,9 +1318,9 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
 const BOX_TITLE: &str = "'lazymkv is working on a disc'";
 
 /// What Setup and the uninstaller say themselves is in their script once, in the plan's words, and what `lazymkvctl
-/// setup` and `lazymkv.exe` say is not: their sentences are shown as they come. The one exception is two words of
-/// `setup start`, by which the script knows an engine that is still starting. Every stop names the program to watch, or
-/// a Setup that was closed would leave a stop behind. Textual, on every system.
+/// setup` and `lazymkv.exe` say is not: their sentences are shown as they come. The exceptions are some words of `setup
+/// start`, by which the script knows an engine that is still starting and one of another version. Every stop names the
+/// program to watch, or a Setup that was closed would leave a stop behind. Textual, on every system.
 #[test]
 fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
     let script = setup_script();
@@ -1367,6 +1367,11 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ctl/src/setup/mod.rs");
     let ctl = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert!(ctl.contains(&format!("(0, \"lazymkv is {still}.\"")), "setup start says it in other words");
+    let other = "Another version of lazymkv answers";
+    assert_eq!(code.matches(other).count(), 1, "{other}");
+    let path = path.with_file_name("start.rs");
+    let ctl = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(ctl.contains(&format!("\"{other}, {{version}}.\"")), "setup start says it in other words");
 
     let stops = code.matches("setup stop").count();
     assert!(stops > 0 && stops == code.matches("setup stop --watch ").count(), "a stop without --watch");
@@ -1430,10 +1435,30 @@ fn lazymkv_is_started_again_after_every_stop_that_was_on_its_way() {
         "GoesOn := False; if Way = '--force' then",
         "'lazymkv gives up the disc and stops. This can take some minutes.', False, Code, Said) else if Way <> '' then",
         "GoesOn := WaitForStop('--wait' + Remove, Text, True, Code, Said);",
-        "if not GoesOn then begin Code := 3;",
+        "if not GoesOn then begin Code := 3; Said := StartAgain; if Said = '' then begin Said := 'Nothing was changed,",
     ] {
         assert_eq!(whole.matches(part).count(), 1, "{part}: {whole}");
     }
+}
+
+/// `setup start` that fails after "Not now" leaves lazymkv stopped, so its sentence is shown there in place of ours,
+/// which says that lazymkv goes on. An engine of another version is no failure: in an update that is broken off the
+/// one of before runs, as it should. Every other start says what it has to say in the log alone. Textual, on every
+/// system.
+#[test]
+fn only_after_not_now_the_user_reads_that_lazymkv_did_not_start_again() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let body = setup_procedure(&code, "function StartAgain: String;").join(" ");
+    for part in [
+        "begin Result := ''; if not MustStart then Exit; MustStart := False;",
+        "RunOurs(Ctl, 'setup start', Code, Said); if (Code <> 0) and (Pos('Another version of lazymkv answers', \
+         Said) = 0) then Result := Said; end;",
+    ] {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+    }
+    let used: Vec<&str> = code.iter().copied().filter(|line| line.contains(":= StartAgain")).collect();
+    assert_eq!(used, ["Said := StartAgain;"], "who else shows what the start says");
 }
 
 /// IN-R9: `lazymkvctl` is not waited for. A timer looks at its answer file while the waiting window is open, and ends
@@ -1458,6 +1483,7 @@ fn the_waiting_window_looks_for_the_answer_and_ends_its_timer() {
         "finally WaitForm.Free; WaitForm := nil; WaitButton := nil; end; except Log(",
         "Code := StrToIntDef(Answer[0], 1);",
         "end else begin Code := 1; EndTheStop; end;",
+        "if (Code <> 0) and (Said = '') and not NotNow then Said := 'lazymkv did not say whether it stopped.';",
         "Result := not NotNow;",
     ] {
         assert_eq!(whole.matches(part).count(), 1, "{part}: {whole}");
@@ -1466,6 +1492,31 @@ fn the_waiting_window_looks_for_the_answer_and_ends_its_timer() {
     for once in ["SetTimer(0", "KillTimer(0", "ShowModal", "'.end', '', False)", "--answer"] {
         assert_eq!(code.matches(once).count(), 1, "{once}");
     }
+}
+
+/// A key that somebody still holds from the box, or presses hours later, must not end the wait. The text has the focus,
+/// not the button, so Enter and Space do nothing, and a screen reader reads the text. The button is no default one, and
+/// the letter of its access key does nothing without Alt. Tab, Esc and Alt+N still reach it (WCAG 2.2, 2.1.1 and
+/// 2.1.4). Textual, on every system.
+#[test]
+fn a_stray_key_does_not_end_the_wait() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let whole = code.join(" ");
+    for once in
+        ["WaitForm.ActiveControl := Shown;", "WaitButton.Caption := '&Not now';", "WaitButton.Cancel := True;"]
+    {
+        assert_eq!(whole.matches(once).count(), 1, "{once}");
+    }
+    for never in ["ActiveControl := WaitButton", "WaitButton.SetFocus", "WaitButton.Default", "WaitButton.TabStop"] {
+        assert!(!whole.contains(never), "{never}");
+    }
+    let press = setup_procedure(&code, "procedure PressNotNow(Sender: TObject);").join(" ");
+    let letter = "if IsDown($4E) and not IsDown($12) then begin";
+    let (stray, pressed) = (press.find(letter), press.find("NotNow := True;"));
+    assert!(stray.is_some() && stray < pressed, "{letter}: {press}");
+    let down = setup_procedure(&code, "function IsDown(const Key: Integer): Boolean;").join(" ");
+    assert!(down.contains("begin Result := (GetKeyState(Key) and $8000) <> 0; end;"), "{down}");
 }
 
 /// The waiting window closes only when the look for the answer says so. X and Esc are "Not now", which writes the file
@@ -1529,6 +1580,39 @@ fn the_removal_and_setup_are_never_open_at_once() {
     assert_eq!(taken, names.split(',').collect::<Vec<_>>());
     assert!(body.contains(&"Say(SetupMessage(msgSetupAppRunningError));"), "{body:?}");
     assert!(!code.join(" ").contains("open already"), "the sentence belongs to [Messages]");
+}
+
+/// The engine works on a disc when the install test opens a second Setup and the uninstaller beside the first Setup, so
+/// both would fail without the names too. Only the code 1 with the sentence of `[Messages]` in the log shows that one
+/// of the two was open already. Textual, on every system.
+#[test]
+fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
+    let script = setup_script();
+    let messages = setup_section(&script, "Messages");
+    let sentence = messages.iter().find_map(|line| line.strip_prefix("SetupAppRunningError=")).expect("it is ours");
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let test = code_lines(&text);
+    for line in [
+        &format!("$alreadyOpen = \"{sentence}\""),
+        "Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen",
+        "Assert-Said (Invoke-Remove 1) $alreadyOpen",
+    ] {
+        assert_eq!(test.iter().filter(|other| *other == &line).count(), 1, "{line}");
+    }
+}
+
+/// A part of a window can go away between two looks at it, and only a look inside the wait is made again. So the
+/// buttons are looked for there alone. The button that gives up the disc has a second line, so Setup's box is asked for
+/// a name that begins like it. Textual, on every system.
+#[test]
+fn the_install_test_looks_for_buttons_only_while_it_waits() {
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let test = code_lines(&text);
+    let looks: Vec<&str> = test.iter().copied().filter(|line| line.contains("Get-Buttons")).collect();
+    assert_eq!(looks, ["function Get-Buttons {", "$there = Get-Buttons"]);
+    assert!(test.contains(&"if (@($buttons.Keys | Where-Object { $_ -like 'Stop now*' }).Count -ne 0) {"));
 }
 
 /// IN-R21: up to the tasks a removal can be broken off with nothing deleted, so lazymkv stops first, then the tasks go,
