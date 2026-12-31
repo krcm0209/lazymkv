@@ -103,8 +103,8 @@ struct Said {
     text: String,
     /// What it was in the last drawing. The same again would not be said.
     before: String,
-    /// The field of the group whose problem it is, and what got the focus for that. For this long the group itself does
-    /// not have the problem as its description, or it would be said twice.
+    /// The field of the group whose problem it is, or the search, and what got the focus for that. For this long the
+    /// group itself does not have the problem as its description, or it would be said twice.
     of: Option<(String, FocusHandle)>,
 }
 
@@ -582,9 +582,8 @@ impl<F: Fn(Press, &mut Window, &mut App) + Clone + 'static> Parts<'_, F> {
             vec![button.into_any_element()],
             skin,
         );
-        let shown = shown.when_some(search.said.as_ref(), |field, said| {
-            field.aria_description(SharedString::from(said))
-        });
+        let about = search.said.as_ref().filter(|_| self.review.said.field() != Some(SEARCH));
+        let shown = shown.when_some(about, |field, said| field.aria_description(SharedString::from(said)));
         let shown = around.in_view.watched(shown, &state.focus_handle(cx), skin, window);
         // It hears of a key before the field tells what that did.
         let held = self.review.is_held.clone();
@@ -656,13 +655,8 @@ fn new_text<'a>(
 /// What `now` says of an answer or of the search that `before` did not say: that something is missing, that a video
 /// could not be played, or that nothing was found. When the page opens it is old.
 fn news_of_an_answer<'a>(before: &'a ReviewPage, now: &'a ReviewPage) -> Option<&'a String> {
-    let searched = |page: &'a ReviewPage| match &page.body {
-        Body::Question(asked) => asked.search.as_ref()?.said.as_ref(),
-        _ => None,
-    };
-    let mut fields = groups_of(now).map(|group| group.field.as_str());
-    let problem = fields.find_map(|field| new_text(Some(before), now, |page| problem_of(page, field)));
-    problem.or_else(|| new_text(Some(before), now, searched))
+    let mut fields = groups_of(now).map(|group| group.field.as_str()).chain([SEARCH]);
+    fields.find_map(|field| new_text(Some(before), now, |page| problem_of(page, field)))
 }
 
 /// The groups on `page`, also those in the list that can be folded away.
@@ -673,8 +667,12 @@ fn groups_of(page: &ReviewPage) -> impl Iterator<Item = &Group> {
     })
 }
 
+/// What stands at this field: the problem of its group, or what the search has to say.
 fn problem_of<'a>(page: &'a ReviewPage, field: &str) -> Option<&'a String> {
-    groups_of(page).find(|group| group.field == field)?.problem.as_ref()
+    match &page.body {
+        Body::Question(asked) if field == SEARCH => asked.search.as_ref()?.said.as_ref(),
+        _ => groups_of(page).find(|group| group.field == field)?.problem.as_ref(),
+    }
 }
 
 /// The text fields on `page`, each with its name in the conversation, its label and the text that the app has.

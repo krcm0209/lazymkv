@@ -494,9 +494,10 @@ impl Talk {
         })
     }
 
-    /// Whether the open question has the group of `about`.
+    /// Whether the open question is the one about the movie, and `about` is that. Also where it has no list: what is
+    /// refused stands at the search then.
     fn is_on_the_page(&self, about: &str) -> bool {
-        about == IDENTITY_ID && self.has_group(IDENTITY_ID)
+        about == IDENTITY_ID && self.at == Step::Question(QuestionId::Identity)
     }
 }
 

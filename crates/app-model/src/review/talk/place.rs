@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use lazymkv_core::review_doc::ItemKind;
+use lazymkv_core::review_doc::{ItemKind, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Flow, Question, QuestionId};
 
 use super::gate::{can_be_answered, needs_a_yes};
 use super::page::NoClock;
 use super::{Goal, Talk, Turn, Why};
+use crate::review::movie::SEARCH;
 use crate::review::{is_answered, question, question_of, Asked, Group, Press, Step};
 
 impl Talk {
@@ -199,7 +200,11 @@ impl Talk {
         self.unfolded |= folded.is_some_and(|folded| folded.groups.iter().any(|group| group.field == field));
     }
 
+    /// What stands at `field` is over. Without a movie to pick from, what is said of the movie and what is said of the
+    /// search stand at the same place (`movie::asked`), so there is one of them at a time.
     pub(super) fn clears(&mut self, field: &str) {
-        self.problems.retain(|(at, _)| at != field);
+        let both = [IDENTITY_ID, SEARCH];
+        let is_one_place = both.contains(&field) && !self.has_group(IDENTITY_ID);
+        self.problems.retain(|(at, _)| at != field && !(is_one_place && both.contains(&at.as_str())));
     }
 }
