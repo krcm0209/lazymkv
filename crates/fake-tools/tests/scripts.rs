@@ -1297,6 +1297,7 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
         "WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel or AMD processor.",
         "SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first, then click OK.",
         "UninstallAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.",
+        "ExitSetupMessage=Nothing has been changed. You can run Setup again at any time.%n%nExit Setup?",
     ];
     let script = setup_script();
     for (section, wanted) in [("Setup", &settings[..]), ("Messages", &messages[..])] {
@@ -1737,6 +1738,25 @@ fn the_install_test_opens_setup_first_on_a_pc_without_lazymkv() {
         ["Push-Keys @('Enter') 'Install'", "[void](Wait-End 0)", "Assert-Installed", "Set-Setting", "Start-BusyJob"];
     let by_hand = by_hand.map(at);
     assert!(begins < by_hand[0] && by_hand.is_sorted(), "{by_hand:?} of {steps:?}");
+}
+
+/// "Cancel" on the first page asks in a box of Inno Setup with our words, and "No" goes back to that page. The box is
+/// answered before anything is installed, and the focus is then on "Cancel", from which Tab leads to "Install" again.
+/// Textual, on every system.
+#[test]
+fn the_install_test_asks_setup_to_end_on_its_first_page_and_stays() {
+    let script = setup_script();
+    let messages = setup_section(&script, "Messages");
+    let words = messages.iter().find_map(|line| line.strip_prefix("ExitSetupMessage=")).expect("it is ours");
+    let (words, _) = words.split_once("%n%n").expect("the question comes after it");
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let given = format!("$exitSetup = '{words}'");
+    assert_eq!(code_lines(&text).iter().filter(|line| **line == given).count(), 1, "{given}");
+    let steps = install_test_function("function Test-Window {").join(" ");
+    let part = "Push-Keys @('Tab') 'Install' Push-Button 'Cancel' Wait-Window $exitSetup Write-Page 'exit-setup' \
+                Push-Button 'No' Wait-Window $firstPage Push-Keys @('Tab') 'Cancel' Write-Step ";
+    assert_eq!(steps.matches(part).count(), 1, "{part}: {steps}");
 }
 
 /// A key goes to whatever window is in front. So the install test presses none before it has seen that its own window

@@ -14,15 +14,15 @@
 #             program of lazymkv is missing. At the end Setup repairs lazymkv, and that removal leaves nothing.
 #   window    Setup and the uninstaller with their windows. The test reads them as a screen reader does, presses their
 #             buttons as a click does and with the keyboard, and takes a picture of each page and box. First Setup
-#             installs lazymkv on a PC without it. Then Setup runs while the engine works on a disc: "Not now" and
-#             "Wait" in the box that asks, and "Not now" while Setup waits. In that wait a second Setup and the
-#             uninstaller must refuse, a key that is pressed by mistake must do nothing, the window is asked to close,
-#             the program behind it is ended from outside, and the disc's step ends, once alone and once in the moment
-#             of "Not now". Until it ends the same engine must work on, and nothing may be changed. Then the uninstaller
-#             runs, also while the engine works on a disc: its two questions, "Not now" in its box and in its wait,
-#             which remove nothing, and "Stop now", which removes all but the settings and what else is in the data
-#             folder. In its wait Setup must refuse, and that wait is longer than the 30 s after which the script gives
-#             up a program that never began. All of it runs with an odd name of the temporary folder.
+#             installs lazymkv on a PC without it, after "Cancel" and then "No". Then Setup runs while the engine works
+#             on a disc: "Not now" and "Wait" in the box that asks, and "Not now" while Setup waits. In that wait a
+#             second Setup and the uninstaller must refuse, a key that is pressed by mistake must do nothing, the window
+#             is asked to close, the program behind it is ended from outside, and the disc's step ends, once alone and
+#             once in the moment of "Not now". Until it ends the same engine must work on, and nothing may be changed.
+#             Then the uninstaller runs, also while the engine works on a disc: its two questions, "Not now" in its box
+#             and in its wait, which remove nothing, and "Stop now", which removes all but the settings and what else is
+#             in the data folder. In its wait Setup must refuse, and that wait is longer than the 30 s after which the
+#             script gives up a program that never began. All of it runs with an odd name of the temporary folder.
 #
 # It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
 # made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
@@ -68,10 +68,11 @@ $ci = 'C:\lazymkv-ci'
 $oddTemp = Join-Path $ci "J$([char]0xFC)rgen und Anna"
 # The ID of the busy job.
 $job = '0000000000000000000000000000c1c1-1'
-# What Setup's windows say: the first page, the box while lazymkv works on a disc, the window that waits for it, the
-# page after "Not now", and the last page.
+# What Setup's windows say: the first page, the box after "Cancel" on it, the box while lazymkv works on a disc, the
+# window that waits for it, the page after "Not now", and the last page.
 $firstPage = "lazymkv will be installed for $([Environment]::UserName) on this PC. It starts by itself when you sign " +
     'in. It also needs MakeMKV, a program of another maker. lazymkv shows you how to get it.'
+$exitSetup = 'Nothing has been changed. You can run Setup again at any time.'
 $question = 'lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. ' +
     'That can take an hour or more. Nothing is lost.'
 $waiting = 'lazymkv is finishing its current step. Then the update goes on by itself. You can use this PC meanwhile.'
@@ -1252,7 +1253,14 @@ function Test-Window {
     Wait-Window $firstPage
     Assert-NoButton 'Back'
     Write-Page 'first-page'
-    foreach ($name in @('Install', 'Cancel')) { Push-Keys @('Tab') $name }
+    # "Cancel" asks first, and has the focus again after "No".
+    Push-Keys @('Tab') 'Install'
+    Push-Button 'Cancel'
+    Wait-Window $exitSetup
+    Write-Page 'exit-setup'
+    Push-Button 'No'
+    Wait-Window $firstPage
+    Push-Keys @('Tab') 'Cancel'
 
     Write-Step 'Enter, which presses "Install"'
     Push-Keys @('Enter') 'Install'

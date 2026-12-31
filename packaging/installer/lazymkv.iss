@@ -88,6 +88,8 @@ WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel 
 ; uninstaller the second one, where OK ends it. Without an AppMutex Inno Setup shows neither for anything else.
 SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first, then click OK.
 UninstallAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.
+; Asked on the page before the installation only: a refusal ends without a question, and nothing can be cancelled later.
+ExitSetupMessage=Nothing has been changed. You can run Setup again at any time.%n%nExit Setup?
 
 ; Each folder of the release. Without the flag, a folder that was there before Setup would stay after the removal.
 [Dirs]
