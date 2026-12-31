@@ -279,7 +279,8 @@ mod tests {
     use windows_sys::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
 
     use super::*;
-    use crate::win::{own_token, read_path, AclEntry, Descriptor};
+    use crate::security::AclEntry;
+    use crate::win::{own_token, read_path, Descriptor};
 
     /// The container profile's name (the launcher's `PROFILE_NAME`).
     const PROFILE: &str = "lazymkv.menu";

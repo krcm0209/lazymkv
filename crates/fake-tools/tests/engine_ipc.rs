@@ -1899,10 +1899,10 @@ fn a_misspelt_key_is_refused_naming_it() {
     assert_unchanged(&h, &id, before);
 }
 
-/// T34-R11, ruling T43-E32: a film identity answer is fetched each time before it is taken, even when it names the
-/// film the job's lookups already hold. Only a show's record in hand is used without a fetch (T43-R13, T43-R14).
+/// T34-R11, rulings T43-E32 and RF-E40: a film identity answer is fetched each time before it is taken, but for the
+/// job's own film, whose record the job's lookups hold: that one is taken as a show's is (T43-R13).
 #[test]
-fn a_film_identity_answer_the_job_already_holds_is_fetched_again() {
+fn the_jobs_own_film_as_an_identity_answer_is_not_fetched_again() {
     let (h, mut c, id, _) = held_two_subs();
     let film = TmdbIdentity { kind: TmdbKind::Movie, id: 900001 };
     assert_eq!(h.record(&id).plan.and_then(|plan| plan.identity.tmdb), Some(film), "the job holds the film");
@@ -1911,7 +1911,7 @@ fn a_film_identity_answer_the_job_already_holds_is_fetched_again() {
     let before = asked(&h);
     let answer = json!({"job": id, "action": "approve", "overrides": {"identity": {"kind": "movie", "id": 900001}}});
     c.ok("review_action", answer);
-    assert_eq!(asked(&h) - before, 1, "the film's record is asked once more");
+    assert_eq!(asked(&h) - before, 0, "the film's record is not asked again");
 }
 
 /// A season answer is checked against the job's sheet like any answer (phase 4 pull request 3, Task 7): a film's sheet
@@ -1929,7 +1929,7 @@ fn a_season_answer_is_refused_and_titles_answers_are_checked_against_the_sheet()
                "no item \"season\" on this sheet");
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": ignored})),
-               "the answers leave no title to file: at least one title must be the film or a named cut");
+               "the answers leave no title to file: at least one title must be the movie or a named cut");
     // A whole serialised Overrides with nothing in those three keys is not refused for them.
     let whole = json!({"identity": null, "season": null, "titles": [], "audio": [], "collision": [],
                        "subtitles": [{"title": title, "stream": stream, "action": "bogus"}]});
@@ -2191,7 +2191,7 @@ fn on_a_filed_job_a_season_answer_is_refused_and_titles_answers_are_checked() {
     let ignored = json!({"titles": [{"title": title, "role": "ignored"}]});
     let titles = json!({"job": id, "action": "refinalise", "overrides": ignored});
     assert_eq!(c.err("review_action", titles),
-               "the answers leave no title to file: at least one title must be the film or a named cut");
+               "the answers leave no title to file: at least one title must be the movie or a named cut");
     assert_still_filed(&h, &id, &target, &before);
 }
 

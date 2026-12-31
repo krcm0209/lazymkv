@@ -1,44 +1,56 @@
 use std::io::{BufRead, BufReader, Write};
 
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
+use lazymkv_core::review_doc::IDENTITY_ID;
+use lazymkv_core::review_flow::{By, Does, COPIED_ID};
 use lazymkv_dev::Args;
 use lazymkv_platform::IpcConnector;
 use serde_json::{json, Value};
 
 use crate::engine_cmds::ENGINE_COMMANDS;
-use crate::peer::ask;
+use crate::peer::{ask, Failure};
 use crate::{argument_error, Env};
 
-use super::identity::{kind_word, typed_identity};
-use super::{discarded, Session, NOTHING_CHANGED};
+use super::identity::{identity_word, kind_word, typed_identity};
+use super::{discarded, Session, Stop, NOTHING_CHANGED};
 
 impl Session<'_> {
-    /// `x`: asks the engine what a discard deletes, asks the owner to type `discard`, and only then sends it.
-    pub(super) fn discard(&mut self) -> i32 {
-        self.discard_this_sheet(None)
+    /// `x`: asks the engine what a discard deletes, asks the owner to type `discard`, and only then sends it with the
+    /// stamp of the sheet it was chosen on, so that the engine refuses it when the job has changed since (RF-R3).
+    pub(super) fn discard(&mut self) -> Result<i32, Stop> {
+        let given = Given { job: &self.job, remember: self.flow.remembers(), payload: self.flow.discard() };
+        let done = discard_job(self.connector, given, Some(&mut self.input), &mut *self.out);
+        done.map_err(|failure| self.stopped_by(failure))
     }
 
     /// `r`, confirmed (T43-R23, T43-E46): as `x`, the engine's preview and the typed word, and only then `discard`
     /// with the identity to remember; it says the first half of sentence 29. A word that is not `discard` sends
     /// nothing, as at `x`; the engine's refusal (sentence 29's second half) is printed as any refusal is.
-    pub(super) fn discard_remembering(&mut self) -> i32 {
-        let remember = self.remembers();
-        self.discard_this_sheet(remember)
+    pub(super) fn discard_remembering(&mut self) -> Result<i32, Stop> {
+        if let Some(word) = self.word_to_remember() {
+            // The question before this one named the identity of `can_remember`. Without an answer to which one it is,
+            // the conversation would remember the one that the sheet's list proposes, which a search took the place of.
+            if let Some(named) = self.flow.identity().filter(|_| self.flow.given(IDENTITY_ID).is_none()) {
+                let _ = self.flow.answer(IDENTITY_ID, &identity_word(named), By::Proposal);
+            }
+            // It is one of the field's own choices, so it is not refused.
+            let _ = self.flow.answer(COPIED_ID, &word, By::User);
+        }
+        self.discard()
     }
 
-    /// The discard with the stamp of the sheet it was chosen on, so that the engine refuses it when the job has
-    /// changed since (RF-R3).
-    fn discard_this_sheet(&mut self, remember: Option<TmdbIdentity>) -> i32 {
-        let given = Given { job: &self.job, remember, stamp: self.doc.stamp.as_deref() };
-        discard_job(self.connector, given, Some(&mut self.input), &mut *self.out, &mut *self.err)
+    /// The identity that `r` remembers (T43-R23): the one of this run, else the job's, on a held job whose disc has
+    /// titles of the right kind that were not ripped; None where `r` is not offered.
+    pub(super) fn can_remember(&self) -> Option<TmdbIdentity> {
+        self.word_to_remember().and_then(|_| self.flow.identity())
     }
 
-    /// The identity `r` remembers (T43-R23): the one the owner picked in this run, else the one the sheet is built
-    /// for, on a held job whose scan lists a title of the sheet's kind that was not ripped (`ReviewDoc.not_ripped`);
-    /// None where `r` is not offered.
-    pub(super) fn remembers(&self) -> Option<TmdbIdentity> {
-        let identity = self.picked.or(self.built.identity);
-        identity.filter(|_| !self.filed() && !self.after_copy() && self.doc.not_ripped > 0)
+    /// The answer that deletes the copy and remembers the film or show; None where the conversation does not offer it.
+    fn word_to_remember(&self) -> Option<String> {
+        let questions = self.flow.questions();
+        let field = questions.iter().flat_map(|question| &question.fields).find(|field| field.id == COPIED_ID)?;
+        let choice = field.choices.iter().find(|choice| choice.does == Does::DeleteAndRemember)?;
+        Some(choice.word.clone())
     }
 }
 
@@ -83,70 +95,49 @@ pub(crate) fn discard(argv: &[String], env: Env) -> i32 {
     };
     let mut input = BufReader::new(stdin);
     // The command shows no sheet, so it has no stamp to send.
-    let given = Given { job: &job, remember, stamp: None };
-    discard_job(connector, given, if yes { None } else { Some(&mut input) }, out, err)
+    let mut payload = json!({"job": job});
+    if let Some(identity) = remember {
+        payload["remember"] = json!(identity);
+    }
+    let given = Given { job: &job, remember, payload };
+    let input: Option<&mut dyn BufRead> = if yes { None } else { Some(&mut input) };
+    discard_job(connector, given, input, out).unwrap_or_else(|failure| failure.report(err))
 }
 
-/// What a discard is asked for: the job, the identity to remember for its disc, and the stamp of the sheet it was
-/// chosen on.
-#[derive(Clone, Copy)]
+/// A discard to send: the job as the command names it, the identity it remembers for the disc, and the request's
+/// payload, which holds both, and the stamp of the sheet it was chosen on.
 struct Given<'a> {
     job: &'a str,
     remember: Option<TmdbIdentity>,
-    stamp: Option<&'a str>,
+    payload: Value,
 }
 
 /// The discard of `given`: with `input`, the preview and the question first, and nothing is sent unless the owner types
-/// the word; without it (`--yes`), `discard` alone.
+/// the word; without it (`--yes`), `discard` alone. Then it says what the engine's `ok` means: the rip is deleted, or
+/// with an identity the first half of sentence 29. Ok is the exit code; Err is the engine's refusal or its silence,
+/// which is not printed yet.
 fn discard_job(
     connector: Option<&dyn IpcConnector>,
-    given: Given<'_>,
+    Given { job, remember, payload }: Given<'_>,
     input: Option<&mut dyn BufRead>,
     out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
-    let job = given.job;
+) -> Result<i32, Failure> {
     if let Some(input) = input {
-        let preview = match ask(connector, "discard_preview", json!({"job": job})) {
-            Ok(preview) => preview,
-            Err(failure) => return failure.report(err),
-        };
+        let preview = ask(connector, "discard_preview", json!({"job": job}))?;
         if !confirm_discard(job, &preview, input, &mut *out) {
             let _ = writeln!(out, "{NOTHING_CHANGED}");
-            return 0;
+            return Ok(0);
         }
     }
-    send_discard(connector, given, out, err)
-}
-
-/// Sends `discard` for `given`, with the identity and the stamp that it has, and says what the engine's `ok` means: the
-/// rip is deleted, or with an identity the first half of sentence 29.
-fn send_discard(
-    connector: Option<&dyn IpcConnector>,
-    Given { job, remember, stamp }: Given<'_>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
-    let mut payload = json!({"job": job});
-    if let Some(stamp) = stamp {
-        payload["stamp"] = json!(stamp);
-    }
-    if let Some(identity) = remember {
-        payload["remember"] = serde_json::to_value(identity).expect("an identity serialises");
-    }
-    match ask(connector, "discard", payload) {
-        Ok(_) => {
-            let said = remember.map_or_else(|| discarded(job), remembered);
-            let _ = writeln!(out, "{said}");
-            0
-        }
-        Err(failure) => failure.report(err),
-    }
+    ask(connector, "discard", payload)?;
+    let said = remember.map_or_else(|| discarded(job), remembered);
+    let _ = writeln!(out, "{said}");
+    Ok(0)
 }
 
 /// Sentence 29's first half: the disc is remembered as `identity`, and is planned as its kind when put in again.
 fn remembered(identity: TmdbIdentity) -> String {
-    let planned = if identity.kind == TmdbKind::Tv { "a show" } else { "a film" };
+    let planned = if identity.kind == TmdbKind::Tv { "a show" } else { "a movie" };
     format!(
         "Discarded. The disc is remembered as {} {}: put it in again and it is planned as {planned}.",
         kind_word(identity.kind),

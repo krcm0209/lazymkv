@@ -111,6 +111,8 @@ The page asks for the plain document, which has the open questions only. "Change
 
 ## 6. The questions
 
+*Added 2026-12-30:* every sentence of the page as it is now is in [the page's words](../../phase5/review-words.md), which is made from the program. A sentence there that differs from one here takes its place; the pull request that changed it showed the owner both.
+
 The order is the document's: which movie or show, which folder, which episodes or versions, sound, subtitles, a file in the way, a damaged copy. A disc gets only the questions that are open. A disc can wait without any: lazymkv is then only less sure than it wants to be. The page opens "Look it over" at once and says "lazymkv was not sure enough to do this by itself. Please look it over." "Video" is the page's word for what the disc and today's sheet call a title, since a title is a name to most people. The videos are numbered from 1 in the document's order, and the length stands with each (RC-6).
 
 ### 6.1 Which movie or show is this?
@@ -126,7 +128,7 @@ When: `identity_unknown`, `identity_ambiguous`.
 After Next the page asks the engine for the document again, built for this movie or show, which may take a few seconds. The questions after it can change, and the list says so. Today the new document still carries the old movie's name, paths and "already there" question; part 9 changes that. Two things are then said on the same page before it goes on:
 
 - The disc is too short for the movie: "This disc holds 1 h 46 min of a movie that runs 2 h 59 min. It may be one of two discs."
-- The disc was copied as the other kind, and videos of the right length were not copied: "lazymkv took this disc for a movie and copied 2 of 7 videos." The answers: **Go on with what was copied.** / **Delete this copy and remember the show.** "Put the disc in again, and lazymkv copies the episodes." The second is today's `r`. A movie has the same two answers where a video that is long enough for it was not copied: "Another video on this disc is long enough to be the movie, but lazymkv did not copy it."
+- The disc was copied as the other kind, and videos of the right length were not copied: "lazymkv took this disc for a movie and did not copy 5 videos that could be episodes." The answers: **Go on with what was copied.** / **Delete this copy and remember the show.** "Put the disc in again, and lazymkv copies the episodes." The second is today's `r`. A movie has the same two answers where the disc was copied as a show and videos stayed on it that could be the movie. *Corrected 2026-12-30 (RF-E27):* where a longer video was not copied for any other reason, there is no such answer, since lazymkv would copy the same videos again. The page then only says so at the video (6.4): "Another video on this disc is long enough to be the movie, but lazymkv did not copy it."
 
 On a disc that was copied whole, the movie or show is always sent with the answer, also when it is lazymkv's guess that the user left as it is. Without it the engine asks the same question again after it took the videos. `lazymkvctl` does that for shows only today.
 
@@ -204,7 +206,7 @@ A card for each track. Where the document marks tracks as in doubt (a possible c
 | **Keep it and play it first.** | `default` |
 | **Keep it as a commentary.** People talk about the movie. *Only where the user keeps commentaries* | `commentary` |
 | **Leave it out.** It is a commentary: people talk about the movie. *Only where they are left out* | `commentary` |
-| **Leave it out.** | `drop` |
+| **Leave it out.** For any other reason. *The line only beside the one above* | `drop` |
 
 "Keep it as it is" is a line of its own because `keep`, when a user picks it for such a track, turns the track into the movie's own sound.
 
@@ -224,10 +226,10 @@ As 6.5, with three lines from each track, taken at the same moments of the movie
 |---|---|
 | **Keep it** as the usual subtitles. | `regular` |
 | **Keep it** as subtitles for the deaf and hard of hearing. | `sdh` |
-| **Keep it** for the parts in another language only. | `forced` |
+| **Keep it** only for the parts where people speak another language. | `forced` |
 | **Keep it** as further subtitles. *Only for a track that stands as such* | `special`, `further` |
 | **Keep it as a commentary.** / **Leave it out.** It is a commentary. *One of the two, as for sound* | `commentary` |
-| **Leave it out.** | `drop` |
+| **Leave it out.** For any other reason. *As for sound* | `drop` |
 
 **A group of episodes** with the same tracks is asked once, for sound and for subtitles: "These 6 episodes have the same tracks. Your answer goes for all of them." A button "Answer for each episode" makes a question of each.
 
@@ -322,7 +324,7 @@ All of these are additions. `v` stays 1, the document's format stays, and an old
 | What | Why |
 |---|---|
 | `core::review_flow`: takes a document; gives the questions in their order, each with its choices, what each does, and what is chosen already; takes an answer or refuses it with a named problem; says when the document has to be asked for again and with what; takes the new one and says which answers stayed; lists what would hold the disc again; and gives the request's payload with who decided. The movie or show of a disc that was copied whole is always part of the payload (6.1) | part 4 |
-| `lazymkvctl review` uses it. What it prints changes in two places, each a fault of today: it no longer asks about a file in the way of the movie that was just replaced by another, nor about one that a new episode, season or version has moved away from | one set of rules |
+| `lazymkvctl review` uses it. What it prints changes in two places, each a fault of today: it no longer asks about a file in the way of the movie that was just replaced by another, nor about one that a new episode, season or version has moved away from. *Built with three more:* it starts again when the job was decided again meanwhile, it sends the movie of a disc that was copied whole, and it says "movie" where it said "film" | one set of rules |
 | the document says for which movie or show, season and first episode it was built. For another movie than the job's it leaves out the old one's paths and files in the way | the old movie's paths are shown for the new one today, until a folder is answered |
 | facts beside each sentence of a point: which reason, which video, and its numbers and names. The same for a track (language, speakers, number of lines, what lazymkv made of it and why) and for why a finished job can't be changed | the page's words |
 | `core::review_words`: the page's sentences from the facts. Every reason, every answer and every problem has one, held by a test that goes through all of them | one place for words, readable as one list (TO-6) |
@@ -423,15 +425,15 @@ As with the set-up and the status page, you read all the page's texts as one lis
 
 | Document | Change |
 |---|---|
-| The spec, section 11 | "Preview" (the Play button); the stamp; who decided is `core::review_flow`'s |
+| The spec, section 11 | "Preview" (the Play button). *Done with the first pull request:* the stamp; who decided is `core::review_flow`'s |
 | The spec, section 13 | the preview that opens a player goes from 5b to 5a (RV-1). *Done with this design* |
-| The spec, 4.5 | `stamp`, `code` |
+| The spec, 4.5 | `stamp`, `code`. *Done with the first pull request* |
 | The app's design, 8.1 and TC-12 | "Delete this copy" (RV-2) and "Change something" under "Done today" (RV-3). *Done with this design* |
 | The app's design, 10 | a message about a question opens this page |
 | The app's design, 8.1 | "Answered. It goes on in a moment." (RC-14) |
 | The app's design, 13.5 and 15 | a question in the test (RV-4); the three pull requests. *Done with this design* |
 | The app's design, 14 | the page is not in the bar |
-| The phase 3 design, 6 | the document's facts and stamp |
+| The phase 3 design, 6 | the document's facts and stamp. *Done with the first pull request* |
 
 What is not marked as done changes with the pull request that builds it, not before.
 
