@@ -3143,7 +3143,7 @@ fn a_film_with_no_movies_folder_is_held_and_ripping_it_again_files_it() {
     h.settle();
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let told = format!(
-        "Synthetic Movie: no folder for films is set, so I could not file it. Set one, then: lazymkvctl review {id}"
+        "Synthetic Movie: no folder for movies is set, so I could not file it. Set one, then: lazymkvctl review {id}"
     );
     assert_eq!(held.expect("a held notification").message, told);
     let mut c = Client::open(&h);
@@ -3270,7 +3270,7 @@ fn a_folder_set_during_the_rip_is_named_by_the_hold_and_taken_by_the_approval() 
     h.settle();
     let held = h.notifications().into_iter().find(|n| matches!(n.event, NotifyEvent::NeedsReview { .. }));
     let told = format!(
-        "Synthetic Movie: no folder for films was set when this disc came in. One is set now, so this files it: \
+        "Synthetic Movie: no folder for movies was set when this disc came in. One is set now, so this files it: \
          lazymkvctl review {id}"
     );
     assert_eq!(held.expect("a held notification").message, told);

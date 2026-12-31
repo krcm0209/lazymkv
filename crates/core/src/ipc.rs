@@ -735,7 +735,8 @@ pub fn read_reply(line: &str) -> Result<Reply, String> {
 
 /// A job as the job list shows it (design part 9.3). `state` nests as `State` serialises, a `{"state": ...}` object.
 /// Every `Option` serialises as `null` and is never omitted (Ruling T7-a), except `episodes` (T42-R18),
-/// `expected_disc_out_unix`, `expected_in_library_unix` and `expected`. `answered` is left out when false.
+/// `expected_disc_out_unix`, `expected_in_library_unix`, `expected`, `plain` and `disc`. `answered` is left out when
+/// false.
 /// Def: T7. Use: T26, T28.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobSummary {
@@ -751,7 +752,8 @@ pub struct JobSummary {
     pub episodes: Option<String>,
     /// The disc's fingerprint.
     pub fingerprint: String,
-    /// The drive's ID the job runs on.
+    /// The drive's ID the job runs on. While its disc waits in line (`DiscPlace::InLine`) it is the drive which that
+    /// is in, and on which the job goes on.
     pub drive: String,
     /// When the job was created, in Unix seconds.
     pub created_unix: u64,
@@ -785,12 +787,32 @@ pub struct JobSummary {
     /// The expected times as one sentence in the engine's local time, or why there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
+    /// `sentence` in its parts. Absent where that is None, and from an engine that is older than the parts. Def and
+    /// use: the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain: Option<Plain>,
+    /// Where the job's disc is. Absent while it is in no drive, and from an engine that does not say. The record does
+    /// not hold it, so `job_summary` gives None. It can change without anything else of the job: a `job_update` says so
+    /// then too. Def and use: the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<DiscPlace>,
     /// Whether an answer to the job's sheet was taken and waits for its turn: the job is still held or filed and goes
     /// on by itself (RF-R5). Also true of a job that nobody answered, once the folder that a user named for another
     /// disc of its film or show set it free (RF-E8). It is kept in the owner thread's memory, never in the record, so
     /// `job_summary` gives false. Left out when false. Def: the review page's answers, task 2. Use: the desktop app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+}
+
+/// Where the disc of a job is, while it is in a drive. Def and use: the desktop app's status page, task 10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscPlace {
+    /// The engine has it for the job, which can go on with it.
+    In,
+    /// It was put in again and waits for its turn: behind the disc in work or a check of MakeMKV, or because the engine
+    /// is about to stop. The job goes on by itself when its turn comes.
+    InLine,
 }
 
 /// What the plan's notes say of titles: each title it left out (`title_left_out`), each label that names a cut
@@ -811,8 +833,10 @@ pub(crate) fn notes_on_titles(plan: &Plan) -> Vec<Noted> {
 /// title's `rip_reviews` and each title's `decision.reviews`, but not an extra's, which never holds a job; `class` and
 /// `message` are Some only when the state is `Failed` (Ruling T7-c); `title` is the plan's identity title (Ruling
 /// T7-d). `struggling` is false: the record does not hold the mark (T35-R12). `sentence` is None: its words are the
-/// engine's. So are the three expected keys, which take the measured speeds and a clock. `notes` are the record's,
-/// then `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's plan 3, Task 7.
+/// engine's, and so are those of `plain`. So are the three expected keys, which take the measured speeds and a clock,
+/// and `disc`, since only the engine knows what its drives hold.
+/// `notes` are the record's, then `notes_on_titles`. Def: T7. Use: T26. Changed: T35-4; the what-to-keep design's
+/// plan 3, Task 7.
 pub fn job_summary(record: &JobRecord) -> JobSummary {
     let mut reasons: Vec<ReviewReason> = record.plan.iter().flat_map(|plan| plan.reviews.iter().copied()).collect();
     let is_extra = |key: &str| record.plan.as_ref().is_some_and(|plan| plan.is_extra(key));
@@ -843,6 +867,8 @@ pub fn job_summary(record: &JobRecord) -> JobSummary {
         expected_disc_out_unix: None,
         expected_in_library_unix: None,
         expected: None,
+        plain: None,
+        disc: None,
         answered: false,
     }
 }
@@ -947,6 +973,10 @@ pub struct DriveSummary {
     pub state: DriveState,
     /// The disc's label, or None.
     pub label: Option<String>,
+    /// Its disc waits for its turn (`DiscPlace::InLine`), with a job or without one. Absent when it does not, and from
+    /// an engine that does not say. Def and use: the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_line: bool,
 }
 
 /// A disc that is in a drive and starts no job (the what-to-keep design, part 8).
@@ -1079,8 +1109,23 @@ pub struct SelfTestCheck {
     pub free_bytes: Option<u64>,
 }
 
+/// A message in its parts, for a program that has buttons in place of commands: neither `about` nor `said` holds one.
+/// Def: the desktop app's status page, task 10. Use: the engine's notifications and job summaries, the desktop app.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Plain {
+    /// What it is about, for a title: the movie or show, the disc's own name, its drive, or `lazymkv` for a message
+    /// about no disc.
+    pub about: String,
+    /// What happened and what to do, in whole sentences.
+    pub said: String,
+    /// The technical sentence, for whoever wants to know more. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+}
+
 /// Spec 12's notification: the event flattened (its `event` tag and fields) beside the job, the message and the time
-/// the engine adds. Every `Option` serialises as `null` (Ruling T7-a); `time` is Unix seconds (Ruling S42).
+/// the engine adds. Every `Option` serialises as `null` (Ruling T7-a), except `plain`; `time` is Unix seconds (Ruling
+/// S42).
 /// Def: T7. Use: T22.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Notification {
@@ -1099,6 +1144,10 @@ pub struct Notification {
     pub message: String,
     /// When the event happened, in Unix seconds.
     pub time: u64,
+    /// `message` in its parts. The engine always gives them; one that is older than the parts sent none. Def and use:
+    /// the desktop app's status page, task 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain: Option<Plain>,
 }
 
 /// What one channel did with a notification: one row of `test_message`'s answer, `{"channels": [..]}` (PU-3).
@@ -1735,6 +1784,7 @@ mod tests {
             name: name.map(str::to_string),
             state,
             label: label.map(str::to_string),
+            in_line: false,
         };
         Overview {
             settings: Settings::default(),
@@ -1842,7 +1892,7 @@ mod tests {
         assert_eq!(payload["drives"][1], json!({"drive": "E:", "name": null, "state": "empty", "label": null}));
         assert_eq!(serde_json::to_value(DriveState::Reading).unwrap(), json!("reading"));
         let notice = Notification { event: NotifyEvent::Failed { class: FailureClass::Unknown }, job_id: None,
-            fingerprint: None, title: None, drive: None, message: "made up".to_string(), time: 1 };
+            fingerprint: None, title: None, drive: None, message: "made up".to_string(), time: 1, plain: None };
         assert_eq!(pushed(Push::Notice(notice.clone())),
             ("notice".to_string(), serde_json::to_value(&notice).unwrap()));
         let reasons = [(StopReason::Stop, "stop"), (StopReason::Restart, "restart"), (StopReason::Update, "update")];
@@ -1912,6 +1962,66 @@ mod tests {
         let mut value = serde_json::to_value(&summary).unwrap();
         assert_eq!(value.as_object_mut().unwrap().remove("sentence"), Some(serde_json::Value::Null));
         assert_eq!(serde_json::from_value::<JobSummary>(value).unwrap(), summary);
+    }
+
+    /// An engine from before the parts leaves them out, and a summary or a notification without them has today's line.
+    #[test]
+    fn an_older_summary_reads_without_its_parts() {
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Scanned) };
+        let older = job_summary(&record(failed, Some("made up")));
+        assert_eq!(older.plain, None);
+        let text = serde_json::to_string(&older).unwrap();
+        assert!(text.ends_with(r#""filed_unix":null,"sentence":null}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), older);
+        let plain = |details: Option<&str>| Plain { about: "Marmalade Station".to_string(),
+            said: "Something went wrong.".to_string(), details: details.map(str::to_string) };
+        let newer = JobSummary { plain: Some(plain(Some("made up"))), ..older };
+        let text = serde_json::to_string(&newer).unwrap();
+        let last = concat!(r#""sentence":null,"plain":{"about":"Marmalade Station","said":"Something went wrong.","#,
+            r#""details":"made up"}}"#);
+        assert!(text.ends_with(last), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), newer);
+
+        let notice = Notification { event: NotifyEvent::Test, job_id: None, fingerprint: None, title: None, drive: None,
+            message: "made up".to_string(), time: 1, plain: Some(plain(None)) };
+        let text = serde_json::to_string(&notice).unwrap();
+        let last = r#""time":1,"plain":{"about":"Marmalade Station","said":"Something went wrong."}}"#;
+        assert!(text.ends_with(last), "{text}");
+        assert_eq!(serde_json::from_str::<Notification>(&text).unwrap(), notice);
+        let older = Notification { plain: None, ..notice };
+        let text = serde_json::to_string(&older).unwrap();
+        assert!(text.ends_with(r#""message":"made up","time":1}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Notification>(&text).unwrap(), older);
+    }
+
+    /// SP-E80. An older engine says nothing of a disc's place, and a job whose disc is in no drive has today's line.
+    /// The record does not hold the place, so a summary made here has none.
+    #[test]
+    fn an_older_summary_reads_without_its_disc() {
+        let older = job_summary(&record(State::Ripping, None));
+        assert_eq!(older.disc, None);
+        let text = serde_json::to_string(&older).unwrap();
+        assert!(text.ends_with(r#""filed_unix":null,"sentence":null}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), older);
+        for (place, said) in [(DiscPlace::In, "in"), (DiscPlace::InLine, "in_line")] {
+            let newer = JobSummary { disc: Some(place), ..older.clone() };
+            let text = serde_json::to_string(&newer).unwrap();
+            assert!(text.ends_with(&format!(r#""sentence":null,"disc":"{said}"}}"#)), "{text}");
+            assert_eq!(serde_json::from_str::<JobSummary>(&text).unwrap(), newer);
+        }
+    }
+
+    /// The same for a drive: the key is there only while its disc waits in line.
+    #[test]
+    fn a_drive_says_only_of_a_disc_in_line_that_it_waits() {
+        let drive = |in_line| DriveSummary { drive: "E:".to_string(), name: None, state: DriveState::Disc, label: None,
+            in_line };
+        let older = r#"{"drive":"E:","name":null,"state":"disc","label":null}"#;
+        let newer = r#"{"drive":"E:","name":null,"state":"disc","label":null,"in_line":true}"#;
+        for (in_line, text) in [(false, older), (true, newer)] {
+            assert_eq!(serde_json::to_string(&drive(in_line)).unwrap(), text);
+            assert_eq!(serde_json::from_str::<DriveSummary>(text).unwrap(), drive(in_line));
+        }
     }
 
     /// The what-to-keep design, part 8. An engine from before it sends neither key.
@@ -1990,14 +2100,14 @@ mod tests {
     fn a_notification_flattens_its_event() {
         let failed = Notification { event: NotifyEvent::Failed { class: FailureClass::Unknown }, job_id: None,
             fingerprint: None, title: None, drive: Some("tok0".to_string()),
-            message: "the volume could not be read".to_string(), time: 1_800_000_000 };
+            message: "the volume could not be read".to_string(), time: 1_800_000_000, plain: None };
         let text = serde_json::to_string(&failed).unwrap();
         assert_eq!(text, concat!(r#"{"event":"failed","class":"Unknown","job_id":null,"fingerprint":null,"title":null,"#,
             r#""drive":"tok0","message":"the volume could not be read","time":1800000000}"#));
         assert_eq!(serde_json::from_str::<Notification>(&text).unwrap(), failed);
         let waiting = Notification { event: NotifyEvent::Waiting { reason: WaitReason::Lookup },
             job_id: Some("abc-1".to_string()), fingerprint: Some("ABC".to_string()), title: None,
-            drive: Some("tok0".to_string()), message: "a lookup is pending".to_string(), time: 1 };
+            drive: Some("tok0".to_string()), message: "a lookup is pending".to_string(), time: 1, plain: None };
         let text = serde_json::to_string(&waiting).unwrap();
         assert!(text.starts_with(r#"{"event":"waiting","reason":"lookup","job_id":"abc-1""#), "{text}");
         assert_eq!(serde_json::from_str::<Notification>(&text).unwrap(), waiting);

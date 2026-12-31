@@ -1,6 +1,6 @@
 //! The app's side of its connection to the engine, as one plain value (Ruling SP-E46): what follows from each thing
-//! that happens, for all of `Linker`, `Picture` and `Asks` together. No thread, no clock and no Windows call is here:
-//! the caller feeds the events with the time and carries out the commands, as with `Shell`.
+//! that happens, for all of `Linker`, `Picture`, `Asks` and `Messages` together. No thread, no clock and no Windows
+//! call is here: the caller feeds the events with the time and carries out the commands, as with `Shell`.
 //!
 //! Three rules hold the parts together. What the engine tells counts only while the link is `Link::Live`. A press, and
 //! a Yes to a question, count only while the page has their button (SP-E38). And every answer belongs to one request:
@@ -12,15 +12,17 @@ use std::time::Duration;
 
 use lazymkv_core::ipc::{ClientKind, StopReason};
 use lazymkv_core::VERSION;
-use lazymkv_platform::RunError;
+use lazymkv_platform::{RunError, TrayMessage, TrayView};
 use serde_json::{json, Value};
 
 use crate::asks::{Asks, Do};
+use crate::icon::tray_view;
 use crate::incoming::Incoming;
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
-use crate::picture::Picture;
+use crate::messages::{Messages, WAIT_MS};
+use crate::picture::{asks, Picture};
 use crate::pipe::{Ids, Pipe, PipeEvent};
-use crate::status::{disc_of, status, NoTime, Press, Status};
+use crate::status::{disc_of, key_of, status, NoTime, Press, Status};
 use crate::times::Clock;
 
 /// How long until the next tick while the link is not `Link::Live`, or somebody looks at the times on the page.
@@ -49,6 +51,8 @@ pub enum Event {
     Close,
     /// The time of [`Command::TimeUpIn`] is over.
     TimeUp,
+    /// The time of [`Command::MessagesDueIn`] is over.
+    MessagesDue,
     /// The time of [`Command::TickIn`] is over. The first event of all is one too: the app then looks for the engine.
     Tick,
 }
@@ -68,6 +72,11 @@ pub enum Command {
     TickIn(Duration),
     /// Give [`Event::TimeUp`] after this time. No tick is needed any more.
     TimeUpIn(Duration),
+    /// Show this message from the icon.
+    Message(TrayMessage),
+    /// Give [`Event::MessagesDue`] after this time. This timer runs beside the one of the ticks, and it is over before
+    /// there is another.
+    MessagesDueIn(Duration),
     /// Write this into the log. It is the name of a state and nothing else.
     Log(&'static str),
     /// End the app now.
@@ -98,7 +107,7 @@ enum End {
     Over,
 }
 
-/// The connection to the engine, and all that the page shows of it.
+/// The connection to the engine, all that the page shows of it, and the messages that Windows is to show.
 #[derive(Debug)]
 pub struct Session {
     linker: Linker,
@@ -116,6 +125,9 @@ pub struct Session {
     window_open: bool,
     /// How long the timer of the next tick was told to wait. None once it is over.
     timer: Option<Duration>,
+    messages: Messages,
+    /// Whether the timer of the messages runs.
+    messages_timer: bool,
     end: End,
 }
 
@@ -131,6 +143,8 @@ impl Default for Session {
             boxes: BTreeMap::new(),
             window_open: false,
             timer: None,
+            messages: Messages::new(),
+            messages_timer: false,
             end: End::NotAsked,
         }
     }
@@ -147,6 +161,17 @@ impl Session {
         let mut pending = self.asks.pending().clone();
         pending.extend(self.linker.waiting().map(Press::Link));
         status(self.linker.link(), &self.picture, &pending, clock, now_unix)
+    }
+
+    /// The icon beside the clock at that moment. Before the first event it says that the app looks for the engine.
+    pub fn tray(&self, clock: &dyn Clock, now_unix: u64) -> TrayView {
+        tray_view(self.linker.link(), &self.picture, clock, now_unix)
+    }
+
+    /// The key of what the page has of `job` at that moment, None when it has nothing of it.
+    pub fn key_of(&self, job: &str, now_unix: u64) -> Option<String> {
+        // No key depends on how a time is written.
+        key_of(job, &self.status(&NoTime, now_unix), &self.picture)
     }
 
     /// What there is to do after `event`, which came at `now_unix`, in this order. Nothing after [`Command::End`].
@@ -179,12 +204,17 @@ impl Session {
             }
             Event::Close => self.close(),
             Event::TimeUp => Vec::new(),
+            Event::MessagesDue => {
+                self.messages_timer = false;
+                self.messages.due(in_ms(now_unix)).into_iter().map(Command::Message).collect()
+            }
             Event::Tick => {
                 self.timer = None;
                 self.link(LinkEvent::Tick, now_unix)
             }
         };
         if matches!(self.end, End::NotAsked) {
+            commands.extend(self.next_message(now_unix));
             commands.extend(self.next_tick());
         }
         commands
@@ -240,6 +270,19 @@ impl Session {
         // The link first: a snapshot is what makes it live. The one of a connection that the link gave up does not.
         let commands = heard.map_or_else(Vec::new, |heard| self.link(LinkEvent::Came(heard), now_unix));
         if *self.linker.link() == Link::Live {
+            match &incoming {
+                Incoming::Notice(notice) => {
+                    // The snapshot, with the settings in it, is what the engine sends first. So they are known here,
+                    // also for the messages it kept for the app and sends after the answer to hello.
+                    let overview = self.picture.overview();
+                    let windows_on = overview.is_some_and(|overview| overview.settings.messages.windows);
+                    let misses_disc = notice.job_id.as_deref().is_some_and(|job| self.picture.misses_disc(job));
+                    self.messages.take(notice, windows_on, misses_disc, in_ms(now_unix));
+                }
+                Incoming::Job(update) if !asks(&update.summary) => self.messages.answered(&update.summary.id),
+                Incoming::Snapshot(snapshot) => self.messages.compare(&snapshot.jobs),
+                _ => {}
+            }
             self.picture.take(incoming, now_unix);
         }
         commands
@@ -319,6 +362,15 @@ impl Session {
         vec![Command::End]
     }
 
+    /// Sets the timer of the messages while one waits and none runs. The next message is then due when it is over, or
+    /// later. No wait is longer than that of a message that has just come, whatever the PC's clock does.
+    fn next_message(&mut self, now_unix: u64) -> Option<Command> {
+        let due = self.messages.next_due().filter(|_| !self.messages_timer)?;
+        self.messages_timer = true;
+        let wait = due.saturating_sub(in_ms(now_unix)).min(WAIT_MS);
+        Some(Command::MessagesDueIn(Duration::from_millis(wait)))
+    }
+
     /// Sets the timer again when it is over, or when the next tick has to come sooner than it was told. One timer and
     /// one tick for each time it is over: so there is never a burst, whatever the PC's clock does.
     fn next_tick(&mut self) -> Option<Command> {
@@ -330,6 +382,11 @@ impl Session {
         self.timer = Some(wait);
         Some(Command::TickIn(wait))
     }
+}
+
+/// `unix` in milliseconds.
+fn in_ms(unix: u64) -> u64 {
+    unix.saturating_mul(1000)
 }
 
 /// Whether nothing more is to be waited for after the `ui_quit` of the number `quit`: its answer is there, whatever it
@@ -379,16 +436,17 @@ pub fn answer_without_work(command: LinkCommand) -> Option<LinkEvent> {
 mod tests {
     use lazymkv_core::check_text::CheckCode;
     use lazymkv_core::ipc::{
-        parse_request, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Progress, Request, SelfTest,
-        Snapshot, PROTOCOL_VERSION,
+        parse_request, DiscPlace, DriveState, Envelope, JobSummary, JobUpdate, Notification, Overview, Plain, Progress,
+        Request, SelfTest, Snapshot, PROTOCOL_VERSION,
     };
-    use lazymkv_core::job::{FailureClass, NotifyEvent, State};
-    use lazymkv_platform::{ConnectError, TaskState};
+    use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
+    use lazymkv_platform::{ConnectError, TaskState, TrayIcon};
 
     use super::*;
     use crate::link::LinkPress;
     use crate::samples::{
-        all_well, at, drive, failed, filed, job, lighthouse, SampleClock, E, HARBOUR, KETTLES, LABEL, LIGHTHOUSE,
+        all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
+        LIGHTHOUSE,
     };
     use crate::status::{news, Body, Entry};
     use crate::words;
@@ -416,7 +474,7 @@ mod tests {
 
         /// The same, while the disc of the lighthouse is copied.
         fn copying() -> App {
-            App::connected(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)])
+            App::connected(with_the_disc_in(), vec![with_disc(lighthouse(at(18, 50), State::Ripping))])
         }
 
         /// The app is connected to an engine of another version, which has no work.
@@ -537,6 +595,37 @@ mod tests {
         ]
     }
 
+    /// A message about the disc of the lighthouse, as the engine sends it.
+    fn told(event: NotifyEvent, said: &str) -> Incoming {
+        Incoming::Notice(Box::new(Notification {
+            event,
+            job_id: Some("lighthouse".into()),
+            fingerprint: None,
+            title: Some(LIGHTHOUSE.into()),
+            drive: Some(E.into()),
+            message: format!("{LIGHTHOUSE}: {said} Type: lazymkvctl"),
+            time: at(19, 1),
+            plain: Some(Plain { about: LIGHTHOUSE.into(), said: said.into(), details: None }),
+        }))
+    }
+
+    fn disc_out() -> Incoming {
+        told(NotifyEvent::DiscDone, "The disc is out.")
+    }
+
+    fn asked() -> Incoming {
+        told(NotifyEvent::NeedsReview { reasons: Vec::new() }, "Which movie is it?")
+    }
+
+    /// The message about the lighthouse's disc that Windows shows.
+    fn message(text: &str) -> Command {
+        Command::Message(TrayMessage { title: LIGHTHOUSE.into(), text: text.into(), tag: "lighthouse".into() })
+    }
+
+    fn due_in(seconds: u64) -> Command {
+        Command::MessagesDueIn(Duration::from_secs(seconds))
+    }
+
     fn copied_before() -> Incoming {
         Incoming::Notice(Box::new(Notification {
             event: NotifyEvent::AlreadyRipped,
@@ -546,6 +635,7 @@ mod tests {
             drive: Some(E.into()),
             message: "This disc was copied before, so it comes out again.".into(),
             time: at(19, 1),
+            plain: None,
         }))
     }
 
@@ -582,6 +672,27 @@ mod tests {
         assert_eq!(session.on(Event::Tick, at(19, 0)), looks);
     }
 
+    /// The icon follows every event, also while the window is closed.
+    #[test]
+    fn the_icon_says_what_the_engine_told_last() {
+        let icon = |app: &App| {
+            let view = app.session.tray(&SampleClock, app.now);
+            (view.icon, view.tooltip)
+        };
+        let checking = (TrayIcon::Ready, "lazymkv: Checking what your discs are doing".to_string());
+        assert_eq!(icon(&App { session: Session::new(), now: 0 }), checking);
+        let mut app = App::copying();
+        assert_eq!(icon(&app), (TrayIcon::Working, "The Paper Lighthouse: 0%".into()));
+        app.job(JobSummary { title: Some(KETTLES.into()), ..lighthouse(app.now, State::Ripping) });
+        assert_eq!(icon(&app), (TrayIcon::NeedsYou, "Needs you: Seven Quiet Kettles".into()));
+        app.stops(StopReason::Stop);
+        assert_eq!(icon(&app), (TrayIcon::CannotWork, "Cannot work: open to see why".into()));
+        app.connects(all_well(), Vec::new());
+        assert_eq!(icon(&app), (TrayIcon::Ready, "Ready for a disc".into()));
+        app.stops(StopReason::Update);
+        assert_eq!(icon(&app), (TrayIcon::Ready, "lazymkv is being updated".into()));
+    }
+
     #[test]
     fn it_says_hello_and_then_shows_what_the_engine_has() {
         let mut app = App::starts();
@@ -592,7 +703,8 @@ mod tests {
         // Hello has an answer like every request, and nothing follows from it.
         assert_eq!(app.came(answer(1, Ok(Value::Null))), []);
 
-        let snapshot = Snapshot { jobs: vec![lighthouse(at(18, 50), State::Ripping)], overview: with_the_disc_in() };
+        let copied = with_disc(lighthouse(at(18, 50), State::Ripping));
+        let snapshot = Snapshot { jobs: vec![copied], overview: with_the_disc_in() };
         assert_eq!(app.came(Incoming::Snapshot(Box::new(snapshot))), [Command::Log("connected")]);
         assert!(app.page().sign.lit && app.shows(LIGHTHOUSE));
     }
@@ -612,7 +724,7 @@ mod tests {
         let messages = || {
             vec![
                 Incoming::Overview(Box::new(with_the_disc_in())),
-                changed(lighthouse(at(19, 0), State::Ripping)),
+                changed(with_disc(lighthouse(at(19, 0), State::Ripping))),
                 Incoming::Progress(progress.clone()),
                 Incoming::SelfTest(SelfTest { checks: Vec::new(), finished_unix: Some(at(19, 0)) }),
                 copied_before(),
@@ -638,6 +750,223 @@ mod tests {
             live.came(message.clone());
             assert_ne!(live.session.picture, before, "{message:?}");
         }
+    }
+
+    /// SP-R26: the question comes a second after the disc, and both are one message.
+    #[test]
+    fn a_message_of_the_engine_is_shown_after_five_seconds() {
+        let mut app = App::connected(all_well(), Vec::new());
+        assert_eq!(app.came(disc_out()), [due_in(5)]);
+        assert_eq!(app.came(asked()), []); // one timer is enough
+        app.now += 3;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out. Which movie is it?")]);
+        assert_eq!(app.on(Event::MessagesDue), []);
+        // The next one has its own five seconds.
+        assert_eq!(app.came(asked()), [due_in(5)]);
+    }
+
+    /// The app's clock has whole seconds, so what comes 4.1 seconds after the first can read as five.
+    #[test]
+    fn a_text_that_comes_just_before_the_message_is_shown_joins_it() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(disc_out());
+        app.now += 4;
+        assert_eq!(app.came(asked()), []);
+        // The timer is over in the same second.
+        assert_eq!(app.session.on(Event::MessagesDue, app.now), [message("The disc is out. Which movie is it?")]);
+    }
+
+    #[test]
+    fn a_message_that_came_later_is_shown_later() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(copied_before());
+        app.now += 1;
+        assert_eq!(app.came(disc_out()), []);
+        app.now += 2;
+        let commands = app.on(Event::MessagesDue);
+        let [Command::Message(first), next] = &commands[..] else { panic!("{commands:?}") };
+        assert_eq!((first.title.as_str(), first.tag.as_str(), next), (HARBOUR, "harbour", &due_in(2)));
+        // The timer is a moment early by the PC's clock.
+        assert_eq!(app.on(Event::MessagesDue), [due_in(1)]);
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    /// Whatever the clock says, nobody waits for a message longer than five seconds.
+    #[test]
+    fn a_clock_that_was_set_back_makes_no_long_wait() {
+        let mut app = App::connected(all_well(), Vec::new());
+        app.came(disc_out());
+        app.now -= 3600;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    #[test]
+    fn with_windows_messages_switched_off_none_is_shown() {
+        let mut off = all_well();
+        off.settings.messages.windows = false;
+        let mut app = App::connected(off, Vec::new());
+        assert_eq!(app.came(disc_out()), []);
+        assert_eq!(app.on(Event::MessagesDue), []);
+        // The engine says at once that the switch is on.
+        app.came(Incoming::Overview(Box::new(all_well())));
+        assert_eq!(app.came(asked()), [due_in(5)]);
+    }
+
+    /// Of a job that goes on nobody has to know, unless it needs its disc and that is in no drive (SP-E95). The engine
+    /// tells of it before it sends the job's new state.
+    #[test]
+    fn a_job_that_goes_on_is_told_of_only_while_its_disc_is_missing() {
+        let waits_for = |state| lighthouse(at(18, 50), State::AwaitingShare { return_to: Box::new(state) });
+        let missing = waits_for(State::Ripping);
+        let again = "I can go on. Put the disc in again.";
+        for (what, job, said, shown) in [
+            ("missing", missing.clone(), again, vec![message(again)]),
+            ("in", with_disc(missing.clone()), "I am going on again.", vec![]),
+            ("in line", JobSummary { disc: Some(DiscPlace::InLine), ..missing }, again, vec![]),
+            ("not needed", waits_for(State::Remuxing), "I am going on again.", vec![]),
+        ] {
+            let mut app = App::connected(all_well(), vec![job]);
+            // What the job waited for is no longer true, whatever comes in its place.
+            app.came(told(NotifyEvent::Waiting { reason: WaitReason::Share }, "I cannot reach the network share."));
+            app.came(told(NotifyEvent::Resumed, said));
+            app.now += 5;
+            assert_eq!(app.on(Event::MessagesDue), shown, "{what}");
+        }
+    }
+
+    /// SP-E100: a message is shown some seconds after the engine asked, and would then call somebody to a question that
+    /// has its answer.
+    #[test]
+    fn a_question_that_was_answered_is_not_shown_any_more() {
+        let in_work = lighthouse(at(18, 50), State::Inspecting);
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let answered = JobSummary { answered: true, ..held.clone() };
+        let goes_on = lighthouse(at(18, 50), State::Remuxing);
+        let (out, both) = ("The disc is out.", "The disc is out. Which movie is it?");
+        for (what, then, shown) in [
+            // The engine tells of the question before it sends the job's new state.
+            ("just asked", vec![], both),
+            ("still asked", vec![held.clone()], both),
+            ("answered", vec![held.clone(), answered.clone()], out),
+            ("it goes on", vec![held.clone(), answered.clone(), goes_on.clone()], out),
+            ("it goes on at once", vec![held.clone(), goes_on], out),
+            // Whoever answered is at the PC, and the page asks again.
+            ("the answer could not be saved", vec![held.clone(), answered.clone(), held.clone()], out),
+        ] {
+            let mut app = App::connected(all_well(), vec![in_work.clone()]);
+            app.came(disc_out());
+            app.came(asked());
+            for job in then {
+                app.job(job);
+            }
+            app.now += 5;
+            assert_eq!(app.on(Event::MessagesDue), [message(shown)], "{what}");
+        }
+        // With nothing else to say there is no message. A later question has one again.
+        let mut app = App::connected(all_well(), vec![in_work]);
+        app.came(asked());
+        app.job(answered);
+        app.now += 5;
+        assert_eq!(app.on(Event::MessagesDue), []);
+        app.came(asked());
+        app.job(held);
+        app.now += 5;
+        assert_eq!(app.on(Event::MessagesDue), [message("Which movie is it?")]);
+    }
+
+    /// The app hears nothing of the jobs until it is connected again. The snapshot then says how they are.
+    #[test]
+    fn what_is_over_when_the_app_is_connected_again_is_not_shown() {
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let answered = JobSummary { answered: true, ..held.clone() };
+        let goes_on = || lighthouse(at(18, 50), State::Remuxing);
+        let waits = lighthouse(at(18, 50), State::AwaitingSpace { return_to: Box::new(State::Remuxing) });
+        let no_room = || told(NotifyEvent::Waiting { reason: WaitReason::Space }, "There is not enough free space.");
+        let (out, question) = ("The disc is out.", "The disc is out. Which movie is it?");
+        let wait = "The disc is out. There is not enough free space.";
+        for (what, said, before, now, shown) in [
+            ("still asked", asked(), held.clone(), vec![held.clone()], question),
+            ("answered", asked(), held.clone(), vec![answered], out),
+            ("the question is over", asked(), held.clone(), vec![goes_on()], out),
+            ("its job is gone", asked(), held, vec![], out),
+            ("still waits", no_room(), waits.clone(), vec![waits.clone()], wait),
+            ("the wait is over", no_room(), waits.clone(), vec![goes_on()], out),
+            ("the job that waited is gone", no_room(), waits, vec![], out),
+        ] {
+            let mut app = App::connected(all_well(), vec![goes_on()]);
+            app.came(disc_out());
+            app.came(said);
+            app.job(before);
+            app.lost();
+            app.connects(all_well(), now);
+            assert_eq!(app.on(Event::MessagesDue), [message(shown)], "{what}");
+        }
+    }
+
+    /// The engine hands over what it kept for the app after the `ok` of its hello, and the snapshot is always before
+    /// that: it is the first thing that the engine sends to anybody.
+    #[test]
+    fn a_message_that_the_engine_kept_for_the_app_is_shown() {
+        let mut app = App::starts();
+        app.on(Event::Pipe(PipeEvent::Connected));
+        app.came(Incoming::Snapshot(Box::new(Snapshot { jobs: Vec::new(), overview: all_well() })));
+        app.came(answer(1, Ok(Value::Null)));
+        let said = "lazymkv stopped by itself and was started again.";
+        let kept = Notification {
+            event: NotifyEvent::EngineRestarted,
+            job_id: None,
+            fingerprint: None,
+            title: None,
+            drive: None,
+            message: said.into(),
+            time: at(19, 0),
+            plain: Some(Plain { about: words::NAME.into(), said: said.into(), details: None }),
+        };
+        assert_eq!(app.came(Incoming::Notice(Box::new(kept))), [due_in(5)]);
+        app.now += 4;
+        let shown = TrayMessage { title: "lazymkv".into(), text: said.into(), tag: String::new() };
+        assert_eq!(app.on(Event::MessagesDue), [Command::Message(shown)]);
+    }
+
+    /// What the engine said stays true when it goes.
+    #[test]
+    fn a_loss_takes_no_message_back() {
+        let mut app = App::copying();
+        app.came(disc_out());
+        app.lost();
+        app.now += 3;
+        assert_eq!(app.on(Event::MessagesDue), [message("The disc is out.")]);
+    }
+
+    /// The user has closed the icon, and was told that the messages stop.
+    #[test]
+    fn an_app_that_ends_shows_no_message() {
+        let mut app = App::copying();
+        app.came(disc_out());
+        app.on(Event::Close);
+        assert_eq!((app.on(Event::MessagesDue), app.came(asked())), (vec![], vec![]));
+        assert_eq!(app.on(Event::TimeUp), [Command::End]);
+        assert_eq!(app.on(Event::MessagesDue), []);
+
+        // The same before an update, where the app ends by itself.
+        let mut app = App::copying();
+        app.came(Incoming::Stopping(StopReason::Update));
+        app.came(disc_out());
+        app.lost();
+        let commands: Vec<Command> = (0..4).flat_map(|_| app.on(Event::Tick)).collect();
+        assert_eq!(commands.last(), Some(&Command::End));
+        assert_eq!(app.on(Event::MessagesDue), []);
+    }
+
+    #[test]
+    fn a_message_leads_to_what_the_page_has_of_its_job() {
+        let held = lighthouse(at(18, 50), State::NeedsReview { held: Held::DispositionGate });
+        let mut app = App::connected(all_well(), vec![held, filed("harbour", HARBOUR, None, at(16, 12))]);
+        app.came(copied_before());
+        let found = |app: &App| ["lighthouse", "harbour"].map(|job| app.session.key_of(job, app.now));
+        assert_eq!(found(&app), [Some("lighthouse".into()), Some("disc E:".into())]);
+        app.lost();
+        assert_eq!(found(&app), [None, None]);
     }
 
     /// The app gave the connection up after half a minute, and its snapshot was in the channel already.
@@ -836,7 +1165,7 @@ mod tests {
     fn a_box_that_still_stands_answers_the_newer_question() {
         let again = |app: &mut App| {
             app.lost();
-            app.connects(with_the_disc_in(), vec![lighthouse(at(18, 50), State::Ripping)]);
+            app.connects(with_the_disc_in(), vec![with_disc(lighthouse(at(18, 50), State::Ripping))]);
         };
         let mut app = App::copying();
         app.asks(stop());
@@ -946,14 +1275,16 @@ mod tests {
         let mut overview = with_the_disc_in();
         overview.drives.push(drive("F:", DriveState::Disc, None));
         let copied = JobSummary { drive: "F:".into(), ..job("kettles", Some(KETTLES), at(18, 40), State::Ripping) };
-        let mut app = App::connected(overview.clone(), vec![copied, broken]);
+        let mut app = App::connected(overview.clone(), vec![with_disc(copied), with_disc(broken.clone())]);
         let asked = app.sends(Press::TryAgain("lighthouse".into()));
         app.came(answer(asked, Ok(Value::Null)));
         let said = |app: &App| app.entry("lighthouse").expect("its entry").said;
         assert_eq!(said(&app), "It failed. lazymkv tries this one again when the work before it is done.");
+        app.job(broken);
+        assert_eq!(said(&app), "It failed.");
         overview.drives[0] = drive(E, DriveState::Empty, None);
         app.came(Incoming::Overview(Box::new(overview)));
-        assert_eq!(said(&app), "It failed. Put the disc in again.");
+        assert_eq!(said(&app), "It failed.");
     }
 
     /// Of a disc that waits for something else the engine's own sentence says what it waits for (SP-E68).
@@ -1221,7 +1552,7 @@ mod tests {
 
         // A disc comes in and is copied.
         app.came(Incoming::Overview(Box::new(with_the_disc_in())));
-        app.job(job("lighthouse", Some(LIGHTHOUSE), app.now, State::Ripping));
+        app.job(with_disc(job("lighthouse", Some(LIGHTHOUSE), app.now, State::Ripping)));
         app.came(Incoming::Progress(Progress {
             job: "lighthouse".into(),
             step: "RipTitle".into(),
@@ -1243,7 +1574,7 @@ mod tests {
         assert!(!app.page().sign.lit);
         app.now += 1;
         assert_eq!(app.on(Event::Tick), [Command::Link(LinkCommand::Connect), Command::TickIn(SOON)]);
-        let copied = lighthouse(at(18, 50), State::Ripping);
+        let copied = with_disc(lighthouse(at(18, 50), State::Ripping));
         assert_eq!(app.connects(with_the_disc_in(), vec![copied]), [Command::Log("connected")]);
         assert_eq!(app.page().sign.title, LIGHTHOUSE);
 
@@ -1253,7 +1584,7 @@ mod tests {
         let (id, _) = sent(&commands[0]);
         assert!(app.shows(words::BUTTON_STOPPING));
         assert_eq!(app.came(answer(id, Ok(Value::Null))), []);
-        app.job(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping)));
+        app.job(with_disc(lighthouse(app.now, failed(FailureClass::Unknown, State::Ripping))));
         assert!(!app.page().offers(&stop()));
 
         // The end: the window goes, and the icon is closed.

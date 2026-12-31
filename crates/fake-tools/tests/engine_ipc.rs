@@ -2349,7 +2349,7 @@ fn a_held_half_films_message_says_how_much_of_the_film_the_disc_holds() {
     let held = h.notifications().into_iter().filter(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
     let held: Vec<String> = held.map(|sent| sent.message).collect();
     let told = format!(
-        "Synthetic Movie: This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs. \
+        "Synthetic Movie: This disc holds 1 h 59 min of a movie that runs 2 h 59 min. It may be one of two discs. \
          Answer with: lazymkvctl review {id}"
     );
     assert_eq!(held, [told]);
@@ -3707,8 +3707,9 @@ fn test_message_sends_one_message_and_says_what_each_channel_did() {
     assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL]);
     let mut body: Value = serde_json::from_slice(&posts[0].2).unwrap();
     assert!(body.as_object_mut().unwrap().remove("time").is_some_and(|time| time.is_u64()));
+    let told = "This is a test message from lazymkv. If you can read it, messages reach you here.";
     assert_eq!(body, json!({"event": "test", "job_id": null, "fingerprint": null, "title": null, "drive": null,
-        "message": "This is a test message from lazymkv. If you can read it, messages reach you here."}));
+        "message": told, "plain": {"about": "lazymkv", "said": told}}));
     assert!(!h.engine_log().contains("was not delivered"), "{}", h.engine_log());
 
     h.secrets().set("webhook_url", HOOK_URL).unwrap();

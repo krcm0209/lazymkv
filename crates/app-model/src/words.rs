@@ -26,6 +26,14 @@ pub const CLOSE: &str = "Close";
 pub const MENU_OPEN: &str = "Open lazymkv";
 /// The icon's menu: end the app, not the engine.
 pub const MENU_CLOSE: &str = "Close this icon (discs still work)";
+/// The icon's tooltip while no disc is in a drive and nothing needs the user. For a disc it is [`NEW_STATE`].
+pub const ICON_READY: &str = "Ready for a disc";
+/// A row of the tooltip: what is first in "Waiting for you" and goes on only when somebody does something.
+pub const ICON_NEEDS_YOU: &str = "Needs you: {title}";
+/// The tooltip while the engine does not run or cannot be reached, and until the set-up is finished.
+pub const ICON_CANNOT_WORK: &str = "Cannot work: open to see why";
+/// A plain line in the icon's menu, below the disc that is copied.
+pub const MENU_DISC_OUT: &str = "Disc comes out at about {time}";
 /// Asked before the icon is closed.
 pub const CLOSE_QUESTION: &str =
     "Discs still work. Windows messages stop until you open lazymkv again or sign in again. Close the icon?";
@@ -90,8 +98,10 @@ pub const SMALL_MOMENT: &str = "One moment";
 
 /// The title on the sign: no disc is in a drive.
 pub const TITLE_NO_DISC: &str = "Put a disc in";
-/// A disc is copied.
-pub const TITLE_DISC_OUT: &str = "Take the disc out";
+/// A disc is copied and has come out. It stays true once the disc was taken, which no program can know of every drive.
+pub const TITLE_DISC_OUT: &str = "The disc is out";
+/// A disc is copied, and the drive did not let it go.
+pub const TITLE_TAKE_OUT: &str = "Take the disc out";
 /// The set-up is not finished.
 pub const TITLE_SET_UP: &str = "Finish the set-up first";
 /// No engine is there.
@@ -154,6 +164,8 @@ pub const LINE_NOT_COPIED: &str = "Could not be copied";
 pub const LINE_STOPPED: &str = "You stopped this copy";
 /// lazymkv could not read the disc, or does not know its kind.
 pub const LINE_NOT_TAKEN: &str = "lazymkv does not copy this disc";
+/// The disc is in a drive and waits there until the engine comes to it, and nothing else tells of it (SP-E88).
+pub const LINE_IN_LINE: &str = "This disc waits for its turn";
 /// The disc is in a drive, and nothing tells of it.
 pub const LINE_NOTHING: &str = "Nothing happens with this disc right now";
 /// The set-up is not finished.
@@ -224,7 +236,7 @@ pub const NO_ESTIMATE: &str = "no estimate yet";
 /// Under the bulbs, before the first share of the copy.
 pub const NOTE_JUST_STARTED: &str = "The copy has just started.";
 /// Under the bulbs; `{when}` is [`IN_ABOUT_MINUTES`] or [`IN_A_FEW_MINUTES`].
-pub const NOTE_COPIED: &str = "{percent}% copied. You can take the disc out {when}.";
+pub const NOTE_COPIED: &str = "{percent}% copied. The disc comes out {when}.";
 /// Under the bulbs, while the engine has no time for the disc.
 pub const NOTE_NO_ESTIMATE: &str = "{percent}% copied. There is no estimate yet for the disc.";
 /// Under the bulbs, while the drive reads badly.
@@ -270,15 +282,19 @@ pub const CARD_WAITING: &str = "Waiting for you";
 pub const WAITING_NONE: &str = "Nothing. If lazymkv is not sure about a disc, it asks you here.";
 /// Below what waits, when it is a question and stops no other disc.
 pub const WAITING_BELOW: &str = "Other discs go on while this one waits.";
+/// Beside a title, in the place of its question, from the user's answer until lazymkv goes on with that disc (SP-E85).
+pub const ANSWERED: &str = "Answered. It goes on in a moment.";
+/// Beside a title whose copy failed or was stopped, once a younger copy of the same disc is there (SP-E103).
+pub const EARLIER_TRY: &str = "This is an earlier try. The disc was put in again after it.";
 /// Beside a title whose copy stopped since its disc is not in the drive.
 pub const WAITING_FOR_DISC: &str = "Put the disc in again. lazymkv goes on with it.";
-/// After the engine's sentence on a failed copy, when its disc is not in the drive.
-pub const DISC_FIRST: &str = "Put the disc in again.";
 /// After the engine's sentence on a failed copy, in the place of [`BUTTON_TRY_AGAIN`], once that was pressed and the
 /// work on another disc comes first (SP-E68).
 pub const WAITING_FOR_TURN: &str = "lazymkv tries this one again when the work before it is done.";
 /// Beside a disc that was copied before, once the user chose [`BUTTON_COPY_AGAIN`].
 pub const WAITING_FOR_COPY: &str = "Put the disc in again. lazymkv then copies it once more.";
+/// The title of a new question on what to keep that came with an update; what is new stands beside it (SP-E81).
+pub const KEEP_NEWS_TITLE: &str = "What to keep";
 /// The title of a setting that is wrong; the engine's reason stands beside it.
 pub const A_SETTING: &str = "A setting";
 /// The titles of the folders in which the last check found a problem.
@@ -469,7 +485,7 @@ mod tests {
     #[test]
     fn a_sentence_is_filled_in_one_pass() {
         let places = [("percent", "62"), ("when", "in a few minutes")];
-        assert_eq!(filled(NOTE_COPIED, &places), "62% copied. You can take the disc out in a few minutes.");
+        assert_eq!(filled(NOTE_COPIED, &places), "62% copied. The disc comes out in a few minutes.");
         // A title is somebody else's text: what looks like a place in it is none (SP-E27).
         let places = [("title", "{state} {title} {"), ("state", "Copying")];
         assert_eq!(filled(NEW_STATE, &places), "{state} {title} {: Copying");

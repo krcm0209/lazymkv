@@ -3,7 +3,11 @@
 # through scripts/box.sh, after a release build:
 #   scripts/box.sh cargo build --workspace --locked --release
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 [-Data DIR] [-AcceptWritableBuild]'
-# or, to run a release zip's own tree rather than the build's six programs (pull request 7's notes, call 10):
+# The desktop app, lazymkv.exe, is a workspace of its own, which that command does not build. It is copied from the
+# release folder when it is there, and the script prints that file's time. Build it again before each deploy, without
+# the feature demo, since an old app or a trial one would be copied just the same:
+#   scripts/box.sh cargo build --manifest-path crates/ui/Cargo.toml --locked --release
+# or, to run a release zip's own tree rather than the build's programs (pull request 7's notes, call 10):
 #   scripts/box.sh 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts\engine-task.ps1 -Zip FILE -Sha256 HEX
 #     [-Data DIR] [-AcceptWritableBuild]'
 # where FILE is the release workflow's lazymkv-<version>-windows-x64.zip and HEX the zip's line in the SHA256SUMS the
@@ -12,9 +16,12 @@
 # resources folder. It registers a task and sets an access list, which are standing changes: run it only after the
 # owner's yes. DIR is a full local folder path below a drive's root, such as D:\lazymkv-data, with no space, quote or
 # percent sign, outside C:\lazymkv (neither in the run folder or a build tree nor holding one) and in a folder that
-# exists; the script refuses any other before it changes anything. The last line is "ENGINE-TASK-DONE status=ok|error"
-# and the exit code 0 or 1. It writes no account name, so it never prints -Zip's own path, which may lie in the owner's
-# profile.
+# exists; the script refuses any other before it changes anything, and it refuses too while a lazymkv.exe runs from the
+# run folder, since lazymkvctl stop leaves the app open. The engine starts the desktop app only when no ordinary program
+# could change C:\lazymkv, the run folder's parent (SH-R13). Where one could, the script says so once the app is in
+# place, also with -AcceptWritableBuild (SP-E105): the icon then comes only when the user opens the app. The last line
+# is "ENGINE-TASK-DONE status=ok|error" and the exit code 0 or 1. It writes no account name, so it never prints -Zip's
+# own path, which may lie in the owner's profile.
 param(
     [string]$Data = '',
     [switch]$AcceptWritableBuild,
@@ -39,17 +46,21 @@ $trees = (Split-Path $run), 'C:\lazymkv\src', 'C:\lazymkv\target'
 # lazymkv-menu-launch.exe, the menu launcher (MR4-R13). A launcher copied from a build of the whole workspace is good
 # for a developer's own runtime file, never for a proof. A deploy of these programs copies no menu runtime.
 $required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe', 'lazymkv-menu.exe', 'lazymkv-menu-launch.exe'
+# The desktop app, which the engine starts when it is beside it. A build has it only when crates/ui was built too.
+$desktop = 'lazymkv.exe'
+# Every program that this script may put into the run folder itself, and so every one it knows and removes there.
+$loose = @($required) + $desktop
 # SYSTEM, Administrators, and CREATOR OWNER, which grants only to whoever creates an object below.
 $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0'
 # Ruling W17's write rights (add a file or write data, add a folder or append, delete a child, delete, change the
 # access list, take ownership), with GENERIC_WRITE and GENERIC_ALL, which entries for what is created below carry.
 $writeMask = 0x500D0046
-# A release tree's twelve files the engine uses, in the order Get-TreeProblem names the first one missing: the six
-# programs; the two tools the engine finds in <its exe's folder>\..\resources (pull request 7's notes, call 10;
-# SC-22); and the menu runtime's four files in menu-runtime (MR4-R13), where libbluray's version is part of two names.
-# The licence files are not listed. This script runs without the repository's packaging folder, so the list is its own;
-# a test holds it against packaging/release/tree.ps1's.
-$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'bin\lazymkv-menu-run.exe', 'bin\lazymkv-menu.exe', 'bin\lazymkv-menu-launch.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe', 'menu-runtime\runtime.json', 'menu-runtime\menu-drive.exe', 'menu-runtime\java\libbluray-j2se-1.5.0.jar', 'menu-runtime\java\libbluray-awt-j2se-1.5.0.jar'
+# A release tree's thirteen files the engine uses, in the order Get-TreeProblem names the first one missing: the six
+# programs and the desktop app; the two tools the engine finds in <its exe's folder>\..\resources (pull request 7's
+# notes, call 10; SC-22); and the menu runtime's four files in menu-runtime (MR4-R13), where libbluray's version is part
+# of two names. The licence files are not listed. This script runs without the repository's packaging folder, so the
+# list is its own; a test holds it against packaging/release/tree.ps1's.
+$treeFiles = 'bin\lazymkv-engine.exe', 'bin\lazymkvctl.exe', 'bin\lazymkv-ocr.exe', 'bin\lazymkv-menu-run.exe', 'bin\lazymkv-menu.exe', 'bin\lazymkv-menu-launch.exe', 'bin\lazymkv.exe', 'resources\ffprobe.exe', 'resources\ffmpeg.exe', 'menu-runtime\runtime.json', 'menu-runtime\menu-drive.exe', 'menu-runtime\java\libbluray-j2se-1.5.0.jar', 'menu-runtime\java\libbluray-awt-j2se-1.5.0.jar'
 
 # The SIDs other than $trusted that own $path, or that its access list lets write it or, for a folder, anything in it.
 function Get-Writers([string]$path) {
@@ -64,6 +75,17 @@ function Get-Writers([string]$path) {
         if ($rule.AccessControlType -eq 'Allow' -and $writes -and $trusted -notcontains $who) { $writers += $who }
     }
     $writers | Sort-Object -Unique
+}
+
+# The nearest folder above $folder that lets an account outside $trusted write, or '' when none does. The drive's root
+# is not looked at, as in the engine's own check of the desktop app (SH-R13).
+function Get-ChangeableAbove([string]$folder) {
+    $above = Split-Path $folder
+    while ($above -and (Split-Path $above)) {
+        if (@(Get-Writers $above).Count -gt 0) { return $above }
+        $above = Split-Path $above
+    }
+    ''
 }
 
 # Why -Data cannot name the task's data folder, or '' when it can (review round 1 of pull request 3, V13): the
@@ -180,6 +202,18 @@ function Expand-ReleaseTree([string]$zip, [string]$into) {
     $entries[0].FullName
 }
 
+# '' when no lazymkv.exe runs from the folder $folder or below it, else the refusal's text. lazymkvctl stop leaves the
+# desktop app running, and Windows lets nobody remove the file of a program that runs, so the removal of the earlier
+# deploy would stop halfway.
+function Get-RunningAppProblem([string]$folder) {
+    foreach ($process in @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue)) {
+        if ($process.Path -and $process.Path.StartsWith("$folder\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return 'the lazymkv icon is open; choose Close this icon in its menu, then run the script again'
+        }
+    }
+    ''
+}
+
 # '' when $tree holds every one of $treeFiles, else "the release tree lacks" and the first one missing, in their order
 # (pull request 7's notes, call 10): the task's programs, the engine's tools and the menu runtime must all come from
 # the one zip.
@@ -261,6 +295,9 @@ try {
     if ($task -and $task.State -in 'Running', 'Queued') {
         throw "the task $name is $($task.State); stop its engine with lazymkvctl stop before deploying again (design part 3.1)"
     }
+    # Before anything is changed: an app that is open would stop the removal of the earlier deploy halfway.
+    $problem = Get-RunningAppProblem $run
+    if ($problem) { throw $problem }
     if ($Zip) {
         # With -Zip nothing is copied out of the build folders, so their checks are skipped; the run folder's parent
         # is still checked, since a writer of it could put its own run folder in place of the protected one (Ruling
@@ -275,7 +312,7 @@ try {
         }
         # Owner decision 13's check meets the trees, the release folder and each program copied from it, since an entry
         # set on the folder or on a program alone never shows in a tree's own list (review round 1 of pull request 3, G1).
-        $programs = @($required | ForEach-Object { Join-Path $release $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        $programs = @($loose | ForEach-Object { Join-Path $release $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
         $checked = @($trees) + @($release) + $programs
     }
     foreach ($path in $checked) {
@@ -305,9 +342,10 @@ try {
     if (-not ($read.StartsWith('O:BA') -and ($read.EndsWith("D:PAI$aces") -or $read.EndsWith("D:P$aces")))) {
         throw "$run's access list did not read back as the protected list of design part 3.5"
     }
-    # The run folder holds either the six programs or a zip's tree, release, and, while it is checked and extracted,
-    # the zip's copy, release.zip; either deploy removes what the other left (T7-R4; pull request 7's notes, call 10).
-    $problem = Get-PlantedProblem $run $required
+    # The run folder holds either the programs themselves or a zip's tree, release, and, while it is checked and
+    # extracted, the zip's copy, release.zip; either deploy removes what the other left (T7-R4; pull request 7's notes,
+    # call 10).
+    $problem = Get-PlantedProblem $run $loose
     if ($problem) { throw $problem }
     if ($Zip) {
         # The zip is copied first and only the copy is hashed and extracted, so nothing can change it between the check
@@ -367,19 +405,36 @@ try {
         # Earlier loose programs stay until the task is registered at the tree's bin, below (item A).
     } else {
         foreach ($earlier in 'release', 'release.zip') { Remove-Earlier (Join-Path $run $earlier) }
-        foreach ($program in $required) {
+        foreach ($program in $loose) {
             $from = Join-Path $release $program
+            # A new file each time, so it inherits the protected list and keeps no earlier file's owner (Ruling
+            # T3-24-c). An earlier one goes also when this build has none, as it can be with the desktop app, since the
+            # new engine would start the old app.
+            $to = Join-Path $run $program
+            if (Test-Path -LiteralPath $to) {
+                try { Remove-Item -LiteralPath $to -Force -ErrorAction Stop }
+                catch { throw "cannot remove the earlier $to ($($_.Exception.Message)); stop any engine running from it with lazymkvctl stop, or remove it by hand, and run the script again (design part 3.5)" }
+            }
             if (Test-Path -LiteralPath $from -PathType Leaf) {
-                # A new file each time, so it inherits the protected list and keeps no earlier file's owner (Ruling T3-24-c).
-                $to = Join-Path $run $program
-                if (Test-Path -LiteralPath $to) {
-                    try { Remove-Item -LiteralPath $to -Force -ErrorAction Stop }
-                    catch { throw "cannot remove the earlier $to ($($_.Exception.Message)); stop any engine running from it with lazymkvctl stop, or remove it by hand, and run the script again (design part 3.5)" }
-                }
                 Copy-Item -LiteralPath $from -Destination $run -Force
+                if ($program -eq $desktop) {
+                    $built = (Get-Item -LiteralPath $from).LastWriteTime.ToString('s')
+                    "copied $from, built $built"
+                }
+            } else {
+                # Only the desktop app comes here: a required program that is not there stops the script above.
+                "$from is not there, so no desktop app is installed"
             }
         }
         $bin = $run
+    }
+    # SP-E105: -AcceptWritableBuild accepts such a folder for this script alone. The engine, which gives the app its own
+    # raised rights, never does.
+    if (Test-Path -LiteralPath (Join-Path $bin $desktop) -PathType Leaf) {
+        $changeable = Get-ChangeableAbove $run
+        if ($changeable) {
+            "the engine will not start the desktop app from here: an ordinary program could change $changeable"
+        }
     }
     # The folder the task's programs run from: the run folder, or the tree's bin with -Zip (call 10). The check below is
     # asked of those programs in both forms; with -Zip it runs while the earlier loose programs are still in place, so
@@ -412,7 +467,7 @@ try {
         # the tree alone in the run folder. A loose program that cannot be removed stops the run here, with both the
         # tree and that program in the run folder and the task already at the tree, which can run; the next run
         # removes what is left (item A).
-        foreach ($program in $required) { Remove-Earlier (Join-Path $run $program) }
+        foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }
     }
     Start-ScheduledTask -TaskName $name -ErrorAction Stop
     $answered = $false

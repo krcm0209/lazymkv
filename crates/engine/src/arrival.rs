@@ -55,8 +55,8 @@ pub(crate) struct FailedArrival {
     pub failure: ArrivalFailure,
 }
 
-/// Why an arrival could not be fingerprinted: the kind, which words the owner's message (`words::arrival_message`), and
-/// the sentence for engine.log.
+/// Why an arrival could not be fingerprinted: the kind, which words the owner's message (`words::arrival`), and the
+/// sentence for engine.log.
 #[derive(Clone, Debug)]
 pub(crate) struct ArrivalFailure {
     pub kind: ArrivalFailureKind,

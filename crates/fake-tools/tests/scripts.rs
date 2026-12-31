@@ -14,7 +14,9 @@
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. For the names that no release may
 //! hold, so are `archive.ps1`, `tree.ps1` and `gate.sh` beside them, the action `kept-downloads`, `engine-task.ps1`
-//! and the manifest, `packaging/tools.json`.
+//! and the manifest, `packaging/tools.json`. On Windows, the parts of the task's script and of the smoke run that look
+//! for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes before it
+//! builds them (`.github/scripts/scope.sh prune`).
 
 use std::fs;
 #[cfg(windows)]
@@ -215,13 +217,13 @@ fn the_task_script_requires_lazymkv_ocr() {
     let version = libbluray_version();
     let tree = format!(
         "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
-         'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'bin\\lazymkv-menu-launch.exe', \
+         'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'bin\\lazymkv-menu-launch.exe', 'bin\\lazymkv.exe', \
          'resources\\ffprobe.exe', 'resources\\ffmpeg.exe', \
          'menu-runtime\\runtime.json', 'menu-runtime\\menu-drive.exe', \
          'menu-runtime\\java\\libbluray-j2se-{version}.jar', 'menu-runtime\\java\\libbluray-awt-j2se-{version}.jar'"
     );
-    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's twelve files: {tree}");
-    for stale in ["three programs", "five programs", "eight files", "thirteen files", "three tools"] {
+    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's thirteen files: {tree}");
+    for stale in ["three programs", "five programs", "eight files", "fourteen files", "three tools"] {
         assert!(!text.contains(stale), "a comment still counts {stale}");
     }
     assert!(!text.contains("$optional"), "the script still lists an optional program");
@@ -259,7 +261,7 @@ fn the_task_scripts_tree_is_the_releases_without_its_licences() {
     let lines = output.lines().map(str::trim).collect::<Vec<_>>();
     let divider = lines.iter().position(|line| *line == "--").unwrap_or_else(|| panic!("no divider: {output}"));
     let (have, want) = (&lines[..divider], &lines[divider + 1..]);
-    assert_eq!(want.len(), 12, "{output}");
+    assert_eq!(want.len(), 13, "{output}");
     assert_eq!(have, want);
 }
 
@@ -365,7 +367,7 @@ fn the_task_script_takes_its_safety_steps_in_order() {
         assert_eq!(found.len(), 1, "{what}: {:?}", found.iter().map(|at| flow[*at]).collect::<Vec<_>>());
         found[0]
     };
-    let planted = at("the planted-file check", &|line| line == "$problem = Get-PlantedProblem $run $required");
+    let planted = at("the planted-file check", &|line| line == "$problem = Get-PlantedProblem $run $loose");
     let first_removal = flow
         .iter()
         .position(|line| line.contains("Remove-Earlier") || line.contains("Remove-Item"))
@@ -381,7 +383,9 @@ fn the_task_script_takes_its_safety_steps_in_order() {
         ("the registration", at("the registration", &|line| line.starts_with("Register-ScheduledTask "))),
         (
             "the loose programs' removal",
-            at("the loose programs' removal", &|line| line == "foreach ($program in $required) { Remove-Earlier (Join-Path $run $program) }"),
+            at("the loose programs' removal", &|line| {
+                line == "foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }"
+            }),
         ),
         ("the start", at("the start", &|line| line.starts_with("Start-ScheduledTask "))),
     ];
@@ -891,7 +895,7 @@ fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() 
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the twelve files of `$treeFiles` and
+/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the thirteen files of `$treeFiles` and
 /// otherwise names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too.
 /// The tree is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
 #[cfg(windows)]
@@ -1023,6 +1027,178 @@ fn the_planted_check_and_the_removal_refuse_a_link_and_leave_its_target_whole() 
         }
     }
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
+}
+
+/// A program that runs as `lazymkv.exe` in `folder`: a copy of Windows' command prompt, which waits for its input. A
+/// drop ends it and waits for its end, so that the folder can be removed.
+#[cfg(windows)]
+struct StandInApp(std::process::Child);
+
+#[cfg(windows)]
+impl StandInApp {
+    fn start(folder: &Path) -> StandInApp {
+        fs::create_dir_all(folder).expect("the stand-in's folder is made");
+        let program = folder.join("lazymkv.exe");
+        let windows = std::env::var_os("SystemRoot").expect("Windows names its folder");
+        fs::copy(Path::new(&windows).join(r"System32\cmd.exe"), &program).expect("the stand-in is copied");
+        let child = std::process::Command::new(&program)
+            .args(["/d", "/q", "/k"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the stand-in starts");
+        StandInApp(child)
+    }
+
+    fn runs(&mut self) -> bool {
+        self.0.try_wait().expect("the stand-in can be asked").is_none()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StandInApp {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A fresh scratch folder and its path in the long form, without the `\\?\` of `canonicalize`: the temp folder's own
+/// path can be a short one, which a running program's path would not have to match.
+#[cfg(windows)]
+fn long_scratch(stem: &str) -> (Scratch, PathBuf) {
+    let scratch = Scratch(std::env::temp_dir().join(unique(stem)));
+    fs::create_dir(&scratch.0).expect("the scratch folder is made");
+    let long = fs::canonicalize(&scratch.0).expect("the folder has a long path").display().to_string();
+    let long = PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long));
+    (scratch, long)
+}
+
+/// `lazymkvctl stop` leaves the desktop app running, and a running program's file cannot be removed: the script refuses
+/// while a `lazymkv.exe` runs from the run folder, and asks before it removes anything. An app that runs from
+/// elsewhere, also from a folder whose name only begins like the run folder's, does not stop it.
+#[test]
+fn a_running_app_stops_the_install_before_anything_is_removed() {
+    let (_, text) = script();
+    let code = code_lines(&text);
+    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
+    let flow = &code[main..];
+    let call = "$problem = Get-RunningAppProblem $run";
+    let asked = flow.iter().position(|line| *line == call).expect("the app is asked for");
+    assert_eq!(flow[asked + 1], "if ($problem) { throw $problem }");
+    let changes =
+        ["Remove-Earlier", "Remove-Item", "Copy-Item", "New-Item", "SetAccessControl", "Register-ScheduledTask"];
+    let changed = |line: &&str| changes.iter().any(|change| line.contains(change));
+    let first = flow.iter().position(changed).expect("a change");
+    assert!(asked < first, "something is changed before the app is asked for: {}", flow[first]);
+
+    #[cfg(windows)]
+    {
+        let (path, _) = script();
+        let (_scratch, root) = long_scratch("lazymkv-running-app");
+        let run = root.join("run");
+        let elsewhere = root.join("run-other");
+        fs::create_dir(&run).expect("the run folder is made");
+        let ask = format!("'run: ' + (Get-RunningAppProblem '{}')", quoted(&run));
+        let call = || define_and_call(&path, &["Get-RunningAppProblem"], &[], &ask);
+        let _other = StandInApp::start(&elsewhere);
+        assert_eq!(call(), "run:", "an app that runs from another folder");
+        let refusal = "run: the lazymkv icon is open; choose Close this icon in its menu, then run the script again";
+        for folder in [run.clone(), run.join(r"release\lazymkv-1.2.3\bin")] {
+            let _app = StandInApp::start(&folder);
+            assert_eq!(call(), refusal, "{}", redacted(&folder.display().to_string()));
+        }
+    }
+}
+
+/// SP-E105: the engine starts no app that an ordinary program could change (SH-R13), and on a developer's machine it
+/// often can: `C:\lazymkv` is made by hand. The script says so when it has installed an app, in both forms, and
+/// `-AcceptWritableBuild`, which is about the build, does not silence it. Textual, on every system; on Windows the
+/// function is called on folders with lists of their own.
+#[test]
+fn the_task_script_says_when_the_engine_will_not_start_the_app() {
+    let (_, text) = script();
+    let code = code_lines(&text);
+    let said =
+        "\"the engine will not start the desktop app from here: an ordinary program could change $changeable\"";
+    let line = code.iter().position(|line| *line == said).unwrap_or_else(|| panic!("the script lacks {said}"));
+    let before = [
+        "if (Test-Path -LiteralPath (Join-Path $bin $desktop) -PathType Leaf) {",
+        "$changeable = Get-ChangeableAbove $run",
+        "if ($changeable) {",
+    ];
+    assert_eq!(code[line - 3..line], before);
+    // `$bin` is set at the end of the form without -Zip, so this comes after both forms.
+    let bin = code.iter().position(|line| *line == "$bin = $run").expect("the form without -Zip sets $bin");
+    let start = code.iter().position(|line| line.starts_with("Start-ScheduledTask ")).expect("the task is started");
+    assert!(bin < line - 3 && line < start, "the sentence is not between the install and the start");
+    // It stands in no other condition: only the try is open around it.
+    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
+    let braces = |sign: char| code[main..line - 3].iter().map(|line| line.matches(sign).count()).sum::<usize>();
+    assert_eq!(braces('{') - braces('}'), 1, "the sentence depends on something else");
+
+    #[cfg(windows)]
+    {
+        let (path, _) = script();
+        let (_scratch, root) = long_scratch("lazymkv-changeable");
+        let open = root.join("open");
+        let shut = open.join("shut");
+        fs::create_dir_all(shut.join("run")).expect("the folders are made");
+        let grants = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
+        for folder in [&open, &shut] {
+            let own = [folder.as_os_str(), "/setowner".as_ref(), "*S-1-5-32-544".as_ref()];
+            icacls(&own);
+            icacls(&[&[folder.as_os_str()][..], &grants.map(std::ffi::OsStr::new)[..]].concat());
+        }
+        icacls(&[open.as_os_str(), "/grant".as_ref(), "*S-1-5-11:(M)".as_ref()]);
+        // Of a folder directly below a drive's root nothing is above it but the root, which is left out.
+        let call = format!(
+            "'above: ' + (Get-ChangeableAbove '{}')\r\n'root: ' + (Get-ChangeableAbove 'C:\\lazymkv-run')",
+            quoted(&shut.join("run"))
+        );
+        let output = define_and_call(&path, &["Get-Writers", "Get-ChangeableAbove"], &["trusted", "writeMask"], &call);
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        assert_eq!(lines, [format!("above: {}", open.display()).as_str(), "root:"], "{}", redacted(&output));
+    }
+}
+
+/// The desktop app is one of the programs that the script puts into the run folder and removes from it, so that it is
+/// not taken for a planted file, its own access list is checked like the others', and none of an earlier deploy stays.
+#[test]
+fn a_copied_app_is_not_planted() {
+    let (_, text) = script();
+    let code = code_lines(&text);
+    for line in [
+        "$desktop = 'lazymkv.exe'",
+        "$loose = @($required) + $desktop",
+        "$programs = @($loose | ForEach-Object { Join-Path $release $_ } \
+         | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })",
+        "$problem = Get-PlantedProblem $run $loose",
+        "foreach ($program in $loose) {",
+        "foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }",
+        // The build's app can be an old one, so its file's time is told.
+        "$built = (Get-Item -LiteralPath $from).LastWriteTime.ToString('s')",
+        "\"copied $from, built $built\"",
+    ] {
+        assert!(code.contains(&line), "the script lacks the line {line}");
+    }
+
+    #[cfg(windows)]
+    {
+        let (path, _) = script();
+        let (_scratch, run) = long_scratch("lazymkv-copied-app");
+        let call = format!(
+            "$run = '{}'\r\n\
+             foreach ($program in $loose) {{ Set-Content -LiteralPath (Join-Path $run $program) -Value '' }}\r\n\
+             'files: ' + @(Get-ChildItem -LiteralPath $run).Count\r\n\
+             'planted: ' + (Get-PlantedProblem $run $loose)",
+            quoted(&run)
+        );
+        let output = define_and_call(&path, &["Get-PlantedProblem"], &["required", "desktop", "loose"], &call);
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        assert_eq!(lines, ["files: 7", "planted:"], "{}", redacted(&output));
+    }
 }
 
 /// Pull request 5's Task 11 (design part 10.4; notes calls 7 and 24; T5-R45): the desktop-session run of the decoder
@@ -1452,11 +1628,11 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
     );
 }
 
-/// MR4-R8: a release tree's 29 files, in ordinal order: 6 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 17 in
+/// MR4-R8: a release tree's 34 files, in ordinal order: 7 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 21 in
 /// `licenses\`, none of them a test program.
 #[cfg(windows)]
 #[test]
-fn the_release_list_holds_twenty_nine_files() {
+fn the_release_list_holds_thirty_four_files() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseFiles", "Get-RuntimeNames"],
@@ -1464,8 +1640,8 @@ fn the_release_list_holds_twenty_nine_files() {
         "Get-ReleaseFiles '1.5.0'",
     );
     let files = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(files.len(), 29, "{output}");
-    for (folder, count) in [(r"bin\", 6), (r"resources\", 2), (r"menu-runtime\", 4), (r"licenses\", 17)] {
+    assert_eq!(files.len(), 34, "{output}");
+    for (folder, count) in [(r"bin\", 7), (r"resources\", 2), (r"menu-runtime\", 4), (r"licenses\", 21)] {
         assert_eq!(files.iter().filter(|file| file.starts_with(folder)).count(), count, "{folder}: {output}");
     }
     let mut ordered = files.clone();
@@ -1473,6 +1649,54 @@ fn the_release_list_holds_twenty_nine_files() {
     ordered.dedup();
     assert_eq!(files, ordered, "not in ordinal order, each path once");
     assert!(files.iter().all(|file| !file.to_ascii_lowercase().contains("test")), "{output}");
+    let app = [
+        r"bin\lazymkv.exe",
+        r"licenses\Anton-OFL.txt",
+        r"licenses\Barlow-OFL.txt",
+        r"licenses\Jersey10-OFL.txt",
+        r"licenses\app-crate-notices.txt",
+    ];
+    for file in app {
+        assert!(files.contains(&file), "no {file}: {output}");
+    }
+}
+
+/// The desktop app is in the release with the licences of its three fonts and the notices of its crates: the list of
+/// the tree names them, and the assembly copies the program from `-App` and the four texts from the repository as they
+/// are there, checks the program like the others for the Visual C++ runtime, and holds `lazymkvctl licenses` to
+/// printing each text. Textual, on every system.
+#[test]
+fn the_release_holds_the_app_and_its_texts() {
+    let read = |name: &str| {
+        let path = release_file(name);
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let tree = read("tree.ps1");
+    let assembly = read("assemble.ps1");
+    let code = code_lines(&assembly);
+    let names =
+        ["'lazymkv.exe'", "'Anton-OFL.txt'", "'Barlow-OFL.txt'", "'Jersey10-OFL.txt'", "'app-crate-notices.txt'"];
+    for name in names {
+        assert!(code_lines(&tree).iter().any(|line| line.contains(name)), "tree.ps1 lacks {name}");
+    }
+    for line in [
+        "[Parameter(Mandatory = $true)][string]$App,",
+        "$appProgram = Join-Path $App 'lazymkv.exe'",
+        "Copy-Bytes $appProgram (Join-Path $treeBin 'lazymkv.exe')",
+        "foreach ($program in ($programs + @($launcherName, 'lazymkv.exe'))) {",
+        "foreach ($font in @('Anton', 'Barlow', 'Jersey10')) {",
+        r#"Copy-Bytes (Join-Path $repo "crates\ui\assets\fonts\$font-OFL.txt") (Join-Path $licenses "$font-OFL.txt")"#,
+        r"Copy-Bytes (Join-Path $repo 'crates\ui\crate-notices.txt') (Join-Path $licenses 'app-crate-notices.txt')",
+        "$appTexts = @('Anton-OFL.txt', 'Barlow-OFL.txt', 'Jersey10-OFL.txt', 'app-crate-notices.txt')",
+    ] {
+        assert!(code.contains(&line), "assemble.ps1 lacks the line {line}");
+    }
+    assert!(code.iter().any(|line| line.ends_with("$runtimeLicences + $appTexts")), "the texts are not bundled ones");
+    assert!(assembly.contains("not the twenty-one files"), "the message does not count the texts");
+    for font in ["Anton", "Barlow", "Jersey10"] {
+        let text = release_file(&format!("../../crates/ui/assets/fonts/{font}-OFL.txt"));
+        assert!(text.is_file(), "{font}");
+    }
 }
 
 /// MR4-R8: `Get-ReleaseProblem` passes a tree with every listed file and nothing else. Otherwise it names the first
@@ -1699,7 +1923,9 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     let five = "cargo build --locked --release -p lazymkv-engine";
     let launcher = at("packaging/menu-launch/build.sh \"$RUNNER_TEMP/menu-launch\"");
     assert!(launcher < at(five), "the launcher is built after the five programs");
-    let builds: Vec<&str> = code.iter().copied().filter(|line| line.contains("cargo build")).collect();
+    // The desktop app's build is the other one: a job and a workspace of its own, below.
+    let builds: Vec<&str> =
+        code.iter().copied().filter(|line| line.contains("cargo build") && line.contains(" -p ")).collect();
     assert_eq!(builds.len(), 1, "{builds:?}");
     assert!(!builds[0].contains("lazymkv-menu-launch"), "{}", builds[0]);
 
@@ -1707,7 +1933,7 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     assert_eq!(code.iter().filter(|line| **line == called).count(), 1, "{called}");
     assert!(!code.iter().any(|line| line.starts_with("uses:") && line.contains("menu-launch.yml")));
     assert_eq!(code[at(called) - 2], "menu-runtime:", "the job that calls the runtime's workflow");
-    at("needs: [ffmpeg, menu-runtime]");
+    at("needs: [ffmpeg, menu-runtime, app]");
 
     let paths = &code[at("paths:")..at("workflow_dispatch:")];
     assert!(paths.iter().any(|line| line.contains("'.github/workflows/menu-runtime.yml'")), "{paths:?}");
@@ -1720,6 +1946,147 @@ fn the_release_workflow_builds_the_launcher_first_and_alone() {
     at("here=\"$(SOURCES='' bash packaging/menu-runtime/inputs-digest.sh)\"");
     at("if [ \"${#lines[@]}\" -ne 3 ]; then");
     at("parts=(ffmpeg menu-runtime menu-launch)");
+}
+
+/// The lines of one job of a workflow, from its name to the next job's.
+fn job<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let head = format!("  {name}:");
+    let mut lines = text.lines().skip_while(|line| *line != head);
+    assert!(lines.next().is_some(), "no job {name}");
+    lines
+        .take_while(|line| line.is_empty() || line.starts_with("    ") || line.trim_start().starts_with('#'))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// The release builds `lazymkv.exe` in a job of its own, in the app's workspace with its own lock file and target
+/// folder, restores the cache that `app.yml` saves (`scope.sh selftest` compares the two) and saves none, only on a
+/// pull request, checks that the program needs no Visual C++ runtime, and hands it to the package job, which the
+/// publish job waits for too. A change of the app alone runs the workflow. Textual, on every system.
+#[test]
+fn the_release_workflow_builds_the_app_in_a_job_of_its_own() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let app = job(&release, "app");
+    for line in [
+        "working-directory: crates/ui",
+        "run: cargo build --release --locked",
+        "uses: actions/cache/restore@v4",
+        "if: github.event_name == 'pull_request'",
+        "~/.cargo/registry/index",
+        "~/.cargo/registry/cache",
+        "crates/ui/target",
+        "foreach ($runtime in @('VCRUNTIME140', 'MSVCP140')) {",
+        "name: lazymkv-app-windows-x64",
+        "path: crates/ui/target/release/lazymkv.exe",
+    ] {
+        assert!(app.contains(&line), "the app's job lacks {line}: {app:?}");
+    }
+    assert!(!app.iter().any(|line| line.contains("cache/save") || line.contains("demo")), "{app:?}");
+    assert!(!app.iter().any(|line| line.contains("kept-downloads")), "the app's job downloads no pinned file");
+
+    let package = job(&release, "package");
+    assert!(package.contains(&"needs: [ffmpeg, menu-runtime, app]"), "{package:?}");
+    assert!(package.contains(&"name: lazymkv-app-windows-x64"), "{package:?}");
+    assert!(package.iter().any(|line| line.contains("-App (Join-Path $env:RUNNER_TEMP 'app')")), "{package:?}");
+    assert!(job(&release, "publish").contains(&"needs: [package, gate-selftest, app]"));
+    assert!(!code_lines(&release).iter().any(|line| line.contains("!crates/")), "a part of the crates is left out");
+}
+
+/// SP-E104: nothing else shows that a real engine starts the real app. Where no `lazymkv.exe` ran before, as on
+/// GitHub's runner, a run in which the tree's app does not come fails, and what the engine wrote about it is printed
+/// before that. The engine starts none from a folder that an ordinary program can change (SH-R13), so the workflow
+/// unpacks the zip directly below `%ProgramFiles%`, in a folder of the run's own. Textual, on every system; on Windows
+/// the wait is called beside a stand-in.
+#[test]
+fn the_smoke_run_sees_the_engine_start_the_desktop_app() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let at = |part: &str| -> usize {
+        let found = code.iter().position(|line| line.contains(part));
+        found.unwrap_or_else(|| panic!("smoke.ps1 lacks {part}"))
+    };
+    let steps = [
+        "$appBefore = @(Get-Process -Name 'lazymkv' -ErrorAction SilentlyContinue).Count -gt 0",
+        "$watcher = Start-Process ",
+        "an engine answered status again after",
+        "$appSeconds = Wait-App $appExe 30",
+        "Where-Object { $_.Contains('the desktop app') }",
+        "foreach ($line in $appLines) { Write-Line \"  $line\" }",
+        "} elseif ($appBefore) {",
+        "throw \"the engine did not start the tree's desktop app within 30 s\"",
+        "Write-Line 'the engine was started again, stopped, and the watcher exited 0'",
+    ];
+    for pair in steps.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{} does not come before {}", pair[0], pair[1]);
+    }
+
+    let workflow = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&workflow).unwrap_or_else(|error| panic!("{}: {error}", workflow.display()));
+    let package = job(&release, "package");
+    let root = "$root = Join-Path $env:ProgramFiles \"lazymkv-smoke-$env:GITHUB_RUN_ID\"";
+    assert!(package.contains(&root), "{package:?}");
+    assert!(package.iter().any(|line| line.contains("& $script -Zip $zips[0].FullName -Root $root")), "{package:?}");
+
+    #[cfg(windows)]
+    {
+        let (_scratch, root) = long_scratch("lazymkv-smoke-wait");
+        let _app = StandInApp::start(&root.join(r"tree\bin"));
+        let call = format!(
+            "'there: ' + (Wait-App '{}' 30)\r\n'not there: ' + (Wait-App '{}' 1)",
+            quoted(&root.join(r"tree\bin\lazymkv.exe")),
+            quoted(&root.join(r"other\bin\lazymkv.exe"))
+        );
+        let output = define_and_call(&path, &["Get-Apps", "Wait-App"], &[], &call);
+        let lines: Vec<&str> = output.lines().map(str::trim).collect();
+        assert_eq!(lines.len(), 2, "{}", redacted(&output));
+        let seconds = lines[0].strip_prefix("there: ").and_then(|seconds| seconds.parse::<u32>().ok());
+        assert!(seconds.is_some_and(|seconds| seconds < 30), "{}", redacted(&output));
+        assert_eq!(lines[1], "not there: -1");
+    }
+}
+
+/// The smoke run's watched engine starts the tree's `lazymkv.exe`, which `lazymkvctl stop` leaves running. The script
+/// ends it, also after a failure, only after the watcher and the engines, so that none starts it again, and by its full
+/// path, so that no other `lazymkv.exe` is ended. It removes the app's folder only when it was not there before.
+/// Textual, on every system; on Windows the two functions are called beside stand-ins.
+#[test]
+fn the_smoke_run_ends_the_desktop_app_of_its_tree() {
+    let path = release_file("smoke.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let code = code_lines(&text);
+    let at = |part: &str| -> usize {
+        let found = code.iter().position(|line| line.contains(part));
+        found.unwrap_or_else(|| panic!("smoke.ps1 lacks {part}"))
+    };
+    at("$appExe = Join-Path $tree 'bin\\lazymkv.exe'");
+    at("foreach ($program in @($engineExe, $ctl, $launcher, $appExe)) {");
+    at("if ($path -ine $Program -or $app.HasExited) { continue }");
+    let finally = at("} finally {");
+    let ended = at("Stop-Apps $appExe");
+    assert!(ended > finally, "the app is not ended after a failure");
+    for before in ["$watcher.Kill()", "$child.Kill()", "$engine.Kill()"] {
+        assert!(at(before) < ended, "the app is ended before {before}");
+    }
+    assert!(at("$appDataMade = -not (Test-Path -LiteralPath $appData)") < at("$watcher = Start-Process "));
+    assert!(ended < at("if ($appDataMade -and (Test-Path -LiteralPath $appData)) {"));
+    for by_name in ["Stop-Process -Name", "taskkill"] {
+        assert!(!text.contains(by_name), "smoke.ps1 ends programs by name: {by_name}");
+    }
+
+    #[cfg(windows)]
+    {
+        let (_scratch, root) = long_scratch("lazymkv-smoke-app");
+        let mut own = StandInApp::start(&root.join(r"tree\bin"));
+        let mut other = StandInApp::start(&root.join(r"other\bin"));
+        let program = root.join(r"TREE\bin\lazymkv.exe");
+        let call = format!("Stop-Apps '{}'", quoted(&program));
+        define_and_call(&path, &["Get-Apps", "Stop-Apps", "Write-Line", "Hide-Names"], &[], &call);
+        assert!(!own.runs(), "the tree's app runs on");
+        assert!(other.runs(), "another lazymkv.exe was ended");
+    }
 }
 
 /// MR4-R11: the smoke run asks the shipped launcher one question, before it starts the engine: with no argument the

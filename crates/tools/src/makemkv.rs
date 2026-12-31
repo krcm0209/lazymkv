@@ -863,13 +863,14 @@ impl ReadErrorRate {
 }
 
 /// The run all four drivers share (design part 5.3): S55's check, then `run_recorded` with no limit of its own, a
-/// `LineReader` fed each line, `Progress` forwarded to `ctx.on_progress`, an `IndexMismatch` answered with a kill, and
-/// a watcher that copies `ctx.cancel`, kills once `limit` has passed since the call started while no final message has
-/// come, and kills once `limits.exit_wait` has passed since the final message (S57). A final message ends the limit,
-/// so a call that printed it and then hangs is the exit wait's, never reported as past its limit (ruling at the final
-/// review). The result's `cancelled` reflects only `ctx.cancel`, and its `timed_out` is true after the limit's or the
-/// exit wait's kill, or a watchdog's (below). After any kill it sleeps `limits.after_kill` (S56). It sleeps too when
-/// the recorder gives `Err`, because the recorder kills the tool on its error paths without saying so.
+/// `LineReader` fed each line, `Progress` forwarded to `ctx.on_progress` once the call no longer only gets ready, an
+/// `IndexMismatch` answered with a kill, and a watcher that copies `ctx.cancel`, kills once `limit` has passed since
+/// the call started while no final message has come, and kills once `limits.exit_wait` has passed since the final
+/// message (S57). A final message ends the limit, so a call that printed it and then hangs is the exit wait's, never
+/// reported as past its limit (ruling at the final review). The result's `cancelled` reflects only `ctx.cancel`, and
+/// its `timed_out` is true after the limit's or the exit wait's kill, or a watchdog's (below). After any kill it sleeps
+/// `limits.after_kill` (S56). It sleeps too when the recorder gives `Err`, because the recorder kills the tool on its
+/// error paths without saying so.
 ///
 /// The watchdogs, before the final message only (T35-R5 to T35-R9, PU5-R13). The watcher thread of `run_watched`
 /// decides them every `WATCH_EVERY`, by `Instant`s taken from `started`; the line callback restarts their counts.
@@ -984,14 +985,17 @@ fn run_makemkv(
             let mut action = LineAction::Continue;
             for event in reader.feed(line) {
                 match event {
-                    LineEvent::Progress { fraction, moved } => {
+                    LineEvent::Progress { fraction, gets_ready, moved } => {
                         if moved {
                             let now = ms_since(started);
                             last_progress.store(now, Ordering::SeqCst);
                             last_moved.store(now, Ordering::SeqCst);
                             erring.store(false, Ordering::SeqCst);
                         }
-                        (ctx.on_progress)(fraction);
+                        // The opening of the disc moves the limits' clocks, but it is no share of the work.
+                        if !gets_ready {
+                            (ctx.on_progress)(fraction);
+                        }
                     }
                     LineEvent::IndexMismatch => {
                         line_kill = true;
