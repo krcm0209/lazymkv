@@ -144,8 +144,7 @@
             "as": "kept_sound"
           },
           "first": true,
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 2,
@@ -160,8 +159,7 @@
             },
             "by_rules": true
           },
-          "order": 2,
-          "place": 2
+          "order": 2
         },
         {
           "stream": 3,
@@ -175,8 +173,7 @@
             "how": "count",
             "by_rules": true
           },
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 4,
@@ -189,8 +186,7 @@
               "why": "other_language"
             },
             "by_rules": true
-          },
-          "place": 2
+          }
         }
       ]
     },
@@ -274,8 +270,7 @@
             "as": "kept_sound"
           },
           "first": true,
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 2,
@@ -290,8 +285,7 @@
             },
             "by_rules": true
           },
-          "order": 2,
-          "place": 2
+          "order": 2
         },
         {
           "stream": 3,
@@ -305,8 +299,7 @@
             "how": "count",
             "by_rules": true
           },
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 4,
@@ -319,8 +312,7 @@
               "why": "other_language"
             },
             "by_rules": true
-          },
-          "place": 2
+          }
         }
       ]
     },
@@ -404,8 +396,7 @@
             "as": "kept_sound"
           },
           "first": true,
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 2,
@@ -420,8 +411,7 @@
             },
             "by_rules": true
           },
-          "order": 2,
-          "place": 2
+          "order": 2
         },
         {
           "stream": 3,
@@ -435,8 +425,7 @@
             "how": "count",
             "by_rules": true
           },
-          "order": 1,
-          "place": 1
+          "order": 1
         },
         {
           "stream": 4,
@@ -449,8 +438,7 @@
               "why": "other_language"
             },
             "by_rules": true
-          },
-          "place": 2
+          }
         }
       ]
     },

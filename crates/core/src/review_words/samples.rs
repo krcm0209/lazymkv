@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::page::{self, key, point, row, sound, subtitles, track_with, video, with, DAY, MOVIE, SHOW};
 use crate::disc::StreamKind;
 use crate::lookup::tmdb::TmdbKind;
+use crate::review::ReviewReason;
 use crate::review_cuts::diff_of;
 use crate::review_doc::{can_be_kept, DocTitle, Evidence, FileThere, HeldAs, Item, ItemKind, PointKind, ReviewDoc};
 use crate::review_facts::{Became, DocTrack};
@@ -241,22 +242,37 @@ fn dvd_copy() -> ReviewDoc {
 /// The name by which `as_sent` knows the DVD, whose videos have no files.
 const DVD: &str = "SEVEN_QUIET_KETTLES_DVD";
 
-/// A disc with thirty tracks, of a user who keeps commentaries and every language.
+/// A disc with thirty tracks. The user keeps commentaries, tracks with only the music, and subtitles in every language,
+/// but sound only in the movie's own language. An engine comes to it so (the tests hold it against the rules):
+/// - Sound tracks 2 and 3 look the same in the file. lazymkv had to compare them and could not, so one of them may be
+///   there twice. With commentaries kept nobody is asked whether a track is one, so this is the doubt that is left.
+/// - The disc marks track 4 as a commentary, which stays, and track 5, in German, as one for blind viewers, which the
+///   rules leave out. To call that a commentary does not keep it, since its language is not one of the user's.
+/// - TheDiscDB says of track 6 that it is the music alone.
+/// - Of the English subtitles, 9 has half of its lines where 7 and 8 have theirs: too few for the same dialogue, too
+///   many for a commentary. So all three are asked about. The text of 9 was not read, since the time was up.
+///
+/// One thing no engine sends today: lines of tracks 10 and 11. It reads only the subtitles that are English or have no
+/// language. They are here since the page has to show any writing.
 fn tracks() -> ReviewDoc {
     let own = || json!({"as": "kept_sound"});
-    let twice = json!({"as": "left_out_sound", "why": {"why": "duplicate", "of": 4}, "by_rules": true});
+    let for_the_blind = json!({"as": "left_out_sound", "why": {"why": "flagged", "flags": 4}, "by_rules": true});
+    let german = |(item, track): (Value, Value)| (item, with(track, json!({"language": "deu"})));
     let six = vec![
         sound(1, 1, "default", own()),
         sound(1, 2, "keep", own()),
         sound(1, 3, "keep", own()),
         sound(1, 4, "commentary", json!({"as": "kept_sound", "kind": "commentary"})),
-        sound(1, 5, "drop", twice),
+        german(sound(1, 5, "drop", for_the_blind)),
         sound(1, 6, "keep", json!({"as": "kept_sound", "kind": "music_only"})),
     ];
-    let mut doc = page::with_tracks("audio", six, json!(["commentary_detected"]));
+    let alike = json!({"pass": "checksums", "streams": [2, 3]});
+    let mut doc =
+        page::with_tracks("audio", six, json!([{"what": "not_measured", "title": key(1), "pass": alike}]));
+    // The fact stands in place of the reason, which would say more than anybody knows.
+    doc.points[0].reasons = vec![ReviewReason::AudioReferenceUnclear];
     for item in &mut doc.titles[0].items {
         item.in_doubt = [Some(2), Some(3)].contains(&item.stream);
-        // It is the same commentary once more, which stays out whatever it is called.
         item.commentary_stays = item.stream != Some(5);
     }
     let languages = [
@@ -264,11 +280,12 @@ fn tracks() -> ReviewDoc {
         "ces", "hun", "ell", "tur", "kor", "zho", "tha", "heb",
     ];
     let of = |(stream, language): (u32, &str)| {
-        let (role, how) = if stream == 8 { ("sdh", "count") } else { ("regular", "count") };
+        let role = if stream == 8 { "sdh" } else { "regular" };
+        // The rules compare the English ones alone.
+        let is_compared = language == "eng";
+        let how = if is_compared { "alignment" } else { "no_mark" };
         let (item, track) = subtitles(1, stream, role, 1200 + stream, how);
-        // The two English tracks that are both the usual subtitles.
-        let in_doubt = [7, 9].contains(&stream);
-        (with(item, json!({"in_doubt": in_doubt})), with(track, json!({"language": language})))
+        (with(item, json!({"in_doubt": is_compared})), with(track, json!({"language": language})))
     };
     let others = (7..).zip(languages).map(of).collect();
     let subtitles = page::with_tracks("subtitles", others, json!(["subtitle_ambiguous"]));
@@ -467,7 +484,7 @@ fn as_sent(number: u64, mut doc: ReviewDoc) -> ReviewDoc {
             let step = if is_from_a_copy { "extract" } else { "rip" };
             let file = format!(r"{COPY}\{step}\{}\title_t{:02}.mkv", title.key, title.scan_title);
             title.staged_path = Some(file).filter(|_| !title.not_extracted);
-            give_tracks(title);
+            give_tracks(title, is_from_a_copy);
             title.final_path = final_folder.as_deref().and_then(|folder| final_path(folder, &title.role));
         }
         title.items[0].path = title.staged_path.clone();
@@ -512,9 +529,10 @@ fn as_offered(item: &mut Item, final_path: Option<&str>) {
     }
 }
 
-/// The tracks of a video that lazymkv judged, with their places in both files. One that is left out was not judged, and
-/// neither was an episode while nobody knows which one it is.
-fn give_tracks(title: &mut DocTitle) {
+/// The tracks of a video that lazymkv judged, with their places in both files; of a disc that was copied whole nobody
+/// knows the places in the copy (the engine's `give_places`). One that is left out was not judged, and neither was an
+/// episode while nobody knows which one it is.
+fn give_tracks(title: &mut DocTitle, is_from_a_copy: bool) {
     if ["", "not_wanted", "extra", "episode"].contains(&title.role.as_str()) {
         return;
     }
@@ -552,7 +570,7 @@ fn give_tracks(title: &mut DocTitle) {
     title.items.sort_by_key(|item| (place(item), item.stream));
     for kind in [StreamKind::Audio, StreamKind::Subtitles] {
         for (at, track) in (1..).zip(title.tracks.iter_mut().filter(|track| track.kind == kind)) {
-            track.place = Some(at);
+            track.place = Some(at).filter(|_| !is_from_a_copy);
         }
         order(title, kind);
     }
@@ -560,7 +578,8 @@ fn give_tracks(title: &mut DocTitle) {
 
 /// Gives the tracks of this kind their places in the finished file (`DocTrack.order`, `Item.order_if_kept`).
 fn order(title: &mut DocTitle, kind: StreamKind) {
-    let languages: Vec<Option<String>> = title.tracks.iter().map(|track| track.language.clone()).collect();
+    let of_kind = || title.tracks.iter().filter(|track| track.kind == kind);
+    let languages: Vec<Option<String>> = of_kind().map(|track| track.language.clone()).collect();
     let language = |track: &DocTrack| languages.iter().position(|each| *each == track.language);
     // What stands behind all others, the language, the role.
     let place = |track: &DocTrack| match &track.became {
@@ -572,8 +591,7 @@ fn order(title: &mut DocTitle, kind: StreamKind) {
         }
         _ => None,
     };
-    let of_kind = title.tracks.iter().filter(|track| track.kind == kind);
-    let mut kept: Vec<_> = of_kind.filter_map(|track| Some((place(track)?, track.stream))).collect();
+    let mut kept: Vec<_> = of_kind().filter_map(|track| Some((place(track)?, track.stream))).collect();
     kept.sort();
     let own = kept.iter().filter(|((is_last, ..), _)| !is_last).count() as u32;
     for track in title.tracks.iter_mut().filter(|track| track.kind == kind) {

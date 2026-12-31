@@ -30,7 +30,7 @@ const USE_ALL: &str = " To see its sound tracks in other languages too: lazymkvc
 
 pub(super) const SPA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
-pub(super) const GER_AC3_2CH: &[(u32, &str)] =
+pub(crate) const GER_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
 pub(crate) const FRA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "fra"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
@@ -99,12 +99,12 @@ pub(crate) struct Movie {
     heard: (BTreeMap<u32, Verdict>, Option<u32>),
     /// The packet MD5 of its sound tracks.
     pub(crate) md5: BTreeMap<u32, String>,
-    discdb: Option<DiscDbTitle>,
+    pub(crate) discdb: Option<DiscDbTitle>,
     text: Option<BTreeMap<u32, Decision>>,
     /// The lines that the file counts of its subtitle streams.
-    counts: BTreeMap<u32, Option<usize>>,
+    pub(crate) counts: BTreeMap<u32, Option<usize>>,
     /// The passes that were due and have no result, with the tracks they leave to the user.
-    pub(super) missing: Vec<MissingPass>,
+    pub(crate) missing: Vec<MissingPass>,
 }
 
 impl Movie {
@@ -140,14 +140,14 @@ impl Movie {
         movie
     }
 
-    pub(super) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
+    pub(crate) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
         let (choices, labels) = (vec!["c010".to_string()], vec!["Made-up label".to_string()]);
         self.menu.insert(stream, MenuConfirmation { role, choices, labels });
         self
     }
 
     /// The movie with a sound track that sounds like people talking over the one of `reference`.
-    pub(super) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
+    pub(crate) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
         self.heard = (BTreeMap::from([(stream, Verdict::Commentary)]), Some(reference));
         self
     }
@@ -174,6 +174,7 @@ impl Movie {
                 verdicts: self.heard.0.clone(),
                 verdict_reference: self.heard.1,
                 md5: self.md5.clone(),
+                discdb: self.discdb.as_ref(),
                 remembered: remembered.map(|title| title.audio.as_slice()),
                 ..AudioFacts::default()
             },

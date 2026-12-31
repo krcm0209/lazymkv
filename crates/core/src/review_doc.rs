@@ -4333,7 +4333,7 @@ pub(crate) mod tests {
 
     pub(crate) const KEY: &str = "t00-00801";
     /// The scan title the fixture's planned title is (not 0, so a test cannot mistake the plan position for it).
-    const SCAN_TITLE: u32 = 2;
+    pub(crate) const SCAN_TITLE: u32 = 2;
     pub(crate) const FINAL: &str = "M:/Movies/F (2000)/F (2000) - 2160p.mkv";
 
     const UHD_VIDEO: &[(u32, &str)] =

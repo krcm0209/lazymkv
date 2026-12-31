@@ -23,7 +23,7 @@
     "searched": true
   },
   "reasons": [
-    "commentary_detected",
+    "audio_reference_unclear",
     "subtitle_ambiguous"
   ],
   "notes": [],
@@ -31,7 +31,7 @@
     {
       "kind": "audio",
       "reasons": [
-        "commentary_detected"
+        "audio_reference_unclear"
       ],
       "title_key": "t01-00801",
       "sentence": "",
@@ -46,9 +46,15 @@
       ],
       "facts": [
         {
-          "what": "reason",
-          "reason": "commentary_detected",
-          "title": "t01-00801"
+          "what": "not_measured",
+          "title": "t01-00801",
+          "pass": {
+            "pass": "checksums",
+            "streams": [
+              2,
+              3
+            ]
+          }
         }
       ]
     },
@@ -295,7 +301,8 @@
               "kind": "lines",
               "text": "[Door closes]"
             }
-          ]
+          ],
+          "in_doubt": true
         },
         {
           "id": "t01-00801 sub 9",
@@ -780,14 +787,14 @@
         {
           "stream": 5,
           "kind": "audio",
-          "language": "eng",
+          "language": "deu",
           "codec": "Dolby Digital",
           "channels": 2,
           "became": {
             "as": "left_out_sound",
             "why": {
-              "why": "duplicate",
-              "of": 4
+              "why": "flagged",
+              "flags": 4
             },
             "by_rules": true
           },
@@ -816,7 +823,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "alignment",
             "by_rules": true
           },
           "order": 1,
@@ -831,7 +838,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "sdh",
-            "how": "count",
+            "how": "alignment",
             "by_rules": true
           },
           "order": 3,
@@ -846,7 +853,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "alignment",
             "by_rules": true
           },
           "order": 2,
@@ -861,7 +868,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 4,
@@ -876,7 +883,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 5,
@@ -891,7 +898,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 6,
@@ -906,7 +913,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 7,
@@ -921,7 +928,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 8,
@@ -936,7 +943,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 9,
@@ -951,7 +958,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 10,
@@ -966,7 +973,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 11,
@@ -981,7 +988,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 12,
@@ -996,7 +1003,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 13,
@@ -1011,7 +1018,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 14,
@@ -1026,7 +1033,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 15,
@@ -1041,7 +1048,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 16,
@@ -1056,7 +1063,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 17,
@@ -1071,7 +1078,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 18,
@@ -1086,7 +1093,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 19,
@@ -1101,7 +1108,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 20,
@@ -1116,7 +1123,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 21,
@@ -1131,7 +1138,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 22,
@@ -1146,7 +1153,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 23,
@@ -1161,7 +1168,7 @@
           "became": {
             "as": "kept_subtitles",
             "role": "regular",
-            "how": "count",
+            "how": "no_mark",
             "by_rules": true
           },
           "order": 24,

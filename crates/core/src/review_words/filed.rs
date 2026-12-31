@@ -2,13 +2,30 @@
 //! far (the review page's design, part 6.10; RP-R12). The decision itself is made by the engine, with facts that the
 //! sheet does not have. So this starts from what that decided and moves only what an answer moves, by the rules of
 //! `tracks::audio` and `tracks::subtitle`, and says nothing where an answer leaves something open.
+//!
+//! The decision runs again with the answers, and what it makes of one track can hang on another one: the same track
+//! twice, one track for each language, a simpler copy, what the disc's menu says, subtitles of one kind alone. So
+//! there is no list as soon as an answer can bring back a track that nobody answered, or take one away, by what the
+//! sheet shows (`sound_hangs`, `subtitles_hang`). The rest is left, and there the list can be wrong:
+//! - that two tracks are the same one, unless one is left out for that. Once the user keeps the one, the other can go;
+//!   its sound is in the file all the same.
+//! - that a copy is one, where the disc, TheDiscDB or the menu gives it a kind of its own. One that has its track's
+//!   kind is seen by its place and its format (`Sound::copy_goes`).
+//! - what the measures suspect. With one track for each language a suspected one is not the one that is kept, and that
+//!   ends once the track that they were measured against goes.
+//! - that only the menu gave a kept track its kind, and what else it names where nothing on the sheet says so.
+//! - with one track for each language, which one the rules put first: a track with more speakers is taken for it, and
+//!   a less compressed one can stand before that.
+//! - the order: of two tracks that were both left out, of a language that no kept track has (`Languages::of`), and
+//!   where the user gave places in an earlier round.
 
 use crate::disc::StreamKind;
-use crate::lang::norm_lang;
+use crate::lang::{is_no_language, norm_lang};
 use crate::review_doc::{stands_as, DocTitle, HeldAs, Item, ItemKind};
-use crate::review_facts::{Became, DocTrack};
+use crate::review_facts::{Became, DocTrack, Fact, NoOwnSound};
 use crate::review_flow::{By, Flow, AS_IT_IS, DEFAULT, KEEP};
 use crate::tracks::audio::AudioDrop;
+use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
 
 use super::title_of;
@@ -41,8 +58,9 @@ pub struct FiledTrack {
 
 /// What the video `title` gets in the library. None where no track was judged for these answers: at a disc that was
 /// copied whole, for another movie or show than the job's, and for a video that was to be left out. None also while
-/// nothing says what becomes of a track, which a newer engine can bring about (`Became::Other`). Def: the plan for the
-/// review page of a movie, task 2. Use: the desktop app.
+/// nothing says what becomes of a track: a newer engine can bring that about (`Became::Other`), and so can an answer to
+/// another track (see the top of this file). Def: the plan for the review page of a movie, task 2. Use: the desktop
+/// app.
 pub fn filed(flow: &Flow, title: &str) -> Option<Filed> {
     let doc = flow.doc();
     let is_for_another =
@@ -53,6 +71,10 @@ pub fn filed(flow: &Flow, title: &str) -> Option<Filed> {
     }
     let tracks = title.tracks.iter().filter(|track| track.kind != StreamKind::Video);
     let tracks = tracks.map(|track| judged(flow, title, track)).collect::<Option<Vec<Judged>>>()?;
+    let facts = doc.points.iter().flat_map(|point| &point.facts).filter(|fact| fact.title() == Some(&title.key));
+    if sound_hangs(&tracks, facts, doc.with_choices) || subtitles_hang(&tracks) {
+        return None;
+    }
     let sound = sound(&tracks);
     let subtitles = subtitles(&tracks);
     let first_sound = first_sound(&sound);
@@ -81,8 +103,8 @@ enum Goes {
 struct Judged<'a> {
     track: &'a DocTrack,
     goes: Goes,
-    /// Whether the user's answer says something else than the decision did.
-    changed: bool,
+    /// The user's answer, where it says something else than the decision did.
+    said: Option<&'a str>,
     /// The place among the kept sound tracks that an answer gives, from 0 (`AudioOverride::Keep`).
     pinned: Option<u32>,
     /// Whether the user gave it the first place.
@@ -91,7 +113,7 @@ struct Judged<'a> {
 
 /// The track with the user's answer to it, else as it was decided. What was only passed says nothing new. None: nothing
 /// says what becomes of it.
-fn judged<'a>(flow: &Flow, title: &DocTitle, track: &'a DocTrack) -> Option<Judged<'a>> {
+fn judged<'a>(flow: &'a Flow, title: &DocTitle, track: &'a DocTrack) -> Option<Judged<'a>> {
     let kind = if track.kind == StreamKind::Audio { ItemKind::Audio } else { ItemKind::Subtitle };
     let item = title.items.iter().find(|item| item.kind == kind && item.stream == Some(track.stream));
     let answer = item.and_then(|item| {
@@ -99,11 +121,11 @@ fn judged<'a>(flow: &Flow, title: &DocTitle, track: &'a DocTrack) -> Option<Judg
         (given.word != AS_IT_IS && !stands_as(item, &given.word)).then_some((item, given.word.as_str()))
     });
     let Some((item, word)) = answer else {
-        return Some(Judged { track, goes: decided(track)?, changed: false, pinned: None, chosen_first: false });
+        return Some(Judged { track, goes: decided(track)?, said: None, pinned: None, chosen_first: false });
     };
     let goes = answered(item, word);
     let pinned = (goes == Goes::Sound(None)).then(|| item.order_if_kept.unwrap_or(u32::MAX));
-    Some(Judged { track, goes, changed: true, pinned, chosen_first: word == DEFAULT })
+    Some(Judged { track, goes, said: Some(word), pinned, chosen_first: word == DEFAULT })
 }
 
 fn decided(track: &DocTrack) -> Option<Goes> {
@@ -132,6 +154,27 @@ fn answered(item: &Item, word: &str) -> Goes {
 impl Judged<'_> {
     fn stream(&self) -> u32 {
         self.track.stream
+    }
+
+    fn is_changed(&self) -> bool {
+        self.said.is_some()
+    }
+
+    /// Whether it is the movie's own sound with the answers.
+    fn is_own(&self) -> bool {
+        self.goes == Goes::Sound(None)
+    }
+
+    fn was_own(&self) -> bool {
+        decided(self.track) == Some(Goes::Sound(None))
+    }
+
+    /// Why the decision left the sound track out.
+    fn why(&self) -> Option<&AudioDrop> {
+        match &self.track.became {
+            Became::LeftOutSound { why, .. } => Some(why),
+            _ => None,
+        }
     }
 
     /// The place that the decision gave the track, from 1.
@@ -165,6 +208,199 @@ impl Judged<'_> {
     }
 }
 
+// ---- What hangs on another track ----
+
+/// Whether the answers can bring back a sound track that has none, or take one away. `with_choices`: whether the job
+/// has answers on what to keep; one without them keeps every track of a language.
+fn sound_hangs<'f>(tracks: &[Judged], mut facts: impl Iterator<Item = &'f Fact>, with_choices: bool) -> bool {
+    let sound = Sound(of_kind(tracks, StreamKind::Audio));
+    sound.twin_comes_back()
+        || sound.another_is_picked(with_choices)
+        || sound.copy_comes_back()
+        || sound.copy_goes()
+        || sound.menu_lets_go()
+        || facts.any(|fact| sound.menu_takes(fact))
+}
+
+/// The sound tracks of a video, in the order of the decision.
+struct Sound<'a>(Vec<Judged<'a>>);
+
+impl<'a> Sound<'a> {
+    fn changed(&self) -> impl Iterator<Item = &Judged<'a>> {
+        self.0.iter().filter(|each| each.is_changed())
+    }
+
+    /// The tracks without an answer that says something new.
+    fn open(&self) -> impl Iterator<Item = &Judged<'a>> {
+        self.0.iter().filter(|each| !each.is_changed())
+    }
+
+    fn find(&self, stream: u32) -> Option<&Judged<'a>> {
+        self.0.iter().find(|each| each.stream() == stream)
+    }
+
+    /// Whether the track was the first of the movie's own sound in its language.
+    fn was_in_front(&self, track: &Judged) -> bool {
+        let first = self.0.iter().find(|each| each.was_own() && each.language() == track.language());
+        first.is_some_and(|first| first.stream() == track.stream())
+    }
+
+    /// The languages whose first track an answer takes out of the movie's own sound. Tracks without a language are in
+    /// none: they are all kept, and none of them is the main one.
+    fn without_their_first(&self) -> Vec<String> {
+        let gone = self.changed().filter(|each| !each.is_own() && self.was_in_front(each));
+        gone.filter(|each| has_language(each.track)).map(Judged::language).collect()
+    }
+
+    /// Whether a track in `language` can now be the main one, which others are measured against
+    /// (`tracks::audio::reference`): the first one in this language went, or all in another one did.
+    fn can_have_the_main(&self, language: &str) -> bool {
+        let stays = |gone: &str| self.0.iter().any(|each| each.is_own() && each.language() == gone);
+        self.without_their_first().iter().any(|gone| gone == language || !stays(gone))
+    }
+
+    /// Whether the user has one track of the movie's own sound for each language (`sound_tracks: first`), as far as the
+    /// sheet shows it.
+    fn has_one_for_each(&self) -> bool {
+        self.0.iter().any(|each| each.why() == Some(&AudioDrop::NotFirst))
+    }
+
+    /// A second copy is no copy any more: the track that it is a copy of is not kept as the movie's own sound, or it
+    /// becomes the main track itself, which is never one (`tracks::audio::step_one`).
+    fn twin_comes_back(&self) -> bool {
+        self.0.iter().filter(|each| !each.is_own() && each.said != Some("drop")).any(|each| {
+            let Some(AudioDrop::Duplicate { of }) = each.why() else { return false };
+            self.find(*of).is_some_and(|first| {
+                let is_main = || first.language() != each.language() && self.can_have_the_main(&each.language());
+                (first.is_changed() && !first.is_own()) || is_main()
+            })
+        })
+    }
+
+    /// Of the tracks in one language another one is kept (`tracks::audio::first_tracks`): the first one went, or one
+    /// that could be it is there again.
+    fn another_is_picked(&self, with_choices: bool) -> bool {
+        let gone = self.without_their_first();
+        if self.open().any(|each| each.why() == Some(&AudioDrop::NotFirst) && gone.contains(&each.language())) {
+            return true;
+        }
+        // That every track is kept shows only where one is that would not be: a second one in its language, or a copy.
+        let second = |each: &Judged| each.was_own() && !self.was_in_front(each);
+        let copy = |each: &Judged| decided(each.track) == Some(Goes::Sound(Some(SoundKind::SimplerCopy)));
+        let has_every = !self.has_one_for_each() && self.0.iter().any(|each| second(each) || copy(each));
+        if !with_choices || has_every {
+            return false;
+        }
+        // A track that the disc marks, or that step 1 leaves out, does not become the first one by "keep".
+        let can_be_first = |each: &&Judged| match each.why() {
+            Some(why) => matches!(
+                why,
+                AudioDrop::Reviewed | AudioDrop::Remembered | AudioDrop::SaidCommentary | AudioDrop::Menu { .. }
+            ),
+            None => !each.was_own(),
+        };
+        let back = self.changed().filter(|each| each.is_own() && has_language(each.track)).filter(can_be_first);
+        { back }.any(|each| {
+            let mut others = self.open().filter(|other| other.is_own() && other.language() == each.language());
+            others.any(|other| other.track.channels <= each.track.channels)
+        })
+    }
+
+    /// A simpler copy is kept with its track (`tracks::audio::add_special`), and that one is kept now. Not where the
+    /// user leaves copies out: with one track for each language, or when one is left out though its track was kept.
+    fn copy_comes_back(&self) -> bool {
+        let sources = self.0.iter().filter(|each| each.why() == Some(&AudioDrop::Derived));
+        let sources: Vec<&Judged> = sources.filter_map(|copy| self.find(copied_from(&self.0, copy)?)).collect();
+        let leaves_out = sources.iter().any(|from| decided(from.track) != Some(Goes::LeftOut));
+        let is_back = |from: &&Judged| from.is_changed() && from.goes != Goes::LeftOut;
+        !self.has_one_for_each() && !leaves_out && sources.iter().any(is_back)
+    }
+
+    /// The track of a copy goes, or is something else now. A copy of a commentary is called a commentary and not a
+    /// copy: it is one of the same kind in another format, right behind its track.
+    fn copy_goes(&self) -> bool {
+        self.0.windows(2).any(|pair| {
+            let [from, copy] = pair else { return false };
+            let is_special = matches!(copy.goes, Goes::Sound(Some(kind)) if kind != SoundKind::SimplerCopy);
+            let can_be_one = is_special
+                && !copy.is_changed()
+                && decided(from.track) == Some(copy.goes)
+                && copied_from(&self.0, copy) == Some(from.stream())
+                && from.track.codec != copy.track.codec;
+            can_be_one && from.is_changed() && from.goes != copy.goes
+        })
+    }
+
+    /// The menu's word takes no track away that would be the main one without it (`tracks::audio::apply_menu`), so one
+    /// that it took is back once that is so.
+    fn menu_lets_go(&self) -> bool {
+        let is_open = |each: &&Judged| matches!(each.why(), Some(AudioDrop::Menu { .. }));
+        self.open().filter(is_open).any(|each| self.can_have_the_main(&each.language()))
+    }
+
+    /// The menu names tracks that it could not take away, since it names the main one too, or since no other would be
+    /// left. The user's word can settle that, and then the others go. The sheet does not say which ones those are.
+    fn menu_takes(&self, fact: &Fact) -> bool {
+        let is_settled = match fact {
+            Fact::MenuOnMain { role: Some(_), .. } => self.changed().any(|each| self.was_in_front(each)),
+            Fact::MenuOnMain { role: None, .. } => self.changed().next().is_some(),
+            Fact::NoOwnSound { why: NoOwnSound::MenuSaysCommentary | NoOwnSound::MenuSaysForBlind, .. } => {
+                self.changed().any(Judged::is_own)
+            }
+            _ => false,
+        };
+        let can_be_named = |each: &Judged| each.goes != Goes::LeftOut || each.why() == Some(&AudioDrop::NotFirst);
+        is_settled && self.open().any(can_be_named)
+    }
+}
+
+fn has_language(track: &DocTrack) -> bool {
+    !is_no_language(track.language.as_deref())
+}
+
+/// The same for subtitles, where only the user who keeps one of the two kinds has it (`tracks::subtitle`): a track of
+/// the other kind is left out while its language has one of the wanted kind. One that only the user calls that may not
+/// count there: the rules can call it something else.
+fn subtitles_hang(tracks: &[Judged]) -> bool {
+    use SubtitleRole::{Regular, Sdh};
+    let all = of_kind(tracks, StreamKind::Subtitles);
+    let is = |goes: Option<Goes>, kind: SubtitleRole| {
+        matches!(goes, Some(Goes::Subtitles { role, .. }) if role == kind)
+    };
+    // One without a language counts as English.
+    let language = |each: &Judged| norm_lang(Some(each.track.language.as_deref().unwrap_or("eng")));
+    let by_the_user = |each: &Judged| match &each.track.became {
+        Became::KeptSubtitles { how, .. } => how == "reviewed" || how == "remembered",
+        Became::LeftOutSubtitles { why, .. } => {
+            matches!(why, SubtitleDrop::Reviewed | SubtitleDrop::Remembered | SubtitleDrop::SaidCommentary)
+        }
+        _ => false,
+    };
+    let left_out = |each: &Judged| match &each.track.became {
+        Became::LeftOutSubtitles { why: SubtitleDrop::NotThatKind, role, .. } => *role,
+        _ => None,
+    };
+    let seen = all.iter().find_map(left_out);
+    all.iter().filter(|each| !each.is_changed()).any(|each| {
+        let others: Vec<&Judged> = all.iter().filter(|other| language(other) == language(each)).collect();
+        let hangs = |unwanted: SubtitleRole, wanted: SubtitleRole| {
+            let were: Vec<&&Judged> = others.iter().filter(|other| is(decided(other.track), wanted)).collect();
+            if left_out(each) == Some(unwanted) {
+                // It is back once none of the wanted kind is left.
+                return were.iter().any(|other| !is(Some(other.goes), wanted))
+                    && !were.iter().any(|other| is(Some(other.goes), wanted) && !by_the_user(other));
+            }
+            // It stayed for want of the other kind, unless both are kept, and goes when the user calls a track that
+            // again which they had taken out or called something else.
+            is(Some(each.goes), unwanted)
+                && seen.is_none_or(|seen| seen == unwanted)
+                && were.iter().all(|other| by_the_user(other))
+                && others.iter().any(|other| other.is_changed() && by_the_user(other) && is(Some(other.goes), wanted))
+        };
+        hangs(Regular, Sdh) || hangs(Sdh, Regular)
+    })
+}
+
 // ---- The order ----
 
 /// The kept sound tracks as `tracks::audio` orders them: the movie's own (`keep_orders`), then the others, with each
@@ -182,7 +418,7 @@ fn sound<'a>(tracks: &[Judged<'a>]) -> Vec<Judged<'a>> {
     let mut kept = in_their_places(own);
     // One that the user calls a commentary is that and nothing else (`tracks::audio::kinds_of`).
     let (mut copies, others): (Vec<Judged>, Vec<Judged>) =
-        special.into_iter().partition(|each| each.is_a_copy() && !each.changed);
+        special.into_iter().partition(|each| each.is_a_copy() && !each.is_changed());
     kept.extend(with_the_new(others, |each| (languages.place(each), each.stream())));
     copies.sort_by_key(Judged::stream);
     // From the last copy to the first, so that two copies of one track stand behind it in the disc's order.
@@ -246,7 +482,7 @@ fn of_kind<'a>(tracks: &[Judged<'a>], kind: StreamKind) -> Vec<Judged<'a>> {
 
 /// `kept` with the tracks that the decision had elsewhere put in by `place`. The others stay as they stood.
 fn with_the_new<'a, P: Ord>(kept: Vec<Judged<'a>>, place: impl Fn(&Judged<'a>) -> P) -> Vec<Judged<'a>> {
-    let (new, mut list): (Vec<Judged>, Vec<Judged>) = kept.into_iter().partition(|each| each.changed);
+    let (new, mut list): (Vec<Judged>, Vec<Judged>) = kept.into_iter().partition(|each| each.is_changed());
     for each in new {
         let at = list.iter().position(|other| place(other) > place(&each)).unwrap_or(list.len());
         list.insert(at, each);
@@ -260,7 +496,8 @@ struct Languages(Vec<String>);
 impl Languages {
     /// `all`: in the decision's order. A finished file has two parts, each in the order of the languages: `is_front`
     /// says of a kept track whether it is in the first one. A language that no kept track has stands behind the others,
-    /// in the disc's order.
+    /// in the disc's order. That is a guess: the decision knows the user's order and can have it elsewhere, and so it
+    /// can with one that only a track of the second part has.
     fn of(all: &[Judged], is_front: impl Fn(Goes) -> Option<bool>) -> Languages {
         let part = |front: bool| -> Vec<String> {
             let is_in_it = |each: &&Judged| decided(each.track).and_then(&is_front) == Some(front);
@@ -302,7 +539,7 @@ impl Languages {
 fn first_sound<'a, 'b>(kept: &'b [Judged<'a>]) -> Option<&'b Judged<'a>> {
     let stays = |(at, each): &(usize, &Judged)| {
         // The very first one of the list plays first, or one that an earlier answer named.
-        each.track.first && each.goes == Goes::Sound(None) && (*at == 0 || (!each.changed && each.order() != 1))
+        each.track.first && each.goes == Goes::Sound(None) && (*at == 0 || (!each.is_changed() && each.order() != 1))
     };
     let chosen = kept.iter().find(|each| each.chosen_first);
     chosen.or_else(|| kept.iter().enumerate().find(stays).map(|(_, each)| each))
@@ -314,7 +551,7 @@ fn first_subtitles<'a, 'b>(tracks: &'b [Judged<'a>], sound: Option<&Judged>) -> 
     let first = tracks.iter().find(|each| each.track.kind == StreamKind::Subtitles && each.track.first)?;
     let before = tracks.iter().find(|each| each.track.kind == StreamKind::Audio && each.track.first)?;
     let is_changed = |each: &Judged| {
-        each.changed && each.track.kind == StreamKind::Subtitles && each.language() == first.language()
+        each.is_changed() && each.track.kind == StreamKind::Subtitles && each.language() == first.language()
     };
     let is_as_before = sound.is_some_and(|sound| sound.language() == before.language());
     (is_as_before && !tracks.iter().any(is_changed)).then_some(first)
