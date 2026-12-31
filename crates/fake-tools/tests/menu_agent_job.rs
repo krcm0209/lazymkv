@@ -579,6 +579,9 @@ fn a_second_runner_or_a_job_run_before_is_refused_and_writes_nothing() {
     let (end, _) = j.run();
     assert_eq!(outcome(&end), (false, "plan", "another agent run is going"));
     assert!(!job_home(&j.home, JOB).exists());
+    // Closing the file is not enough: a program that another test starts at this moment has a copy of it for an
+    // instant, and the lock lives as long as the last copy.
+    held.unlock().unwrap();
     drop(held);
     fs::create_dir_all(job_home(&j.home, JOB)).unwrap();
     let (end, _) = j.run();

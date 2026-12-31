@@ -1,0 +1,627 @@
+{
+  "format": "lazymkv job v1",
+  "id": "0000000000000000000000000000c1c1-1",
+  "fingerprint": "0000000000000000000000000000C1C1",
+  "disc_id": null,
+  "drive": "tok0",
+  "created_unix": 1,
+  "updated_unix": 1,
+  "state": {
+    "state": "Inspecting"
+  },
+  "message": null,
+  "rip_again": false,
+  "profile": "job.mmcp.xml",
+  "plan": {
+    "identity": {
+      "step": "nothing",
+      "confidence": 0.0,
+      "tmdb": null,
+      "title": null,
+      "year": null,
+      "original_language": null,
+      "review": "identity_unknown",
+      "plausible": [],
+      "runtime_check": null,
+      "lookup_pending": false,
+      "evidence": [
+        "the disc has no name: TMDb is not searched"
+      ]
+    },
+    "kind": "movie",
+    "kind_source": "default",
+    "titles": [
+      {
+        "key": "t01",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t02",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t03",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t04",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t05",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t06",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t07",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t08",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t09",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t10",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t11",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t12",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t13",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t14",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t15",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t16",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t17",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t18",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t19",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      },
+      {
+        "key": "t20",
+        "title": 0,
+        "role": {
+          "role": "feature",
+          "edition": null,
+          "theatrical": true
+        },
+        "seconds": 7150,
+        "size": 4096,
+        "source_file": "00800.mpls",
+        "suggested": false,
+        "remembered": false
+      }
+    ],
+    "mode": "direct",
+    "identity_confidence": 0.0,
+    "title_confidence": 0.85,
+    "reviews": [
+      "identity_unknown"
+    ],
+    "notes": [
+      {
+        "note": "label_rule_unavailable",
+        "stream": null,
+        "detail": "MakeMKV did not report a Java runtime in use (no MSG:3344), so label rule 8.3.2 does not apply"
+      }
+    ],
+    "wanted": {
+      "original_two_letter": null,
+      "original": [],
+      "english": [
+        "eng"
+      ],
+      "original_is_english": true
+    },
+    "session": null,
+    "evidence": {
+      "name": null,
+      "candidates": [
+        0
+      ],
+      "groups": [
+        {
+          "key": "1",
+          "segment_map": "1",
+          "segments": [
+            1
+          ],
+          "titles": [
+            0
+          ],
+          "seconds": 7150,
+          "truncated": false
+        }
+      ],
+      "rivals": [
+        "1"
+      ],
+      "title_rule": "structure",
+      "labels": [],
+      "discdb_matches": [],
+      "runtime": {
+        "feature_seconds": [
+          7150
+        ],
+        "longest_rival_seconds": 7150,
+        "episode_group_seconds": [
+          7150
+        ]
+      },
+      "sentences": [
+        "fingerprint 0000000000000000000000000000C1C1",
+        "TheDiscDB gave no record: the titles are planned from the scan",
+        "1 of 1 titles pass the candidate filter, in 1 groups",
+        "the disc is a movie: no TV evidence",
+        "groups at least 45 minutes long: 1 of 1",
+        "rival group 1: title 0 (its only title)",
+        "title confidence 0.85: Direct mode (6.2)"
+      ]
+    }
+  },
+  "titles": [
+    {
+      "key": "t01",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t02",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t03",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t04",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t05",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t06",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t07",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t08",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t09",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t10",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t11",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t12",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t13",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t14",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t15",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t16",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t17",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t18",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t19",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    },
+    {
+      "key": "t20",
+      "scan_title": 0,
+      "rip_index": null,
+      "attempts": 0,
+      "verified": false,
+      "verify_failures": 0,
+      "read_errors": [],
+      "rip_reviews": [],
+      "decision": null,
+      "filed": null
+    }
+  ],
+  "filed_unix": null,
+  "collisions": [],
+  "notes": []
+}

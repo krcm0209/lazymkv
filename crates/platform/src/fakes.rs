@@ -1135,6 +1135,10 @@ pub struct FakePc {
     pub at: Vec<(Duration, Running)>,
     /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
     pub start: Result<Vec<(Duration, Running)>, String>,
+    /// How many of the first starts Windows takes and does nothing with, as for a task whose program still runs.
+    pub ignored_starts: u32,
+    /// How often the engine's task was started.
+    pub engine_starts: Cell<u32>,
     /// Why Windows does not say what runs.
     pub no_list: Option<String>,
     /// What `close_app` answers.
@@ -1218,6 +1222,8 @@ impl FakePc {
             watched: RefCell::default(),
             no_watch: None,
             clock: Cell::default(),
+            ignored_starts: 0,
+            engine_starts: Cell::default(),
             engine_started: Cell::default(),
             app_told: Cell::default(),
             real: None,
@@ -1409,7 +1415,11 @@ impl SetupPc for FakePc {
 
     fn start_engine(&self) -> Result<(), String> {
         self.start.as_ref().map_err(String::clone)?;
-        self.engine_started.set(Some(self.now()));
+        let earlier = self.engine_starts.replace(self.engine_starts.get() + 1);
+        // A start of a task that already started does nothing.
+        if earlier >= self.ignored_starts && self.engine_started.get().is_none() {
+            self.engine_started.set(Some(self.now()));
+        }
         Ok(())
     }
 

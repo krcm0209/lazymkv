@@ -5,6 +5,8 @@
 //! code. It is not a command for users, so the README does not name it.
 
 use std::cell::Cell;
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -16,6 +18,7 @@ use lazymkv_platform::setup::SetupPc;
 use lazymkv_platform::IpcConnector;
 use serde_json::Value;
 
+use self::answer::{end_asked, AnswerFile};
 use self::start::{start, Started};
 use self::stop::{stop, How, Stopped};
 use self::undo::undo;
@@ -23,6 +26,7 @@ use crate::engine_cmds::unrecognized;
 use crate::peer::{Failure, Peer};
 use crate::{argument_error, Env};
 
+mod answer;
 mod check;
 mod start;
 mod stop;
@@ -30,6 +34,8 @@ mod undo;
 
 /// How often `setup stop` and `setup start` look which programs run.
 const LOOK: Duration = Duration::from_millis(500);
+/// How often a stop with `--answer` looks whether Setup asks for its end.
+const END_LOOK: Duration = Duration::from_millis(250);
 /// How long an engine has to send its snapshot, which it does at once when it is there.
 const SNAPSHOT: Duration = Duration::from_secs(10);
 
@@ -161,9 +167,11 @@ fn came<T>(receiver: Receiver<T>, most: Option<Duration>) -> Result<T, Option<Re
 /// 4 off Windows.
 /// - `check [--installed VERSION]` or `check --remove`: whether lazymkv can be installed or removed. The version to
 ///   install is this program's own, since Setup runs the new lazymkvctl from its own temporary folder.
-/// - `stop [--wait | --force] [--remove] [--watch PID]`: ends lazymkv, for an update or, with `--remove`, a removal.
-///   Exit 3 when it works on a disc and neither `--wait` nor `--force` was given. When the program PID ends, which is
-///   Setup, this one ends at once, so that nothing waits for the engine any more (TS-R22).
+/// - `stop [--wait | --force] [--remove] [--watch PID] [--answer FILE]`: ends lazymkv, for an update or, with
+///   `--remove`, a removal. Exit 3 when it works on a disc and neither `--wait` nor `--force` was given. When the
+///   program PID ends, which is Setup, this one ends at once, so that nothing waits for the engine any more (TS-R22).
+///   With `--answer`, FILE also gets the exit code and the sentence, and the program ends the same way when FILE.end is
+///   there.
 /// - `start`: starts the engine and waits until it answers.
 /// - `undo [--all]`: deletes what agent mode set up and the app's folder, and with `--all` also the passwords, the logs
 ///   of agent mode and the data folder. Exit 1 when something is left, with a line for each thing.
@@ -187,7 +195,12 @@ pub(crate) fn run(argv: &[String], env: Env, needs: Option<SetupNeeds>) -> i32 {
     };
     let (code, sentence) = match command {
         Command::Check(asked) => run_check(needs.pc, asked),
-        Command::Stop { how, removal, watch } => run_stop(needs, how, removal, watch),
+        Command::Stop { how, removal, watch, answer: None } => run_stop(needs, how, removal, watch),
+        Command::Stop { how, removal, watch, answer: Some(file) } => {
+            // It leaves the answer empty.
+            let end = || std::process::exit(1);
+            answered_stop(needs, how, removal, watch, file, env.err, end)
+        }
         Command::Start => run_start(needs),
         Command::Undo { all } => run_undo(needs.pc, all),
     };
@@ -204,6 +217,8 @@ enum Command {
         removal: bool,
         /// The number of the program whose end ends this one.
         watch: Option<u32>,
+        /// The file that gets the answer too.
+        answer: Option<PathBuf>,
     },
     Start,
     Undo {
@@ -224,6 +239,50 @@ fn run_check(pc: &dyn SetupPc, asked: Check) -> (i32, String) {
         Ok(()) => (0, passed.to_string()),
         Err(sentence) => (1, sentence),
     }
+}
+
+/// `run_stop` for a Setup that reads the answer from `file` and can ask for the end beside it. `end` ends the program,
+/// as the end of Setup does in `run_stop`.
+fn answered_stop(
+    needs: SetupNeeds,
+    how: How,
+    removal: bool,
+    watch: Option<u32>,
+    file: PathBuf,
+    err: &mut dyn Write,
+    end: impl FnOnce() + Send + 'static,
+) -> (i32, String) {
+    let answer = match AnswerFile::open(&file) {
+        Ok(answer) => answer,
+        Err(reason) => return (1, format!("lazymkv could not write its answer for Setup: {reason}")),
+    };
+    if end_asked(&file) {
+        end();
+        return (1, "Setup asked for the end.".to_string());
+    }
+    // It looks until `answered` is dropped.
+    let (answered, waiting) = channel::<()>();
+    let look = move || {
+        while waiting.recv_timeout(END_LOOK) == Err(RecvTimeoutError::Timeout) {
+            if end_asked(&file) {
+                return end();
+            }
+        }
+    };
+    let (code, sentence) = match thread::Builder::new().name("lazymkv-setup-end".into()).spawn(look) {
+        Ok(looker) => {
+            let stopped = run_stop(needs, how, removal, watch);
+            // Nobody looks any more when the answer says that it is done.
+            drop(answered);
+            let _ = looker.join();
+            stopped
+        }
+        Err(error) => (1, format!("lazymkv could not watch Setup: {error}")),
+    };
+    if let Err(error) = answer.give(code, &sentence) {
+        let _ = writeln!(err, "lazymkvctl: the answer for Setup was not written: {error}");
+    }
+    (code, sentence)
 }
 
 fn run_stop(needs: SetupNeeds, how: How, removal: bool, watch: Option<u32>) -> (i32, String) {
@@ -292,7 +351,7 @@ fn read_check(words: &[String]) -> Result<Check, String> {
 
 /// Reads the words after `setup stop`. Err is the message of an argument error.
 fn read_stop(words: &[String]) -> Result<Command, String> {
-    let mut args = Args::new(words, &["--wait", "--force", "--remove", "--watch"]);
+    let mut args = Args::new(words, &["--wait", "--force", "--remove", "--watch", "--answer"]);
     let how = match (args.switch("--wait"), args.switch("--force")) {
         (true, true) => return Err("argument --wait: not allowed with argument --force".to_string()),
         (true, false) => How::Wait,
@@ -302,8 +361,9 @@ fn read_stop(words: &[String]) -> Result<Command, String> {
     let removal = args.switch("--remove");
     let number = |word: String| word.parse().map_err(|_| format!("argument --watch: invalid int value: '{word}'"));
     let watch = args.flag("--watch")?.map(number).transpose()?;
+    let answer = args.flag("--answer")?.map(PathBuf::from);
     unrecognized(&args.positionals()?)?;
-    Ok(Command::Stop { how, removal, watch })
+    Ok(Command::Stop { how, removal, watch, answer })
 }
 
 /// Reads the words after `setup undo`. Err is the message of an argument error.
@@ -316,7 +376,8 @@ fn read_undo(words: &[String]) -> Result<Command, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
+    use std::path::Path;
+    use std::sync::mpsc::{channel, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
@@ -454,6 +515,95 @@ mod tests {
             (json!({"force": false, "wait": true}), None),
             (json!({"force": true}), Some(SOON)),
         ]
+    }
+
+    #[test]
+    fn a_stop_takes_a_file_for_its_answer() {
+        let words = ["--wait", "--watch", "7", "--answer", "a b.txt"].map(str::to_string);
+        let Ok(Command::Stop { how: How::Wait, watch: Some(7), answer, .. }) = read_stop(&words) else {
+            panic!("the words were not read")
+        };
+        assert_eq!(answer, Some(PathBuf::from("a b.txt")));
+        assert_eq!(ctl(&["setup", "stop", "--answer"], Some(&idle())).0, 2);
+
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("a b.txt");
+        let path = file.to_str().unwrap();
+        let (code, out, err) = ctl(&["setup", "stop", "--answer", path], Some(&idle()));
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "lazymkv has stopped.\n", ""));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "0\nlazymkv has stopped.");
+        // Each way to end has its answer. No program 7 runs here.
+        let (code, ..) = ctl(&["setup", "stop", "--watch", "7", "--answer", path], Some(&idle()));
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1\nSetup has ended.");
+    }
+
+    /// `answered_stop` with `--wait` and an end that only says that it was called.
+    fn waiting_stop(pc: &FakePc, connector: Connector, file: &Path, called: Sender<()>) -> (i32, String) {
+        let needs = SetupNeeds { pc, connector };
+        let end = move || called.send(()).unwrap();
+        answered_stop(needs, How::Wait, false, None, file.to_path_buf(), &mut Vec::new(), end)
+    }
+
+    #[test]
+    fn an_end_that_is_asked_for_at_the_start_asks_nothing() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        std::fs::write(scratch.0.join("answer.txt.end"), "").unwrap();
+        let (engine, asked) = answers(|id| reply_ok(Some(id), json!({})));
+        let (called, ended) = channel();
+        let (code, _) = waiting_stop(&runs(ENGINE), Arc::new(engine.connector.clone()), &file, called);
+        assert_eq!((code, ended.try_recv()), (1, Ok(())));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(engine.connections(), 0);
+    }
+
+    #[test]
+    fn an_end_that_is_asked_for_while_the_stop_waits_is_heard() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        let (called, ended) = channel();
+        let end_file = scratch.0.join("answer.txt.end");
+        let (tell, heard) = channel();
+        let engine = served(move |mut stream| {
+            greet(&mut stream, "0.2.0");
+            let (id, ..) = request(&mut stream);
+            std::fs::write(&end_file, "").unwrap();
+            // No panic here: without an answer the stop would not return, and the test would hang.
+            tell.send(ended.recv_timeout(SOON)).unwrap();
+            // The end of this test's program returns, so the stop needs an answer to return too.
+            say(&mut stream, &format!("{}\n", error_line(Some(id), "enough")));
+            Some(stream)
+        });
+        let said = waiting_stop(&runs(ENGINE), Arc::new(engine.connector.clone()), &file, called);
+        assert_eq!(heard.try_recv(), Ok(Ok(())), "the end was called");
+        assert_eq!(said, (1, "enough".to_string()));
+        assert_eq!(engine.connections(), 1);
+    }
+
+    /// A late `FILE.end` must not end a program whose answer says that it is done.
+    #[test]
+    fn nobody_looks_for_the_end_once_the_answer_is_given() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("answer.txt");
+        let (called, ended) = channel();
+        let connector = Arc::new(MemoryConnector::failing(ConnectError::NotRunning));
+        assert_eq!(waiting_stop(&idle(), connector, &file, called).0, 0);
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Disconnected), "what would end the program is gone");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_made_stops_nothing() {
+        let scratch = Scratch::new("ctl-setup-stop");
+        let file = scratch.0.join("not there").join("x.txt");
+        let (engine, asked) = answers(|id| reply_ok(Some(id), json!({})));
+        let argv = ["setup", "stop", "--force", "--answer", file.to_str().unwrap()];
+        let (code, out, _) = ctl_over(&argv, Some(&runs(ENGINE)), Arc::new(engine.connector.clone()));
+        assert_eq!(code, 1);
+        assert!(out.starts_with("lazymkv could not write its answer for Setup: "), "{out}");
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(engine.connections(), 0);
     }
 
     #[test]
@@ -661,9 +811,10 @@ mod tests {
     /// `--remove` asks for less (TS-R16), so it must reach the other check.
     #[test]
     fn the_check_before_a_removal_is_another_one() {
-        let pc = FakePc { data_look: Err("D is a link.".into()), ..fresh() };
-        let refused = (1, "lazymkv can't use its data folder. D is a link.\n".to_string(), String::new());
-        assert_eq!(ctl(&["setup", "check"], Some(&pc)), refused);
+        let pc = FakePc { data_look: Err("D is a link".into()), ..fresh() };
+        let (code, said, _) = ctl(&["setup", "check"], Some(&pc));
+        assert_eq!((code, said.lines().count()), (1, 1), "{said}");
+        assert!(said.starts_with("lazymkv can't use its data folder. D is a link. "), "{said}");
         assert_eq!(ctl(&["setup", "check", "--remove"], Some(&pc)).0, 0);
     }
 

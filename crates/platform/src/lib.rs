@@ -61,6 +61,11 @@ mod top_bar;
 /// the same, task 9.
 pub mod links;
 
+/// Which paths of videos the desktop app opens in the user's own player (RP-R20). `explorer_line` writes what opens
+/// them. Def: the review page of a movie, task 3. Use: the same, tasks 5 and 8.
+pub mod videos;
+pub use videos::video_path;
+
 /// The app's two tasks in Task Scheduler (its design, part 7.1; Ruling SH-R13): what is written into them, the order of
 /// the steps that make, remove, start and look them up, and the check of the programs they start, compiled and tested
 /// on every system. `win::SchTasks` does it with Task Scheduler's own interface and Windows' schtasks.exe. Def: the
@@ -75,7 +80,7 @@ pub mod setup;
 /// The command line and the environment block of a Windows process start, compiled and tested on every system (SC-2).
 /// `win::user_start` passes them to `CreateProcessW`. Def: the engine step's task 3.
 pub mod cmdline;
-pub use cmdline::{windows_command_line, windows_env_block};
+pub use cmdline::{explorer_line, windows_command_line, windows_env_block, InExplorer};
 
 /// The command line that opens lazymkvctl in a console window of its own (SP-R22), compiled and tested on every
 /// system. `win::open_in_console` starts it. Def: the desktop app's status page, task 1.
@@ -665,8 +670,8 @@ pub trait Autostart {
     /// The app's any program of the user may start; the engine's needs raised rights, and `Failed` comes without them.
     /// Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
-    /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
-    /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
+    /// Whether the task `kind` is there and switched on; the older task that the set replaces does not count (IN-R25).
+    /// It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
     /// An error says that it is not known, never that the task is missing.
     /// Def: the desktop app's engine part, task 10. Use: the self-test's `start_at_sign_in`.
     fn state(&self, kind: TaskKind) -> Result<TaskState, String>;

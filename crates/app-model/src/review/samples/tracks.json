@@ -1,0 +1,1193 @@
+{
+  "format": "lazymkv review document v3",
+  "job": "job-1",
+  "held": "gate",
+  "since_unix": 1799150400,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "tmdb": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "candidates": [
+      {
+        "kind": "movie",
+        "id": 900001,
+        "title": "Seven Quiet Kettles",
+        "year": 1994
+      }
+    ],
+    "searched": true
+  },
+  "reasons": [
+    "audio_reference_unclear",
+    "subtitle_ambiguous"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "audio",
+      "reasons": [
+        "audio_reference_unclear"
+      ],
+      "title_key": "t01-00801",
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 audio 1",
+        "t01-00801 audio 2",
+        "t01-00801 audio 3",
+        "t01-00801 audio 4",
+        "t01-00801 audio 5",
+        "t01-00801 audio 6"
+      ],
+      "facts": [
+        {
+          "what": "not_measured",
+          "title": "t01-00801",
+          "pass": {
+            "pass": "checksums",
+            "streams": [
+              2,
+              3
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "subtitles",
+      "reasons": [
+        "subtitle_ambiguous"
+      ],
+      "title_key": "t01-00801",
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 sub 7",
+        "t01-00801 sub 8",
+        "t01-00801 sub 9",
+        "t01-00801 sub 10",
+        "t01-00801 sub 11",
+        "t01-00801 sub 12",
+        "t01-00801 sub 13",
+        "t01-00801 sub 14",
+        "t01-00801 sub 15",
+        "t01-00801 sub 16",
+        "t01-00801 sub 17",
+        "t01-00801 sub 18",
+        "t01-00801 sub 19",
+        "t01-00801 sub 20",
+        "t01-00801 sub 21",
+        "t01-00801 sub 22",
+        "t01-00801 sub 23",
+        "t01-00801 sub 24",
+        "t01-00801 sub 25",
+        "t01-00801 sub 26",
+        "t01-00801 sub 27",
+        "t01-00801 sub 28",
+        "t01-00801 sub 29",
+        "t01-00801 sub 30"
+      ],
+      "facts": [
+        {
+          "what": "reason",
+          "reason": "subtitle_ambiguous",
+          "title": "t01-00801"
+        }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t01-00801",
+      "scan_title": 1,
+      "seconds": 7920,
+      "chapters": 12,
+      "bytes": 65835000000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+      "final_path": "\\\\homeserver\\media\\Movies\\Seven Quiet Kettles (1994) {tmdb-900001}\\Seven Quiet Kettles (1994) {tmdb-900001} - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t01-00801 title",
+          "kind": "title",
+          "title": 1,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+          "describe": "",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 audio 1",
+          "kind": "audio",
+          "title": 1,
+          "stream": 1,
+          "path": null,
+          "describe": "",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "commentary_stays": true
+        },
+        {
+          "id": "t01-00801 audio 2",
+          "kind": "audio",
+          "title": 1,
+          "stream": 2,
+          "path": null,
+          "describe": "",
+          "stands": "keep",
+          "order_if_kept": 1,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "in_doubt": true,
+          "commentary_stays": true
+        },
+        {
+          "id": "t01-00801 audio 3",
+          "kind": "audio",
+          "title": 1,
+          "stream": 3,
+          "path": null,
+          "describe": "",
+          "stands": "keep",
+          "order_if_kept": 2,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "in_doubt": true,
+          "commentary_stays": true
+        },
+        {
+          "id": "t01-00801 audio 4",
+          "kind": "audio",
+          "title": 1,
+          "stream": 4,
+          "path": null,
+          "describe": "",
+          "stands": "commentary",
+          "order_if_kept": 3,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "commentary_stays": true,
+          "special": true
+        },
+        {
+          "id": "t01-00801 audio 5",
+          "kind": "audio",
+          "title": 1,
+          "stream": 5,
+          "path": null,
+          "describe": "",
+          "stands": "drop",
+          "order_if_kept": 5,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "out_by_rules": true
+        },
+        {
+          "id": "t01-00801 audio 6",
+          "kind": "audio",
+          "title": 1,
+          "stream": 6,
+          "path": null,
+          "describe": "",
+          "stands": "keep",
+          "order_if_kept": 4,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [],
+          "commentary_stays": true,
+          "special": true
+        },
+        {
+          "id": "t01-00801 sub 7",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 7,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "Where are you going?"
+            },
+            {
+              "kind": "lines",
+              "text": "Put the kettle on."
+            },
+            {
+              "kind": "lines",
+              "text": "She never came back."
+            }
+          ],
+          "in_doubt": true
+        },
+        {
+          "id": "t01-00801 sub 8",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 8,
+          "path": null,
+          "describe": "",
+          "stands": "sdh",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "[Kettle whistles]"
+            },
+            {
+              "kind": "lines",
+              "text": "Put the kettle on."
+            },
+            {
+              "kind": "lines",
+              "text": "[Door closes]"
+            }
+          ],
+          "in_doubt": true
+        },
+        {
+          "id": "t01-00801 sub 9",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 9,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "unread",
+              "text": "the time cap was reached"
+            }
+          ],
+          "in_doubt": true
+        },
+        {
+          "id": "t01-00801 sub 10",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 10,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "إلى أين أنت ذاهب؟"
+            },
+            {
+              "kind": "lines",
+              "text": "ضع الغلاية على النار."
+            },
+            {
+              "kind": "lines",
+              "text": "لم تعد أبدًا."
+            }
+          ]
+        },
+        {
+          "id": "t01-00801 sub 11",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 11,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "どこへ行くの?"
+            },
+            {
+              "kind": "lines",
+              "text": "やかんを火にかけて。"
+            },
+            {
+              "kind": "lines",
+              "text": "彼女は二度と戻らなかった。"
+            }
+          ]
+        },
+        {
+          "id": "t01-00801 sub 12",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 12,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 13",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 13,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 14",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 14,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 15",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 15,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 16",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 16,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 17",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 17,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 18",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 18,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 19",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 19,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 20",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 20,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 21",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 21,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 22",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 22,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 23",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 23,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 24",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 24,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 25",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 25,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 26",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 26,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 27",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 27,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 28",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 28,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 29",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 29,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 30",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 30,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        }
+      ],
+      "tracks": [
+        {
+          "stream": 1,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "TrueHD",
+          "channels": 8,
+          "became": {
+            "as": "kept_sound"
+          },
+          "first": true,
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 2,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "Dolby Digital",
+          "channels": 2,
+          "became": {
+            "as": "kept_sound"
+          },
+          "order": 2,
+          "place": 2
+        },
+        {
+          "stream": 3,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "Dolby Digital",
+          "channels": 2,
+          "became": {
+            "as": "kept_sound"
+          },
+          "order": 3,
+          "place": 3
+        },
+        {
+          "stream": 4,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "Dolby Digital",
+          "channels": 2,
+          "became": {
+            "as": "kept_sound",
+            "kind": "commentary"
+          },
+          "order": 4,
+          "place": 4
+        },
+        {
+          "stream": 5,
+          "kind": "audio",
+          "language": "deu",
+          "codec": "Dolby Digital",
+          "channels": 2,
+          "became": {
+            "as": "left_out_sound",
+            "why": {
+              "why": "flagged",
+              "flags": 4
+            },
+            "by_rules": true
+          },
+          "order": 4,
+          "place": 5
+        },
+        {
+          "stream": 6,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "Dolby Digital",
+          "channels": 2,
+          "became": {
+            "as": "kept_sound",
+            "kind": "music_only"
+          },
+          "order": 5,
+          "place": 6
+        },
+        {
+          "stream": 7,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1207,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "alignment",
+            "by_rules": true
+          },
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 8,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1208,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "sdh",
+            "how": "alignment",
+            "by_rules": true
+          },
+          "order": 3,
+          "place": 2
+        },
+        {
+          "stream": 9,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1209,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "alignment",
+            "by_rules": true
+          },
+          "order": 2,
+          "place": 3
+        },
+        {
+          "stream": 10,
+          "kind": "subtitles",
+          "language": "ara",
+          "codec": "PGS",
+          "lines": 1210,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 4,
+          "place": 4
+        },
+        {
+          "stream": 11,
+          "kind": "subtitles",
+          "language": "jpn",
+          "codec": "PGS",
+          "lines": 1211,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 5,
+          "place": 5
+        },
+        {
+          "stream": 12,
+          "kind": "subtitles",
+          "language": "fra",
+          "codec": "PGS",
+          "lines": 1212,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 6,
+          "place": 6
+        },
+        {
+          "stream": 13,
+          "kind": "subtitles",
+          "language": "deu",
+          "codec": "PGS",
+          "lines": 1213,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 7,
+          "place": 7
+        },
+        {
+          "stream": 14,
+          "kind": "subtitles",
+          "language": "spa",
+          "codec": "PGS",
+          "lines": 1214,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 8,
+          "place": 8
+        },
+        {
+          "stream": 15,
+          "kind": "subtitles",
+          "language": "ita",
+          "codec": "PGS",
+          "lines": 1215,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 9,
+          "place": 9
+        },
+        {
+          "stream": 16,
+          "kind": "subtitles",
+          "language": "por",
+          "codec": "PGS",
+          "lines": 1216,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 10,
+          "place": 10
+        },
+        {
+          "stream": 17,
+          "kind": "subtitles",
+          "language": "nld",
+          "codec": "PGS",
+          "lines": 1217,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 11,
+          "place": 11
+        },
+        {
+          "stream": 18,
+          "kind": "subtitles",
+          "language": "swe",
+          "codec": "PGS",
+          "lines": 1218,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 12,
+          "place": 12
+        },
+        {
+          "stream": 19,
+          "kind": "subtitles",
+          "language": "nor",
+          "codec": "PGS",
+          "lines": 1219,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 13,
+          "place": 13
+        },
+        {
+          "stream": 20,
+          "kind": "subtitles",
+          "language": "dan",
+          "codec": "PGS",
+          "lines": 1220,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 14,
+          "place": 14
+        },
+        {
+          "stream": 21,
+          "kind": "subtitles",
+          "language": "fin",
+          "codec": "PGS",
+          "lines": 1221,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 15,
+          "place": 15
+        },
+        {
+          "stream": 22,
+          "kind": "subtitles",
+          "language": "pol",
+          "codec": "PGS",
+          "lines": 1222,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 16,
+          "place": 16
+        },
+        {
+          "stream": 23,
+          "kind": "subtitles",
+          "language": "ces",
+          "codec": "PGS",
+          "lines": 1223,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 17,
+          "place": 17
+        },
+        {
+          "stream": 24,
+          "kind": "subtitles",
+          "language": "hun",
+          "codec": "PGS",
+          "lines": 1224,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 18,
+          "place": 18
+        },
+        {
+          "stream": 25,
+          "kind": "subtitles",
+          "language": "ell",
+          "codec": "PGS",
+          "lines": 1225,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 19,
+          "place": 19
+        },
+        {
+          "stream": 26,
+          "kind": "subtitles",
+          "language": "tur",
+          "codec": "PGS",
+          "lines": 1226,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 20,
+          "place": 20
+        },
+        {
+          "stream": 27,
+          "kind": "subtitles",
+          "language": "kor",
+          "codec": "PGS",
+          "lines": 1227,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 21,
+          "place": 21
+        },
+        {
+          "stream": 28,
+          "kind": "subtitles",
+          "language": "zho",
+          "codec": "PGS",
+          "lines": 1228,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 22,
+          "place": 22
+        },
+        {
+          "stream": 29,
+          "kind": "subtitles",
+          "language": "tha",
+          "codec": "PGS",
+          "lines": 1229,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 23,
+          "place": 23
+        },
+        {
+          "stream": 30,
+          "kind": "subtitles",
+          "language": "heb",
+          "codec": "PGS",
+          "lines": 1230,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "no_mark",
+            "by_rules": true
+          },
+          "order": 24,
+          "place": 24
+        }
+      ]
+    }
+  ],
+  "with_choices": true,
+  "stamp": "5e7e000000000010-1994000000000010",
+  "built_for": {
+    "identity": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "another": false,
+    "all": false
+  },
+  "disc_name": "SEVEN_QUIET_KETTLES"
+}

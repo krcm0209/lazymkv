@@ -59,6 +59,10 @@ the reason to `start-refused.json` there. The next start that succeeds removes t
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
 
+An engine that refuses the data folder itself leaves nothing in it. So the desktop app, after a start that failed or
+when the engine is gone, first looks at the default data folder as the engine does. If the engine would refuse it, the
+page shows that reason and what to do, and the file is not read (2026-12-30, `small-protections.md`).
+
 ### Where a disc is
 
 Added 2026-12-30 (SP-E80 in [the notes on the status page](app-status.md)). Before, a client had to guess from the order
@@ -241,7 +245,8 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
   kept its last result. A job that waits for MakeMKV goes on as before.
 - A work folder with less than 100 GB (100,000,000,000 bytes) of free room gets a warning. Its row still passes.
 - There are two new rows, `drive` and `start_at_sign_in`. The second fails for everybody who has neither the engine's
-  task nor the older `lazymkv-engine`. That stays so until the installer makes the task.
+  task nor the older `lazymkv-engine`. That stays so until the installer makes the task. Since the installer's pull
+  request 5 only the task `lazymkv\engine` counts, and Setup makes it ([notes](installer.md), IN-R25).
 - After a start the engine can send one message about folders that it cannot use (below).
 - `lazymkvctl selftest [--plain] [NAME ...]` checks only the rows that are named. `--plain` prints one line for each
   row, `<name>: <sentence>`, instead of JSON. The exit code is 0 also when a row fails.
@@ -362,12 +367,12 @@ Windows' Task Scheduler:
 | EP-R10 | The engine sees a running app by the app's own mutex, and never starts a second one. | – |
 | EP-R11 | After `ui_quit` nothing is started until the engine's next start. So an update brings the icon back. The exception: an app that the user opens again is watched again. | A closed icon returns after an update. |
 | EP-R12 | The app starts outside the engine's Job Objects, at normal priority, with a clean environment, and only from a folder that no ordinary program can change. | – |
-| EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. |
+| EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. Since 2026-12-30 it looks at the data folder itself and shows what it finds. |
 | EP-R14 | Each result has one word from a closed list, and `core::check_text` has the sentence for each row and word. MakeMKV's five messages about its key share the word `licence_refused` until pull request 4 has looked them up. | A word that is not known shows the engine's `detail`. |
 | EP-R15 | A row also names its computer (`host`) and the version asked for (`minimum`), beside the `code` and `free_bytes` of the design. Else a sentence would have to be cut out of `detail`. | Two keys too many. |
 | EP-R16 | Why a share did not open is asked beside `reach`, with `ShareConnector::refusal`, since about 140 places use the answer of `reach` as it is. | Two checks of one share at the same moment may show each other's word. Both are answers of the last seconds. |
 | EP-R17 | MakeMKV's open window (`makemkv_open`) and another program at its command line (`makemkv_busy`) have words of their own and fail the row, so that the set-up can say what to close. While the engine runs MakeMKV for a disc, the last word stays. `busy` is true in all three, since a waiting job goes by it. | A row fails that passed before. |
-| EP-R18 | `drive` and `start_at_sign_in` are rows of the self-test. The second accepts the older task name `lazymkv-engine`, since the installer is not there yet. | The last row fails for everybody without a task. |
+| EP-R18 | `drive` and `start_at_sign_in` are rows of the self-test. The second accepts the older task name `lazymkv-engine`, since the installer is not there yet. Since the installer's pull request 5 it does not (IN-R25). | The last row fails for everybody without a task. |
 | EP-R19 | A check of some rows keeps the others as they were, and `finished_unix` is the end of the last whole self-test. "Last check, 6:00 PM" would else be said of rows that are a day old. | – |
 | EP-R20 | `check_value` waits behind the check that runs and goes before all that wait. | While MakeMKV is checked, the answer to a folder takes up to that time. |
 | EP-R21 | A folder that is tried is not changed, except for the one small file. The self-test makes a missing work folder and `.lazymkv-partial`; a tried folder gets neither. | – |
@@ -431,7 +436,8 @@ From the plan:
 - Done: the app says `hello` and sends `ui_quit` ([notes](app-status.md)).
 - Done: it compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows
   `notice` while `messages.windows` is on ([notes](app-status.md#windows-messages)).
-- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`) and `scripts/engine-task.ps1` copies it.
+- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`), and Setup installs it. Until the installer's
+  pull request 5 the script `scripts/engine-task.ps1` copied it.
 - Done: the first real start of the app by the engine, on the owner's PC
   ([Task 15](app-status.md#task-15-the-first-try-on-a-real-pc) of that plan).
 - Not taken: a test of Windows' own message. It moved to [pull request 4](#what-pull-request-4-takes), with the set-up
@@ -488,7 +494,7 @@ And what the set-up has to know:
   and TV shows. This folder does not exist. Choose another one, or make it first." A login names the computer instead.
 
 Later: pull request 5 takes the page Help. The installer makes both tasks for real, and the row `start_at_sign_in` then
-no longer needs the older name.
+no longer needs the older name. The installer's [pull request 5](installer.md) did both.
 
 ## Known small gaps
 

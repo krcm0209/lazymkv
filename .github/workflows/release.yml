@@ -16,20 +16,31 @@ name: Release
 # mkvmerge-libraries.yml, which fetches and checks the sources of the libraries inside mkvmerge.exe; its artifact
 # mkvmerge-libraries, those sources and their licence texts, feeds the package job too (LS-R7). The package job follows
 # design part 11.5's steps on windows-latest: it first builds the menu launcher, alone, with
-# packaging/menu-launch/build.sh (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu
-# tool's two programs (lazymkv-menu and lazymkv-menu-run) with --locked --release, with the OCR (optical character
-# recognition) model cache restored as in ffmpeg.yml; bash steps then check that the inputs' digest computed here
-# equals each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three
-# files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
-# FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
-# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
+# packaging/menu-launch/build.sh (MR4-R4); before all that it runs packaging/release/earlier.ps1, which fails for a file
+# of an earlier release that is neither in this release nor in packaging/release/retired.txt. Step 1 then builds
+# lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu and lazymkv-menu-run) with
+# --locked --release, with the OCR (optical character recognition) model cache restored as in ffmpeg.yml; bash steps
+# then check that the inputs' digest computed here equals each artifact's inputs-sha256.txt (T6-R6), and run step 3:
+# FFmpeg's two programs and the menu runtime's three files must have the SHA-256 (Secure Hash Algorithm 256) values the
+# manifest records, and each of the three parts (the FFmpeg build, the menu runtime, the launcher) that is not verified
+# on the target machine is written as a warning.
+# packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip, the Setup file and the other assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
 # launcher one question (MR4-R11), starts the engine and requires its self-test to find mkvmerge, ffprobe and ffmpeg in
 # resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). At its end
-# lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the source archives, the build
-# settings, the model files, their attribution and SHA256SUMS are uploaded as two artifacts, both kept 14 days (call 14,
-# LS-R8): the archive of the libraries' sources, a few hundred megabytes, alone as lazymkv-release-library-sources, and
-# everything else as lazymkv-release-dry-run.
+# lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the Setup file, the source
+# archives, the build settings, the model files, their attribution and SHA256SUMS are uploaded as two artifacts, both
+# kept 14 days (call 14, LS-R8): the archive of the libraries' sources, a few hundred megabytes, alone as
+# lazymkv-release-library-sources, and the other twelve files as lazymkv-release-dry-run. The job also builds a second
+# Setup file from the same tree, whose list of retired files names one that no release has, and uploads it as
+# lazymkv-update-setup, kept 14 days too, so that the next job can be run again by itself. It is for that job alone and
+# in no release.
+#
+# The install job tries the Setup file with packaging/installer/install-test.ps1, each part of that script on a fresh
+# Windows of its own and all at the same time: it installs, updates with the second Setup file, removes, and brings
+# about each failure and each refusal, all of that silently. The part window installs and removes with the windows of
+# Setup and the uninstaller, and presses their buttons and keys, also while lazymkv works on a disc. The logs of the
+# two, and pictures of the screen, are uploaded as lazymkv-install-<part>, also after a failure.
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It downloads both
@@ -164,6 +175,13 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      # IN-R17: an update leaves a file of an earlier release on a PC unless packaging/release/retired.txt names it. The
+      # script fetches the v* tags itself, since the checkout has none. When it fails for a file that neither this
+      # release nor the list has, add the line it names to packaging/release/retired.txt.
+      - name: No file of an earlier release is forgotten
+        shell: pwsh
+        run: .\packaging\release\earlier.ps1
 
       - name: Install the pinned toolchain
         run: |
@@ -308,11 +326,12 @@ jobs:
             esac
           done
 
-      # assemble.ps1 takes MKVToolNix and the source archives from here when it can, and checks each one's SHA-256.
+      # assemble.ps1 takes MKVToolNix, the source archives and Inno Setup from here when it can, and checks each one's
+      # SHA-256.
       - name: Use main's kept downloads
         uses: ./.github/actions/kept-downloads
 
-      # Release steps 2 and 4 to 6, and the zip, the model files and SHA256SUMS of step 6.
+      # Release steps 2 and 4 to 6, and the zip, the Setup file, the model files and SHA256SUMS of step 6.
       - name: Assemble the release tree and its assets
         shell: pwsh
         run: |
@@ -325,6 +344,22 @@ jobs:
             -MkvmergeLibraries (Join-Path $env:RUNNER_TEMP 'mkvmerge-libraries') `
             -App (Join-Path $env:RUNNER_TEMP 'app') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
+
+      # What the install job updates with. The list's one name is a file that the test lays down to see Setup delete it.
+      # assemble.ps1 left the tree and Inno Setup in its work folder.
+      - name: Build a second Setup file for the install test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'release-dry-run'
+          $setups = @(Get-ChildItem -LiteralPath $out -Filter 'lazymkv-*-setup.exe' -File)
+          if ($setups.Count -ne 1) { throw "$out holds $($setups.Count) Setup files, not one" }
+          $version = $setups[0].Name -replace '^lazymkv-(.+)-setup\.exe$', '$1'
+          $retired = Join-Path $env:RUNNER_TEMP 'retired-for-the-test.txt'
+          [IO.File]::WriteAllText($retired, "bin\retired-test.txt`n")
+          $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\installer\build.ps1'
+          & $script -Tree "$out-work\lazymkv-$version" -Version $version -Work "$out-work" -Retired $retired `
+            -Out (Join-Path $env:RUNNER_TEMP 'update-setup')
 
       # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write. It is directly below
       # Program Files, since the engine starts no desktop app from below a folder that an ordinary program could change
@@ -364,13 +399,69 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+      - name: Upload the second Setup file
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-update-setup
+          path: ${{ runner.temp }}/update-setup
+          if-no-files-found: error
+          retention-days: 14
+
+  # Setup and the uninstaller on a Windows that has never had lazymkv. The parts are install-test.ps1's.
+  install:
+    name: the Setup file (${{ matrix.part }})
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [update, refused, window]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the release dry run
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-release-dry-run
+          path: ${{ runner.temp }}/release
+
+      - name: Download the second Setup file
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-update-setup
+          path: ${{ runner.temp }}/update-setup
+
+      - name: Try the Setup file
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = foreach ($folder in @('release', 'update-setup')) {
+            $found = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP $folder) -Filter '*-setup.exe' -File)
+            if ($found.Count -ne 1) { throw "the artifact in $folder holds $($found.Count) Setup files, not one" }
+            $found[0].FullName
+          }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\installer\install-test.ps1'
+          & $script -Setup $files[0] -Update $files[1] -Part $env:PART -Out (Join-Path $env:RUNNER_TEMP 'install-test')
+
+      - name: Upload the logs and the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-install-${{ matrix.part }}
+          path: ${{ runner.temp }}/install-test
+          if-no-files-found: warn
+          retention-days: 14
+
   publish:
     # D1 and T6-R11: a draft release, for a pushed v* tag only (a push event, so not a run started by hand on a tag
     # ref), after gate.sh publish passes. GH_TOKEN and GH_REPO are set only on the step that creates the draft, and
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: [package, gate-selftest, app]
+    needs: [package, install, gate-selftest, app]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

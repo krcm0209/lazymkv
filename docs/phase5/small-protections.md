@@ -87,11 +87,44 @@ that moment, the line is added all the same, and the next line tries again.
 Until release 0.1 every build is version `0.0.0`. So the first start of this build makes one backup, and the builds
 after it make none.
 
+## Who may change lazymkv's own folders
+
+Added on 2026-12-30 by a pull request of its own. The design is
+`docs/superpowers/specs/2026-12-30-folder-safety-design.md`, and FS-1 to FS-7 are its rulings.
+
+The engine and the app run with administrator rights and trust what is in their folders. So only Administrators and
+Windows itself (SYSTEM) may change the data folder, the app's folder and what is in them, at any depth. Every other
+account may read and run, and no more. This is checked at each start, by `setup check` and by `setup undo`, together
+with the owner and with links. The rule is `list_fault` in `crates/platform/src/security.rs`.
+
+A folder that fails is refused, and nothing in it is repaired: rights that are set right now do not show whether
+something was changed before.
+
+| Who refuses | What you see |
+|---|---|
+| The engine | It does not start. The desktop app's page says why, and what to do |
+| The desktop app, its own folder | It says so once, and works without a log |
+| Setup | It changes nothing, and the old version goes on running |
+| The removal | The folder stays whole and is named |
+
+**What to do:** rename the folder and start lazymkv again. It makes a new one. A new data folder is without your
+settings and your list of discs. A new folder of the app is only without its log and the zoom you set.
+
+**To keep what was in it,** and only when you know the files: rename the folder, start lazymkv once, stop it, and
+**copy** the files into the new folder as an administrator. A copy gets the new folder's rights. A file that you move
+there keeps its old ones, and lazymkv then refuses the folder and names the file.
+
+A folder that you make by hand in `C:\ProgramData` is refused, since Windows lets others write there. Let lazymkv make
+it.
+
+What this check does not see: it goes by the rights of the moment. A folder that a version before this one took over
+passes. With `--data` the folders above the named one are not looked at.
+
 ## Putting a backup back by hand
 
 There is no command for it (IC-11). In this example version `0.2.0` runs, and you go back to `0.1.0`. Use a Windows
 PowerShell that was opened with "Run as administrator", since the engine refuses a data folder with a file in it that an
-ordinary account owns. Start in the `bin` folder of the version that runs now.
+ordinary account owns or may change. Start in the `bin` folder of the version that runs now.
 
 ```powershell
 # 1. Stop the engine. It refuses while a step runs. Go on when the second line shows nothing, which can take a minute.
@@ -107,9 +140,10 @@ dir backups
 Set-Content last-version.txt '0.1.0'
 ```
 
-4. Start the older version: `lazymkv-engine.exe` in its own `bin` folder, as in step 3 of the README's "Getting
-   started". A task in Task Scheduler starts the program that it was made for. So with a task, that version's files have
-   to be in that place first, and then `Start-ScheduledTask lazymkv-engine` starts it (`docs/phase2/engine.md`).
+4. Start the older version. If Setup installed lazymkv: remove it, answer "No" to the question about your settings, and
+   run the older version's Setup file. The older version's Setup refuses without step 3 ("lazymkv 0.2.0 was here before.
+   This is 0.1.0, and it may not be able to read your settings."). From the zip: start `lazymkv-engine.exe` in that
+   version's `bin` folder. This way back has not been tried with Setup.
 
 Good to know:
 
@@ -125,7 +159,8 @@ Good to know:
 - **A job's own settings.** If the older version can't read the `settings.json` of a job made since, because a key in it
   is new, it goes on with that job under the engine's settings. Nothing says so.
 
-The tests unpack a backup with the system's own `tar` into an empty folder. The whole way back has not been tried.
+The tests unpack a backup with the system's own `tar` into an empty folder, and on Windows also into a data folder,
+which the engine then still accepts. The whole way back has not been tried.
 
 ## Rulings
 
@@ -161,6 +196,14 @@ SP-R1 to SP-R14 stand in the plan. These were made while it was built, and the o
   start works again once the file is free.
 
 ## What CI measured
+
+**The check of the folders** (2026-12-30). Over 5,000 small files it takes 191 ms on GitHub's Windows computer. The calls
+that it replaces took 240 ms, in turn with it in the same test (`the_look_is_timed_over_5000_files`, at 924b7499).
+
+**A folder in use for months** (2026-12-30). A script that only reads went over the two folders of a real installation,
+with some 4,650 files. By the rights and owners it read, the new check refuses none of them, and there was no link.
+
+**The first pull request.**
 
 Both Windows test jobs were green at 3ea52aa7, the commit that added the backup. Among the tests that passed there, and
 that need Windows to say anything:

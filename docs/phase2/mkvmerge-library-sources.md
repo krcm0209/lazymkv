@@ -41,7 +41,7 @@ belong to it. krcm0209/lazymkv#166 is to take the program out, and then this wor
 | Its workflow | `.github/workflows/mkvmerge-libraries.yml` | Self-test, fetch, check, write the two files, upload them |
 | The release workflow | `.github/workflows/release.yml` | Calls it, uploads two artifacts; the publish job checks the draft |
 | The assembly | `packaging/release/assemble.ps1` | A parameter `-MkvmergeLibraries`; attaches the two files |
-| The tree's list | `packaging/release/tree.ps1` | 32 files; `Get-LibrarySourcesText` and `Get-LibrarySourcesProblem` for the libraries' archive |
+| The tree's list | `packaging/release/tree.ps1` | 37 files; `Get-LibrarySourcesText` and `Get-LibrarySourcesProblem` for the libraries' archive |
 | The gate | `packaging/release/gate.sh` | A comment only |
 | The tests | `crates/fake-tools/tests/scripts.rs` | The list, the assembly, the tree and both workflows |
 
@@ -50,10 +50,10 @@ the launcher) as they were in [step 4's notes](../menu-agent/runtime-step-4-rele
 Windows machine. FFmpeg's digest has changed since, on `main`, with a proof of its own
 ([the notes](ffmpeg-replaces-mkvmerge.md)).
 
-**What a release gets now.** Twelve files: the zip, six source archives (MKVToolNix, FFmpeg, zlib, libbluray, FreeType
-and the libraries' archive), FFmpeg's build settings, the two ocrs models with their credit, and `SHA256SUMS` over the
-other eleven. The zip has 32 files, 19 of them in `licenses\`; the new one is `mkvmerge-libraries.txt`. The list in
-`licenses\SOURCES.txt` has six lines.
+**What a release gets now.** Thirteen files: the zip, the Setup file (since krcm0209/lazymkv#167), six source archives
+(MKVToolNix, FFmpeg, zlib, libbluray, FreeType and the libraries' archive), FFmpeg's build settings, the two ocrs models
+with their credit, and `SHA256SUMS` over the other twelve. The zip has 37 files, 23 of them in `licenses\`; this work's
+is `mkvmerge-libraries.txt`. The list in `licenses\SOURCES.txt` has six lines.
 
 - **The libraries' archive** holds one folder, `mkvmerge-104.0-library-sources`: the 15 archives as their publishers
   made them, the recipes as `mxe-122c9fd6c.tar`, `SOURCES.txt` and `README.txt`. It is not compressed again. By the
@@ -126,9 +126,9 @@ None of them is the owner's beyond the five answers above. The plan gives each w
   notice and no source.
 - **LS-R6 (one file of texts).** As planned, with one library more and other texts: LS-E2 and LS-E3.
 - **LS-R7 (the assembly's half of the lock).** As planned, and stricter: LS-E7.
-- **LS-R8 (two artifacts).** As planned: `lazymkv-release-dry-run` holds eleven files and
-  `lazymkv-release-library-sources` the libraries' archive alone, both for 14 days. The publish job does more than
-  planned: LS-E6.
+- **LS-R8 (two artifacts).** As planned: `lazymkv-release-dry-run` holds eleven files, twelve since the Setup file is
+  among them, and `lazymkv-release-library-sources` the libraries' archive alone, both for 14 days. The publish job does
+  more than planned: LS-E6.
 - **LS-R9 (the cache).** As planned, except the key: LS-E5.
 
 ## Rulings made while building (LS-E1 to LS-E9)
@@ -246,7 +246,7 @@ The sentences of `libraries.sh check` are in the next section, with what to do a
 | | `gh release create ended with status <n>. If it left a draft, delete the draft by hand; this job deletes nothing.` | |
 
 The four of the publish job begin with `::error::`, which makes them annotations on GitHub. The assembly's two older
-sentences now count one file more: `not the twenty-three files` and `not the eleven assets`.
+sentences now count one file more: `not the twenty-three files` and `not the twelve assets`.
 
 ## The next change of the MKVToolNix pin
 

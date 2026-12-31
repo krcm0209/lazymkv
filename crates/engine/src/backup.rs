@@ -285,6 +285,15 @@ mod tests {
         names
     }
 
+    /// The system's own `tar`. Git's, which can come first in `PATH` on Windows, takes `C:` for a computer.
+    fn tar() -> OsString {
+        if cfg!(windows) {
+            Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("tar.exe").into_os_string()
+        } else {
+            OsString::from("tar")
+        }
+    }
+
     /// What the system's own `tar` takes out of a copy of `archive` in a scratch folder of its own: each file's path
     /// with `/`, and its text.
     fn unpacked(archive: &Path) -> BTreeMap<String, String> {
@@ -302,13 +311,7 @@ mod tests {
         let s = Scratch::new("backup-unpacked");
         let copy = s.0.join("copy.tar");
         fs::copy(archive, &copy).unwrap();
-        // Git's own `tar`, which can come first in `PATH` on Windows, takes `C:` for a computer.
-        let tar = if cfg!(windows) {
-            Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("tar.exe").into_os_string()
-        } else {
-            OsString::from("tar")
-        };
-        let run = Command::new(tar).args(["-xf", "copy.tar"]).current_dir(&s.0).output().unwrap();
+        let run = Command::new(tar()).args(["-xf", "copy.tar"]).current_dir(&s.0).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         fs::remove_file(copy).unwrap();
         let mut found = BTreeMap::new();
@@ -329,6 +332,36 @@ mod tests {
         assert_eq!(fs::read_to_string(s.0.join("last-version.txt")).unwrap(), "0.2.0\n");
         assert_eq!(before_start(&s.0, "0.2.0", AT).unwrap(), Vec::<String>::new(), "once for each version");
         assert_eq!(backups(&s.0).len(), 1);
+    }
+
+    /// `docs/phase5/small-protections.md` says how to put a backup back: with Windows' own `tar`, in the data folder.
+    /// The files that it makes must not refuse the folder to the engine (the folder safety design, part 5).
+    #[cfg(windows)]
+    #[test]
+    fn a_backup_put_back_by_hand_passes_the_look() {
+        use lazymkv_platform::win::{look_at_data_folder, own_token, protect_data_folder};
+
+        let s = Scratch::new("backup-put-back");
+        let data = s.0.join("data");
+        let own = own_token().unwrap().user_sid;
+        protect_data_folder(&data, &own).unwrap();
+        for file in KEPT {
+            let path = data.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+        before_start(&data, "0.2.0", AT).unwrap();
+        let archive = Path::new("backups").join(&backups(&data)[0]);
+        for file in KEPT {
+            fs::remove_file(data.join(file)).unwrap();
+        }
+        let run = Command::new(tar()).arg("-xf").arg(archive).current_dir(&data).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        for file in KEPT {
+            assert_eq!(fs::read_to_string(data.join(file)).unwrap(), file);
+        }
+        assert_eq!(look_at_data_folder(&data), Ok(()));
+        assert_eq!(protect_data_folder(&data, &own), Ok(()));
     }
 
     #[test]

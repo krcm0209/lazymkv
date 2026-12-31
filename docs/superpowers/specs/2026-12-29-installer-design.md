@@ -84,6 +84,8 @@ It fits what exists: the user's own raised account, a record of installed files,
 
 **When there is a certificate,** the order is: sign the programs in the tree, build Setup with `SignTool`, which signs the uninstaller and Setup itself. Until then the line is not there.
 
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The script takes a third value, the list of retired files, since the install test builds a second Setup with a list of its own. `packaging/installer/build.ps1` gets Inno Setup and compiles it, and a warning fails the build. The script is several times the 200 lines of the estimate.
+
 ## 5. What Setup does
 
 ### 5.1 What the user sees
@@ -96,6 +98,8 @@ It fits what exists: the user's own raised account, a record of installed files,
 The window is not opened by Setup. The engine starts the app, and the app opens its window by itself as long as the set-up is unfinished (TC-5). After an update only the icon comes back.
 
 There is no licence page, since none of the licences asks for a click, and no page for a folder. The licences are in the program's folder, as in the zip.
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The last page says "lazymkv is installed. You'll find it in the Start menu and as an icon beside the clock." (IN-E11), with "lazymkv is still starting." after it where that holds. The window does not open by itself until the app has its set-up page, and never after an update (IN-R12).
 
 ### 5.2 Where things go
 
@@ -129,6 +133,8 @@ The first installation, an update, a repair, and an installation over a zip or o
 
 `--quiet` is new. Today `--install-tasks` shows a refusal in a box of its own, and a silent installation would wait for a click on it for ever. With `--quiet` it writes the sentence to its standard output and shows nothing.
 
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). When a file can't be replaced, Inno Setup's own box also offers to skip it (IN-R11), and a silent Setup ends with 5. After 100 and 101 the last page has the reason and there is no box (IN-R13). lazymkv is started again before any box, since a box waits for a click (IN-E5), and `setup start` asks for the task's start again while no new engine was seen (IN-E1).
+
 ### 5.4 Update and repair
 
 Running a newer Setup is the update. Settings stay, since they are in the data folder, which Setup never writes to.
@@ -137,6 +143,8 @@ Running a newer Setup is the update. Settings stay, since they are in the data f
 - **Files that a new version no longer has.** Inno Setup alone would leave them. They are named in one file, `packaging/release/retired.txt`, which is empty for 0.1. Setup deletes exactly these. The release job compares the last release's list with today's and fails if a name is gone and not in the file (IC-14).
 - **The backup** is made by the new engine at its first start, before it writes anything (6.3).
 - **A half-done update** can leave old and new files side by side. Setup says "The update did not finish. Run this file again." The engine and the app also notice different versions by themselves (app design 7.3).
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The release job holds `retired.txt` against every earlier `v*` tag and not only the last, since a user can update from any version (IN-R17).
 
 **Repair** is the same Setup run again. The app's sentence "Install lazymkv again. Your settings stay." is then true as it stands. For the tasks alone the app has its own repair.
 
@@ -158,6 +166,8 @@ Today a stop is refused while any step runs, and `--force` makes the job fail. A
 Setup says first: "lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. That can take an hour or more. Nothing is lost." The buttons are "Wait" and "Not now". A silent Setup does not wait: it ends with code 7 and has changed nothing.
 
 **Cost.** The one real change to the engine's middle part in this design. The cheaper way is a box with "Try again" and "Cancel" and no new state.
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). Inno Setup turns its window off while it waits for a program. So the script starts `setup stop` beside it with `--answer FILE` and shows a small window of its own with the button "Not now" (IN-R9).
 
 ### 5.6 `lazymkvctl setup`: the decisions, in Rust
 
@@ -214,6 +224,8 @@ Steps 4 to 7 are all done by `setup undo`, and none of them stops a removal. Wha
 **Never touched, whatever the answer:** the movie, TV, staging and tuning folders, MakeMKV and its key, Java, and any file in the program's folder that lazymkv did not put there.
 
 The uninstaller has no line that deletes with a wildcard, and CI looks for one in the script. A silent removal keeps the settings unless it gets the switch `/ALL`.
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). When a task can't be removed, the script also makes the tasks again before it starts lazymkv (IN-E6). A silent removal of a busy lazymkv changes nothing and ends with 1 (IN-R22). The uninstaller has only the exit codes 0 and 1 (IN-R3).
 
 **As built** (2026-12-30; `setup undo` and the tasks; notes in `docs/phase5/tasks-and-setup.md`). `setup undo` does nothing while the engine or the app runs. `menu-remove` and `menu-remove --runs` are two starts, so that one failure does not hide the other (TS-R25). A folder that the user chose for movies, shows, staging or tuning, and that lies in the data folder, stays, and `settings.json` with it. A removal takes the app's task, the earlier one, the engine's and then the folder, which stays if it holds something of somebody else. `setup undo` deletes in a folder in `C:\ProgramData` only while it holds it open, so that no other program can put a link in its place meanwhile (TS-E14).
 
@@ -375,6 +387,8 @@ The release has the file `SHA256SUMS` as today. The README does not send a begin
 
 The first sentence of the release notes on this, which `release.yml` adds today, points to that section.
 
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The README says only that Windows warns. This text and the line of the release notes come with pull request 6, after its buttons were seen on a real PC (IN-R24).
+
 ## 8. How it is tested without a PC
 
 | What | Where |
@@ -398,6 +412,8 @@ GitHub's `windows-latest` is a fresh Windows each time. A new job installs the S
 5. **Remove,** once without and once with `/ALL`. Files of a stranger, planted in the program's folder and in the data folder, are still there. The tasks, the folder in Task Scheduler and the rest of the list are gone.
 
 CI can't show a sign-in, SmartScreen, the question for administrator rights, a real drive, or the way down to the user's ordinary rights if the runner's account has none.
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). The job `install` runs three parts beside each other: `update`, `refused` and `window`, which presses the buttons of Setup and the uninstaller. The busy engine of item 4 is a prepared job with a stand-in for `ffprobe` (IN-R4). The refusal of a newer version in item 3 is left out while the version is 0.0.0.
 
 ### 9.2 On one real PC, asked of the owner by name
 
@@ -533,6 +549,8 @@ The calls of pull request 2 are WR-R1 to WR-R21 in `docs/superpowers/plans/2026-
 - What "End" in Task Scheduler does to the watcher's engine. Answered by pull request 2: it ends only the watcher, and the engine goes on.
 - Whether a stand-in job (9.1, item 4) or a mounted disc image is the simpler way to a busy engine on GitHub's PC.
 - What the uninstaller's exit codes are. The help pages do not say.
+
+**As built** (2026-12-30; notes in `docs/phase5/installer.md`). Setup's window can't be used while it waits, so `setup stop` runs beside it (IN-R9). Inno Setup does read what `lazymkv.exe --quiet` writes (IN-R2). The busy engine is a stand-in job (IN-R4). The uninstaller ends with 0 or 1 (IN-R3), and its boxes with words of our own work on GitHub's Windows. What a sign-out and a shutdown give the engine is still open, for pull request 6.
 
 ## 17. What is verified, and what is not yet
 

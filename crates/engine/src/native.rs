@@ -758,6 +758,15 @@ mod tests {
         assert!(set.status.success(), "icacls /setowner: {}", String::from_utf8_lossy(&set.stdout));
     }
 
+    /// Makes the folder `data` owned by Administrators, with a list that lets ordinary accounts write in it.
+    fn make_changeable(data: &Path) {
+        fs::create_dir_all(data).unwrap();
+        for args in [["/setowner", "*S-1-5-32-544"], ["/grant", "*S-1-5-32-545:(W)"]] {
+            let set = Command::new("icacls").arg(data).args(args).output().unwrap();
+            assert!(set.status.success(), "icacls {}: {}", args[0], String::from_utf8_lossy(&set.stdout));
+        }
+    }
+
     fn unix_now() -> u64 {
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
     }
@@ -820,12 +829,15 @@ mod tests {
     #[test]
     fn a_folder_that_others_can_change_gets_no_file() {
         let scratch = Scratch::new("native-unsafe");
-        let data = scratch.0.join("data");
-        make_theirs(&data);
-        let (code, err) = ended(running(&data, test_options("native-unsafe")));
-        assert_eq!(code, 1, "{err}");
-        assert!(err.contains("the engine will not use it"), "{err}");
-        assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "nothing was written");
+        let make: [(&str, fn(&Path)); 2] = [("theirs", make_theirs), ("changeable", make_changeable)];
+        for (name, make) in make {
+            let data = scratch.0.join(name);
+            make(&data);
+            let (code, err) = ended(running(&data, test_options(&format!("native-unsafe-{name}"))));
+            assert_eq!(code, 1, "{name}: {err}");
+            assert!(err.contains("the engine will not use it"), "{name}: {err}");
+            assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "{name}: nothing was written");
+        }
     }
 
     #[test]
@@ -898,10 +910,13 @@ mod tests {
         let data = scratch.0.join("data");
         leave_given_up(&data, &sid);
         assert_eq!(read_start_refused(&data).expect("the reason").message, GIVEN_UP);
-        let theirs = scratch.0.join("theirs");
-        make_theirs(&theirs);
-        leave_given_up(&theirs, &sid);
-        assert_eq!(fs::read_dir(&theirs).unwrap().count(), 0, "nothing was written");
+        let make: [(&str, fn(&Path)); 2] = [("theirs", make_theirs), ("changeable", make_changeable)];
+        for (name, make) in make {
+            let unsafe_one = scratch.0.join(name);
+            make(&unsafe_one);
+            leave_given_up(&unsafe_one, &sid);
+            assert_eq!(fs::read_dir(&unsafe_one).unwrap().count(), 0, "{name}: nothing was written");
+        }
     }
 
     #[test]
