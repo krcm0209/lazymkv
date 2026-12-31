@@ -24,7 +24,7 @@
 //!   - The answers or the deletion were refused with `out_of_date`.
 //!   - The answers, the deletion or a search were refused with `answered_already`, while the job's line says that the
 //!     disc still waits (RP-E25).
-//! - `identity_search`: "Search".
+//! - `identity_search`: "Search", unless the same is searched for already.
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
 //!   connection while it is open.
 //! - `discard`: "Delete" at that question.

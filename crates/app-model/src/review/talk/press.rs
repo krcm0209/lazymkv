@@ -250,10 +250,19 @@ impl Talk {
         (!typed.is_empty() && self.settled.as_deref() != Some(typed)).then_some(typed)
     }
 
+    /// Whether a search is on its way and "Search" does nothing: no other text stands in the field. Enter that comes
+    /// twice asks once, and an address that became the answer leaves an empty field behind it.
+    pub(super) fn is_searching(&self) -> bool {
+        let typed = self.typed.get(SEARCH).map_or("", |typed| typed.trim());
+        self.search.as_ref().is_some_and(|search| typed.is_empty() || typed == search.query)
+    }
+
     /// "Search". An address is an answer, and the engine takes a name (RP-R18). It is always what stands in the field,
-    /// also if an answer was clicked since it was typed, or the same was searched for.
+    /// also if an answer was clicked since it was typed, or the same was searched for before. Another text takes the
+    /// place of the one that is on its way.
     fn wants_search(&mut self, out: &mut Out) {
-        if self.at != Step::Question(QuestionId::Identity) || self.sure.is_some() || out.away {
+        let is_there = self.at == Step::Question(QuestionId::Identity) && self.sure.is_none();
+        if !is_there || out.away || self.is_searching() {
             return;
         }
         // Whoever looks for another movie does not want to go on with this one.

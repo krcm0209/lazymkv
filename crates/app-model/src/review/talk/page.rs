@@ -45,7 +45,7 @@ impl Talk {
             copied: self.copied.as_ref().map(|(field, path)| (field.as_str(), path.as_str())),
             unfolded: self.unfolded,
             reached: &self.reached,
-            waits: self.search.is_some(),
+            waits: self.is_searching(),
             clock,
         })
     }

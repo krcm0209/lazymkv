@@ -918,6 +918,62 @@ fn an_old_search_changes_nothing() {
     assert_eq!(list(&desk), ["movie 900007", "movie 900009"]);
 }
 
+/// Enter that comes twice, or is held, asks once. A search is dropped only for another one.
+#[test]
+fn what_is_searched_for_is_not_searched_for_again() {
+    let mut desk = Desk::opens("unknown");
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    let first = desk.last().id;
+    let goes_on = |desk: &Desk, count: usize, after: &str| {
+        let search = desk.asked().search.unwrap();
+        assert_eq!((search.said, search.waits, desk.kinds().len()), (None, true, count), "{after}");
+    };
+    goes_on(&desk, 2, "the first time");
+    desk.press(Press::Search);
+    goes_on(&desk, 2, "the same text");
+    for typed in [" Kettles ", "", "  "] {
+        desk.types(SEARCH, typed);
+        desk.press(Press::Search);
+        goes_on(&desk, 2, typed);
+    }
+    // An address is an answer and takes itself out of the field, so what comes after it is an empty text.
+    desk.types(SEARCH, "https://www.themoviedb.org/movie/900011");
+    for _ in 0..2 {
+        desk.press(Press::Search);
+        assert_eq!(desk.given(IDENTITY_ID), Some(("movie 900011", By::User)));
+        assert_eq!(desk.asked().search.unwrap().text, "");
+        goes_on(&desk, 2, "an address");
+    }
+    // The same while the engine is asked once more a little later.
+    desk.refuses(RefusalCode::Busy, None);
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    goes_on(&desk, 2, "the engine was busy");
+    desk.wait(3);
+    goes_on(&desk, 3, "it is asked once more");
+    let second = desk.last().id;
+    assert_ne!(second, first);
+
+    // Another text takes the place of the search that waits, whose answer counts no more. The button waits only for
+    // what stands in the field.
+    desk.types(SEARCH, "Harbour");
+    assert!(!desk.asked().search.unwrap().waits);
+    desk.press(Press::Search);
+    goes_on(&desk, 4, "another text");
+    assert_eq!(desk.last().request, Request::IdentitySearch { job: JOB.into(), query: "Harbour".into() });
+    let third = desk.last().id;
+    let before = desk.group(IDENTITY_ID);
+    assert_eq!(desk.answers(second, Ok(results(&[found(900_007, "Kettles, Again")]))), Some(vec![]));
+    assert_eq!(desk.group(IDENTITY_ID), before);
+    assert_eq!(desk.answers(third, Ok(results(&[found(900_009, "Winter at Tin Harbour")]))), Some(vec![]));
+    assert!(desk.group(IDENTITY_ID).answers.iter().any(|answer| answer.word == "movie 900009"));
+    // When its answer is there, the same can be searched for again.
+    assert!(!desk.asked().search.unwrap().waits);
+    desk.press(Press::Search);
+    goes_on(&desk, 5, "the same text, later");
+}
+
 #[test]
 fn a_silent_tmdb_keeps_the_list() {
     let mut desk = Desk::opens("unknown");

@@ -237,7 +237,7 @@ pub struct Search {
     pub text: String,
     /// What came of it, where that is no list.
     pub said: Option<String>,
-    /// It is on its way.
+    /// It is on its way, and "Search" does nothing. With another text in the field it searches for that.
     pub waits: bool,
 }
 
@@ -331,7 +331,7 @@ pub(crate) struct View<'a> {
     unfolded: bool,
     /// The questions that were open once.
     reached: &'a [QuestionId],
-    /// A search is on its way.
+    /// A search is on its way, and no other text was typed since.
     waits: bool,
     clock: &'a dyn Clock,
 }
