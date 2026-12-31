@@ -65,7 +65,7 @@ pub(super) fn start_lowered<T>(
 /// a list of arguments cannot give; `spawn.args` is not looked at. `hold` gets the new process while it is suspended,
 /// before its token is checked, and may put it in a Job Object. On an error the process is ended before what `hold`
 /// made drops.
-/// Def: the app's review page, task 13. Use: `start_lowered`, `win::open_video`, `win::show_in_folder`.
+/// Def: the app's review page, task 13. Use: `start_lowered`, `win::start_explorer`.
 pub(super) fn start_lowered_line<T>(
     spawn: &UserSpawn,
     line: &str,

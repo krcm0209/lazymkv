@@ -14,23 +14,14 @@ use crate::cmdline::{explorer_line, InExplorer};
 use crate::videos::video_path;
 use crate::{UserSpawn, UserStartError};
 
-/// Opens the video at `path` in the program that the user has for its kind. A path that `video_path` does not give is
-/// refused with an `Os` error of kind `InvalidInput`, and a file that is not there with one of kind `NotFound`; then
-/// nothing is started. It waits for the drive or the share to say whether the file is there, which takes a share that
-/// sleeps half a minute. It returns once explorer.exe runs: whether a player came up is not known.
+/// Has Explorer open the video at `path` in the program that the user has for its kind, or show it in its folder, as
+/// `how` says. A path that `video_path` does not give is refused with an `Os` error of kind `InvalidInput`, and a file
+/// that is not there with one of kind `NotFound`; then nothing is started. It waits for the drive or the share to say
+/// whether the file is there, which takes a share that sleeps half a minute, and one that is gone longer. It returns
+/// once explorer.exe runs: whether a player came up is not known. In a folder Explorer marks the file, but not in one
+/// that it shows for the first time.
 /// Def: the review page of a movie, task 13. Use: the same.
-pub fn open_video(path: &str) -> Result<(), UserStartError> {
-    in_explorer(path, InExplorer::Open)
-}
-
-/// Shows the video at `path` in its folder, in a window of Explorer. The refusals and the wait are those of
-/// `open_video`. Explorer marks the file there, but not in a folder that it shows for the first time.
-/// Def: the review page of a movie, task 13. Use: the same.
-pub fn show_in_folder(path: &str) -> Result<(), UserStartError> {
-    in_explorer(path, InExplorer::ShowInFolder)
-}
-
-fn in_explorer(path: &str, how: InExplorer) -> Result<(), UserStartError> {
+pub fn start_explorer(path: &str, how: InExplorer) -> Result<(), UserStartError> {
     let (spawn, line) = ready(path, how)?;
     pass_front_on();
     start_lowered_line(&spawn, &line, |_| Ok(())).map(|_| ())
@@ -61,7 +52,7 @@ mod tests {
     /// The kind of the error with which `path` is refused, for playing and for showing it. Nothing was started then.
     /// No test gives a path that is not refused: it would open a window on a PC with a desktop.
     fn refusals(path: &str) -> [io::ErrorKind; 2] {
-        [open_video as fn(&str) -> _, show_in_folder].map(|starts| match starts(path) {
+        [InExplorer::Open, InExplorer::ShowInFolder].map(|how| match start_explorer(path, how) {
             Err(UserStartError::Os(error)) => error.kind(),
             other => panic!("{path}: {other:?}"),
         })

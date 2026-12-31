@@ -48,10 +48,10 @@ opens for a show, and the rest are commands for the window.
 
 **Play and "Show it in its folder".** `video_path` says whether a path may be opened and writes it with backslashes.
 `explorer_line` writes Explorer's whole command line for "open" and for "show in its folder". Both only make text.
-`win::open_video` and `win::show_in_folder` go through both, look whether the file is there, and start Explorer with
-the user's ordinary rights. The app itself has raised rights, and nothing that it starts here gets them. Each has a
-thread of its own, since a share that sleeps can take half a minute to answer, and each thread tells the page whether
-it went, also one that never began.
+`win::start_explorer` goes through both, looks whether the file is there, and starts Explorer with the user's ordinary
+rights. The app itself has raised rights, and nothing that it starts here gets them. Each start has a thread of its own,
+since a share that sleeps can take half a minute to answer, and each thread tells the page whether it went, also one
+that never began.
 
 **What the window does for the page.** It plays, shows a folder, copies the path, and opens the browser for "Look it
 up". The status page has the line of thanks above its cards, with the button for the next disc. The button "Choose a

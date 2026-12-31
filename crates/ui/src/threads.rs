@@ -106,31 +106,28 @@ pub(crate) fn open_address(address: String) {
     });
 }
 
-/// Starts what `start` starts for the video at `path`, and tells the page about `job` whether Windows took it, for the
-/// place `field` where it was asked for.
+/// Does what starts a program for the page about a disc, and tells the page whether Windows took it. `opened` makes the
+/// answer of that.
 pub(crate) fn start_video(
-    start: fn(&str) -> Result<(), UserStartError>,
-    job: String,
-    field: String,
-    path: String,
+    start: impl FnOnce() -> Result<(), UserStartError> + Send + 'static,
+    opened: impl Fn(bool) -> Did,
     sender: &Sender<Happened>,
 ) {
-    begin("lazymkv-video", video_work(start, job, field, path, sender));
+    begin("lazymkv-video", video_work(start, [true, false].map(opened), sender));
 }
 
-/// The work of that. `start` first looks at the file, for which a share that sleeps can take half a minute.
-fn video_work(
-    start: fn(&str) -> Result<(), UserStartError>,
-    job: String,
-    field: String,
-    path: String,
+/// The work of that, with the answers for a Yes and for a No. `start` first looks at the file, for which a share that
+/// sleeps can take half a minute.
+fn video_work<S: FnOnce() -> Result<(), UserStartError> + Send + 'static>(
+    start: S,
+    answers: [Did; 2],
     sender: &Sender<Happened>,
-) -> impl FnOnce() + Send + 'static + use<> {
-    let opened = |job, field, went| Happened::Session(session::Event::Review(Did::Opened { job, field, went }));
-    let answer = Answer::unless(opened(job.clone(), field.clone(), false), sender);
+) -> impl FnOnce() + Send + 'static + use<S> {
+    let [went, did_not] = answers.map(|did| Happened::Session(session::Event::Review(did)));
+    let answer = Answer::unless(did_not, sender);
     move || {
-        if start(&path).is_ok() {
-            answer.give(opened(job, field, true));
+        if start().is_ok() {
+            answer.give(went);
         }
     }
 }
@@ -210,10 +207,10 @@ mod tests {
     #[test]
     fn a_video_whose_thread_never_began_did_not_go() {
         let (sender, happened) = async_channel::unbounded();
-        let never: fn(&str) -> Result<(), UserStartError> = |_| panic!("it is not to run");
-        drop(video_work(never, "job-1".into(), "a track".into(), r"D:\a.mkv".into(), &sender));
+        let opened = |went| Did::Opened { job: "job-1".into(), field: "a track".into(), went };
+        drop(video_work(|| panic!("it is not to run"), [true, false].map(opened), &sender));
         let Ok(Happened::Session(session::Event::Review(did))) = happened.try_recv() else { panic!("no answer") };
-        assert!(did == Did::Opened { job: "job-1".into(), field: "a track".into(), went: false });
+        assert!(did == opened(false));
         assert!(happened.is_empty());
     }
 
