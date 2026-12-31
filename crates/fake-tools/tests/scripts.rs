@@ -2120,6 +2120,54 @@ fn the_release_workflow_runs_each_part_of_the_install_test() {
     assert!(publish.contains(&"needs: [package, install, gate-selftest, app]"), "{publish:?}");
 }
 
+/// The publish job makes no draft for a tag that has a release or a draft already, and after `gh release create` it
+/// holds the names of the draft's files to the release folder's: an upload that breaks off can leave a draft that lacks
+/// files, a source archive among them, and with two drafts of a tag the wrong one could be read or published. Each
+/// refusal ends the job and says what to delete by hand; the job deletes nothing. Textual, on every system.
+#[test]
+fn the_publish_job_holds_the_draft_to_the_release_folder() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let publish = job(&release, "publish");
+    // The place of the publish job's first code line that is `whole`.
+    let place = |whole: &str| -> usize {
+        publish.iter().position(|line| *line == whole).unwrap_or_else(|| panic!("publish has no line {whole}"))
+    };
+    let summed = place(r#"(cd "$RUNNER_TEMP/release" && sha256sum --check --strict SHA256SUMS)"#);
+    let gate = place(r#"bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions""#);
+
+    // The look for an earlier release of the tag, the draft, and its names against the folder's, in the step's order.
+    let steps = [
+        place(r#"tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName')""#),
+        place(r#"if grep -qxF -- "$GITHUB_REF_NAME" <<< "$tags"; then"#),
+        place(r#"gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \"#),
+        place(r#"--notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/* || created=$?"#),
+        place(r#"if ! names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"; then"#),
+        place(r#"folder="$RUNNER_TEMP/folder-names.txt""#),
+        place(r#"draft="$RUNNER_TEMP/draft-names.txt""#),
+        place(r#"printf '%s\n' "$names" | LC_ALL=C sort > "$draft""#),
+        place(r#"(cd "$RUNNER_TEMP/release" && printf '%s\n' * | LC_ALL=C sort) > "$folder""#),
+        place(r#"lacking="$(LC_ALL=C comm -23 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"extra="$(LC_ALL=C comm -13 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"if [ -n "$lacking$extra" ]; then"#),
+        place(r#"if [ "$created" -ne 0 ]; then"#),
+    ];
+    assert!(summed < gate && gate < steps[0], "a draft is made before the gate");
+    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    // The four refusals: each ends the step, and says what to delete by hand and that the job deletes nothing.
+    let [_, there, _, _, unread, .., differ, broke] = steps;
+    for refusal in [there, unread, differ, broke] {
+        assert!(publish[refusal + 1].starts_with("echo \"::error::"), "{}", publish[refusal + 1]);
+        let said = publish[refusal + 2];
+        assert!(said.contains("by hand") && said.ends_with("this job deletes nothing.\""), "{said}");
+        assert_eq!(publish[refusal + 3..refusal + 5], ["exit 1", "fi"]);
+    }
+    assert!(publish[unread + 1].contains("ended with status $created."), "{}", publish[unread + 1]);
+    let code = code_lines(&release);
+    assert!(!code.iter().any(|line| line.contains("gh release delete")), "the workflow deletes a release");
+    assert!(!code.iter().any(|line| line.contains("continue-on-error")), "a failure that does not count");
+}
+
 /// SP-E104: nothing else shows that a real engine starts the real app. Where no `lazymkv.exe` ran before, as on
 /// GitHub's runner, a run in which the tree's app does not come fails, and what the engine wrote about it is printed
 /// before that. The engine starts none from a folder that an ordinary program can change (SH-R13), so the workflow

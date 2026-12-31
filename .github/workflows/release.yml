@@ -43,7 +43,9 @@ name: Release
 # publish first, which refuses unless the tag is v<workspace version>, the version is not 0.0.0, and the FFmpeg build,
 # the menu runtime and the launcher are all verified (T6-R11, MR4-R2), and only then creates a draft release, which only
 # the owner can publish (D1). The draft's text is the version's section of CHANGELOG.md, taken out by
-# packaging/release/notes.sh; without one there is no draft. The workspace version stays 0.0.0 in phase 2, so the job
+# packaging/release/notes.sh; without one there is no draft. It makes none either when a release or a draft of the tag
+# is there already. Last, it holds the names of the draft's files to the folder's: an upload that breaks off can leave a
+# draft that lacks files, which must then be deleted by hand. The workspace version stays 0.0.0 in phase 2, so the job
 # refuses every tag until the first real version (call 7).
 #
 # It runs on a pull request that changes packaging/, the crates, the workspace manifests and lock, the toolchain pin,
@@ -462,6 +464,10 @@ jobs:
             >> "$notes"
           echo "version=$versions" >> "$GITHUB_OUTPUT"
 
+      # No draft is made when a release or a draft of the tag is there already: gh release view asks by the tag, and
+      # could then read another one than the one made here. Drafts are in gh release list's list too; its limit of 100
+      # takes the newest ones. After the create, the draft's files are held to the folder's, by name. gh's own status is
+      # kept until the names are read, so that a draft whose upload broke off is named too. This step deletes nothing.
       - name: Create the draft release
         shell: bash
         env:
@@ -470,5 +476,33 @@ jobs:
           VERSION: ${{ steps.gate.outputs.version }}
         run: |
           set -euo pipefail
+          tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName')"
+          if grep -qxF -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "::error::a release or a draft of $GITHUB_REF_NAME is there already. An incomplete draft must be" \
+              "deleted by hand first; this job deletes nothing."
+            exit 1
+          fi
+          created=0
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/*
+            --notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/* || created=$?
+          if ! names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"; then
+            echo "::error::the draft's files could not be read; gh release create ended with status $created." \
+              "A draft, if there is one, must be deleted by hand; this job deletes nothing."
+            exit 1
+          fi
+          folder="$RUNNER_TEMP/folder-names.txt"
+          draft="$RUNNER_TEMP/draft-names.txt"
+          printf '%s\n' "$names" | LC_ALL=C sort > "$draft"
+          (cd "$RUNNER_TEMP/release" && printf '%s\n' * | LC_ALL=C sort) > "$folder"
+          lacking="$(LC_ALL=C comm -23 "$folder" "$draft" | paste -sd ' ' -)"
+          extra="$(LC_ALL=C comm -13 "$folder" "$draft" | paste -sd ' ' -)"
+          if [ -n "$lacking$extra" ]; then
+            echo "::error::the draft's files are not the folder's. Not in the draft: ${lacking:-none}." \
+              "Only in the draft: ${extra:-none}. Delete the draft by hand; this job deletes nothing."
+            exit 1
+          fi
+          if [ "$created" -ne 0 ]; then
+            echo "::error::gh release create ended with status $created." \
+              "If it left a draft, delete the draft by hand; this job deletes nothing."
+            exit 1
+          fi
