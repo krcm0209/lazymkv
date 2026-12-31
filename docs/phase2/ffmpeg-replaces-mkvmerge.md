@@ -183,11 +183,11 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 
 ### The release
 
-- **The tree** has no `mkvmerge.exe` and no licence text of MKVToolNix: 29 files in place of 31 (6 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 17 in `licenses\`). krcm0209/lazymkv#157, not merged as this was written, makes them 34 (7, 2, 4 and 21).
+- **The tree** has no `mkvmerge.exe` and no licence text of MKVToolNix: 34 files in place of 36 (7 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 21 in `licenses\`).
 - **The assets** are the zip, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
-- **The download** should be about 10.6 MB smaller, as the report of 2026-12-28 worked out. No zip made by this pull request has been measured.
+- **The download** is 10.5 MB smaller. The zip of this pull request's dry run of 2026-12-31 (UTC), made before krcm0209/lazymkv#157 was in the branch, has 46,667,078 bytes; that of the last run of krcm0209/lazymkv#156 had 57,128,907.
 - **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1` and `ci.yml`'s Windows tests use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
-- `scripts/engine-task.ps1` copies twelve files, without `mkvmerge.exe`; with krcm0209/lazymkv#157, thirteen.
+- `scripts/engine-task.ps1` copies thirteen files, without `mkvmerge.exe`.
 
 ### The gate
 

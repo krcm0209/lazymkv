@@ -127,7 +127,7 @@ command. The launcher works on Windows only; on other systems only the tests' st
 ### Build the release zip
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, the desktop
-app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests
+app, a minimal FFmpeg built from source, agent mode's menu runtime, and the licences. It runs on pull requests
 that touch the code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The
 files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one
 there. Two other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the
@@ -137,11 +137,10 @@ the list in `packaging/release/assemble.ps1` that the package's `licenses` folde
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 
 - while the workspace version is `0.0.0`;
-- while one of the three parts below was not checked on a real Windows machine;
-- while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
-  A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
+- while one of the three parts below was not checked on a real Windows machine.
 
-Today the first and the third hold, so no release can be published yet.
+Today the first holds, so no release can be published yet. A draft also needs the version's section in
+`CHANGELOG.md` ([Releases](#releases)).
 
 ### Scripts you can ignore
 
@@ -279,7 +278,7 @@ to work on a rule, keep those recordings out of the repository too.
 
 `packaging/tools.json` has four kinds of pin:
 
-1. **What comes from others,** by URL and SHA-256: the MKVToolNix release, the sources of FFmpeg, zlib, libbluray and
+1. **What comes from others,** by URL and SHA-256: the sources of FFmpeg, zlib, libbluray and
    FreeType, each with its version too, and the two OCR models, which have none. The build machine's packages are pinned
    by version.
 2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
@@ -354,6 +353,6 @@ Only the maintainer makes a release:
    one line, since the text is also shown on the release's page, which keeps line breaks.
 2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
    draft release with that section as its text. It makes none, and says why, while something a release needs is
-   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the sources of the
-   libraries inside `mkvmerge.exe`.
+   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the version's section
+   in `CHANGELOG.md`.
 3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.

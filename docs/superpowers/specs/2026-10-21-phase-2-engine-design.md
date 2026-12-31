@@ -1144,7 +1144,7 @@ lazymkv-<version>-windows-x64.zip
       lazymkv-menu-run.exe   (agent mode: the runner the engine starts)
       lazymkv-menu.exe       (agent mode: the one command an agent may run)
       lazymkv-menu-launch.exe  (agent mode: starts the menu driver inside a container)
-                             lazymkv.exe joins here in phase 5
+      lazymkv.exe            (the desktop app, in the tree since 2026-12-30)
     resources\
       ffmpeg.exe
       ffprobe.exe
@@ -1158,7 +1158,7 @@ lazymkv-<version>-windows-x64.zip
       the files listed in 11.4
 ```
 
-The tree has 29 files: 6, 2, 4 and 17 in the four folders (amended 2026-12-30 by the FFmpeg plan; krcm0209/lazymkv#157, not merged as this was written, makes them 34: 7, 2, 4 and 21). `packaging/release/tree.ps1` holds the one list of them, and the release job fails on a file more or less (the menu programs, `menu-runtime\` and this list: amended 2026-12-28 by the menu runtime's step 4, MR4-R8).
+The tree has 34 files: 7, 2, 4 and 21 in the four folders (amended 2026-12-30 by the FFmpeg plan). `packaging/release/tree.ps1` holds the one list of them, and the release job fails on a file more or less (the menu programs, `menu-runtime\` and this list: amended 2026-12-28 by the menu runtime's step 4, MR4-R8).
 
 The engine finds `resources\` beside its own `bin\` folder, so the tree works wherever it is extracted. It also finds a folder `menu-runtime\` there, which holds agent mode's menu runtime (amended 2026-12-27 by the menu runtime's step 3); the release job puts it into the tree since step 4 (2026-12-28), the engine of such a tree made its first menu map the same day (`docs/menu-agent/runtime-step-5-acceptance.md`), and no release has been published yet. The zip is meant for a folder that only administrators can write, such as one under Program Files; in a folder standard users can write, the engine skips `resources\` (part 3.6), and a missing tool shows in the self-test. `%ProgramData%\lazymkv`, with the settings, jobs and remembered decisions, is created by the engine and is never part of the zip.
 
