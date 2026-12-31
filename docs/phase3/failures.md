@@ -1224,8 +1224,8 @@ passed. CI on the later commits is shown on the pull request.
 
 ## A tool that cannot be ended (2026-12-31)
 
-A later fix, on a branch of its own. The rulings below (T35-R31 to T35-R36) were made while it was built. **The owner
-has not ruled on them yet**, nor on the new sentences, except the end of the third one.
+A later fix, on a branch of its own. The rulings below (T35-R31 to T35-R36) were made while it was built. The
+owner accepted them all, and the three new sentences, on 2026-12-31 ("Accept all").
 
 ### What went wrong
 
