@@ -187,7 +187,7 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 - **The assets** are the zip, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
 - **The download** is 10.5 MB smaller. The zip of this pull request's dry run of 2026-12-31 (UTC), made before krcm0209/lazymkv#157 was in the branch, has 46,667,078 bytes; that of the last run of krcm0209/lazymkv#156 had 57,128,907.
 - **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1` and `ci.yml`'s Windows tests use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
-- `scripts/engine-task.ps1` copies thirteen files, without `mkvmerge.exe`.
+- `scripts/engine-task.ps1` asks for thirteen files in a package's tree, and `mkvmerge.exe` is not one of them. A script of an older commit refuses a new package with `the release tree lacks resources\mkvmerge.exe`, so a package needs the script of its own commit.
 
 ### The gate
 
@@ -201,3 +201,4 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 
 - What the second pull request says under "Where mkvmerge is still named" holds, but for the release.
 - The six helpers of FM-E2 stay public. Tests of another crate, the engine and `copy-proof` use them, so none could be made narrower.
+- A maintainer's two scripts still need MKVToolNix installed on the machine they run on: `scripts/phase0/probe-title.ps1` and `scripts/phase0/extract-from-copy.ps1` stop with `mkvmerge.exe not found` without it. A message of `lazymkv-core`'s audio dataset sends a developer to the first one. No user meets them.
