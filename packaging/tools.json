@@ -50,14 +50,6 @@
       } }
   },
   "menu_launch": { "verified": { "date": "2026-12-28", "inputs_sha256": "1ed27920dcd7efb88c706d10d50a6ded85a1957a24c36cb7a82e03edf8bb337d" } },
-  "mkvtoolnix": {
-    "version": "104.0",
-    "portable": { "url": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
-                  "sha256": "4d14b615819d2e106893d68114e45f7bbe8092dcb4c7c3599a0c0a52313321a9" },
-    "source": { "url": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
-                "sha256": "8f07b39d6cea1aad029f253e0e6e6a54c0e0f3ba91bfc3b2157915630d48a62b" },
-    "library_sources": null
-  },
   "inno_setup": {
     "version": "7.1.1",
     "url": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",

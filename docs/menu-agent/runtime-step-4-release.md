@@ -30,6 +30,9 @@ runtime were proven on the Windows machine, which is step 5's, and until the sou
 `mkvmerge.exe` are listed and attached, which is a piece of work of its own. There is no tag and no release. Nothing of
 this step ran on the Windows machine.
 
+*Note of 2026-12-30 (krcm0209/lazymkv#166):* `mkvmerge.exe` left the release, so the gate no longer asks for the
+sources of its libraries.
+
 ## What was built, and from what
 
 | Part | Where | What it is |
@@ -425,6 +428,9 @@ FFmpeg and the models only; "The release's runtime" in `step-5-engine-step.md`; 
 
 *Note of 2026-12-29:* the owner has answered the last two points in step 5 (`runtime-step-5-acceptance.md`, "The owner's
 answers"): the launcher stays as it is, and the runner learns the other ways before release 0.1.
+
+*Note of 2026-12-30 (krcm0209/lazymkv#166):* `mkvmerge.exe` left the release. The sources and licence texts of its
+libraries are no longer owed before release 0.1, and the question about libdvdcss no longer arises.
 
 - The plan's rulings MR4-R1 to MR4-R15, beyond the seven answers.
 - libdvdcss inside `mkvmerge.exe` (answer 4): whether to ask a lawyer before release 0.1.

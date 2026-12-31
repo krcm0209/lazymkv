@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    copy_only, end_hangs_after_10_s, hanging, header_answer, hold_without_watchdogs, ident_of, wait_taken, write_header,
-    Client, PARTIAL_HEADER, RAW_HEADER,
+    copy_only, end_hangs_after_10_s, hanging, header_answer, hold_without_watchdogs, ident_of, more_subtitles, wait_taken,
+    write_header, Client, PARTIAL_HEADER, RAW_HEADER,
 };
 use lazymkv_clients::record_url;
 use lazymkv_core::ipc::MAKEMKV_STAYS;
@@ -963,6 +963,58 @@ fn a_repeated_chapter_mark_is_ripped_once() {
         "chapters: the scan counts 12, the file lists 11; a mark at or before the time of an earlier one is left out";
     assert_eq!(log.matches(&format!("{KEY}: {sentence}")).count(), 1, "{log}");
     assert_eq!(log.matches(sentence).count(), 1, "{log}");
+}
+
+/// A freshly installed MakeMKV leaves empty forced-only subtitle tracks out of the file and says nothing of it. The
+/// title is verified at the first rip and filed, and later steps count the stream as removed too: with one English
+/// subtitle stream left there is nothing to read of the subtitles. job.log says once what the file lacks.
+#[test]
+fn forced_only_tracks_dropped_without_a_message_are_ripped_once_and_filed() {
+    let h = harness(&["movie-direct-one-sub"], json!({}));
+    more_subtitles(&h, 3, &[("eng", "6144")]);
+    // The finished file holds the English subtitle, which the rip's header gives as its track 2.
+    let mut subtitle = ident_of(&h.tools().join(RAW_HEADER))["tracks"][2].clone();
+    subtitle["properties"]["track_name"] = json!("English");
+    let mut finished = ident_of(&h.tools().join(PARTIAL_HEADER));
+    finished["tracks"].as_array_mut().unwrap().push(subtitle);
+    write_header(&h, PARTIAL_HEADER, &finished);
+    let rip = fs::read_to_string(h.tools().join("rip.txt")).unwrap();
+    assert!(!rip.contains("MSG:4047") && !rip.contains("MSG:4007"), "{rip}");
+    let id = run_to(&h, "Filed");
+    h.settle();
+    let record = h.record(&id);
+    let title = &record.titles[0];
+    assert_eq!((title.attempts, title.verify_failures, title.verified), (1, 0, true));
+    assert!(title.rip_reviews.is_empty(), "{:?}", title.rip_reviews);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1, "one rip");
+    assert!(!h.job_dir(&id).join(KEY).join("subs").exists(), "one subtitle stream is not read");
+    let log = job_log_of(&h, &id);
+    let sentence = "subtitles: the file lacks the forced-only stream 3, and no message says so; it counts as empty";
+    assert_eq!(log.matches(&format!("{KEY}: {sentence}")).count(), 1, "{log}");
+    assert_eq!(log.matches(sentence).count(), 1, "{log}");
+}
+
+/// Two English subtitle streams, each with its forced-only stream, and a file of three subtitle tracks that carry no
+/// source: either forced-only stream may be the one that stayed. The title is held for the owner, never guessed.
+#[test]
+fn forced_only_tracks_that_nothing_tells_apart_are_held_for_review() {
+    let h = harness(&["movie-direct-one-sub"], json!({}));
+    more_subtitles(&h, 3, &[("eng", "6144"), ("eng", "0"), ("eng", "6144")]);
+    let mut header = ident_of(&h.tools().join(RAW_HEADER));
+    let tracks = header["tracks"].as_array_mut().unwrap();
+    for id in [3, 4] {
+        let mut track = tracks[2].clone();
+        track["id"] = json!(id);
+        tracks.push(track);
+    }
+    write_header(&h, RAW_HEADER, &header);
+    let id = run_to(&h, "Ejected");
+    let title = h.record(&id).titles[0].clone();
+    assert_eq!(title.rip_reviews, vec![ReviewReason::VerifyFailed]);
+    assert_eq!((title.attempts, title.verify_failures), (2, 2));
+    let log = job_log_of(&h, &id);
+    let sentence = "subtitles: the file lacks 1 of the 2 forced-only tracks, and nothing shows which";
+    assert!(log.contains(sentence), "{log}");
 }
 
 /// T8-a: every compared rip gets its notes in job.log, also one that fails for another reason. Both rips here lack the

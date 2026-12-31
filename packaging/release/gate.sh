@@ -25,19 +25,10 @@
 #     prints the two files' values and "not recorded yet" and exits 0, so the first build's values can be recorded.
 #     Else it prints, for each program, the file's value and the manifest's, and exits 1 (release step 3).
 #   gate.sh publish <ref> <version>
-#     Exits 0 only when <ref> is refs/tags/v<version>, <version> is not 0.0.0, all three parts are verified and the
-#     sources of the libraries inside mkvmerge.exe are listed; else prints "refused: <reason>" and exits 1 (T6-R11, D1).
-#     For a part it names the first that is not verified, in status's order: "refused: menu-runtime: unverified:
-#     <reason>". A manifest broken in one of the three parts is exit 2 even when an earlier part is unverified.
-#     The list is mkvtoolnix.library_sources. It is looked at only after the three parts passed, so what is wrong with
-#     it is not reported while a part is unverified. While it is null or empty, the reason is "the sources of the
-#     libraries inside mkvmerge.exe are not listed". The manifest is broken (exit 2) when the key is missing, when it
-#     holds neither null nor a list, or when an entry lacks a name (a string with a character that is no white space), a
-#     url (https:// and more, with no white space) or a sha256 of 64 lower-case hex digits. status and the two hash
-#     commands say nothing about it.
-#     This is one half of the lock: the gate sees that the sources are listed, not that a release attaches them. The
-#     assembly, assemble.ps1, holds the other half. It fails on a list for as long as it does not attach what is listed
-#     (MR4-E6), so a list alone opens no release.
+#     Exits 0 only when <ref> is refs/tags/v<version>, <version> is not 0.0.0 and all three parts are verified; else
+#     prints "refused: <reason>" and exits 1 (T6-R11, D1). For a part it names the first that is not verified, in
+#     status's order: "refused: menu-runtime: unverified: <reason>". A manifest broken in one of the three parts is
+#     exit 2 even when an earlier part is unverified.
 #   gate.sh menu-runtime-hashes <dir>
 #     Checks the menu runtime's built files against the manifest. menu_runtime.built.files must name exactly the three
 #     files above, each a path relative to <dir> (java/... for the two Java archives); they are read in the manifest's
@@ -275,40 +266,6 @@ judge() {
   esac
 }
 
-# Returns when mkvtoolnix.library_sources lists at least one source, each with a name, an https:// url and a sha256;
-# refuses (exit 1) while it is null or empty; else the manifest is broken. Only publish asks it. That the listed sources
-# are attached is the assembly's half (assemble.ps1). jq's length is used for the digest, since $ in its patterns also
-# matches before a last newline.
-library_sources_listed() {
-  local state
-  state="$(jq -r '
-    def hex64: type == "string" and length == 64 and (test("[^0-9a-f]") | not);
-    def source: type == "object"
-      and (.name | type == "string" and test("[^[:space:]]"))
-      and (.url | type == "string" and test("^https://[^[:space:]]+") and (test("[[:space:]]") | not))
-      and (.sha256 | hex64);
-    if (.mkvtoolnix | type) != "object" or (.mkvtoolnix | has("library_sources") | not) then "missing"
-    else .mkvtoolnix.library_sources
-      | if . == null or . == [] then "unlisted"
-        elif type != "array" then "no-list"
-        else [to_entries[] | select(.value | source | not) | .key]
-          | if length == 0 then "listed" else "entry \(.[0])" end
-        end
-    end' "$manifest" | tr -d '\r')" || error "jq could not read mkvtoolnix.library_sources from $manifest"
-  case "$state" in
-    listed) return 0 ;;
-    unlisted)
-      echo "refused: the sources of the libraries inside mkvmerge.exe are not listed" >&2
-      exit 1
-      ;;
-    missing) error "the manifest $manifest has no mkvtoolnix.library_sources" ;;
-    no-list) error "mkvtoolnix.library_sources in $manifest is neither null nor a list" ;;
-    "entry "*) error "mkvtoolnix.library_sources[${state#entry }] in $manifest lacks a name, an https:// url or a" \
-      "sha256 of 64 lower-case hex digits" ;;
-    *) error "jq printed '$state' for mkvtoolnix.library_sources in $manifest" ;;
-  esac
-}
-
 # Judges the parts in order into reasons, one for each. All are judged before anything is printed, so a broken
 # manifest is reported as such and nothing else.
 parts=(ffmpeg menu-runtime menu-launch)
@@ -370,7 +327,6 @@ case "$1" in
         exit 1
       fi
     done
-    library_sources_listed
     ;;
   menu-runtime-hashes)
     [ "$#" -eq 2 ] || usage

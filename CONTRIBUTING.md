@@ -127,9 +127,9 @@ command. The launcher works on Windows only; on other systems only the tests' st
 ### Build the release zip
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip and the Setup file from one release tree: the
-six programs, the desktop app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the
-licences. It runs on pull requests that touch the code or the packaging and can be started by hand, and uploads the
-artifact `lazymkv-release-dry-run`. The Setup file is `lazymkv-<version>-setup.exe`, made with Inno Setup, which
+six programs, the desktop app, a minimal FFmpeg built from source, agent mode's menu runtime, and the licences. It runs
+on pull requests that touch the code or the packaging and can be started by hand, and uploads the artifact
+`lazymkv-release-dry-run`. The Setup file is `lazymkv-<version>-setup.exe`, made with Inno Setup, which
 `packaging/tools.json` pins (`inno_setup`), and the job `install` tries it on GitHub's Windows. Its logs and pictures
 are the artifacts `lazymkv-install-<part>` ([the installer's notes](docs/phase5/installer.md)). The files of the zip are
 listed in `packaging/release/tree.ps1`, and a file more or less fails the build. So a new program, tool or licence file
@@ -143,11 +143,10 @@ hold it against.
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 
 - while the workspace version is `0.0.0`;
-- while one of the three parts below was not checked on a real Windows machine;
-- while the sources of the libraries inside `mkvmerge.exe` are not listed (`library_sources` in `packaging/tools.json`).
-  A list alone is not enough: `assemble.ps1` fails on one until it attaches what is listed.
+- while one of the three parts below was not checked on a real Windows machine.
 
-Today the first and the third hold, so no release can be published yet.
+Today the first holds, so no release can be published yet. A draft also needs the version's section in
+`CHANGELOG.md` ([Releases](#releases)).
 
 ### Scripts you can ignore
 
@@ -283,9 +282,9 @@ to work on a rule, keep those recordings out of the repository too.
 
 `packaging/tools.json` has four kinds of pin:
 
-1. **What comes from others,** by URL and SHA-256: the MKVToolNix release, the sources of FFmpeg, zlib, libbluray and
-   FreeType, each with its version too, and the two OCR models, which have none. The build machine's packages are pinned
-   by version.
+1. **What comes from others,** by URL and SHA-256: the sources of FFmpeg, zlib, libbluray and
+   FreeType, and Inno Setup, each with its version too, and the two OCR models, which have none. The build machine's
+   packages are pinned by version.
 2. **The built FFmpeg,** by the SHA-256 of its two programs. `packaging/ffmpeg/build.sh` builds it from source in
    `.github/workflows/ffmpeg.yml`, twice, and the two results must be byte-identical and match the manifest.
 3. **The built menu runtime,** in the same way: the driver and its two Java archives, built by
@@ -358,6 +357,6 @@ Only the maintainer makes a release:
    one line, since the text is also shown on the release's page, which keeps line breaks.
 2. **A tag `v<version>`** on the merged commit starts the Release workflow. It builds everything again and makes a
    draft release with that section as its text. It makes none, and says why, while something a release needs is
-   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the sources of the
-   libraries inside `mkvmerge.exe`.
+   missing, such as a [bundled tool's](#bundled-tools-and-their-pins) check on a real machine or the version's section
+   in `CHANGELOG.md`.
 3. **The maintainer reads the draft and publishes it.** Nothing is published by itself.
