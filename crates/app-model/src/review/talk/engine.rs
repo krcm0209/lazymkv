@@ -1,0 +1,427 @@
+//! What a conversation asks of the engine, and what becomes of its answers and of its news (RP-R3 to RP-R7). Which
+//! event leads to a request is in the table of [`super`].
+
+use lazymkv_core::ipc::JobSummary;
+use lazymkv_core::refusal::RefusalCode;
+use lazymkv_core::review_doc::{HeldAs, IdentityCandidate, ReviewDoc, DOC_FORMAT, IDENTITY_ID};
+use lazymkv_core::review_flow::Flow;
+use lazymkv_core::review_words;
+use serde_json::{json, Value};
+
+use super::{Document, End, Failed, Goal, Kind, Line, Out, Sent, Step, Talk, Turn, Waits, What, Why, BY_ITSELF};
+use crate::incoming::Refused;
+use crate::review::movie::{found_nothing, SEARCH};
+use crate::review::Notice;
+use crate::words::{filled, review as text};
+
+/// So long after the refusal `busy` a request is made once more, in seconds (RP-R6).
+const BUSY_FOR: u64 = 3;
+
+impl Talk {
+    // ---- What is on its way ----
+
+    /// The numbers of the requests whose answers are still to come.
+    pub(super) fn requests(&self) -> Vec<u64> {
+        let document = self.document.as_ref().map(|document| &document.turn);
+        let turns = document.into_iter().chain(self.search.as_ref().map(|search| &search.turn));
+        let out = turns.filter_map(|turn| if let Turn::Out(id) = turn { Some(*id) } else { None });
+        let preview = match self.sure.as_ref().map(|sure| &sure.what) {
+            Some(What::Delete { preview, .. }) => *preview,
+            _ => None,
+        };
+        out.chain(preview).chain(self.sent.as_ref().map(|sent| sent.id)).collect()
+    }
+
+    /// Nothing that goes on can be pressed: a document, or the answer to what was sent, is on its way.
+    pub(super) fn waits(&self) -> bool {
+        self.document.is_some() || self.sent.is_some()
+    }
+
+    /// The job is another one than the document in hand was made with, or that is not known.
+    pub(super) fn is_old(&self) -> bool {
+        self.seen.as_ref() != Some(&self.line)
+    }
+
+    // ---- The document ----
+
+    /// The page opens, again or for the first time.
+    pub(super) fn opens(&mut self, out: &mut Out) {
+        self.by_itself = 0;
+        self.renews(out);
+    }
+
+    /// Asks for the document after a press, if the one in hand is an old one.
+    pub(super) fn renews(&mut self, out: &mut Out) {
+        if self.is_old() && !self.waits() && !out.away {
+            self.asks(Why::Changed, Goal::Stay, out);
+        }
+    }
+
+    /// The same without a press: not for a page that nobody sees, not while somebody types, and not without end.
+    fn follows(&mut self, out: &mut Out) {
+        if !self.is_old() || self.waits() || out.away || !out.shown || self.is_typing() {
+            return;
+        }
+        if self.by_itself < BY_ITSELF {
+            self.by_itself += 1;
+            self.asks(Why::Changed, Goal::Stay, out);
+        } else if self.flow.is_none() {
+            self.fails(text::BUSY.to_string(), Failed::Document(Why::Changed, Goal::Stay));
+        }
+    }
+
+    /// Asks for the document that the answers so far want. `goal` is where the press wants to go once it is there.
+    pub(super) fn asks(&mut self, why: Why, goal: Goal, out: &mut Out) {
+        let of_now = |flow: &Flow| flow.wants().unwrap_or_else(|| flow.asked().clone());
+        let with = self.flow.as_ref().map(of_now).unwrap_or_default();
+        let mut payload = json!(with);
+        payload["job"] = json!(self.job);
+        let turn = Turn::Out(out.send("review", payload));
+        self.document = Some(Document { with, why, goal, line: self.line.clone(), turn, is_second: false });
+        self.failed = None;
+        // What was said of the last try is not true any more.
+        self.notice = self.notice.take().filter(|notice| !notice.again && notice.text != text::UNKNOWN_QUESTION);
+    }
+
+    /// The engine's answer to the request `id`, which is one of this conversation.
+    pub(super) fn hears(
+        &mut self,
+        id: u64,
+        result: &Result<Value, Refused>,
+        now_unix: u64,
+        out: &mut Out,
+    ) -> Option<End> {
+        if let Some(document) = self.document.take_if(|document| document.turn == Turn::Out(id)) {
+            return match result {
+                Ok(value) => self.document_came(document, value, out),
+                Err(refused) => self.document_refused(document, refused, now_unix),
+            };
+        }
+        if let Some(search) = self.search.take_if(|search| search.turn == Turn::Out(id)) {
+            return self.search_came(search, result, now_unix);
+        }
+        if let Some(sent) = self.sent.take_if(|sent| sent.id == id) {
+            return match result {
+                Ok(_) if sent.kind == Kind::Answers => Some(End::Taken),
+                Ok(_) => Some(End::Deleted),
+                Err(refused) => self.sending_refused(&sent, refused, out),
+            };
+        }
+        if let Some(What::Delete { preview, found, .. }) = self.sure.as_mut().map(|sure| &mut sure.what) {
+            *preview = None;
+            *found = Some((result.as_ref().ok().cloned().unwrap_or_default(), now_unix));
+        }
+        None
+    }
+
+    fn document_came(&mut self, asked: Document, value: &Value, out: &mut Out) -> Option<End> {
+        let read = serde_json::from_value::<ReviewDoc>(value.clone()).ok();
+        let Some(doc) = read.filter(|doc| doc.format == DOC_FORMAT && doc.job == self.job) else {
+            self.notice = Some(Notice { text: text::UNKNOWN_QUESTION.to_string(), again: false });
+            return None;
+        };
+        if doc.held == HeldAs::Filed {
+            return Some(End::NotNeeded);
+        }
+        self.seen = Some(asked.line.clone());
+        let end = if self.flow.is_none() { self.begins(doc) } else { self.goes_on_with(doc, asked, out) };
+        if end.is_none() {
+            // The job may have changed again since the document was asked for.
+            self.follows(out);
+        }
+        end
+    }
+
+    /// The first document.
+    fn begins(&mut self, doc: ReviewDoc) -> Option<End> {
+        if doc.tv {
+            return Some(End::Sheet);
+        }
+        let flow = Flow::new(doc);
+        let first = flow.questions().into_iter().next();
+        self.flow = Some(flow);
+        self.goes_to(first.map_or(Step::LookItOver, |question| Step::Question(question.id)));
+        None
+    }
+
+    /// A later document (RP-R3). An answer that does not fit any more goes, and the page says so.
+    fn goes_on_with(&mut self, doc: ReviewDoc, asked: Document, out: &mut Out) -> Option<End> {
+        let flow = self.flow.as_mut()?;
+        let with_that_stamp = ReviewDoc { stamp: doc.stamp.clone(), ..flow.doc().clone() };
+        let is_the_same = with_that_stamp == doc;
+        let renewed = flow.renew(doc);
+        self.given_up = flow.wants().filter(|wish| *wish == asked.with);
+        let lost = self.changed.iter().any(|field| flow.given(field).is_none());
+        if self.leads_to_the_sheet() {
+            return Some(End::Sheet);
+        }
+        let new = renewed.new;
+        self.fresh.extend(new.iter().cloned());
+        let pressed_at = self.at.clone();
+        self.settles_down();
+        let is_gone = self.at != pressed_at;
+
+        let is_told = match asked.why {
+            Why::OutOfDate => true,
+            Why::Changed => !is_the_same || lost,
+            Why::Wish => lost,
+        };
+        if is_told {
+            self.notice = Some(Notice { text: self.what_changed(new.len(), lost), again: false });
+        }
+        // What was asked a second time may be another thing now.
+        if !is_the_same || asked.why == Why::OutOfDate {
+            self.closes_second(out);
+        }
+        let first = new.first().cloned().map(Step::Question);
+        let is_new_here = new.iter().any(|id| self.at == Step::Question(id.clone()));
+        match (asked.why, first) {
+            // Nobody is taken away from what they write.
+            (Why::Changed | Why::OutOfDate, Some(_)) if self.is_typing() => self.goes_to(self.at.clone()),
+            (Why::Changed | Why::OutOfDate, Some(first)) => self.goes_to(first),
+            (Why::Wish, _) if is_new_here => self.goes_to(self.at.clone()),
+            // The press was not about the question that opened in place of the one that is gone.
+            _ if is_gone || self.sure.is_some() => {}
+            _ => return self.passes(asked.goal, false, out),
+        }
+        None
+    }
+
+    fn document_refused(&mut self, asked: Document, refused: &Refused, now_unix: u64) -> Option<End> {
+        match refused.code {
+            Some(RefusalCode::Busy) if !asked.is_second => {
+                self.document = Some(Document { turn: Turn::Due(now_unix + BUSY_FOR), ..asked });
+                return None;
+            }
+            code if is_over(code) => return Some(End::NotNeeded),
+            _ => {}
+        }
+        let failed = Failed::Document(asked.why, asked.goal);
+        // Which movie it is can be asked on the open question. No other one opens, since nobody pressed anything.
+        let field = refused.about.as_deref().filter(|about| self.is_on_the_page(about)).map(str::to_string);
+        match (field, refused.code) {
+            (Some(field), Some(code)) if code != RefusalCode::Busy => {
+                self.stands_at(&field, self.sentence(refused));
+                self.failed = Some(failed);
+            }
+            _ => self.fails(self.sentence(refused), failed),
+        }
+        None
+    }
+
+    /// Something that was asked for did not come, and can be asked for again.
+    fn fails(&mut self, sentence: String, failed: Failed) {
+        self.notice = Some(Notice { text: sentence, again: true });
+        self.failed = Some(failed);
+    }
+
+    /// "Try again".
+    pub(super) fn tries_again(&mut self, out: &mut Out) {
+        match self.failed.take() {
+            Some(Failed::Document(why, goal)) => self.asks(why, goal, out),
+            Some(Failed::Search(query)) => self.searches(query, out),
+            None => {}
+        }
+    }
+
+    /// Why the engine refused something, for the user (RP-R7).
+    fn sentence(&self, refused: &Refused) -> String {
+        let about = refused.about.as_deref();
+        match (refused.code, &self.flow) {
+            (Some(RefusalCode::Busy), _) => text::BUSY.to_string(),
+            (Some(code), Some(flow)) => {
+                review_words::refusal(flow.doc(), code, about).unwrap_or_else(|| refused.message.clone())
+            }
+            // `core` has its sentences for the document's movie or show, and there is none yet. Each code that a first
+            // `review` can bring is dealt with before.
+            (Some(code), None) if code != RefusalCode::Other => text::BUSY.to_string(),
+            _ => refused.message.clone(),
+        }
+    }
+
+    // ---- The search ----
+
+    pub(super) fn searches(&mut self, query: String, out: &mut Out) {
+        out.old.extend(self.search.take().and_then(|search| match search.turn {
+            Turn::Out(id) => Some(id),
+            Turn::Due(_) => None,
+        }));
+        let turn = Turn::Out(out.send("identity_search", json!({"job": self.job, "query": query})));
+        self.failed = None;
+        self.settled = Some(query.clone());
+        self.search = Some(Waits { query, turn, is_second: false });
+    }
+
+    fn search_came(&mut self, search: Waits, result: &Result<Value, Refused>, now_unix: u64) -> Option<End> {
+        let refused = match result {
+            Ok(value) => {
+                let list = value.get("results").cloned().unwrap_or_default();
+                match serde_json::from_value::<Vec<IdentityCandidate>>(list) {
+                    Ok(list) if !list.is_empty() => self.found = Some(list),
+                    // The list stays as it was.
+                    Ok(_) => self.stands_at(SEARCH, found_nothing(&search.query)),
+                    Err(_) => self.stands_at(SEARCH, self.sentence(&Refused::by_code(RefusalCode::TmdbSilent))),
+                }
+                return None;
+            }
+            Err(refused) => refused,
+        };
+        match refused.code {
+            Some(RefusalCode::Busy) if !search.is_second => {
+                self.search = Some(Waits { turn: Turn::Due(now_unix + BUSY_FOR), ..search });
+            }
+            Some(RefusalCode::Busy) => self.fails(text::BUSY.to_string(), Failed::Search(search.query)),
+            code if is_over(code) => return Some(End::NotNeeded),
+            _ => self.stands_at(SEARCH, self.sentence(refused)),
+        }
+        None
+    }
+
+    // ---- The answers and the deletion ----
+
+    pub(super) fn sends(&mut self, kind: Kind, payload: Value, out: &mut Out) {
+        let request = if kind == Kind::Answers { "review_action" } else { "discard" };
+        self.sent = Some(Sent { kind, id: out.send(request, payload) });
+    }
+
+    fn sending_refused(&mut self, sent: &Sent, refused: &Refused, out: &mut Out) -> Option<End> {
+        // What the job's line said meanwhile counts now.
+        if let Some(end) = self.line.end() {
+            return Some(end);
+        }
+        match refused.code {
+            Some(RefusalCode::OutOfDate) => {
+                self.closes_second(out);
+                // Answers are sent from the last page, and it is looked over again. A deletion was asked about where
+                // the user was.
+                let goal = if sent.kind == Kind::Answers { Goal::To(Step::LookItOver) } else { Goal::Stay };
+                self.asks(Why::OutOfDate, goal, out);
+                return None;
+            }
+            code if is_over(code) => return Some(End::NotNeeded),
+            _ => {}
+        }
+        let sentence = self.sentence(refused);
+        let place = refused.about.as_deref().filter(|_| sent.kind == Kind::Answers);
+        match place.and_then(|about| self.place_of(about)) {
+            Some((step, field)) => {
+                self.goes_to(step);
+                self.stands_at(&field, sentence);
+            }
+            None => self.notice = Some(Notice { text: sentence, again: false }),
+        }
+        self.follows(out);
+        None
+    }
+
+    /// Asks what the deletion would free.
+    pub(super) fn previews(&mut self, out: &mut Out) {
+        let Some(What::Delete { preview, found, .. }) = self.sure.as_mut().map(|sure| &mut sure.what) else { return };
+        if out.away {
+            *found = Some((Value::Null, 0));
+            return;
+        }
+        out.old.extend(preview.take());
+        *preview = Some(out.send("discard_preview", json!({"job": self.job})));
+        // A size that is known already stays until the new one is there.
+        *found = found.take().filter(|(value, _)| !value.is_null());
+    }
+
+    // ---- News of the job, and of the connection ----
+
+    pub(super) fn told(&mut self, job: &JobSummary, out: &mut Out) -> Option<End> {
+        self.line = Line::of(job);
+        if self.sent.is_some() {
+            // The engine tells of the job before it answers. Only the answer decides (RP-R5).
+            return None;
+        }
+        let end = self.ends_by_the_line();
+        if end.is_none() {
+            self.follows(out);
+        }
+        end
+    }
+
+    /// The first word of an engine after a new connection. `job` is None when it does not know the job any more.
+    pub(super) fn connected(&mut self, job: Option<&JobSummary>, out: &mut Out) -> Option<End> {
+        let Some(job) = job else {
+            return Some(if self.unsure.is_some() { End::Deleted } else { End::NotNeeded });
+        };
+        self.line = Line::of(job);
+        self.seen = None;
+        let end = self.ends_by_the_line();
+        if end.is_none() {
+            self.follows(out);
+            // Counted with the document, so that no engine that goes away each time is asked without end.
+            if self.document.is_some() {
+                self.previews(out);
+            }
+        }
+        end
+    }
+
+    /// How the conversation ends by what the engine says of the job. If the connection was lost while the answers were
+    /// on their way, this is how it is known whether they were taken.
+    fn ends_by_the_line(&mut self) -> Option<End> {
+        let answers = self.unsure.take() == Some(Kind::Answers);
+        self.line.end().map(|end| if answers && end == End::NotNeeded { End::Taken } else { end })
+    }
+
+    /// The connection is gone, and with it the answers to all that was asked.
+    pub(super) fn lost(&mut self) {
+        self.document = None;
+        self.search = None;
+        if let Some(sent) = self.sent.take() {
+            self.unsure = Some(sent.kind);
+        }
+        if let Some(What::Delete { preview, found, .. }) = self.sure.as_mut().map(|sure| &mut sure.what) {
+            if preview.take().is_some() && found.is_none() {
+                *found = Some((Value::Null, 0));
+            }
+        }
+    }
+
+    /// Makes what was refused as `busy` once more, when its time has come.
+    pub(super) fn tick(&mut self, now_unix: u64, out: &mut Out) {
+        let is_due = |turn: &Turn| matches!(turn, Turn::Due(at) if *at <= now_unix) && !out.away;
+        let document = self.document.take_if(|document| is_due(&document.turn));
+        let search = self.search.take_if(|search| is_due(&search.turn));
+        if let Some(Document { why, goal, .. }) = document {
+            self.asks(why, goal, out);
+            self.document.iter_mut().for_each(|document| document.is_second = true);
+        }
+        if let Some(Waits { query, .. }) = search {
+            self.searches(query, out);
+            self.search.iter_mut().for_each(|search| search.is_second = true);
+        }
+    }
+
+    /// What the page says of a document that differs from the one before it, with so many `new` questions. `lost`: an
+    /// answer of the user does not fit it.
+    fn what_changed(&self, new: usize, lost: bool) -> String {
+        match new {
+            // `core`'s own sentence for it is the first half of the others.
+            0 if lost => self.sentence(&Refused::by_code(RefusalCode::OutOfDate)),
+            0 => text::CHANGED_NOTHING.to_string(),
+            1 => text::CHANGED_ONE.to_string(),
+            _ => filled(text::CHANGED_SOME, &[("number", &new.to_string())]),
+        }
+    }
+
+    /// Whether the open question has the group of `about`.
+    fn is_on_the_page(&self, about: &str) -> bool {
+        about == IDENTITY_ID && self.has_group(IDENTITY_ID)
+    }
+}
+
+/// Whether the refusal says that there is nothing to answer any more.
+fn is_over(code: Option<RefusalCode>) -> bool {
+    matches!(code, Some(RefusalCode::AnsweredAlready | RefusalCode::NotWaiting | RefusalCode::NoJob))
+}
+
+impl Refused {
+    /// A refusal without the engine's words, for `core`'s sentence.
+    pub(super) fn by_code(code: RefusalCode) -> Refused {
+        Refused { message: String::new(), code: Some(code), about: None }
+    }
+}

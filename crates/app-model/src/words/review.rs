@@ -55,6 +55,8 @@ pub const BUTTON_LATER: &str = "Answer later";
 pub const CHANGED_ONE: &str = "Something changed on this disc. 1 question is new.";
 pub const CHANGED_SOME: &str = "Something changed on this disc. {number} questions are new.";
 pub const CHANGED_NOTHING: &str = "Something changed on this disc. Your answers still fit.";
+/// The disc was answered in this app before, and lazymkv asks about it again.
+pub const ONE_MORE: &str = "One more question about {title}.";
 /// The engine has too much to do, with [`super::BUTTON_TRY_AGAIN`].
 pub const BUSY: &str = "lazymkv is busy at the moment.";
 /// After the status page's words for a lost connection.
@@ -321,3 +323,14 @@ pub const ASK_REPLACE: &str = "Replace the file that is there?";
 pub const THE_FILE_IS: &str = "The file is \"{name}\".";
 pub const BUTTON_REPLACE: &str = "Replace it";
 pub const BUTTON_GO_BACK: &str = "Go back";
+
+// ---- On the status page ----
+
+/// Above the cards, once the page of a disc has ended by itself: its answers were taken.
+pub const THANKS: &str = "Thank you. lazymkv goes on with {title}.";
+/// Its copy was deleted, here or in another place.
+pub const COPY_WAS_DELETED: &str = "The copy of {title} is deleted.";
+/// Somebody answered it in another place, or lazymkv went on without an answer.
+pub const NEEDS_NO_ANSWER: &str = "{title} needs no answer any more.";
+/// The button beside it, while another disc waits.
+pub const BUTTON_NEXT_DISC: &str = "Answer the next one: {title}";

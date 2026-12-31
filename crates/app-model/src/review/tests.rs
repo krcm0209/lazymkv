@@ -721,7 +721,7 @@ fn a_video_without_choices_says_why() {
 
 #[test]
 fn a_video_is_played_from_the_copy() {
-    let played = BTreeSet::from([key(1)]);
+    let played = BTreeSet::from([row(1)]);
     let page = Sample { played, ..Sample::opened("versions") };
     let asked = page.asked();
     let play = |number: u32| group(&asked, &row(number)).play.clone().unwrap();
@@ -729,6 +729,9 @@ fn a_video_is_played_from_the_copy() {
     // The path stands there from the first press on.
     let path = r"\\homeserver\media\lazymkv-staging\job-1\extract\t01-00801\title_t01.mkv";
     assert_eq!((play(1).path.as_deref(), play(2).path), (Some(path), None));
+    assert!(!play(1).copied);
+    let copied = Sample { copied: Some(path.to_string()), ..page.clone() }.asked();
+    assert!(group(&copied, &row(1)).play.as_ref().unwrap().copied);
     // A path that is not opened has no button.
     let mut doc = document("versions");
     doc.titles[0].staged_path = Some(r"D:\copy\title.exe".to_string());

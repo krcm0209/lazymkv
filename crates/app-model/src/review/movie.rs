@@ -99,7 +99,7 @@ fn words_of(view: &View, field: &Field, word: &str) -> ChoiceText {
 }
 
 /// The answer that a movie or show is for the `Flow`.
-fn word_of(kind: TmdbKind, id: i64) -> String {
+pub(crate) fn word_of(kind: TmdbKind, id: i64) -> String {
     format!("{} {id}", kind.as_str())
 }
 

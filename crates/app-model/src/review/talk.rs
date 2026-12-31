@@ -1,0 +1,572 @@
+//! The conversations about the discs (the review page's design, parts 5, 7 and 8; RP-R1 to RP-R9): one for each disc
+//! whose page was opened, of which one is shown. A conversation takes what the user pressed or typed, what the engine
+//! answered and what it told of the job, and says what has to be done ([`Wants`]). Nothing is drawn, sent or read here.
+//!
+//! Every rule about an answer is `core`'s: a conversation drives a `Flow`, and asks it what is missing, what deletes
+//! the copy, and for which movie the document has to be made. What the user does on the page is in [`press`], and what
+//! stands before a way forward in [`gate`]. What is asked of the engine and what comes back is in [`engine`]. The page
+//! is put together in [`page`].
+//!
+//! Which event leads to which request:
+//!
+//! - `review`, the document:
+//!   - The page of a disc opens, for the first time or after the job changed.
+//!   - The job's line differs from the one that the document was made with, or a connection is new. That is counted: at
+//!     most [`BY_ITSELF`] times until the user presses something. While the page is hidden or somebody types it waits
+//!     for the next press.
+//!   - A press, while the document is an old one.
+//!   - Next, a later line of the list, or the button that sends, when an answer needs another document. A document
+//!     that the engine did not make is asked for once.
+//!   - The answers or the deletion were refused with `out_of_date`.
+//! - `identity_search`: "Search".
+//! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
+//!   connection while it is open.
+//! - `discard`: "Delete" at that question.
+//! - `review_action`: the button that sends, or "Replace it" at the question that came after that button.
+//! - Once more what was refused as `busy`, 3 seconds later and one time, and what "Try again" stands beside. That is a
+//!   `review` or an `identity_search`, and never one of the two that change something.
+//!
+//! Every other event leads to none. So a press sends at most one `review_action` or `discard`, and neither an answer
+//! of the engine nor its news leads to one. What an answer leads to by itself ends: with the second refusal as `busy`,
+//! with the document after `out_of_date`, or with the count.
+//!
+//! The values here hold titles, paths and what somebody typed, so their `Debug` texts name none of it.
+
+mod engine;
+mod gate;
+mod page;
+mod place;
+mod press;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use lazymkv_core::ipc::JobSummary;
+use lazymkv_core::job::State;
+use lazymkv_core::review::ReviewReason;
+use lazymkv_core::review_doc::{shown_text, IdentityCandidate, ReviewWith};
+use lazymkv_core::review_flow::{Flow, QuestionId};
+use serde_json::Value;
+
+use super::{at_the_start, Notice, Press, ReviewPage, Step};
+use crate::incoming::Refused;
+use crate::link::Link;
+use crate::picture::{asks, sure_title};
+use crate::pipe::Ids;
+use crate::status::{within_a_sentence, PressedDisc};
+use crate::times::Clock;
+use crate::words::{self, filled, review as text};
+
+/// So many times a conversation asks for its document without a press: often enough for a job that changes, and not
+/// without end for an engine that tells of a change each time it is asked, or that goes away each time.
+const BY_ITSELF: u8 = 3;
+
+/// What the user did on the page.
+#[derive(Clone, PartialEq)]
+pub enum Did {
+    Pressed(Press),
+    /// The whole text that now stands in a field: that of a video's version, or the search.
+    Typed { field: String, text: String },
+    /// What became of [`Wants::OpenVideo`], with its job and its field.
+    Opened { job: String, field: String, went: bool },
+}
+
+/// What has to be done.
+#[derive(Clone, PartialEq)]
+pub enum Wants {
+    /// A request to the engine. Its answer goes to [`Reviews::answered`].
+    Send { id: u64, kind: &'static str, payload: Value },
+    /// The text window for this job, which asks about a show.
+    OpenSheet(String),
+    /// Plays the video at `path`. `job` and `field` are for [`Did::Opened`].
+    OpenVideo { job: String, field: String, path: String },
+    ShowInFolder(String),
+    CopyText(String),
+    /// Opens this address in the browser.
+    LookUp(String),
+    /// Opens the folder step of the set-up.
+    ToFolders,
+    /// Back to the status page, and what it says at its top.
+    Leave(Option<Banner>),
+}
+
+/// What happened to the disc, for the top of the status page (RP-R17).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub text: String,
+    pub next: Option<NextDisc>,
+}
+
+/// Another disc that waits for an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextDisc {
+    pub job: String,
+    /// What the disc is called within a sentence.
+    pub title: String,
+}
+
+impl NextDisc {
+    /// The label of the button that opens its page.
+    pub fn label(&self) -> String {
+        filled(text::BUTTON_NEXT_DISC, &[("title", &self.title)])
+    }
+}
+
+/// All conversations of the app's life.
+#[derive(Default)]
+pub struct Reviews {
+    /// By job.
+    talks: BTreeMap<String, Talk>,
+    /// The one whose page is shown.
+    shown: Option<String>,
+    /// The discs whose answers were taken from this app.
+    answered: BTreeSet<String>,
+    /// There is no connection to the engine.
+    away: bool,
+    /// Requests whose answers nobody waits for any more.
+    old: BTreeSet<u64>,
+}
+
+/// The conversation about one disc.
+struct Talk {
+    job: String,
+    disc: PressedDisc,
+    /// The job as the engine told of it last.
+    line: Line,
+    /// The same when the document in hand was asked for. None after a new connection.
+    seen: Option<Line>,
+    /// The document with the answers so far. None before it is there.
+    flow: Option<Flow>,
+    at: Step,
+    /// The questions that were open once.
+    reached: Vec<QuestionId>,
+    /// Those that say something new since then, and were not opened again. Next leads to them, answered or not.
+    fresh: Vec<QuestionId>,
+    found: Option<Vec<IdentityCandidate>>,
+    picked: Option<IdentityCandidate>,
+    /// Texts that are not taken yet, by field (`View.typed`).
+    typed: BTreeMap<String, String>,
+    /// The text of the search with which something was done: it was searched for, or an answer was picked after it.
+    settled: Option<String>,
+    problems: Vec<(String, String)>,
+    played: BTreeSet<String>,
+    copied: Option<String>,
+    unfolded: bool,
+    notice: Option<Notice>,
+    /// The disc was answered in this app before. It is said until the first press.
+    one_more: Option<String>,
+    /// The fields whose answer replaces a file and has the user's yes. It is the yes to that answer: it goes with it.
+    agreed: BTreeSet<String>,
+    /// The fields that the user answered, in the order of the last answers.
+    changed: Vec<String>,
+    /// The second question, while it is open.
+    sure: Option<Second>,
+    /// What the engine was asked to make a document for, and made none.
+    given_up: Option<ReviewWith>,
+    document: Option<Document>,
+    search: Option<Waits>,
+    /// What "Try again" asks for.
+    failed: Option<Failed>,
+    /// The answers or the deletion that are on their way.
+    sent: Option<Sent>,
+    /// The connection was lost while they were.
+    unsure: Option<Kind>,
+    /// So many documents were asked for since the last press.
+    by_itself: u8,
+}
+
+/// What of a job says that its document is another one (RP-R4).
+#[derive(Clone, PartialEq)]
+struct Line {
+    state: State,
+    reasons: Vec<ReviewReason>,
+    title: Option<String>,
+    answered: bool,
+}
+
+/// What the second question is about, and where it leads.
+struct Second {
+    what: What,
+    goal: Goal,
+}
+
+enum What {
+    Delete {
+        /// The answers do it, and "Keep it" takes one back. Else it was the button.
+        by_answers: bool,
+        /// The request for what would be deleted.
+        preview: Option<u64>,
+        /// The engine's answer to that, and when it came. Null where it said nothing that can be read.
+        found: Option<(Value, u64)>,
+    },
+    /// The field of the file.
+    Replace(String),
+}
+
+/// Where a press wants to go.
+#[derive(Clone, PartialEq)]
+enum Goal {
+    Stay,
+    Next,
+    To(Step),
+    Send,
+}
+
+/// A request, or the time at which it is made once more.
+#[derive(Clone, PartialEq)]
+enum Turn {
+    Out(u64),
+    Due(u64),
+}
+
+/// A search that is on its way.
+#[derive(Clone)]
+struct Waits {
+    query: String,
+    turn: Turn,
+    is_second: bool,
+}
+
+/// A document that is on its way.
+#[derive(Clone)]
+struct Document {
+    with: ReviewWith,
+    why: Why,
+    goal: Goal,
+    /// The job when it was asked for.
+    line: Line,
+    turn: Turn,
+    is_second: bool,
+}
+
+/// Why a document is asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// The job changed, or the connection is new.
+    Changed,
+    /// An answer needs it.
+    Wish,
+    /// The answers were made with an old one.
+    OutOfDate,
+}
+
+enum Failed {
+    Document(Why, Goal),
+    Search(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Answers,
+    Deletion,
+}
+
+struct Sent {
+    kind: Kind,
+    id: u64,
+}
+
+/// How a conversation ends (RP-R1, RP-R5).
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// Its answers were taken.
+    Taken,
+    Deleted,
+    NotNeeded,
+    /// It is a show (RP-R9).
+    Sheet,
+}
+
+/// Where a conversation puts its requests and what else it wants, and what it has to know for that.
+struct Out<'a> {
+    ids: &'a mut Ids,
+    old: &'a mut BTreeSet<u64>,
+    away: bool,
+    /// Its page is shown.
+    shown: bool,
+    wants: Vec<Wants>,
+}
+
+impl Out<'_> {
+    /// A request, and its number.
+    fn send(&mut self, kind: &'static str, payload: Value) -> u64 {
+        let id = self.ids.next();
+        self.wants.push(Wants::Send { id, kind, payload });
+        id
+    }
+}
+
+impl Reviews {
+    /// "Answer" for the disc of `job`, which the status page calls `disc`. A conversation that was hidden goes on where
+    /// it was. The status opens for a job that asks nothing.
+    pub fn open(&mut self, job: &JobSummary, disc: PressedDisc, ids: &mut Ids) -> Vec<Wants> {
+        self.hide();
+        // The engine tells of the job before it answers, and then the answers of this very page are on their way.
+        let sends = self.talks.get(&job.id).is_some_and(|talk| talk.sent.is_some());
+        if !asks(job) && !sends {
+            self.forget(&job.id);
+            return vec![Wants::Leave(None)];
+        }
+        self.shown = Some(job.id.clone());
+        let again = self.answered.remove(&job.id);
+        let talk = self.talks.entry(job.id.clone()).or_insert_with(|| Talk::new(job));
+        talk.disc = disc;
+        talk.line = Line::of(job);
+        talk.one_more = again.then(|| filled(text::ONE_MORE, &[("title", &talk.disc.title)]));
+        self.run(&job.id, &[], ids, |talk, out| {
+            talk.opens(out);
+            None
+        })
+    }
+
+    /// What the user did. `jobs` are those that the engine lists, for the disc that is offered next.
+    pub fn on(&mut self, did: Did, jobs: &[&JobSummary], _now_unix: u64, ids: &mut Ids) -> Vec<Wants> {
+        let press = match did {
+            Did::Opened { job, field, went } => {
+                if let Some(talk) = self.talks.get_mut(&job) {
+                    talk.opened(&field, went);
+                }
+                return Vec::new();
+            }
+            Did::Typed { field, text } => {
+                if let Some(talk) = self.shown.as_ref().and_then(|job| self.talks.get_mut(job)) {
+                    talk.types(&field, text);
+                }
+                return Vec::new();
+            }
+            Did::Pressed(press) => press,
+        };
+        let Some(job) = self.shown.clone() else { return Vec::new() };
+        if matches!(press, Press::Later | Press::ToStatus) {
+            if let Some(talk) = self.talks.get_mut(&job) {
+                talk.notice = None;
+            }
+            self.hide();
+            return vec![Wants::Leave(None)];
+        }
+        self.run(&job, jobs, ids, |talk, out| talk.pressed(press, out))
+    }
+
+    /// The engine's answer to the request `id`, which came at `now_unix`. None for a request that is none of these.
+    pub fn answered(
+        &mut self,
+        id: u64,
+        result: &Result<Value, Refused>,
+        jobs: &[&JobSummary],
+        now_unix: u64,
+        ids: &mut Ids,
+    ) -> Option<Vec<Wants>> {
+        if self.old.remove(&id) {
+            return Some(Vec::new());
+        }
+        let job = self.talks.iter().find(|(_, talk)| talk.requests().contains(&id))?.0.clone();
+        Some(self.run(&job, jobs, ids, |talk, out| talk.hears(id, result, now_unix, out)))
+    }
+
+    /// The engine tells of `job`.
+    pub fn told(&mut self, job: &JobSummary, ids: &mut Ids) -> Vec<Wants> {
+        self.run(&job.id, &[], ids, |talk, out| talk.told(job, out))
+    }
+
+    /// The app is connected to an engine that has `jobs`: for the first time, or again.
+    pub fn connected(&mut self, jobs: &[&JobSummary], ids: &mut Ids) -> Vec<Wants> {
+        self.away = false;
+        let mut wants = Vec::new();
+        for id in self.talks.keys().cloned().collect::<Vec<_>>() {
+            let job = jobs.iter().copied().find(|job| job.id == id);
+            wants.extend(self.run(&id, jobs, ids, |talk, out| talk.connected(job, out)));
+        }
+        wants
+    }
+
+    /// Time went by. It comes about once a second.
+    pub fn tick(&mut self, now_unix: u64, ids: &mut Ids) -> Vec<Wants> {
+        let mut wants = Vec::new();
+        for id in self.talks.keys().cloned().collect::<Vec<_>>() {
+            wants.extend(self.run(&id, &[], ids, |talk, out| {
+                talk.tick(now_unix, out);
+                None
+            }));
+        }
+        wants
+    }
+
+    /// The connection to the engine ended. No answer of it comes any more.
+    pub fn lost(&mut self) {
+        self.away = true;
+        self.old.clear();
+        self.talks.values_mut().for_each(Talk::lost);
+    }
+
+    /// Another page of the window is shown, or none.
+    pub fn hide(&mut self) {
+        if let Some(talk) = self.shown.take().and_then(|job| self.talks.get_mut(&job)) {
+            talk.hides();
+        }
+    }
+
+    /// The page of the conversation that is shown.
+    pub fn page(&self, link: &Link, clock: &dyn Clock) -> Option<ReviewPage> {
+        Some(self.talks.get(self.shown.as_ref()?)?.page(link, clock))
+    }
+
+    /// Lets the conversation about `job` do `act`, and ends it when that says so.
+    fn run(
+        &mut self,
+        job: &str,
+        jobs: &[&JobSummary],
+        ids: &mut Ids,
+        act: impl FnOnce(&mut Talk, &mut Out) -> Option<End>,
+    ) -> Vec<Wants> {
+        let Some(talk) = self.talks.get_mut(job) else { return Vec::new() };
+        let shown = self.shown.as_deref() == Some(job);
+        let mut out = Out { ids, old: &mut self.old, away: self.away, shown, wants: Vec::new() };
+        let end = act(talk, &mut out);
+        let mut wants = out.wants;
+        if let Some(end) = end {
+            wants.extend(self.ends(job, end, jobs));
+        }
+        wants
+    }
+
+    /// Ends the conversation about `job`. One that is hidden ends without a word, since another page is shown.
+    fn ends(&mut self, job: &str, end: End, jobs: &[&JobSummary]) -> Vec<Wants> {
+        let called = self.talks.get(job).map(Talk::called).unwrap_or_default();
+        self.forget(job);
+        if end == End::Taken {
+            self.answered.insert(job.to_string());
+        }
+        if self.shown.as_deref() != Some(job) {
+            return Vec::new();
+        }
+        self.shown = None;
+        let (sentence, title) = match end {
+            End::Sheet => return vec![Wants::OpenSheet(job.to_string()), Wants::Leave(None)],
+            End::Taken => (text::THANKS, called),
+            End::Deleted => (text::COPY_WAS_DELETED, called),
+            End::NotNeeded => (text::NEEDS_NO_ANSWER, at_the_start(&called)),
+        };
+        let banner = Banner { text: filled(sentence, &[("title", &title)]), next: self.next_disc(job, jobs) };
+        vec![Wants::Leave(Some(banner))]
+    }
+
+    fn forget(&mut self, job: &str) {
+        if let Some(talk) = self.talks.remove(job) {
+            self.old.extend(talk.requests());
+        }
+    }
+
+    /// Of the discs that wait for an answer, besides `done`, the one that has waited longest. None that was answered
+    /// here a moment ago: the engine may not have said yet that it has the answers.
+    fn next_disc(&self, done: &str, jobs: &[&JobSummary]) -> Option<NextDisc> {
+        let is_answered = |job: &str| self.talks.get(job).is_some_and(|talk| talk.sent.is_some());
+        let waiting = jobs.iter().filter(|job| job.id != done && asks(job) && !is_answered(&job.id));
+        let job = waiting.min_by_key(|job| (job.created_unix, &job.id))?;
+        let title = match (sure_title(job), &job.plain) {
+            (Some(title), _) => shown_text(title),
+            (None, Some(plain)) => within_a_sentence(shown_text(&plain.about)),
+            (None, None) => words::ASK_YOUR_DISC.to_string(),
+        };
+        Some(NextDisc { job: job.id.clone(), title })
+    }
+}
+
+impl Talk {
+    fn new(job: &JobSummary) -> Talk {
+        Talk {
+            job: job.id.clone(),
+            disc: PressedDisc::default(),
+            line: Line::of(job),
+            seen: None,
+            flow: None,
+            at: Step::LookItOver,
+            reached: Vec::new(),
+            fresh: Vec::new(),
+            found: None,
+            picked: None,
+            typed: BTreeMap::new(),
+            settled: None,
+            problems: Vec::new(),
+            played: BTreeSet::new(),
+            copied: None,
+            unfolded: false,
+            notice: None,
+            one_more: None,
+            agreed: BTreeSet::new(),
+            changed: Vec::new(),
+            sure: None,
+            given_up: None,
+            document: None,
+            search: None,
+            failed: None,
+            sent: None,
+            unsure: None,
+            by_itself: 0,
+        }
+    }
+}
+
+impl Line {
+    fn of(job: &JobSummary) -> Line {
+        Line {
+            state: job.state.clone(),
+            reasons: job.review_reasons.clone(),
+            title: job.title.clone(),
+            answered: job.answered,
+        }
+    }
+
+    /// How the job's hold ended, if it did.
+    fn end(&self) -> Option<End> {
+        match &self.state {
+            State::Discarded => Some(End::Deleted),
+            State::NeedsReview { .. } if !self.answered => None,
+            _ => Some(End::NotNeeded),
+        }
+    }
+}
+
+// ---- What a log may have of them ----
+
+impl fmt::Debug for Did {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Did::Pressed(press) => {
+                // The name of the press, without what it is about.
+                let press = format!("{press:?}");
+                let name = press.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+                write!(f, "Pressed({name})")
+            }
+            Did::Typed { .. } => f.write_str("Typed"),
+            Did::Opened { went, .. } => f.debug_struct("Opened").field("went", went).finish_non_exhaustive(),
+        }
+    }
+}
+
+impl fmt::Debug for Wants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Wants::Send { id, kind, .. } => {
+                return f.debug_struct("Send").field("id", id).field("kind", kind).finish_non_exhaustive();
+            }
+            Wants::OpenSheet(_) => "OpenSheet",
+            Wants::OpenVideo { .. } => "OpenVideo",
+            Wants::ShowInFolder(_) => "ShowInFolder",
+            Wants::CopyText(_) => "CopyText",
+            Wants::LookUp(_) => "LookUp",
+            Wants::ToFolders => "ToFolders",
+            Wants::Leave(_) => "Leave",
+        };
+        f.write_str(name)
+    }
+}
+
+impl fmt::Debug for Reviews {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut reviews = f.debug_struct("Reviews");
+        reviews.field("talks", &self.talks.len()).field("is_shown", &self.shown.is_some()).field("away", &self.away);
+        reviews.finish_non_exhaustive()
+    }
+}

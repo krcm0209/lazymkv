@@ -7,19 +7,18 @@
 //! sentences (`review_words`); the page's own words are in [`crate::words::review`]. Each kind of question has a file:
 //! [`movie`], [`folder`], [`versions`], [`tracks`] for the sound and the subtitles, and [`file`] for a file in the way
 //! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]). The end of the page,
-//! and the second question before something is deleted or replaced, are in [`last`].
+//! and the second question before something is deleted or replaced, are in [`last`]. What happens when somebody presses
+//! something, and what is asked of the engine, is in [`talk`], which also puts the page together.
 //!
 //! The values here hold titles, paths and what somebody typed. None of them goes into a log.
-
-// Until the conversation (the plan's task 8) puts the page together, only the tests call most of this.
-#![cfg_attr(not(test), allow(dead_code))]
 
 mod file;
 mod folder;
 mod last;
 mod movie;
-#[cfg(any(test, feature = "samples"))]
+#[cfg(test)]
 pub(crate) mod samples;
+mod talk;
 #[cfg(test)]
 mod tests;
 mod tracks;
@@ -39,6 +38,7 @@ use crate::times::Clock;
 use crate::words::{self, filled, review as text};
 
 pub use last::{Block, Lacks, Last, Row, Sure};
+pub use talk::{Banner, Did, NextDisc, Reviews, Wants};
 
 /// Where the page is: at a question, or at its end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub struct Notice {
 /// What stands under the sign.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
-    /// The page waits for the engine and has nothing to show.
+    /// The page has nothing to show yet: it waits for the engine, or `ReviewPage.notice` says why nothing came.
     Wait,
     Question(Asked),
     /// The end, where everything is looked over.
@@ -186,13 +186,15 @@ pub struct Folded {
 /// The button that plays a video, and what stands under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayLine {
-    /// The video's key, which [`Press::Play`] takes. It is never shown.
+    /// The video's key, which [`Press::Play`] takes with the field of the group. It is never shown.
     pub video: String,
     pub label: String,
     /// Where the player lists the track that this is about.
     pub place: Option<String>,
-    /// Where the file is, after the first press.
+    /// Where the file is, after the first press here.
     pub path: Option<String>,
+    /// That path was just copied.
+    pub copied: bool,
 }
 
 /// A button under the question.
@@ -227,8 +229,8 @@ pub enum Press {
     /// The second question: true for the button that does it.
     Sure(bool),
     Send,
-    /// Plays the video with this key.
-    Play(String),
+    /// Plays the video with this key. `field` is the group's where it was pressed.
+    Play { field: String, video: String },
     /// Copies this path.
     CopyPath(String),
     /// Shows the file at this path in its folder.
@@ -255,13 +257,15 @@ pub(crate) struct View<'a> {
     typed: &'a BTreeMap<String, String>,
     /// Sentences by the field that they stand at.
     problems: &'a [(String, String)],
-    /// The videos that were played, by their keys.
+    /// The groups where Play was pressed, by their fields.
     played: &'a BTreeSet<String>,
+    /// The path that was just copied.
+    copied: Option<&'a str>,
     /// The other tracks are folded open.
     unfolded: bool,
     /// The questions that were open once.
     reached: &'a [QuestionId],
-    /// Something that the page asked for is on its way.
+    /// A search is on its way.
     waits: bool,
     clock: &'a dyn Clock,
 }
@@ -614,18 +618,25 @@ fn title_with<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a DocTitle> {
     doc.titles.iter().find(|title| title.items.iter().any(|item| item.id == id))
 }
 
-/// The button that plays `title`; None where the document has no file of it, or one that is not opened (RP-R21). While
-/// a copy of the whole disc waits, the engine takes the path from the disc's own list of files, so a video that the
-/// copy lacks can have one too. In every other case the path is that of the .mkv in the video's own folder.
-fn play(view: &View, title: &DocTitle) -> Option<PlayLine> {
+/// The path of the file of `title`; None where the document has no file of it, or one that is not opened (RP-R21).
+/// While a copy of the whole disc waits, the engine takes the path from the disc's own list of files, so a video that
+/// the copy lacks can have one too. In every other case the path is that of the .mkv in the video's own folder.
+fn path_of(title: &DocTitle) -> Option<String> {
     if title.missing_from_copy || title.not_extracted {
         return None;
     }
-    let path = video_path(title.staged_path.as_deref()?)?;
+    video_path(title.staged_path.as_deref()?)
+}
+
+/// The button that plays `title` in the group of `field`; None for a video without a path. Once it was pressed there
+/// the path stands under it, and not at the other groups of the same video.
+fn play(view: &View, title: &DocTitle, field: &str) -> Option<PlayLine> {
+    let path = path_of(title)?;
     let label = match view.flow.doc().titles.len() {
         1 => text::PLAY_MOVIE.to_string(),
         _ => filled(text::PLAY_VIDEO, &[("video", &video_within(view, &title.key))]),
     };
-    let path = Some(path).filter(|_| view.played.contains(&title.key));
-    Some(PlayLine { video: title.key.clone(), label, place: None, path })
+    let copied = view.copied == Some(path.as_str());
+    let path = Some(path).filter(|_| view.played.contains(field));
+    Some(PlayLine { video: title.key.clone(), label, place: None, copied: copied && path.is_some(), path })
 }

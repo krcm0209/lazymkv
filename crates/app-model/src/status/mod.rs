@@ -12,6 +12,7 @@ mod waiting;
 
 pub(crate) use cards::with_a_large_letter;
 pub use news::{news, Shown};
+pub(crate) use sign::away_says;
 pub(crate) use waiting::followed_by;
 
 use std::cmp::Reverse;
@@ -427,7 +428,7 @@ pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
 
 /// `name`, by which the engine calls a disc without a sure title, within a sentence: "The disc …" has a small letter
 /// there.
-fn within_a_sentence(name: String) -> String {
+pub(crate) fn within_a_sentence(name: String) -> String {
     match name.strip_prefix("The disc ") {
         Some(rest) => format!("the disc {rest}"),
         None => name,

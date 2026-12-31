@@ -43,7 +43,8 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     open.extend(whole.map(|field| {
         let group = group(view, question, field);
         let of_the_video = only.and_then(|(field, _)| problem(view, &field.id));
-        Group { play: only.and_then(|(_, title)| play(view, title)), problem: group.problem.or(of_the_video), ..group }
+        let play = only.and_then(|(_, title)| play(view, title, &field.id));
+        Group { play, problem: group.problem.or(of_the_video), ..group }
     }));
     open.extend(rows.iter().map(|(field, title)| match title {
         Some(title) => video(view, question, field, title, &said),
@@ -76,7 +77,7 @@ fn video(view: &View, question: &Question, field: &Field, title: &DocTitle, said
         name: head.clone(),
         head: Some(head),
         about,
-        play: play(view, title),
+        play: play(view, title, &field.id),
         text: name_field(view, field),
         ..group(view, question, field)
     }

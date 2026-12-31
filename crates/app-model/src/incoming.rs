@@ -1,6 +1,8 @@
 //! What one line of the engine's pipe means to the app (design part 7.3; Ruling SP-R7). The version comes first: an
 //! engine of another version may send what this app cannot read, or what it would read wrongly.
 
+use std::fmt;
+
 use lazymkv_core::ipc::{engine_version, read_reply, Envelope, JobUpdate, Notification, Overview, Progress, Reply,
     SelfTest, Snapshot, StopReason, Stopping, PROTOCOL_VERSION};
 use lazymkv_core::refusal::RefusalCode;
@@ -50,15 +52,23 @@ pub enum Incoming {
 }
 
 /// Why the engine refused a request: its sentence and, when it says them, what is wrong and where, so that the app can
-/// show the sentence at the place it speaks of.
-#[derive(Clone, Debug, PartialEq)]
+/// show the sentence at the place it speaks of. Its `Debug` shows no sentence, since the engine's can hold a job's ID
+/// or a path.
+#[derive(Clone, PartialEq)]
 pub struct Refused {
     /// The sentence.
     pub message: String,
     /// What is wrong, in one word. [`RefusalCode::Other`] for a word that this app does not know.
     pub code: Option<RefusalCode>,
-    /// The place the sentence speaks of: an answer's ID or a title's key.
+    /// The place the sentence speaks of: an answer's ID or a title's key. It can be one that the page does not show.
+    /// Then the sentence stands without a place.
     pub about: Option<String>,
+}
+
+impl fmt::Debug for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Refused").field("code", &self.code).finish_non_exhaustive()
+    }
 }
 
 /// Reads one line of the engine, for an app of the version `own_version`.

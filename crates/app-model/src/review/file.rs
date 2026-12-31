@@ -5,7 +5,7 @@ use lazymkv_core::review_doc::{shown_text, DocTitle, FileThere, Item, ReviewDoc}
 use lazymkv_core::review_flow::{Does, Question};
 use lazymkv_core::review_words::{self, Said};
 
-use super::{does, group, play, under_the_sign, video_with_length, your_answer, Asked, Group, View};
+use super::{does, group, play, problem, under_the_sign, video_with_length, your_answer, Asked, Group, View};
 use crate::checks::room;
 use crate::times::kept_together;
 use crate::words::{filled, review as text};
@@ -48,13 +48,15 @@ pub(super) fn damaged(view: &View, question: &Question) -> Asked {
     let titles = question.titles.iter();
     let videos: Vec<&DocTitle> =
         titles.filter_map(|key| view.flow.doc().titles.iter().find(|title| title.key == *key)).collect();
-    let only = if let [only] = videos.as_slice() { play(view, only) } else { None };
     let rows = if videos.len() > 1 { videos.as_slice() } else { &[] };
 
     let said = review_words::says(view.flow, question);
     let keys: Vec<&str> = rows.iter().map(|title| title.key.as_str()).collect();
     let mut open: Vec<Group> = rows.iter().map(|title| damaged_video(view, title, &said)).collect();
-    open.extend(question.fields.iter().map(|field| Group { play: only.clone(), ..group(view, question, field) }));
+    open.extend(question.fields.iter().map(|field| {
+        let play = if let [only] = videos.as_slice() { play(view, only, &field.id) } else { None };
+        Group { play, ..group(view, question, field) }
+    }));
     asked(view, question, under_the_sign(&said, &keys), open)
 }
 
@@ -68,10 +70,11 @@ fn damaged_video(view: &View, title: &DocTitle, said: &[Said]) -> Group {
         name: head,
         about: of_this_one.map(|said| said.text.clone()).collect(),
         lines: Vec::new(),
-        play: play(view, title),
+        play: play(view, title, &title.key),
         answers: Vec::new(),
         text: None,
-        problem: None,
+        // Its answer stands under the last one, but its file can fail to open.
+        problem: problem(view, &title.key),
     }
 }
 

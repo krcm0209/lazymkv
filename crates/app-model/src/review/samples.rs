@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lazymkv_core::ipc::Plain;
+use lazymkv_core::ipc::{JobSummary, Plain};
 use lazymkv_core::job::{Held, State};
 use lazymkv_core::lookup::name::disc_name;
-use lazymkv_core::review_doc::{IdentityCandidate, ReviewDoc};
+use lazymkv_core::review_doc::{HeldAs, IdentityCandidate, ReviewDoc};
 use lazymkv_core::review_flow::{By, Flow, Question, QuestionId};
 
 use super::last::{last, Last};
@@ -32,16 +32,22 @@ pub(crate) fn document(name: &str) -> ReviewDoc {
     serde_json::from_str(file).unwrap_or_else(|err| panic!("{name}: {err}"))
 }
 
-/// What the status page calls the disc of `doc`: the engine names it in its message by the title that it is sure of,
-/// else by the disc's own name, else by the drive.
-fn called(doc: &ReviewDoc) -> PressedDisc {
-    let waits = State::NeedsReview { held: Held::DispositionGate };
+/// The job of `doc`, as the engine tells of it: held, and with a message that names the disc by the title that the
+/// engine is sure of, else by the disc's own name, else by the drive.
+pub(crate) fn held(doc: &ReviewDoc) -> JobSummary {
+    let at_the_end = Held::DispositionGate;
+    let waits = State::NeedsReview { held: if doc.held == HeldAs::AfterCopy { Held::AfterCopy } else { at_the_end } };
     let mut held = job(&doc.job, doc.identity.title.as_deref(), at(20, 9), waits);
     held.review_reasons.clone_from(&doc.reasons);
     let own = disc_name(doc.disc_name.as_deref(), None).filter(|name| !name.generic);
     let about = own.map_or("The disc in drive E".to_string(), |name| format!("The disc \"{}\"", name.cleaned));
     held.plain = Some(Plain { about, said: "One question.".to_string(), details: None });
-    let story = Story::begins(all_well(), vec![held]);
+    held
+}
+
+/// What the status page calls the disc of `doc`.
+pub(crate) fn called(doc: &ReviewDoc) -> PressedDisc {
+    let story = Story::begins(all_well(), vec![held(doc)]);
     disc_of(&status::Press::Answer(doc.job.clone()), &story.picture)
 }
 
@@ -56,6 +62,7 @@ pub(crate) struct Sample {
     pub(crate) typed: BTreeMap<String, String>,
     pub(crate) problems: Vec<(String, String)>,
     pub(crate) played: BTreeSet<String>,
+    pub(crate) copied: Option<String>,
     pub(crate) unfolded: bool,
     pub(crate) reached: Vec<QuestionId>,
     pub(crate) waits: bool,
@@ -80,6 +87,7 @@ impl Sample {
             typed: BTreeMap::new(),
             problems: Vec::new(),
             played: BTreeSet::new(),
+            copied: None,
             unfolded: false,
             reached: first.into_iter().collect(),
             waits: false,
@@ -108,6 +116,7 @@ impl Sample {
             typed: &self.typed,
             problems: &self.problems,
             played: &self.played,
+            copied: self.copied.as_deref(),
             unfolded: self.unfolded,
             reached: &self.reached,
             waits: self.waits,

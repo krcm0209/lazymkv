@@ -1,0 +1,301 @@
+//! What the user does on the page: a press, a text, and what becomes of an answer. What leads forward goes through the
+//! gate ([`super::gate`]).
+
+use lazymkv_core::refusal::RefusalCode;
+use lazymkv_core::review_doc::{IdentityCandidate, IDENTITY_ID};
+use lazymkv_core::review_flow::{By, Does, Field, QuestionId};
+use lazymkv_core::review_words;
+
+use super::gate::says;
+use super::page::NoClock;
+use super::{End, Goal, Out, Talk, Wants, What};
+use crate::review::movie::{address, word_of, SEARCH};
+use crate::review::versions::name_in;
+use crate::review::{choice_of, chosen, given, list, path_of, typed_version, Group, Press, Step};
+use crate::words::review as text;
+
+impl Talk {
+    // ---- A press ----
+
+    pub(super) fn pressed(&mut self, press: Press, out: &mut Out) -> Option<End> {
+        self.by_itself = 0;
+        let looks_only = matches!(
+            press,
+            Press::Fold
+                | Press::Play { .. }
+                | Press::CopyPath(_)
+                | Press::ShowFolder(_)
+                | Press::LookUp(_)
+                | Press::ToFolders
+        );
+        if !looks_only {
+            if self.sent.is_some() {
+                // The answers are on their way. Nothing can be changed any more.
+                return None;
+            }
+            self.notice = None;
+            self.one_more = None;
+        }
+        let end = match press {
+            Press::Open(step) => self.opens_line(step, out),
+            Press::Choose { field, word } => {
+                self.chooses(&field, &word);
+                None
+            }
+            Press::Fold => {
+                self.unfolded = !self.unfolded;
+                None
+            }
+            Press::Search => {
+                self.wants_search(out);
+                None
+            }
+            Press::Back => {
+                self.goes_back();
+                None
+            }
+            Press::Next if self.can_go_on(out) && self.at != Step::LookItOver => self.passes(Goal::Next, true, out),
+            Press::Send if self.can_go_on(out) => {
+                let goal = if self.at == Step::LookItOver { Goal::Send } else { Goal::To(Step::LookItOver) };
+                self.passes(goal, true, out)
+            }
+            Press::Delete if self.can_go_on(out) && self.flow.is_some() => {
+                self.asks_second(What::Delete { by_answers: false, preview: None, found: None }, Goal::Stay, out);
+                None
+            }
+            Press::Sure(true) => self.says_yes(out),
+            Press::Sure(false) => {
+                self.says_no(out);
+                None
+            }
+            Press::Again if !out.away && !self.waits() => {
+                self.tries_again(out);
+                None
+            }
+            Press::Play { field, video } => {
+                out.wants.extend(self.plays(field, &video));
+                None
+            }
+            Press::CopyPath(path) if self.has_path(&path) => {
+                self.copied = Some(path.clone());
+                out.wants.push(Wants::CopyText(path));
+                None
+            }
+            Press::ShowFolder(path) if self.has_path(&path) => {
+                out.wants.push(Wants::ShowInFolder(path));
+                None
+            }
+            Press::LookUp(address) => {
+                out.wants.push(Wants::LookUp(address));
+                None
+            }
+            Press::ToFolders => {
+                out.wants.push(Wants::ToFolders);
+                None
+            }
+            // These hide the page (`Reviews::on`), and the others are off now.
+            Press::ToStatus
+            | Press::Later
+            | Press::Next
+            | Press::Send
+            | Press::Delete
+            | Press::Again
+            | Press::CopyPath(_)
+            | Press::ShowFolder(_) => None,
+        };
+        if end.is_none() {
+            self.renews(out);
+        }
+        end
+    }
+
+    /// Whether a button that goes on can be pressed.
+    fn can_go_on(&self, out: &Out) -> bool {
+        self.sure.is_none() && !self.waits() && !out.away
+    }
+
+    /// A line of the list, or "Change". An earlier one is free; before a later one stands the gate.
+    fn opens_line(&mut self, step: Step, out: &mut Out) -> Option<End> {
+        let lines = list(&self.view(&NoClock)?);
+        let place = lines.iter().position(|line| line.step == step)?;
+        let here = lines.iter().position(|line| line.now).unwrap_or(lines.len());
+        if place > here && (!lines[place].can_go || self.waits()) {
+            return None;
+        }
+        // Nothing was said yes to, so what the second question was about is asked again.
+        self.closes_second(out);
+        if place > here {
+            return self.passes(Goal::To(step), true, out);
+        }
+        self.stays();
+        self.goes_to(step);
+        None
+    }
+
+    fn goes_back(&mut self) {
+        let Some(flow) = self.flow.as_ref().filter(|_| self.sure.is_none()) else { return };
+        let mut before: Vec<QuestionId> = flow.questions().into_iter().map(|question| question.id).collect();
+        if let Some(here) = before.iter().position(|id| self.at == Step::Question(id.clone())) {
+            before.truncate(here);
+        }
+        if let Some(id) = before.pop() {
+            self.stays();
+            self.goes_to(Step::Question(id));
+        }
+    }
+
+    /// The user leaves the page. It is as it was when they come back (RP-R1).
+    pub(super) fn hides(&mut self) {
+        self.stays();
+        self.one_more = None;
+    }
+
+    // ---- Answers and texts ----
+
+    /// An answer is pressed. Only what the page shows can be.
+    fn chooses(&mut self, field: &str, word: &str) {
+        let is_shown = self.groups().iter().any(|group| {
+            group.field == field && group.answers.iter().any(|answer| answer.word == word)
+        });
+        if self.sure.is_some() || !is_shown {
+            return;
+        }
+        self.stays();
+        self.clears(field);
+        // "Another version" is chosen, and its name is typed after that. It begins with the one that it has.
+        if let Some(name) = self.name_so_far(field, word) {
+            self.typed.entry(field.to_string()).or_insert(name);
+            return;
+        }
+        if let Err(sentence) = self.answers(field, word) {
+            self.stands_at(field, sentence);
+        }
+    }
+
+    /// The name with which "another version" begins, None if `word` is another answer.
+    fn name_so_far(&self, field: &str, word: &str) -> Option<String> {
+        let view = self.view(&NoClock)?;
+        let question = self.question()?;
+        let field = question.fields.iter().find(|each| each.id == field)?;
+        let version = choice_of(field, word).filter(|choice| choice.does == Does::Version)?;
+        let chosen = chosen(&view, field).map(|chosen| chosen.word).unwrap_or_default();
+        Some(name_in(version, &chosen).unwrap_or_default().to_string())
+    }
+
+    /// The user's own answer. What it is refused with is a sentence for the field.
+    pub(super) fn answers(&mut self, field: &str, word: &str) -> Result<(), String> {
+        let Some(flow) = &mut self.flow else { return Ok(()) };
+        if let Err(refusal) = flow.answer(field, word, By::User) {
+            return Err(says(flow, &refusal));
+        }
+        self.typed.remove(field);
+        self.changed.retain(|each| each != field);
+        self.changed.push(field.to_string());
+        if field == IDENTITY_ID {
+            // An address that was typed before it is no answer any more.
+            self.settled = self.typed.get(SEARCH).map(|typed| typed.trim().to_string());
+            let is_it = |found: &&IdentityCandidate| word_of(found.kind, found.id) == word;
+            self.picked = self.found.iter().flatten().find(is_it).cloned().or(self.picked.take());
+        }
+        self.settles_down();
+        Ok(())
+    }
+
+    /// A text changes. Only a field that is on the page takes one.
+    pub(super) fn types(&mut self, field: &str, text: String) {
+        let has_field = match field {
+            SEARCH => self.at == Step::Question(QuestionId::Identity),
+            _ => self.groups().iter().any(|group| group.field == field && group.text.is_some()),
+        };
+        if self.sure.is_some() || self.sent.is_some() || !has_field {
+            return;
+        }
+        self.stays();
+        self.clears(field);
+        self.typed.insert(field.to_string(), text);
+    }
+
+    /// Whether a field of the open question has a text with which nothing was done yet.
+    pub(super) fn is_typing(&self) -> bool {
+        let Some(view) = self.view(&NoClock) else { return false };
+        let Some(question) = self.question() else { return false };
+        let is_untaken = |field: &Field| typed_version(&view, field).is_some_and(|word| given(field) != Some(&word));
+        question.fields.iter().any(is_untaken) || self.unsettled().is_some()
+    }
+
+    /// The text of the search at the open question, while nothing was done with it.
+    fn unsettled(&self) -> Option<&str> {
+        let typed = self.typed.get(SEARCH).filter(|_| self.at == Step::Question(QuestionId::Identity))?.trim();
+        (!typed.is_empty() && self.settled.as_deref() != Some(typed)).then_some(typed)
+    }
+
+    /// "Search". An address is an answer, and the engine takes a name (RP-R18).
+    fn wants_search(&mut self, out: &mut Out) {
+        if self.at != Step::Question(QuestionId::Identity) || self.sure.is_some() || out.away {
+            return;
+        }
+        self.clears(SEARCH);
+        let typed = self.typed.get(SEARCH).map(|typed| typed.trim().to_string()).unwrap_or_default();
+        if typed.is_empty() {
+            let flow = self.flow.as_ref();
+            let sentence = flow.and_then(|flow| review_words::refusal(flow.doc(), RefusalCode::NeedsAName, None));
+            self.stands_at(SEARCH, sentence.unwrap_or_default());
+        } else if address(&typed).is_some() {
+            self.stays();
+            self.takes_address();
+        } else {
+            self.searches(typed, out);
+        }
+    }
+
+    /// Takes the address that was typed into the search as the answer. False where it is none of a movie or show.
+    pub(super) fn takes_address(&mut self) -> bool {
+        let Some(typed) = self.unsettled().map(str::to_string) else { return true };
+        let taken = match address(&typed) {
+            // A name is searched for with the button. What is chosen without it stands on the page.
+            None => return true,
+            Some(Ok(word)) => self.answers(IDENTITY_ID, &word),
+            Some(Err(sentence)) => Err(sentence.to_string()),
+        };
+        match taken {
+            Ok(()) => {
+                self.typed.remove(SEARCH);
+                self.settled = None;
+                self.clears(IDENTITY_ID);
+                true
+            }
+            Err(sentence) => {
+                self.settled = Some(typed);
+                self.stands_at(SEARCH, sentence);
+                false
+            }
+        }
+    }
+
+    // ---- Play ----
+
+    fn plays(&mut self, field: String, video: &str) -> Option<Wants> {
+        let plays_it = |group: &Group| group.play.as_ref().is_some_and(|play| play.video == video);
+        if !self.groups().iter().any(|group| group.field == field && plays_it(group)) {
+            return None;
+        }
+        let path = self.flow.as_ref()?.doc().titles.iter().find(|title| title.key == video).and_then(path_of)?;
+        self.copied = None;
+        self.problems.retain(|(at, sentence)| *at != field || sentence != text::VIDEO_NOT_OPENED);
+        self.played.insert(field.clone());
+        Some(Wants::OpenVideo { job: self.job.clone(), field, path })
+    }
+
+    /// Windows says whether a player took the video.
+    pub(super) fn opened(&mut self, field: &str, went: bool) {
+        if !went && self.has_group(field) {
+            self.stands_at(field, text::VIDEO_NOT_OPENED.to_string());
+        }
+    }
+
+    /// Only a path of the document can be copied or shown.
+    fn has_path(&self, path: &str) -> bool {
+        let titles = self.flow.iter().flat_map(|flow| &flow.doc().titles);
+        titles.filter_map(path_of).any(|each| each == path)
+    }
+}

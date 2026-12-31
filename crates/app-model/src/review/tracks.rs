@@ -58,7 +58,6 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
         kind,
         title,
         kept: filed.map(|filed| if kind.stream == StreamKind::Audio { filed.sound } else { filed.subtitles }),
-        play: title.and_then(|title| play(view, title)),
     };
     // Where no reason is about a single track, the question is about the choice as a whole.
     let none_is_in_doubt = !question.fields.iter().any(|field| field.in_doubt);
@@ -89,7 +88,6 @@ struct Tracks<'a> {
     /// The tracks of the kind that are kept with the answers so far. None where that is open: on a sheet for another
     /// movie, and where an answer to one track can change another one, which is `core`'s to say (`filed`).
     kept: Option<Vec<FiledTrack>>,
-    play: Option<PlayLine>,
 }
 
 impl Tracks<'_> {
@@ -118,7 +116,7 @@ impl Tracks<'_> {
             head: Some(head),
             about,
             lines,
-            play: self.play.clone().map(|play| PlayLine { place, ..play }),
+            play: self.title.and_then(|title| play(view, title, &field.id)).map(|play| PlayLine { place, ..play }),
             ..group(view, question, field)
         }
     }

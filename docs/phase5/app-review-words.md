@@ -66,6 +66,7 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Something changed on this disc. 1 question is new. | lazymkv knows more now, or somebody changed something |
 | Something changed on this disc. {number} questions are new. | the same, with several new questions |
 | Something changed on this disc. Your answers still fit. | the same, and nothing is new |
+| One more question about {title}. | you answered this disc, and lazymkv asks about it once more: "One more question about Seven Quiet Kettles." |
 | lazymkv is busy at the moment. | the app asked for too much in a short time; beside it stands "Try again" |
 | Your answers are kept. | lazymkv does not run or can't be reached; before it stands what the status page says about that |
 | This disc has a question that this app does not know. Restart lazymkv. | lazymkv was updated, and this window is still the old one |
@@ -349,3 +350,14 @@ What becomes of the old file stands on [the other page](review-words.md): "The o
 | The file is "{name}". | after that, when the disc has files in the way for more than one video |
 | Replace it | takes your answer |
 | Go back | goes back to the question, and the file stays |
+
+## On the status page
+
+When the page of a disc has ended, the status page opens and says at its top what happened.
+
+| Text | When |
+|---|---|
+| Thank you. lazymkv goes on with {title}. | you pressed "Put it in my library" or "Go on", and lazymkv took your answers |
+| The copy of {title} is deleted. | you deleted the copy, or somebody did it in another place while its page was open |
+| {title} needs no answer any more. | somebody answered the disc in another place, or lazymkv went on by itself |
+| Answer the next one: {title} | the button after that, when another disc waits for an answer: "Answer the next one: Marmalade Station" |
