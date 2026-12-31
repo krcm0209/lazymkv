@@ -78,7 +78,8 @@ pub fn answers(
 }
 
 /// The same for answers of which one can be chosen, with something beside each that has it, such as a button that looks
-/// it up. That is no part of its answer: a press on it chooses nothing, and it is a stop of the Tab key of its own.
+/// it up. That is no part of its answer: a press on it chooses nothing, and it is a stop of the Tab key of its own. If
+/// there is any, a thin line stands between two answers, so that it is seen to which one it belongs.
 pub(super) fn answers_beside(
     id: impl Into<ElementId>,
     question: &str,
@@ -128,8 +129,9 @@ impl RenderOnce for Rows {
         // leaves the list, or else at the chosen one, or else at the first.
         let focused = answers.iter().position(|answer| answer.focus.is_focused(window));
         let stop = focused.or_else(|| answers.iter().position(|answer| answer.chosen)).unwrap_or(0);
+        let has_lines = beside.iter().any(Option::is_some);
         let mut beside = beside.into_iter();
-        let rows = answers.iter().enumerate().map(|(at, answer)| {
+        let rows = answers.iter().enumerate().flat_map(|(at, answer)| {
             let (value, chosen, on_choose) = (answer.value.clone(), answer.chosen, on_choose.clone());
             let press = move |window: &mut Window, cx: &mut App| on_choose(&value, !several || !chosen, window, cx);
             let role = if several { Role::CheckBox } else { Role::RadioButton };
@@ -145,14 +147,20 @@ impl RenderOnce for Rows {
                 .when(!several, |row| row.aria_position_in_set(at))
                 .when(!about.is_empty(), |row| row.aria_description(about.join(". ")));
             let row = in_view.watched(row, &answer.focus, &skin, window);
-            match beside.next().flatten() {
+            let row = match beside.next().flatten() {
                 None => row.into_any_element(),
                 Some(part) => {
                     // The answer has all the room that the other one leaves.
                     let row = row.flex_grow_1().flex_basis(rem(ANSWER));
                     div().flex().flex_wrap().items_start().child(row).child(part).into_any_element()
                 }
-            }
+            };
+            let line = (has_lines && at > 0).then(|| {
+                // It goes from one side of the faces to the other, not of the boxes of their focus rings.
+                let line = div().flex_none().h(rem(2.0)).mx(rem(RING));
+                line.bg(color(skin.look.palette.tube_off)).into_any_element()
+            });
+            line.into_iter().chain([row])
         });
         // The faces stand on the lines of what is around them, not the boxes of their focus rings.
         let rows = div().flex().flex_col().m(rem(-RING)).children(rows);

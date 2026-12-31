@@ -1283,6 +1283,40 @@ fn a_link_beside_an_answer_is_no_answer(cx: &mut TestAppContext) {
     }
 }
 
+/// The lines have a color of the theme in a contrast theme too, the one of its words.
+#[gpui_kit::test]
+fn lines_stand_between_answers_with_something_beside_them(cx: &mut TestAppContext) {
+    start(cx);
+    let plain = [answer("kettles", "Seven Quiet Kettles"), answer("show", "Kettles"), answer("other", "The Kettles")];
+    let mut with_one = plain.clone();
+    with_one[1] = with_look_up(answer("show", "Kettles"), 1);
+    for (look, ink) in [(look(None), look(None).palette.tube_off), (theme::contrast_look(), Rgb(255, 255, 255))] {
+        for (width, answers) in [(700.0, &plain), (700.0, &with_one), (320.0, &with_one)] {
+            let asked = Group { answers: answers.to_vec(), ..track() };
+            let (_, _, mut cx) = open_group(cx, (width, 900.0), asked);
+            cx.update(|_, cx| cx.set_global(Skin::new(look, 100)));
+            draw(&mut cx);
+            let lines = grounds(&mut cx, ink);
+            let mut places = |role| -> Vec<Edges> {
+                controls(&mut cx, role).iter().map(|control| edges(control.bounds())).collect()
+            };
+            let (answers, links) = (places(Role::RadioButton), places(Role::Button));
+            let at = format!("{width} px, decorated: {}: {lines:?}, {answers:?}, {links:?}", look.decorated);
+            // None where nothing stands beside an answer, and none above the first one or below the last one.
+            assert_eq!((answers.len(), lines.len()), (3, 2 * links.len()), "{at}");
+            for (above, line) in lines.iter().enumerate() {
+                // As wide as the room in the card, which begins 24 px inside of it.
+                assert!((line[0] - SIDE - 24.0).abs() <= 1.0 && (width - line[2] - SIDE - 24.0).abs() <= 1.0, "{at}");
+                assert!((line[3] - line[1] - 2.0).abs() <= 0.5, "{at}");
+                assert!(answers[above][3] <= line[1] + 1.0 && line[3] <= answers[above + 1][1] + 1.0, "{at}");
+            }
+            for link in links {
+                assert!(lines[0][3] <= link[1] + 1.0 && link[3] <= lines[1][1] + 1.0, "{at}");
+            }
+        }
+    }
+}
+
 /// The name of the version, which belongs to a chosen answer.
 #[gpui_kit::test]
 fn a_usual_name_goes_into_the_field_as_if_it_was_typed(cx: &mut TestAppContext) {
