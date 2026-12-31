@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::Root;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
+use gpui_kit::private::serde_json::Value;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Bounds, ElementId, Entity, Hsla, MouseButton, Pixels, Role, TestAppContext, VisualTestContext, px,
@@ -19,7 +20,7 @@ use lazymkv_app_model::pages::Page;
 use lazymkv_app_model::review::rehearsal::Rehearsal;
 use lazymkv_app_model::review::samples::states;
 use lazymkv_app_model::review::{
-    Asked, Body, Did, Group, Last, ListLine, PlayLine, Press, ReviewPage, SEARCH, Search, Wants,
+    Asked, Body, Did, Group, Last, ListLine, Notice, PlayLine, Press, ReviewButton, ReviewPage, SEARCH, Search, Wants,
 };
 use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::Status;
@@ -791,12 +792,17 @@ fn choosing_changes_only_your_answer(cx: &mut TestAppContext) {
     }
 }
 
-/// What stands in the text field with this name. A screen reader is given it as the field's value.
-fn typed(cx: &mut VisualTestContext, name: &str) -> String {
+/// All that a screen reader is given of the part with this role and this name.
+fn aria(cx: &mut VisualTestContext, role: &str, name: &str) -> Value {
     let tree = tree(cx);
     let mut parts = tree["nodes"].as_object().expect("the tree's parts").values().map(|node| &node["aria"]);
-    let field = parts.find(|aria| aria["role"] == "TextInput" && aria["label"] == name);
-    field.unwrap_or_else(|| panic!("no field {name}"))["value"].as_str().unwrap_or_default().to_owned()
+    let part = parts.find(|aria| aria["role"] == role && aria["label"] == name);
+    part.unwrap_or_else(|| panic!("no {role} {name}")).clone()
+}
+
+/// What stands in the text field with this name. A screen reader is given it as the field's value.
+fn typed(cx: &mut VisualTestContext, name: &str) -> String {
+    aria(cx, "TextInput", name)["value"].as_str().unwrap_or_default().to_owned()
 }
 
 #[gpui_kit::test]
@@ -847,6 +853,84 @@ fn what_is_typed_in_the_middle_stays_there(cx: &mut TestAppContext) {
     assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "The Kettles");
 }
 
+/// An address is pasted, and Enter makes it the answer, so the app takes it out of the field. The pages with it and
+/// without it both come before the window is drawn again.
+#[gpui_kit::test]
+fn a_text_that_the_app_takes_goes_out_of_the_field(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, HIGH, Rehearsal::of_a_whole_movie());
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    let address = "https://www.themoviedb.org/movie/900011";
+    played.window.cx.update(|window, cx| {
+        window.input(address, cx);
+        window.key_down("enter", false, cx);
+    });
+    let mut pages = Vec::new();
+    for did in played.window.told.did.take() {
+        assert!(played.disc.does(did).is_empty());
+        pages.push(played.page());
+    }
+    let texts: Vec<String> = pages.iter().map(|page| text_in(page, text::SEARCH_FIELD)).collect();
+    assert!(texts.iter().any(|text| text == address), "{texts:?}");
+    assert_eq!(texts.last().map(String::as_str), Some(""));
+    let main = played.window.main.clone();
+    played.window.cx.update(|_, cx| {
+        main.update(cx, |main, cx| pages.into_iter().for_each(|page| main.show_review(Some(page), cx)));
+    });
+    draw(&mut played.window.cx);
+    assert_eq!(typed(&mut played.window.cx, text::SEARCH_FIELD), "");
+}
+
+/// Windows repeats a key for as long as it is held down.
+#[gpui_kit::test]
+fn enter_that_is_held_searches_once(cx: &mut TestAppContext) {
+    start(cx);
+    let mut played = Played::new(cx, HIGH, Rehearsal::of_a_whole_movie());
+    played.go("tab", "TextInput", text::SEARCH_FIELD);
+    played.types("kettle");
+    let search = Did::Pressed { page: played.page().number, press: Press::Search };
+    // The first repeat is that of a key that was pressed down somewhere else.
+    for time in ["first", "second"] {
+        played.window.cx.update(|window, cx| {
+            for is_held in [true, false, true, true] {
+                window.key_down("enter", is_held, cx);
+            }
+            window.key_up("enter", cx);
+        });
+        assert!(played.window.told.did.take() == [search.clone()], "the {time} time");
+    }
+}
+
+#[gpui_kit::test]
+fn the_button_that_goes_on_is_at_the_right(cx: &mut TestAppContext) {
+    start(cx);
+    // "Back", "Delete this copy", "Answer later", and the one that goes on. The first ones are not always there.
+    let all = state("look_it_over");
+    assert_eq!((all.buttons.len(), &all.buttons[2].press), (4, &Press::Later));
+    let mut opened = Opened::at(cx, HIGH, 100, all.clone());
+    // The face of a button stands on the page's line, and the box of its focus ring goes over it.
+    let on_line = |ring: f32, line: f32| (ring - line).abs() <= 1.0;
+    let places = |opened: &mut Opened, buttons: &[ReviewButton]| -> Vec<Edges> {
+        let controls = opened.controls();
+        let place = |asks: &ReviewButton| {
+            let found = controls.iter().find(|control| control.label() == Some(asks.label));
+            edges(found.unwrap_or_else(|| panic!("no {}", asks.label)).bounds())
+        };
+        buttons.iter().map(place).collect()
+    };
+    for from in 0..3 {
+        let buttons = all.buttons[from..].to_vec();
+        opened.shows(Some(ReviewPage { buttons: buttons.clone(), ..all.clone() }));
+        let [left, _, right, _] = edges(part(&mut opened.cx, "question"));
+        let places = places(&mut opened, &buttons);
+        let [later, goes_on] = places[places.len() - 2..] else { unreachable!() };
+        assert!(on_line(goes_on[2] - 6.0, right), "{from}: {places:?} up to {right}");
+        // "Answer later" is always beside it, and the others are at the other end.
+        assert!((0.0..=20.0).contains(&(goes_on[0] - later[2])), "{from}: {places:?}");
+        assert!(from == 2 || on_line(places[0][0] + 6.0, left), "{from}: {places:?} from {left}");
+    }
+}
+
 #[gpui_kit::test]
 fn the_list_stands_above_in_a_narrow_window(cx: &mut TestAppContext) {
     start(cx);
@@ -866,6 +950,45 @@ fn the_list_stands_above_in_a_narrow_window(cx: &mut TestAppContext) {
         let sign = part(&mut opened.cx, "sign");
         assert!(is_in_page(&mut opened.cx, sign), "{at}: {sign:?}");
     }
+}
+
+/// RP-R15 where the list of the questions stands above the open one. The user has seen the list, and what is new
+/// begins with the sign.
+#[gpui_kit::test]
+fn in_a_narrow_window_a_new_question_begins_at_its_sign(cx: &mut TestAppContext) {
+    start(cx);
+    for (size, text_percent) in [((640.0, 480.0), 100), ((1280.0, 700.0), 200)] {
+        let ring = 6.0 * text_percent as f32 / 100.0;
+        let begins_at_the_sign = |opened: &mut Opened, what: &str| {
+            let above = part(&mut opened.cx, "sign").top() - part(&mut opened.cx, "page").top();
+            assert!((f32::from(above) - ring).abs() <= 1.0, "{what}, text at {text_percent}%: {above:?}");
+        };
+        let mut opened = Opened::at(cx, size, text_percent, state("which_movie"));
+        begins_at_the_sign(&mut opened, "the page opens");
+        press(&mut opened.cx, "end");
+        let next = state("which_subtitles");
+        opened.shows(Some(next.clone()));
+        begins_at_the_sign(&mut opened, "the next question");
+        // It stays there, and the list is seen by whoever scrolls up to it.
+        press(&mut opened.cx, "home");
+        opened.shows(Some(ReviewPage { number: next.number + 1, ..next.clone() }));
+        assert!(opened.is_at_the_top(), "text at {text_percent}%");
+        // What a press on Next led to stands right below the sign. The focus stays at the button, far below.
+        while opened.at_focus().1 != text::BUTTON_NEXT {
+            press(&mut opened.cx, "tab");
+        }
+        press(&mut opened.cx, "enter");
+        let notice = state("movie_did_not_come").notice;
+        assert!(matches!(&notice, Some(Notice { again: true, .. })));
+        opened.shows(Some(ReviewPage { notice, ..next }));
+        begins_at_the_sign(&mut opened, "a notice");
+        assert_eq!(opened.at_focus().1, text::BUTTON_NEXT);
+    }
+    // Where all of the page is seen, it stays as it is.
+    let mut opened = Opened::at(cx, (640.0, 3000.0), 100, state("which_movie"));
+    assert!(opened.is_at_the_top());
+    opened.shows(Some(state("which_folder")));
+    assert!(opened.is_at_the_top());
 }
 
 /// The page about a disc is a part of what waits for the user, and has no button of its own in the bar (RP-R2).
@@ -919,6 +1042,28 @@ fn the_bar_tells_which_page_is_shown(cx: &mut TestAppContext) {
     assert!(told.did.borrow().is_empty());
 }
 
+/// The click on a message can come when its job is gone. What had the focus is gone with the page about the disc then.
+#[gpui_kit::test]
+fn a_message_without_its_job_leads_to_the_sign(cx: &mut TestAppContext) {
+    start(cx);
+    let mut opened = Opened::at(cx, HIGH, 100, state("which_movie"));
+    let clicks = |opened: &mut Opened| {
+        let main = opened.main.clone();
+        opened.cx.update(|window, cx| main.update(cx, |main, cx| main.lead_to("no such job", window, cx)));
+        draw(&mut opened.cx);
+    };
+    press(&mut opened.cx, "tab");
+    assert_ne!(opened.at_focus().0, "Group");
+    clicks(&mut opened);
+    assert_eq!(opened.focus(), part_of("Group", &status().sign.title, ""));
+    // On the status page itself it stays where it is.
+    press(&mut opened.cx, "tab");
+    let before = opened.focus();
+    assert_ne!(before[0], "Group");
+    clicks(&mut opened);
+    assert_eq!(opened.focus(), before);
+}
+
 /// Where the Tab key stops on this page: every button that can be pressed, every text field, and of a list of answers
 /// the one that is chosen or else the first.
 fn stops(page: &ReviewPage) -> Vec<String> {
@@ -950,15 +1095,41 @@ fn stops(page: &ReviewPage) -> Vec<String> {
     stops.map(|[_, name, _]| name).collect()
 }
 
+/// The page with this many tracks. The made-up disc has fewer, so its last one is there several times, each with a field
+/// of its own.
+fn with_tracks(mut page: ReviewPage, count: usize) -> ReviewPage {
+    let Body::Question(asked) = &mut page.body else { panic!("no question") };
+    let open = asked.open.len();
+    let folded = &mut asked.folded.as_mut().expect("the other tracks").groups;
+    let last = folded.last().expect("another track").clone();
+    let more = (open + folded.len()..count).map(|at| Group { field: format!("{} {at}", last.field), ..last.clone() });
+    folded.extend(more.collect::<Vec<_>>());
+    page
+}
+
 /// In the smallest window at 200%, where every control is out of view at some time.
 #[gpui_kit::test]
 fn a_disc_with_thirty_tracks_can_be_walked_through(cx: &mut TestAppContext) {
     start(cx);
     let others = ["which_movie", "searching", "which_version", "path_copied", "look_it_over", "replace"];
     for name in ["many_tracks_unfolded", "no_connection"].into_iter().chain(others) {
-        let page = state(name);
+        let mut page = state(name);
+        if name == "many_tracks_unfolded" {
+            page = with_tracks(page, 30);
+        }
         let stops = stops(&page);
-        assert!(name != "many_tracks_unfolded" || stops.len() > 60, "{}", stops.len());
+        if let Body::Question(asked) = &page.body {
+            // Of every track that is shown, "Play" and one of its answers are among the stops, in this order.
+            let mut left = stops.iter();
+            for group in groups(asked) {
+                let play = group.play.iter().map(|play| &play.label);
+                let answer = group.answers.iter().find(|answer| answer.chosen).or(group.answers.first());
+                for part in play.chain(answer.map(|answer| &answer.head)) {
+                    assert!(left.any(|stop| stop == part), "{name}: {}, {part}", group.name);
+                }
+            }
+            assert!(name != "many_tracks_unfolded" || groups(asked).filter(|group| group.play.is_some()).count() == 30);
+        }
         let mut opened = Opened::at(cx, (640.0, 480.0), 200, page);
         opened.cx.update(|window, cx| window.blur(cx));
         let pages = [words::PAGE_STATUS, words::PAGE_HELP];
@@ -1058,6 +1229,8 @@ fn what_happened_is_said_by_itself_and_once(cx: &mut TestAppContext) {
         let Body::Question(asked) = played.page().body else { panic!("no question") };
         let problem = asked.open[0].problem.clone().expect("what is missing");
         assert_eq!((played.window.said(), played.window.about(question)), (problem.clone(), String::new()), "{time}");
+        // It has none then, and not an empty one.
+        assert!(aria(&mut played.window.cx, "Group", question)["description"].is_null(), "{time}");
         press(&mut played.window.cx, "shift-tab");
         assert_eq!((played.window.said(), played.window.about(question)), (String::new(), problem), "{time}");
     }
