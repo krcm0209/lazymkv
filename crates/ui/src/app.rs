@@ -438,9 +438,7 @@ impl Running {
             self.tray.show(&view);
             self.shown = view;
         }
-        if let Some((_, page)) = self.window() {
-            self.connection.show(page, cx);
-        }
+        self.show_pages(cx);
     }
 
     /// Carries out the shell's commands. False once the app is to end.
@@ -454,18 +452,10 @@ impl Running {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 }
+                // The shell has the window opened first.
                 Command::LeadTo(job) => {
-                    // The shell has the window opened first. A disc that asks something now has its page, whatever the
-                    // message said.
-                    if !self.tell_session(session::Event::OpenReview(job.clone()), cx) {
+                    if !lead_to_the_disc(job, self, cx) {
                         return false;
-                    }
-                    if let Some((_, page)) = self.window() {
-                        // The page may be older than the message, and only the newest one tells where the job is.
-                        self.connection.show(page, cx);
-                        // A key that the page does not have shows it from its top.
-                        let key = self.connection.key_of(&job).unwrap_or(job);
-                        lead_to(&key, self.window(), cx);
                     }
                 }
                 Command::AskClose => threads::ask_close(&self.sender),
@@ -594,6 +584,52 @@ impl Running {
         // same, and Explorer removes the icon by itself later.
         let _ = within(ICON_GOES, move || drop((text_size, tray)));
     }
+}
+
+/// What the click on a message about a disc needs of the app.
+trait Leads {
+    /// Tells the session what happened, and carries out what it wants. False once the app is to end.
+    fn tell(&mut self, event: session::Event, cx: &mut App) -> bool;
+    /// Has the window show its pages as the session makes them now.
+    fn show_pages(&self, cx: &mut App);
+    /// The key of what the status page has of `job` now, None when it has nothing of it.
+    fn key_of(&self, job: &str) -> Option<String>;
+    /// The window with its page, None while there is none.
+    fn its_window(&self) -> Option<&AppWindow>;
+}
+
+impl Leads for Running {
+    fn tell(&mut self, event: session::Event, cx: &mut App) -> bool {
+        self.tell_session(event, cx)
+    }
+
+    fn show_pages(&self, cx: &mut App) {
+        if let Some((_, page)) = self.window() {
+            self.connection.show(page, cx);
+        }
+    }
+
+    fn key_of(&self, job: &str) -> Option<String> {
+        self.connection.key_of(job)
+    }
+
+    fn its_window(&self) -> Option<&AppWindow> {
+        self.window()
+    }
+}
+
+/// Leads to the disc of `job` in the window, for a click on the message about it. A disc that asks something now has
+/// its page, whatever the message said, and the session knows. False once the app is to end.
+fn lead_to_the_disc(job: String, app: &mut impl Leads, cx: &mut App) -> bool {
+    if !app.tell(session::Event::OpenReview(job.clone()), cx) {
+        return false;
+    }
+    // The page may be older than the message, and only the newest one tells where the job is.
+    app.show_pages(cx);
+    // A key that the page does not have shows it from its top.
+    let key = app.key_of(&job).unwrap_or(job);
+    lead_to(&key, app.its_window(), cx);
+    true
 }
 
 /// The page that the window shows, None without a window.
@@ -764,11 +800,13 @@ mod tests {
     use std::sync::Mutex;
     use std::{fs, mem, thread};
 
-    use gpui_kit::TestAppContext;
+    use gpui_kit::private::serde_json::{self, Value};
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use lazymkv_app_model::review::rehearsal::Rehearsal;
     use lazymkv_app_model::review::{Body, Group, Press};
-    use lazymkv_app_model::samples::samples;
+    use lazymkv_app_model::samples::{self, NOW, SampleClock, samples};
     use lazymkv_app_model::scale::Zoom;
+    use lazymkv_app_model::session::Session;
     use lazymkv_app_model::words::review as review_words;
 
     use super::*;
@@ -1027,6 +1065,101 @@ mod tests {
         }
         cx.update(|cx| lead_to(&key, None, cx));
         assert!(happened.is_empty());
+    }
+
+    /// The app around a click on a message: a session with an engine, and a window that shows an older status.
+    struct Clicked {
+        session: Session,
+        window: AppWindow,
+        sender: Sender<Happened>,
+        /// The app is to end, whatever it is told.
+        ends: bool,
+        /// What was asked of the app, in this order.
+        asked: RefCell<Vec<&'static str>>,
+    }
+
+    impl Leads for Clicked {
+        fn tell(&mut self, event: session::Event, cx: &mut App) -> bool {
+            self.asked.borrow_mut().push("tell");
+            for command in self.session.on(event, NOW) {
+                if let session::Command::ShowPage(page) = command {
+                    show_page(page, Some(&self.window), &self.sender, cx);
+                }
+            }
+            !self.ends
+        }
+
+        fn show_pages(&self, cx: &mut App) {
+            self.asked.borrow_mut().push("show_pages");
+            let (status, review) = (self.session.status(&SampleClock, NOW), self.session.review(&SampleClock));
+            let shows = self.window.1.update(cx, |page, cx| {
+                page.show_status(status, cx);
+                page.show_review(review, cx);
+            });
+            shows.expect("the window is there");
+        }
+
+        fn key_of(&self, job: &str) -> Option<String> {
+            self.asked.borrow_mut().push("key_of");
+            self.session.key_of(job, NOW)
+        }
+
+        fn its_window(&self) -> Option<&AppWindow> {
+            Some(&self.window)
+        }
+    }
+
+    /// The name and the description of what a screen reader is told has the focus.
+    fn in_focus(window: &AppWindow, cx: &mut TestAppContext) -> [String; 2] {
+        let mut cx = VisualTestContext::from_window(window.0, cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
+        let tree: Value = serde_json::from_str(&tree).expect("the tree as JSON");
+        let aria = &tree["nodes"][tree["gpui_focus"].as_str().expect("something has the focus")]["aria"];
+        ["label", "description"].map(|name| aria[name].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Somebody clicks on the message about `job` while the window shows Help, so that it tells of each page that it
+    /// shows on the way. Gives whether the app goes on, what was asked of it, and the pages.
+    fn clicks(
+        job: &str,
+        app: &mut Clicked,
+        happened: &Receiver<Happened>,
+        cx: &mut TestAppContext,
+    ) -> (bool, Vec<&'static str>, [Option<Page>; 2]) {
+        cx.update(|cx| show_page(Page::Help, Some(&app.window), &app.sender, cx));
+        while page_told(happened).is_some() {}
+        let goes_on = cx.update(|cx| lead_to_the_disc(job.into(), app, cx));
+        (goes_on, app.asked.take(), [page_told(happened), page_told(happened)])
+    }
+
+    /// The session hears of the click first and says which page is to be shown. Only then the page is made anew, since
+    /// the entry can be one that the window has not shown yet, and at last the window leads there.
+    #[gpui_kit::test]
+    async fn a_click_goes_where_the_session_says(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        let mut app = Clicked { session: samples::session(), window, sender, ends: false, asked: RefCell::default() };
+        let entries = app.session.status(&SampleClock, NOW).cards.into_iter().flat_map(|card| match card.body {
+            lazymkv_app_model::status::Body::Entries { entries, .. } => entries,
+            _ => Vec::new(),
+        });
+        let failed = entries.into_iter().find(|entry| entry.key == "lighthouse").expect("a disc that failed");
+        let in_order = vec!["tell", "show_pages", "key_of"];
+        // It could not be copied and asks nothing. The window has not heard of that yet.
+        let told = clicks("lighthouse", &mut app, &happened, cx);
+        assert_eq!(told, (true, in_order.clone(), [Some(Page::Status), None]));
+        assert_eq!(in_focus(&app.window, cx), [failed.title, failed.said]);
+        // It waits with a question. The status page, which has an entry for it too, is not shown on the way.
+        let told = clicks("kettles", &mut app, &happened, cx);
+        assert_eq!(told, (true, in_order, [Some(Page::Review), None]));
+        // The app ends, and nothing is led anywhere.
+        app.ends = true;
+        for job in ["lighthouse", "kettles"] {
+            let (goes_on, asked, _) = clicks(job, &mut app, &happened, cx);
+            assert_eq!((goes_on, asked), (false, vec!["tell"]), "{job}");
+        }
     }
 
     /// The word of the status page comes when a message has opened a disc's page already.

@@ -657,7 +657,7 @@ mod tests {
     use crate::review::samples::{document, held, FILES};
     use crate::review::{self, NextDisc};
     use crate::samples::{
-        all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
+        self, all_well, at, drive, failed, filed, job, lighthouse, with_disc, SampleClock, E, HARBOUR, KETTLES, LABEL,
         LIGHTHOUSE,
     };
     use crate::shell::{self, Shell};
@@ -2178,6 +2178,16 @@ mod tests {
         let (id, _) = sent(&app.does(review::Press::Again)[0]);
         let commands = app.came(answer(id, Ok(json!(show))));
         assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+    }
+
+    /// The window's own tests have this session, and nothing else shows them that it is right.
+    #[test]
+    fn the_session_of_the_samples_has_two_discs() {
+        let mut app = App { session: samples::session(), now: samples::NOW };
+        assert_eq!(app.session.key_of("lighthouse", app.now).as_deref(), Some("lighthouse"));
+        assert_eq!(app.on(Event::OpenReview("lighthouse".into())), [Command::ShowPage(Page::Status)]);
+        assert_eq!(app.session.key_of("kettles", app.now).as_deref(), Some("kettles"));
+        assert_eq!(asked_of(&app.on(Event::OpenReview("kettles".into()))).1, "kettles");
     }
 
     #[test]
