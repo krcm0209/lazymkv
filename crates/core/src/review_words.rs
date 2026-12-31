@@ -31,7 +31,7 @@ use crate::review_flow::{Flow, Question, QuestionId, WHOLE_ID};
 pub use choices::{choice, file_name, found, ChoiceText};
 pub use filed::{filed, Filed, FiledTrack};
 pub use problems::{missing, not_changeable, refusal};
-pub use reasons::{notes, says, Said};
+pub use reasons::{note_of_a_file, notes, says, Said};
 pub use tracks::{track, TrackText};
 
 /// What `question` asks, the large line of the sign. Two are no question but say what was found, and have no full stop.

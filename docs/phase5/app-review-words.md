@@ -236,8 +236,9 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 
 ## Look it over
 
-The last page says what will happen, before anything is sent. Each video that goes to your library has a part of its
-own. Above it stands the movie, and under that the year and the length: "1994, 2 h 12 min".
+The last page says what will happen, before anything is sent. The movie has a part of its own, and so has each other
+version of it that you keep. Above each part stands the movie, and under that the year and the length: "1994, 2 h 12
+min". Extras go to your library too. They have no part of their own, and the first part says how many there are.
 
 ### Around the videos
 
@@ -245,7 +246,7 @@ own. Above it stands the movie, and under that the year and the length: "1994, 2
 |---|---|
 | This goes to your library. Nothing is sent before you press the button. | above the videos |
 | Nothing is sent before you press the button. | in its place, when no video is chosen yet, or when your answers delete the copy. In the second case "This copy is deleted." stands before it |
-| {video}: {sentence} | above that, when lazymkv has something to say about a video that you leave out: "Video 2: The file that was in the way is gone." |
+| {video}: {sentence} | above that, when lazymkv has something to say about a video that you leave out: "Video 2: The file that was in the way is gone." The same at "File", when you chose "The old one." for one of several videos: "Video 1: The old file stays." |
 | lazymkv remembers your answers for this disc. | under the videos, when lazymkv asked about the disc itself: which movie it is, its videos, its sound or its subtitles |
 | lazymkv takes these videos from the copy now. It may ask about their sound or subtitles after that. | under the videos, when the whole disc was copied |
 | lazymkv takes this video from the copy now. It may ask about its sound or subtitles after that. | the same, for only one video |
@@ -255,14 +256,15 @@ own. Above it stands the movie, and under that the year and the length: "1994, 2
 | Text | When |
 |---|---|
 | Movie | which movie it is: "Seven Quiet Kettles, 1994". Only when lazymkv asked for it |
-| Folder | your library and the folder in it: "Movies, Seven Quiet Kettles (1994)". When you chose another folder than lazymkv had, only the folder: "Seven Quiet Kettles (1995)". When lazymkv looks for the folder once more, it says "lazymkv looks for the folder again.", as above |
+| Folder | your library and the folder in it: "Movies, Seven Quiet Kettles (1994)". When you chose another folder than lazymkv had, only the folder: "Seven Quiet Kettles (1995)". When lazymkv looks for the folder once more, it says "lazymkv looks for the folder again.", as above. Not there while no movie is chosen |
 | Version | the movie or another version, and what becomes of the disc's other videos |
 | Sound | the sound tracks that are kept, in the order in which your player lists them |
 | Subtitles | the same for subtitles |
 | Left out | how many tracks are not kept |
-| File | the name of the new file, when lazymkv knows it already |
+| File | the name of the new file, when lazymkv knows it already. When a file was in its way and is gone now, that stands here too |
 | Change | the button at each line that has a question; opens that question |
 | Change the {row} | a screen reader says this for that button: "Change the folder" |
+| Change the {row} of {video} | the same, when you keep several videos: "Change the sound of video 2" |
 | Nothing is chosen yet. | in a line whose question has no answer |
 | The movie that you chose. | at "Movie", when lazymkv did not look up its name yet |
 | In your folder for movies. | at "Folder", when lazymkv finds the right folder by itself later |
@@ -270,8 +272,8 @@ own. Above it stands the movie, and under that the year and the length: "1994, 2
 | The {name}. | the same, for another version: "The Extended Cut." |
 | A video of {length} is left out. | after that, at the first video: what does not go to your library. For more than one it says "2 videos are left out." |
 | A video is left out. | the same, when lazymkv does not know how long it is |
-| A video of {length} is an extra. | the same, for a video that goes beside the movie. For more than one it says "2 videos are extras." |
-| A video is an extra. | the same, when lazymkv does not know how long it is |
+| A video of {length} is an extra. | the same, for a video that goes beside the movie, also when lazymkv did not ask about it. For more than one it says "3 videos are extras." While no video is chosen as the movie, it stands above |
+| A video is an extra. | the same, when the page does not know how long it is |
 | A video without an answer is kept as an extra, unless it only repeats another video. | you keep extras, the whole disc was copied, and you left a video without an answer |
 
 ### The tracks of a video

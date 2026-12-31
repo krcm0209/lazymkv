@@ -8,12 +8,13 @@
 use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::TitleRole;
-use lazymkv_core::review_doc::{shown_text, DocTitle, HeldAs, Item, ItemKind, PointKind};
+use lazymkv_core::review_doc::{extras_without_a_row, shown_text, DocTitle, HeldAs, Item, ItemKind, PointKind};
 use lazymkv_core::review_flow::{By, Does, Field, Flow, Missing, Question, QuestionId};
 use lazymkv_core::review_words::{self, FiledTrack, Said};
 use serde_json::Value;
 
-use super::{at_the_start, does, known, known_as, named, question_of, Step, View};
+use super::versions::after_the;
+use super::{at_the_start, does, known, known_as, named, question_of, video_within, Named, Step, View};
 use crate::asks::deleting;
 use crate::status::with_a_large_letter;
 use crate::words::{self, filled, review as text};
@@ -23,7 +24,8 @@ use crate::words::{self, filled, review as text};
 pub struct Last {
     /// Under the sign.
     pub said: Vec<String>,
-    /// One for each video that goes to the library, the movie first.
+    /// One for each video that goes to the library as the movie or a version of it, the movie first. The extras that go
+    /// there too have none, and the first one counts them.
     pub blocks: Vec<Block>,
     /// Under them.
     pub foot: Vec<String>,
@@ -50,12 +52,19 @@ pub struct Row {
     pub change: Option<Step>,
     /// A file in the library gives way. It has a mark.
     pub replaces: bool,
+    /// The video that the line is about, in the words of a sentence, where a screen reader has to tell it from the same
+    /// line of another video.
+    pub of: Option<String>,
 }
 
 impl Row {
     /// What a screen reader says for "Change".
     pub fn change_reads(&self) -> String {
-        filled(text::CHANGE_READS, &[("row", &self.name.to_lowercase())])
+        let row = self.name.to_lowercase();
+        match &self.of {
+            Some(video) => filled(text::CHANGE_READS_OF, &[("row", &row), ("video", video)]),
+            None => filled(text::CHANGE_READS, &[("row", &row)]),
+        }
     }
 }
 
@@ -92,22 +101,32 @@ pub(crate) fn last(view: &View) -> Last {
         let said = vec![with_a_large_letter(text::COPY_IS_DELETED), text::NOTHING_IS_SENT.to_string()];
         return Last { said, blocks: Vec::new(), foot: Vec::new(), missing: None };
     }
-    let end = End { view, questions: flow.questions(), missing: flow.missing() };
-    let roles = flow.roles_so_far();
+    let end = End::of(view);
     let (mut videos, versions): (Vec<&Video>, Vec<&Video>) =
-        roles.iter().filter(|(_, _, role)| is_kept(role.as_ref())).partition(|(_, _, role)| is_the_movie(role));
+        end.roles.iter().filter(|(_, _, role)| is_kept(role.as_ref())).partition(|(_, _, role)| is_the_movie(role));
     videos.extend(versions);
 
     let lacks = end.missing.first().map(|missing| review_words::missing(flow, missing));
     let mut notes = review_words::notes(flow);
     // It stands beside the button already.
     notes.retain(|note| Some(&note.text) != lacks.as_ref());
+    // Nor is said twice what stands at the file already.
+    for (title, row, _) in &videos {
+        let at_the_file = end.file(title, row).map(|row| row.text).unwrap_or_default();
+        let is_of_another = |note: &Said| note.title.as_ref().is_some_and(|key| *key != title.key);
+        notes.retain(|note| is_of_another(note) || !at_the_file.contains(&note.text));
+    }
 
     let has_a_block = |note: &Said| videos.iter().any(|(title, _, _)| note.title.as_ref() == Some(&title.key));
     let mut said: Vec<String> = notes.iter().filter(|note| !has_a_block(note)).map(|note| above(view, note)).collect();
+    let old_ones = end.old_ones();
+    if videos.is_empty() {
+        said.extend(end.extras_are().into_iter().chain(old_ones.iter().flat_map(|row| row.text.clone())));
+    }
     said.push(if videos.is_empty() { text::NOTHING_IS_SENT } else { text::GOES_TO_LIBRARY }.to_string());
 
-    let others = end.others(&roles);
+    let others = end.others();
+    let several = videos.len() > 1;
     let blocks: Vec<Block> = videos
         .iter()
         .enumerate()
@@ -116,10 +135,13 @@ pub(crate) fn last(view: &View) -> Last {
             let mut more: Vec<String> = of_this_one.map(|note| note.text.clone()).collect();
             // What becomes of the other videos is told of once, at the first one.
             more.extend(others.iter().filter(|_| at == 0).cloned());
-            end.block(video, more)
+            let mut block = end.block(video, more, several);
+            block.rows.extend(old_ones.iter().filter(|_| at == 0).cloned());
+            block
         })
         .collect();
-    let foot = if blocks.is_empty() { Vec::new() } else { end.foot(blocks.len() > 1 || end.keeps_extras(&roles)) };
+    let taken = blocks.len() + end.extras().0;
+    let foot = if blocks.is_empty() { Vec::new() } else { end.foot(taken > 1 || end.leaves_extras_open()) };
     let missing = end.missing.first().zip(lacks).map(|(missing, sentence)| Lacks {
         text: filled(text::BEFORE_THAT, &[("missing", &sentence)]),
         at: step_of(flow, missing),
@@ -153,15 +175,22 @@ fn is_the_movie(role: &Option<TitleRole>) -> bool {
     *role == Some(TitleRole::Feature)
 }
 
+/// Whether lazymkv has the video. One that the copy does not hold, or that was never taken from it, goes nowhere.
+fn is_there(title: &DocTitle) -> bool {
+    !title.missing_from_copy && !title.not_extracted
+}
+
 /// A sentence about a video that has no block says which one it is about.
 fn above(view: &View, note: &Said) -> String {
     match &note.title {
-        Some(key) => {
-            let video = review_words::video(view.flow.doc(), key);
-            filled(text::ABOUT_A_VIDEO, &[("video", &video), ("sentence", &note.text)])
-        }
+        Some(key) => about(view, key, &note.text),
         None => note.text.clone(),
     }
+}
+
+fn about(view: &View, key: &str, sentence: &str) -> String {
+    let video = review_words::video(view.flow.doc(), key);
+    filled(text::ABOUT_A_VIDEO, &[("video", &video), ("sentence", sentence)])
 }
 
 /// Where the movie goes, as far as the page knows it.
@@ -183,22 +212,39 @@ struct End<'a> {
     view: &'a View<'a>,
     questions: Vec<Question>,
     missing: Vec<Missing>,
+    roles: Vec<Video<'a>>,
+    /// The movie or show; None while it has to be picked.
+    work: Option<TmdbIdentity>,
+    /// Its name and year, as far as somebody told the page.
+    movie: Option<Named>,
 }
 
-impl End<'_> {
-    fn block(&self, video: &Video, more: Vec<String>) -> Block {
+impl<'a> End<'a> {
+    fn of(view: &'a View<'a>) -> End<'a> {
+        let flow = view.flow;
+        let missing = flow.missing();
+        let work = flow.identity().filter(|_| !missing.contains(&Missing::Identity));
+        let movie = work.and_then(|work| named(view, work));
+        End { view, questions: flow.questions(), missing, roles: flow.roles_so_far(), work, movie }
+    }
+
+    /// `more` is said beside the version. `several`: other videos have a block too.
+    fn block(&self, video: &Video, more: Vec<String>, several: bool) -> Block {
         let (title, row, role) = video;
-        let movie = self.view.flow.identity().filter(|_| !self.missing.contains(&Missing::Identity));
-        let movie = movie.and_then(|movie| named(self.view, movie));
-        let year = movie.as_ref().and_then(|movie| movie.year).map(|year| year.to_string());
+        let year = self.movie.as_ref().and_then(|movie| movie.year).map(|year| year.to_string());
         let mut rows = Vec::new();
         rows.extend(self.movie());
         rows.extend(self.folder());
         rows.extend(self.version(role.as_ref(), more));
         rows.extend(self.tracks(title));
         rows.extend(self.file(title, row));
+        // The movie and its folder are the same for each of its versions, and so is the question that is opened there.
+        let is_its_own = |row: &&mut Row| ![text::ROW_MOVIE, text::ROW_FOLDER].contains(&row.name);
+        let of = several.then(|| video_within(self.view, &title.key));
+        rows.iter_mut().filter(is_its_own).for_each(|row| row.of.clone_from(&of));
+        let called = self.movie.as_ref().map(|movie| movie.title.clone());
         Block {
-            title: movie.map_or_else(|| at_the_start(&self.view.disc.title), |movie| movie.title),
+            title: called.unwrap_or_else(|| at_the_start(&self.view.disc.title)),
             under: joined([year, title.seconds.map(review_words::length)]),
             rows,
         }
@@ -217,11 +263,10 @@ impl End<'_> {
     /// The movie, where the user can change it. In every other case the block's title says it.
     fn movie(&self) -> Option<Row> {
         let change = self.change(&QuestionId::Identity)?;
-        let movie = self.view.flow.identity().filter(|_| !self.missing.contains(&Missing::Identity));
-        let said = match movie.map(|movie| named(self.view, movie)) {
-            None => text::NOT_CHOSEN_YET.to_string(),
-            Some(None) => text::MOVIE_YOU_CHOSE.to_string(),
-            Some(Some(movie)) => joined([Some(movie.title), movie.year.map(|year| year.to_string())]),
+        let said = match (&self.movie, self.work) {
+            (Some(movie), _) => joined([Some(movie.title.clone()), movie.year.map(|year| year.to_string())]),
+            (None, Some(_)) => text::MOVIE_YOU_CHOSE.to_string(),
+            (None, None) => text::NOT_CHOSEN_YET.to_string(),
         };
         Some(line(text::ROW_MOVIE, vec![said], Some(change)))
     }
@@ -230,8 +275,9 @@ impl End<'_> {
     fn folder(&self) -> Option<Row> {
         let doc = self.view.flow.doc();
         let is_show = doc.tv || self.view.flow.identity().is_some_and(|work| work.kind == TmdbKind::Tv);
-        // There is no folder for movies yet, which stands beside the button that waits for it.
-        if is_show || doc.no_library_folder {
+        // There is no folder for movies yet, which stands beside the button that waits for it. And while the movie has
+        // to be picked, its own line says so.
+        if is_show || doc.no_library_folder || self.missing.contains(&Missing::Identity) {
             return None;
         }
         let said = match self.place() {
@@ -281,54 +327,58 @@ impl End<'_> {
     fn version(&self, role: Option<&TitleRole>, more: Vec<String>) -> Option<Row> {
         let is = match role? {
             TitleRole::Feature => text::IS_THE_MOVIE.to_string(),
-            TitleRole::Cut { edition } => {
-                let name = shown_text(edition);
-                // As in "The Final Cut".
-                let bare = ["The ", "the "].iter().find_map(|the| name.strip_prefix(the)).unwrap_or(&name);
-                filled(text::IS_THE_VERSION, &[("name", bare)])
-            }
+            TitleRole::Cut { edition } => filled(text::IS_THE_VERSION, &[("name", &after_the(edition))]),
             _ => return None,
         };
         let said = [is].into_iter().chain(more).collect();
         Some(line(text::ROW_VERSION, said, self.change(&QuestionId::Titles)))
     }
 
-    /// What becomes of the videos that have no block. One that the copy does not hold, or that was never taken from
-    /// it, was left out by nobody and is not told of.
-    fn others(&self, roles: &[Video]) -> Vec<String> {
-        let doc = self.view.flow.doc();
-        let is_open = |role: &Option<TitleRole>| role.is_none() && doc.held == HeldAs::AfterCopy;
-        let of = |is_it: &dyn Fn(&Video) -> bool| -> Vec<&DocTitle> {
-            let there = roles.iter().filter(|(title, _, _)| !title.missing_from_copy && !title.not_extracted);
-            there.filter(|video| is_it(video)).map(|(title, _, _)| *title).collect()
+    /// What becomes of the videos that have no block. One that is not there was left out by nobody and is not told of.
+    fn others(&self) -> Vec<String> {
+        let keeps_extras = self.view.flow.doc().extras_kept;
+        let is_left = |role: &Option<TitleRole>| match role {
+            Some(role) => *role == TitleRole::Ignored,
+            None => self.may_stay_open() && !keeps_extras,
         };
-        let left = of(&|(_, _, role)| {
-            *role == Some(TitleRole::Ignored) || (is_open(role) && !doc.extras_kept)
-        });
-        let extras = of(&|video| self.is_an_answered_extra(video));
-        let open = of(&|(_, _, role)| is_open(role) && doc.extras_kept);
-        let left = one_or_all(&left, [text::ONE_IS_OUT_OF, text::ONE_IS_OUT, text::VIDEOS_ARE_LEFT_OUT]);
-        let extras = one_or_all(&extras, [text::ONE_IS_EXTRA_OF, text::ONE_IS_EXTRA, text::VIDEOS_ARE_EXTRAS]);
-        let open = (!open.is_empty()).then(|| text::OPEN_IS_EXTRA.to_string());
-        left.into_iter().chain(extras).chain(open).collect()
+        let left = self.roles.iter().filter(|(title, _, role)| is_there(title) && is_left(role));
+        let left: Vec<&DocTitle> = left.map(|(title, _, _)| *title).collect();
+        let seconds = left.first().and_then(|title| title.seconds);
+        let left = one_or_all(left.len(), seconds, [text::ONE_IS_OUT_OF, text::ONE_IS_OUT, text::VIDEOS_ARE_LEFT_OUT]);
+        let open = self.leaves_extras_open().then(|| text::OPEN_IS_EXTRA.to_string());
+        left.into_iter().chain(self.extras_are()).chain(open).collect()
     }
 
-    /// An extra that the user was asked about. Whether one that nobody asked about is kept is not known here: it can
-    /// repeat another video.
-    fn is_an_answered_extra(&self, (_, row, role): &Video) -> bool {
-        let mut questions = self.questions.iter().filter(|question| question.id == QuestionId::Titles);
-        let is_asked = questions.any(|question| question.fields.iter().any(|field| field.id == row.id));
-        *role == Some(TitleRole::Extra) && is_asked
+    /// After a copy of the whole disc not every video needs an answer.
+    fn may_stay_open(&self) -> bool {
+        self.view.flow.doc().held == HeldAs::AfterCopy
     }
 
-    /// Whether more videos are kept than those with a block.
-    fn keeps_extras(&self, roles: &[Video]) -> bool {
+    /// Whether a video without an answer is there, while such ones are kept as extras.
+    fn leaves_extras_open(&self) -> bool {
+        let mut open = self.roles.iter().filter(|(title, _, role)| is_there(title) && role.is_none());
+        self.may_stay_open() && self.view.flow.doc().extras_kept && open.next().is_some()
+    }
+
+    /// How many videos go to the library beside the movie, and how long the only one is, where that is known. Those
+    /// without a row on the sheet are `core`'s to count, and the others are what the answers make of them.
+    fn extras(&self) -> (usize, Option<u32>) {
         let doc = self.view.flow.doc();
-        let is_extra = |role: &Option<TitleRole>| match role {
-            Some(role) => *role == TitleRole::Extra,
-            None => doc.extras_kept,
+        let has_a_row = |row: &Item| doc.points.iter().any(|point| point.items.contains(&row.id));
+        let extras = self.roles.iter().filter(|(title, _, role)| is_there(title) && *role == Some(TitleRole::Extra));
+        let listed: Vec<&Video> = extras.collect();
+        let with_a_row = listed.iter().filter(|(_, row, _)| has_a_row(row)).count();
+        let seconds = match listed.as_slice() {
+            // The document knows no length of those that it only counts.
+            [(title, _, _)] if doc.extras.is_empty() => title.seconds,
+            _ => None,
         };
-        roles.iter().any(|(title, _, role)| !title.missing_from_copy && !title.not_extracted && is_extra(role))
+        (extras_without_a_row(doc).0 + with_a_row, seconds)
+    }
+
+    fn extras_are(&self) -> Option<String> {
+        let (number, seconds) = self.extras();
+        one_or_all(number, seconds, [text::ONE_IS_EXTRA_OF, text::ONE_IS_EXTRA, text::VIDEOS_ARE_EXTRAS])
     }
 
     /// The sound, the subtitles, and how much of both is left out.
@@ -378,10 +428,12 @@ impl End<'_> {
         }
     }
 
+    /// The new file, with what became of one that was in its way.
     fn file(&self, title: &DocTitle, row: &Item) -> Option<Row> {
         let Some(question) = self.question(title, |id| matches!(id, QuestionId::Collision(_))) else {
             let name = title.final_path.as_deref().filter(|_| self.has_the_name(title, row)).and_then(name_of)?;
-            return Some(line(text::ROW_FILE, vec![name], None));
+            let note = review_words::note_of_a_file(self.view.flow, &title.key);
+            return Some(line(text::ROW_FILE, [name].into_iter().chain(note).collect(), None));
         };
         let field = question.fields.first()?;
         let item = title.items.iter().find(|item| item.id == field.id);
@@ -399,6 +451,21 @@ impl End<'_> {
         };
         let replaces = does == Some(Does::TheNewOne);
         Some(Row { replaces, ..line(text::ROW_FILE, said, Some(step(question))) })
+    }
+
+    /// A line for each file in the library that stays because the user chose it. The video of this disc that gives way
+    /// to it has no block, so the line names that one.
+    fn old_ones(&self) -> Vec<Row> {
+        let stays = |question: &Question| {
+            let QuestionId::Collision(key) = &question.id else { return None };
+            let field = question.fields.first()?;
+            does(self.view, field).filter(|does| *does == Does::TheOldOne)?;
+            let sentence = with_a_large_letter(text::OLD_ONE_IS_KEPT);
+            let said = about(self.view, key, &sentence);
+            let of = Some(video_within(self.view, key));
+            Some(Row { of, ..line(text::ROW_FILE, vec![said], Some(step(question))) })
+        };
+        self.questions.iter().filter_map(stays).collect()
     }
 
     /// Whether the file of `title` gets the name that the document has: in that folder, for that movie, as the version
@@ -427,7 +494,7 @@ impl End<'_> {
 }
 
 fn line(name: &'static str, text: Vec<String>, change: Option<Step>) -> Row {
-    Row { name, text, change, replaces: false }
+    Row { name, text, change, replaces: false, of: None }
 }
 
 fn step(question: &Question) -> Step {
@@ -439,17 +506,15 @@ fn joined(parts: [Option<String>; 2]) -> String {
     parts.into_iter().flatten().collect::<Vec<String>>().join(", ")
 }
 
-/// The sentence for `titles`: the first of `sentences` for a single one, the second where nobody knows how long that
-/// is, and the last for several.
-fn one_or_all(titles: &[&DocTitle], sentences: [&str; 3]) -> Option<String> {
+/// The sentence for `number` videos: the first of `sentences` for a single one, which is `seconds` long, the second
+/// where nobody knows its length, and the last for several.
+fn one_or_all(number: usize, seconds: Option<u32>, sentences: [&str; 3]) -> Option<String> {
     let [with_length, without, several] = sentences;
-    match titles {
-        [] => None,
-        [title] => Some(match title.seconds {
-            Some(seconds) => filled(with_length, &[("length", &review_words::length(seconds))]),
-            None => without.to_string(),
-        }),
-        _ => Some(filled(several, &[("number", &titles.len().to_string())]) + "."),
+    match (number, seconds) {
+        (0, _) => None,
+        (1, Some(seconds)) => Some(filled(with_length, &[("length", &review_words::length(seconds))])),
+        (1, None) => Some(without.to_string()),
+        _ => Some(filled(several, &[("number", &number.to_string())]) + "."),
     }
 }
 
@@ -498,7 +563,9 @@ fn library_and_folder(path: &str) -> Option<String> {
 // ---- Are you sure? ----
 
 /// The question before the copy is deleted (RC-10). `found` is the engine's answer to `discard_preview`, None while
-/// that is on its way. `now_unix` is the time at which it came, since the days in it count from then.
+/// that is on its way. Where the engine refused, or its answer cannot be read, it is `Some(&Value::Null)`: the
+/// question then names no size and no file that was moved aside, and it does not wait. `now_unix` is the time at which
+/// the answer came, since the days in it count from then.
 ///
 /// The library keeps what it has, whatever is answered here: `discard` never touches a file of it. The files that this
 /// disc's movie took the place of lie beside the copy, and the engine deletes them on the day that it names.
@@ -531,8 +598,9 @@ pub(crate) fn before_deleting(view: &View, found: Option<&Value>, now_unix: u64)
 }
 
 /// Whether `work`, the movie or show that the disc is, is in the library already, and whether a video that the user
-/// keeps is not. A file in the way is one of it. What an earlier copy of the disc brought there is the job's own movie
-/// or show, so it says nothing about another one that the user picked.
+/// keeps is not. A file in the way is one of it, but only once `work` is known: before that the file is one of the
+/// movie that lazymkv guessed. What an earlier copy of the disc brought there is the job's own movie or show, so it
+/// says nothing about another one that the user picked.
 fn in_library(view: &View, work: Option<TmdbIdentity>) -> (bool, bool) {
     let doc = view.flow.doc();
     if work.is_some_and(|work| Some(work) != doc.identity.tmdb) {
@@ -542,7 +610,7 @@ fn in_library(view: &View, work: Option<TmdbIdentity>) -> (bool, bool) {
         return (true, false);
     }
     let has_a_file = |title: &DocTitle| title.items.iter().any(|item| item.kind == ItemKind::Collision);
-    let is_there = doc.titles.iter().any(has_a_file);
+    let is_there = work.is_some() && doc.titles.iter().any(has_a_file);
     let roles = view.flow.roles_so_far();
     (is_there, roles.iter().any(|(title, _, role)| is_kept(role.as_ref()) && !has_a_file(title)))
 }

@@ -220,7 +220,8 @@ pub const PLAYED_ONCE_TAKEN: &str = "These videos can be played once lazymkv has
 pub const GOES_TO_LIBRARY: &str = "This goes to your library. Nothing is sent before you press the button.";
 /// In its place where nothing goes to the library.
 pub const NOTHING_IS_SENT: &str = "Nothing is sent before you press the button.";
-/// Before that, what is said about one of several videos that has no block of its own. The sentence is `core`'s.
+/// Before that, what is said about one of several videos that has no block of its own. The sentence is `core`'s. Also
+/// at [`ROW_FILE`], with [`OLD_ONE_IS_KEPT`].
 pub const ABOUT_A_VIDEO: &str = "{video}: {sentence}";
 /// The lines of a video.
 pub const ROW_MOVIE: &str = "Movie";
@@ -234,6 +235,8 @@ pub const ROW_FILE: &str = "File";
 pub const BUTTON_CHANGE: &str = "Change";
 /// The same for a screen reader, with the line's name.
 pub const CHANGE_READS: &str = "Change the {row}";
+/// The same where several videos have such a line.
+pub const CHANGE_READS_OF: &str = "Change the {row} of {video}";
 /// At a line whose question has no answer.
 pub const NOT_CHOSEN_YET: &str = "Nothing is chosen yet.";
 /// At [`ROW_MOVIE`], for one whose name nobody told the app yet.
@@ -244,7 +247,7 @@ pub const IN_FOLDER_FOR_MOVIES: &str = "In your folder for movies.";
 pub const IS_THE_MOVIE: &str = "The movie.";
 pub const IS_THE_VERSION: &str = "The {name}.";
 /// After that at the first video: what becomes of those that are not kept as the movie or a version. For several it is
-/// [`VIDEOS_ARE_LEFT_OUT`] or [`VIDEOS_ARE_EXTRAS`].
+/// [`VIDEOS_ARE_LEFT_OUT`] or [`VIDEOS_ARE_EXTRAS`]. The extras stand under the sign while no video has lines.
 pub const ONE_IS_OUT_OF: &str = "A video of {length} is left out.";
 pub const ONE_IS_OUT: &str = "A video is left out.";
 pub const ONE_IS_EXTRA_OF: &str = "A video of {length} is an extra.";

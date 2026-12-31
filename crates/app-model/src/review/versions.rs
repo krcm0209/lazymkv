@@ -149,6 +149,12 @@ pub(crate) fn version_word(question: &Question, field: &str, name: &str) -> Opti
     with_name(question.fields.iter().find(|each| each.id == field)?, name)
 }
 
+/// The name of a version as it stands after "the": one like "The Final Cut" begins with that word itself.
+pub(super) fn after_the(edition: &str) -> String {
+    let name = shown_text(edition);
+    ["The ", "the "].iter().find_map(|the| name.strip_prefix(the)).unwrap_or(&name).to_string()
+}
+
 // ---- Your answer ----
 
 /// What the videos are, in a sentence: the movie, its versions, and then what is not kept as either. None while nothing
@@ -162,7 +168,7 @@ fn says(view: &View, rows: &[(&Field, Option<&DocTitle>)]) -> Option<String> {
         match choice.does {
             Does::TheMovie => said.push(filled(text::VIDEO_IS_MOVIE, &[("video", &video)])),
             Does::Version => {
-                let name = shown_text(name_in(choice, &chosen.word).unwrap_or_default());
+                let name = after_the(name_in(choice, &chosen.word).unwrap_or_default());
                 let sentence = if name.is_empty() { text::VIDEO_IS_UNNAMED } else { text::VIDEO_IS_VERSION };
                 versions.push(filled(sentence, &[("video", &video), ("name", &name)]));
             }

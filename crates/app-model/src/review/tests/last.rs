@@ -84,7 +84,8 @@ fn a_block_for_each_kept_video() {
     assert_eq!(last.foot, ["lazymkv remembers your answers for this disc."]);
     assert_eq!(last.missing, None);
     let row = |name, text: &[&str], change| {
-        Row { name, text: text.iter().map(|line| line.to_string()).collect(), change, replaces: false }
+        let text = text.iter().map(|line| line.to_string()).collect();
+        Row { name, text, change, replaces: false, of: None }
     };
     let folder = format!("Movies, {FOLDER}");
     let sound = ["English, for 8 speakers. It plays first.", "English, for 2 speakers."];
@@ -92,13 +93,16 @@ fn a_block_for_each_kept_video() {
     let block = |number: u32, under: &str, version: &str, file: Row| Block {
         title: KETTLES.to_string(),
         under: under.to_string(),
-        rows: vec![
+        rows: [
             row("Folder", &[&folder], at(QuestionId::Folder)),
             row("Version", &[version], at(TITLES)),
             row("Sound", &sound, at(QuestionId::Sound(key(number)))),
             row("Subtitles", &subtitles, at(QuestionId::Subtitles(key(number)))),
             file,
-        ],
+        ]
+        .into_iter()
+        .map(|row| Row { of: (row.name != "Folder").then(|| format!("video {number}")), ..row })
+        .collect(),
     };
     let both = format!("Both files are kept: {FILE} 2.");
     let first = row("File", &[&both], at(QuestionId::Collision(key(1))));
@@ -108,15 +112,23 @@ fn a_block_for_each_kept_video() {
         block(2, "1994, 2 h 26 min", "The Extended Cut.", second),
     ];
     assert_eq!(last.blocks, expected);
-    // What a screen reader says for the buttons.
-    let reads: Vec<String> = last.blocks[0].rows.iter().map(Row::change_reads).collect();
-    let expected = ["folder", "version", "sound", "subtitles", "file"].map(|name| format!("Change the {name}"));
-    assert_eq!(reads, expected);
+    // What a screen reader says for the buttons. The folder is the same for both videos.
+    let reads = |block: &Block| block.rows.iter().map(Row::change_reads).collect::<Vec<String>>();
+    let expected = [
+        "Change the folder",
+        "Change the version of video 2",
+        "Change the sound of video 2",
+        "Change the subtitles of video 2",
+        "Change the file of video 2",
+    ];
+    assert_eq!(reads(&last.blocks[1]), expected);
 
     // A video that is left out has no block, and the first one says so.
     let last = everything(&[(&self::row(2), "not_wanted")]);
     assert_eq!(last.blocks.len(), 1);
     assert_eq!(lines(&last.blocks[0], "Version"), ["The movie.", "A video of 2 h 26 min is left out."]);
+    let expected = ["folder", "version", "sound", "subtitles", "file"].map(|name| format!("Change the {name}"));
+    assert_eq!(reads(&last.blocks[0]), expected);
 }
 
 /// The movie stands first, as in "Your answer", and each video that goes elsewhere is told of once.
@@ -167,6 +179,62 @@ fn every_video_is_told_of_once() {
     let said = ["The movie.", "A video of 2 h 26 min is left out.", "2 videos are extras."];
     assert_eq!(extras(&all), said);
     assert_eq!(extras(&[(1, "feature"), (2, "extra")])[1..], ["A video of 2 h 26 min is an extra.", open]);
+}
+
+/// lazymkv finds most extras by itself and asks nothing about them, and they go to the library all the same.
+#[test]
+fn every_extra_that_goes_to_the_library_is_counted() {
+    let counted = |mut doc: ReviewDoc, count: u32| {
+        let extra = |number: u32| json!({"key": key(number), "scan_title": number});
+        doc.extras = serde_json::from_value((20..20 + count).map(extra).collect()).unwrap();
+        Sample::of(doc)
+    };
+    let version = |page: &Sample| lines(&page.last().blocks[0], "Version").join(" ");
+    // The document only counts them.
+    assert_eq!(version(&counted(document("kettles"), 0)), "The movie.");
+    assert_eq!(version(&counted(document("kettles"), 1)), "The movie. A video is an extra.");
+    assert_eq!(version(&counted(document("kettles"), 3)), "The movie. 3 videos are extras.");
+    // It lists one and asks nothing about it.
+    let listed = |left_out: bool| {
+        let mut doc = document("kettles");
+        let mut extra = document("versions").titles[1].clone();
+        extra.seconds = Some(300);
+        extra.items[0].stands = "extra".to_string();
+        (extra.left_out, extra.not_extracted) = (left_out.then(|| "it repeats title 1".to_string()), left_out);
+        doc.titles.push(extra);
+        doc
+    };
+    assert_eq!(version(&counted(listed(false), 0)), "The movie. A video of 5 min is an extra.");
+    assert_eq!(version(&counted(listed(false), 1)), "The movie. 2 videos are extras.");
+    // One that was never taken from the disc goes nowhere.
+    assert_eq!(version(&counted(listed(true), 0)), "The movie.");
+    // One that is asked about counts beside them.
+    let mut asks = document("versions");
+    asks.extras_kept = true;
+    asks.titles.iter_mut().for_each(|title| title.items[0].answers.push("extra".to_string()));
+    let answered = |page: Sample, answers: [(u32, &str); 3]| {
+        answers.iter().fold(page, |page, (number, word)| page.answered(&row(*number), word))
+    };
+    let one = [(1, "feature"), (2, "not_wanted"), (3, "extra")];
+    let said = version(&answered(counted(asks.clone(), 3), one));
+    assert_eq!(said, "The movie. A video of 2 h 26 min is left out. 4 videos are extras.");
+    let said = version(&answered(counted(asks, 0), one));
+    assert_eq!(said, "The movie. A video of 2 h 26 min is left out. A video of 1 h 58 min is an extra.");
+
+    // After a whole copy they are taken from it too.
+    let whole = |count: u32| answered(counted(document("whole-copy"), count), [
+        (1, "feature"),
+        (2, "not_wanted"),
+        (3, "not_wanted"),
+    ]);
+    let takes = |page: &Sample| page.last().foot[0].clone();
+    assert!(takes(&whole(0)).starts_with("lazymkv takes this video from the copy now."), "{}", takes(&whole(0)));
+    assert!(takes(&whole(1)).starts_with("lazymkv takes these videos from the copy now."), "{}", takes(&whole(1)));
+    assert!(version(&whole(1)).ends_with("A video is an extra."), "{}", version(&whole(1)));
+    // No video is the movie yet, so no block can tell of them.
+    let open = counted(document("whole-copy"), 3).last();
+    assert_eq!((open.blocks.len(), open.foot.len()), (0, 0));
+    assert_eq!(open.said, ["3 videos are extras.", "Nothing is sent before you press the button."]);
 }
 
 #[test]
@@ -291,7 +359,7 @@ fn a_replaced_file_is_marked() {
     };
     let row = |text: &[&str], replaces| {
         let text = text.iter().map(|line| line.to_string()).collect();
-        Row { name: "File", text, change: at(id.clone()), replaces }
+        Row { name: "File", text, change: at(id.clone()), replaces, of: None }
     };
     assert_eq!(file(&[(&field, "replace")]), row(&[FILE, "The file that is there is replaced."], true));
     assert_eq!(file(&[(&field, "keep_both")]), row(&[&format!("Both files are kept: {FILE} 2.")], false));
@@ -302,6 +370,35 @@ fn a_replaced_file_is_marked() {
     item.second_path = None;
     let last = Sample::of(doc).answered(&field, "keep_both").last();
     assert_eq!(lines(&last.blocks[0], "File"), ["Both files are kept."]);
+}
+
+/// The video that gives way to the file that is there has no block, and its question can be found from here all the
+/// same.
+#[test]
+fn an_old_file_that_stays_is_told_of() {
+    let last = everything(&[(&collision(1), "keep_old")]);
+    let [block] = last.blocks.as_slice() else { panic!("{last:?}") };
+    assert_eq!(lines(block, "Version"), ["The Extended Cut.", "A video of 2 h 12 min is left out."]);
+    let stays = Row {
+        name: "File",
+        text: vec!["Video 1: The old file stays.".to_string()],
+        change: at(QuestionId::Collision(key(1))),
+        replaces: false,
+        of: Some("video 1".to_string()),
+    };
+    let files: Vec<&Row> = block.rows.iter().filter(|row| row.name == "File").collect();
+    assert_eq!((files.len(), files[0].text.join(" ")), (2, format!("{FILE} Extended Cut")));
+    assert_eq!(files[1], &stays);
+    assert_eq!(files[1].change_reads(), "Change the file of video 1");
+    // With another answer about it nothing says so.
+    let both = everything(&[]);
+    assert!(!texts(&both).iter().any(|text| text.contains("old file")), "{both:?}");
+    // Nobody said yet what the other video is, so there is no block, and it stands above.
+    let mut doc = document("everything");
+    doc.titles[1].items[0].stands = "episode".to_string();
+    let open = Sample::of(doc).answered(&collision(1), "keep_old").last();
+    assert_eq!(open.blocks, []);
+    assert_eq!(open.said, ["Video 1: The old file stays.", "Nothing is sent before you press the button."]);
 }
 
 #[test]
@@ -445,6 +542,10 @@ fn the_button_waits_for_what_is_missing() {
     assert_eq!((movie.text.join(" ").as_str(), movie.change.clone()), (NOT_YET, at(QuestionId::Identity)));
     let short = end_of("too-short", &[(WHOLE_ID, "another_movie")]);
     assert_eq!(lines(&short.blocks[0], "Movie"), [NOT_YET]);
+    // Nobody can say where a movie goes that nobody knows.
+    for last in [&unknown, &short] {
+        assert!(line(&last.blocks[0], "Folder").is_none(), "{last:?}");
+    }
     // No video is the movie: there is nothing to list, and nothing goes anywhere.
     let none = end_of("whole-copy", &[]);
     assert_eq!((none.blocks.len(), none.said), (0, vec!["Nothing is sent before you press the button.".to_string()]));
@@ -563,6 +664,34 @@ fn a_note_stands_at_its_video() {
     assert_eq!(left.said[0], format!("Video 2: {gone}"));
 }
 
+/// What became of the file that was in the way stands at the file, where the page has a line for it.
+#[test]
+fn a_note_about_the_file_stands_at_the_file() {
+    let of = |name: &str| {
+        let mut doc = document(name);
+        let point = json!({"kind": "collision", "reasons": ["path_collision"], "title_key": key(1), "sentence": "",
+            "answerable": false, "items": [], "facts": [{"what": "nothing_there", "title": key(1)}]});
+        doc.points.push(serde_json::from_value(point).unwrap());
+        Sample::of(doc)
+    };
+    let again = "The file that was in the way is gone. lazymkv tries again to put the movie there.";
+    let gone = "The file that was in the way is gone.";
+    let alone = of("nothing-asked").last();
+    assert_eq!(lines(&alone.blocks[0], "File"), [FILE, again]);
+    assert_eq!(alone.said, ["This goes to your library. Nothing is sent before you press the button."]);
+    // One of several videos.
+    let answers = [(1, "feature"), (2, "cut Extended Cut"), (3, "not_wanted")];
+    let page = answers.iter().fold(of("versions"), |page, (number, word)| page.answered(&row(*number), word));
+    let last = page.last();
+    assert_eq!(lines(&last.blocks[0], "File"), [FILE, gone]);
+    assert_eq!(lines(&last.blocks[0], "Version"), ["The movie.", "A video of 1 h 58 min is left out."]);
+    assert!(last.blocks[1].rows.iter().all(|row| !row.text.contains(&gone.to_string())), "{last:?}");
+    // For another movie no file is known.
+    let other = of("guessed").answered(IDENTITY_ID, "movie 900005").last();
+    assert!(line(&other.blocks[0], "File").is_none());
+    assert_eq!(other.said[0], gone);
+}
+
 /// The answers can come to delete the copy while the page is at its end, by a new document.
 #[test]
 fn a_copy_that_is_deleted_goes_nowhere() {
@@ -670,6 +799,25 @@ fn deleting_says_what_stays_in_the_library() {
     let show = Sample::opened("a-show");
     assert_eq!(outcome(&show), [COSTS_SHOW]);
     assert_eq!(outcome(&filed(&show, true)), ["The episodes in your library stay."]);
+}
+
+/// The file in the way lies where lazymkv's guess would go, and says nothing of the disc before that is confirmed.
+#[test]
+fn a_file_in_the_way_counts_once_the_movie_is_known() {
+    let there = document("file-there");
+    let mut doc = document("guessed");
+    let file = there.titles[0].items.iter().find(|item| item.kind == ItemKind::Collision).unwrap();
+    doc.titles[0].items.push(file.clone());
+    doc.points.extend(there.points.into_iter().filter(|point| point.items == [collision(1)]));
+    let page = Sample::of(doc);
+    let outcome = |page: &Sample| deleting(page, size()).said[1..].to_vec();
+    let unknown = "To have it in your library, you need to put the disc in again and copy it once more.";
+    assert_eq!(outcome(&page), [unknown]);
+    assert_eq!(outcome(&page.clone().answered(IDENTITY_ID, "movie 900001")), [STAYS]);
+    assert_eq!(outcome(&page.clone().answered(IDENTITY_ID, "movie 900005")), [COSTS]);
+    // Another copy of this disc went to the library, whatever it is.
+    let filed = PressedDisc { in_library: true, ..page.disc.clone() };
+    assert_eq!(outcome(&Sample { disc: filed, ..page }), [STAYS]);
 }
 
 /// Nobody knows whether it is a movie or a show.

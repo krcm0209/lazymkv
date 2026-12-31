@@ -777,6 +777,9 @@ fn your_answer_says_it_in_one_sentence() {
     let expected = "Your answer: video 1 is the movie, video 2 is the Extended Cut, video 3 is left out.";
     assert_eq!(named.asked().your_answer, expected);
     // What is kept comes first.
+    let with_the = named.clone().answered(&row(2), "cut The Final Cut").asked();
+    assert!(with_the.your_answer.contains("video 2 is the Final Cut"), "{}", with_the.your_answer);
+    assert_eq!(group(&with_the, &row(2)).text.as_ref().unwrap().text, "The Final Cut");
     let turned = named.answered(&row(1), "not_wanted").answered(&row(3), "feature").asked().your_answer;
     assert_eq!(turned, "Your answer: video 3 is the movie, video 2 is the Extended Cut, video 1 is left out.");
     // Without a name yet, as proposed and as pressed.

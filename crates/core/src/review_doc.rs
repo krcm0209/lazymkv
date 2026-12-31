@@ -1024,8 +1024,8 @@ pub(crate) fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
 
 /// How many extras are filed that have no row of their own on the sheet, and whether another extra has one. Those are
 /// the ones that the document only counts and each title that stands as an extra while no point shows it, but for one
-/// that was left out. Use: `extras_line`, `review_words::says`.
-pub(crate) fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
+/// that was left out. Use: `extras_line`, `review_words::says`, the desktop app.
+pub fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
     let rows: BTreeSet<&String> = doc.points.iter().flat_map(|point| &point.items).collect();
     let filed = doc.titles.iter().filter(|title| title.left_out.is_none()).flat_map(|title| &title.items);
     let (shown, not_shown): (Vec<&Item>, Vec<&Item>) =

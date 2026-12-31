@@ -863,6 +863,24 @@ fn a_file_that_is_gone_is_tried_again_once_the_folder_is_known() {
     assert_eq!(notes(&Flow::new(asked)), [at(GONE, None)]);
 }
 
+/// Whoever shows the file of a video finds the note about it, with the same words as among the others.
+#[test]
+fn the_note_about_a_file_is_found_by_its_video() {
+    let of = |flow: &Flow, number: u32| note_of_a_file(flow, &page::key(number));
+    let alone = page::read(movie(json!([a_file_that_is_gone()]), json!([title(1, 6360, "feature", json!([]))])));
+    let alone = Flow::new(alone);
+    assert_eq!((of(&alone, 1).as_deref(), of(&alone, 2)), (Some(AGAIN), None));
+    let mut two = a_movie_whose_way_is_free();
+    assert_eq!((of(&two, 1).as_deref(), of(&two, 2)), (Some(AGAIN), None));
+    two.answer(FOLDER_ID, "new", By::User).unwrap();
+    assert_eq!(notes(&two), [at(&of(&two, 1).unwrap(), Some(1))]);
+    // While the file is there it is a question, and other notes are not about a file.
+    assert_eq!(of(&Flow::new(sample("file-there")), 1), None);
+    let not_listed = page::unasked("folder", json!(["folder_found", {"what": "folders_not_listed"}]));
+    let other = Flow::new(page::read(movie(json!([not_listed]), json!([]))));
+    assert_eq!((notes(&other).len(), of(&other, 1)), (1, None));
+}
+
 /// The movie on a disc with two videos, whose folder can be changed; the file in its way is gone.
 fn a_movie_whose_way_is_free() -> Flow {
     let mut doc = page::cards(&[7140, 7200], json!([]));
@@ -1575,8 +1593,9 @@ fn set_ups() -> Vec<SetUp> {
 /// `filed` foresees what the decision makes of the answers, each one alone and each two together, or says nothing: only
 /// where a track without an answer hangs on them, and everywhere else there is a list. Which track plays first may stay
 /// open for the subtitles, and for sound after an answer about the one that did. For sound it stays open too where a
-/// special track had the place and answers put others before it: two that are newly kept as the movie's own, or one that
-/// is special as well. No set-up here has that, but `a_special_track_that_plays_first_is_marked`.
+/// special track had the place and answers put others before it: two that are newly kept as the movie's own, or one
+/// that is special as well. No set-up here has that. Nor can one have answers that keep none of the movie's own sound,
+/// since those are refused and nothing is decided. `a_special_track_that_plays_first_is_marked` has both.
 #[test]
 fn filed_is_what_the_decision_makes_of_the_answers() {
     let words = |tracks: &[(String, bool, Option<String>)]| -> Vec<(String, Option<String>)> {
