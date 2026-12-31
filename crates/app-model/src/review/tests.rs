@@ -839,6 +839,20 @@ fn a_strange_document_is_still_a_page() {
     });
     assert_eq!(words(&alone), Vec::<String>::new());
     assert!(!alone.asked().your_answer.contains("video 1"));
+    // The same at a track and at a file, where `core` takes it for further subtitles and for "Both.".
+    for (name, kind) in [("tracks", "audio 2"), ("kettles", "sub 9"), ("file-there", "collision")] {
+        let field = format!("{} {kind}", key(1));
+        let answers = |page: &Sample| {
+            let asked = page.asked();
+            let words = group(&asked, &field).answers.iter().map(|answer| answer.word.clone());
+            words.collect::<Vec<String>>()
+        };
+        let newer = with(name, &|doc| {
+            let item = doc.titles[0].items.iter_mut().find(|item| item.id == field).unwrap();
+            item.answers.insert(1, "hologram".to_string());
+        });
+        assert_eq!(answers(&newer), answers(&Sample::opened(name)), "{name}");
+    }
     // A video that has no answers and no reason says nothing of it.
     let silent = with("versions", &|doc| doc.titles[0].items[0].answers.clear());
     assert_eq!(group(&silent.asked(), &row(1)).answers, []);

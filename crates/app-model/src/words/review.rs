@@ -134,7 +134,7 @@ pub const IS_ANOTHER_MOVIE: &str = "it is another movie.";
 
 // ---- Which sound, which subtitles ----
 
-/// The head of a track, with a large letter, and its name after [`YOUR_ANSWER`]. `{which}` is one of the next ten.
+/// The head of a track, with a large letter. `{which}` is one of the next ten.
 pub const TRACK: &str = "{which} track";
 pub const FIRST: &str = "first";
 pub const SECOND: &str = "second";
@@ -148,12 +148,8 @@ pub const NINTH: &str = "ninth";
 pub const TENTH: &str = "tenth";
 /// The same from the eleventh on.
 pub const TRACK_NUMBER: &str = "track {number}";
-/// Its name for a screen reader.
-pub const SOUND_TRACK: &str = "Sound track {number}, {language}";
-pub const SUBTITLE_TRACK: &str = "Subtitle track {number}, {language}";
-/// The same where the disc gives no language, or one that has no name here.
-pub const SOUND_TRACK_BARE: &str = "Sound track {number}";
-pub const SUBTITLE_TRACK_BARE: &str = "Subtitle track {number}";
+/// Its name for a screen reader: the head, and the language where that has a name.
+pub const TRACK_READS: &str = "{track}, {language}";
 /// The tracks that lazymkv is sure of, folded away under the others.
 pub const OTHER_SOUND: &str = "The other sound track";
 pub const OTHER_SOUNDS: &str = "The other {number} sound tracks";
@@ -169,16 +165,19 @@ pub const TRACK_IS_KEPT: &str = "the {which} track is kept";
 pub const TRACK_IS_LEFT_OUT: &str = "the {which} track is left out";
 pub const NEXT_IS_KEPT: &str = "the {which} is kept";
 pub const NEXT_IS_LEFT_OUT: &str = "the {which} is left out";
-/// The same for more than three, which are counted.
+/// The same for more than three, which are counted, and where one of them has no word for its place.
 pub const TRACKS_ARE_KEPT: &str = "{number} tracks are kept";
 pub const ONE_TRACK_IS_KEPT: &str = "1 track is kept";
 pub const OTHERS_ARE_LEFT_OUT: &str = "{number} are left out";
 pub const ONE_IS_LEFT_OUT: &str = "1 is left out";
 /// Where none is kept.
 pub const TRACKS_ARE_LEFT_OUT: &str = "{number} tracks are left out";
+pub const ONE_TRACK_IS_LEFT_OUT: &str = "1 track is left out";
 /// After that, where the user chose the one that plays first.
 pub const PLAYS_FIRST: &str = "the {which} plays first.";
 pub const NUMBER_PLAYS_FIRST: &str = "track {number} plays first.";
+/// Last, where what the user answered can change the tracks that they did not answer, so that only theirs are named.
+pub const CHOOSES_THE_OTHERS: &str = "lazymkv chooses the others by itself.";
 
 // ---- A file in the way ----
 

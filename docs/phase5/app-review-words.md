@@ -166,17 +166,14 @@ out."
 | ninth | "Ninth track" |
 | tenth | "Tenth track" |
 | track {number} | the same from the eleventh on: "Track 11" |
-| Sound track {number}, {language} | a screen reader says this for a sound track: "Sound track 2, English" |
-| Sound track {number} | the same, when lazymkv does not know the language |
-| Subtitle track {number}, {language} | the same for subtitles: "Subtitle track 2, English" |
-| Subtitle track {number} | the same, when lazymkv does not know the language |
+| {track}, {language} | a screen reader says this for a track: "Second track, English". When lazymkv does not know the language, it says "Second track" alone |
 | lazymkv could not read these subtitles. | in place of the lines, when lazymkv tried to read them and could not |
 
 ### Around the tracks
 
 | Text | When |
 |---|---|
-| These lines are from the same moments of the movie. | above the tracks, when at least two of them show lines, so that you can compare them |
+| These lines are from the same moments of the movie. | above the tracks, when at least two of the tracks that it asks about show lines, so that you can compare them |
 | The other {number} sound tracks | lazymkv asks about some tracks only, and these are the ones it has no doubt about. They are folded away; a press opens them |
 | The other sound track | the same, when it is only one |
 | The other {number} subtitle tracks | the same for subtitles |
@@ -185,7 +182,11 @@ out."
 ### Your answer
 
 Up to three tracks are named: "Your answer: the first track is kept, the second is left out." More are counted, the
-folded ones too: "Your answer: 5 tracks are kept, 1 is left out. The third plays first."
+folded ones too: "Your answer: 5 tracks are kept, 1 is left out. The third plays first." From the eleventh on a track
+has no word for its place, so it is counted as well.
+
+Your answer to one track can sometimes change what lazymkv does with another one. Then only the tracks that you answered
+are named or counted: "Your answer: the second track is left out. lazymkv chooses the others by itself."
 
 | Text | When |
 |---|---|
@@ -193,19 +194,21 @@ folded ones too: "Your answer: 5 tracks are kept, 1 is left out. The third plays
 | the {which} track is left out | the same |
 | the {which} is kept | the others of them |
 | the {which} is left out | the same |
-| {number} tracks are kept | there are more than three tracks |
+| {number} tracks are kept | the tracks are counted |
 | 1 track is kept | the same |
 | {number} are left out | after how many are kept |
 | 1 is left out | the same |
-| {number} tracks are left out | none of more than three is kept |
+| {number} tracks are left out | there are more than three tracks, and none is kept |
+| 1 track is left out | the tracks are counted, and it is only this one |
 | the {which} plays first. | after that, when you chose the track that plays first |
 | track {number} plays first. | the same from the eleventh track on |
+| lazymkv chooses the others by itself. | at the end, when your answer can change what lazymkv does with the tracks that you did not answer |
 
 ## There is already a file with this name
 
 | Text | When |
 |---|---|
-| {size}, from {date} | under the name of the file that is there: "58 GB, from 12/24/2026" |
+| {size}, from {date} | under the name of the file that is there: its size and the day it was last changed ("58 GB, from 12/24/2026"); the size alone when the day is not known |
 | both files are kept. | after "Your answer:", for "Both." |
 | the new file takes the place of the old one. | the same, for "The new one." |
 | the old file stays. | the same, for "The old one." |

@@ -1,7 +1,9 @@
 //! Tests of the questions about the sound and the subtitles.
 
-use lazymkv_core::review_doc::Evidence;
+use lazymkv_core::review_doc::{DocTitle, Evidence};
 use lazymkv_core::review_facts::Became;
+use lazymkv_core::tracks::audio::AudioDrop;
+use lazymkv_core::tracks::SoundKind;
 
 use super::*;
 
@@ -29,6 +31,34 @@ fn with(name: &str, change: impl Fn(&mut ReviewDoc)) -> Sample {
 /// The sample `tracks` with only its first `number` sound tracks.
 fn with_so_many(number: usize) -> Sample {
     with("tracks", |doc| doc.points[0].items.truncate(number))
+}
+
+/// lazymkv's decision for the sound track `stream` is another one, with the item as the engine writes it then.
+fn is_kept_as(video: &mut DocTitle, stream: u32, kind: SoundKind) {
+    decide(video, stream, Became::KeptSound { kind: Some(kind) });
+    let item = video.items.iter_mut().find(|item| item.id == sound(stream)).unwrap();
+    item.stands = if kind == SoundKind::Commentary { "commentary" } else { "keep" }.to_string();
+    item.special = true;
+}
+
+fn is_left_out(video: &mut DocTitle, stream: u32, why: AudioDrop) {
+    decide(video, stream, Became::LeftOutSound { why, by_rules: true });
+    let item = video.items.iter_mut().find(|item| item.id == sound(stream)).unwrap();
+    (item.stands, item.out_by_rules) = ("drop".to_string(), true);
+}
+
+fn decide(video: &mut DocTitle, stream: u32, became: Became) {
+    video.tracks.iter_mut().find(|track| track.stream == stream).unwrap().became = became;
+}
+
+/// `page` with a user's answer to each of these sound tracks.
+fn answered(page: &Sample, answers: &[(u32, &str)]) -> Sample {
+    answers.iter().fold(page.clone(), |page, (stream, word)| page.answered(&sound(*stream), word))
+}
+
+/// What the page says of the sound track `stream` under its name.
+fn became(page: &Sample, stream: u32) -> Vec<String> {
+    track(page, &sound(stream)).about.split_off(1)
 }
 
 fn heads(groups: &[Group]) -> Vec<&str> {
@@ -174,6 +204,105 @@ fn what_becomes_of_a_track_is_not_said_after_another_answer() {
     assert_eq!(track(&german_first, &subtitles(7)).about, ["English, 1,207 lines"]);
 }
 
+/// A commentary plays first where it is the only sound that is kept, and no longer once the user keeps another track.
+#[test]
+fn a_commentary_that_played_first_gives_the_place_away() {
+    let page = with("tracks", |doc| {
+        let video = &mut doc.titles[0];
+        video.tracks.retain(|track| ![3, 4, 5, 6].contains(&track.stream));
+        is_kept_as(video, 1, SoundKind::Commentary);
+        is_left_out(video, 2, AudioDrop::UnwantedLanguage);
+        doc.points[0].items.truncate(2);
+    });
+    assert_eq!(became(&page, 1), ["It is kept as a commentary. It plays first."]);
+    for word in ["default", "keep"] {
+        let page = answered(&page, &[(2, word)]);
+        assert_eq!(became(&page, 1), ["It is kept as a commentary."], "{word}");
+    }
+    // It has the place again as the movie's own sound, which its answer says.
+    assert_eq!(became(&answered(&page, &[(1, "default")]), 1), Vec::<String>::new());
+}
+
+/// The tracks 1 to 3, where the second is a simpler copy of the first.
+fn with_a_copy() -> Sample {
+    with("tracks", |doc| {
+        is_kept_as(&mut doc.titles[0], 2, SoundKind::SimplerCopy);
+        doc.points[0].items.truncate(3);
+    })
+}
+
+#[test]
+fn a_simpler_copy_goes_with_its_track() {
+    let page = with_a_copy();
+    assert_eq!(became(&page, 2), ["It is kept. It is a simpler copy of another sound track."]);
+    let all_kept = "Your answer: the first track is kept, the second is kept, the third is kept.";
+    assert_eq!(page.asked().your_answer, all_kept);
+
+    let left = answered(&page, &[(1, "drop")]);
+    assert_eq!(became(&left, 2), ["It is left out. It is a simpler copy of another sound track."]);
+    let says = "Your answer: the first track is left out, the second is left out, the third is kept.";
+    assert_eq!(left.asked().your_answer, says);
+    // It goes also when the user says that it stays as it is. Kept as the movie's own sound it needs no other track.
+    let as_it_is = answered(&left, &[(2, "as_it_is")]);
+    assert_eq!((became(&as_it_is, 2), as_it_is.asked().your_answer), (became(&left, 2), says.to_string()));
+    let own = answered(&left, &[(2, "keep")]).asked().your_answer;
+    assert_eq!(own, "Your answer: the first track is left out, the second is kept, the third is kept.");
+    // The same where the tracks are counted.
+    let all = with("tracks", |doc| is_kept_as(&mut doc.titles[0], 2, SoundKind::SimplerCopy));
+    assert_eq!(all.asked().your_answer, "Your answer: 5 tracks are kept, 1 is left out.");
+    let says = answered(&all, &[(1, "drop")]).asked().your_answer;
+    assert_eq!(says, "Your answer: 3 tracks are kept, 3 are left out.");
+}
+
+#[test]
+fn a_simpler_copy_of_a_commentary_is_one() {
+    let page = answered(&with_a_copy(), &[(1, "commentary")]);
+    assert_eq!(became(&page, 2), ["It is kept as a commentary."]);
+    let says = "Your answer: the first track is kept, the second is kept, the third is kept.";
+    assert_eq!(page.asked().your_answer, says);
+    // Where commentaries are not kept, both go.
+    let mut doc = page.flow.doc().clone();
+    doc.titles[0].items.iter_mut().for_each(|item| item.commentary_stays = false);
+    let page = answered(&Sample::of(doc), &[(1, "commentary")]);
+    assert_eq!(became(&page, 2), ["It is left out. It is a simpler copy of another sound track."]);
+    let says = "Your answer: the first track is left out, the second is left out, the third is kept.";
+    assert_eq!(page.asked().your_answer, says);
+}
+
+/// Where an answer to one track can bring back another one, only what the user answered is sure.
+#[test]
+fn only_the_answered_tracks_are_named_where_another_one_hangs_on_them() {
+    let twice = |asked_about: &[u32]| {
+        with("tracks", |doc| {
+            is_left_out(&mut doc.titles[0], 3, AudioDrop::Duplicate { of: 2 });
+            doc.points[0].items.retain(|id| asked_about.iter().any(|stream| *id == sound(*stream)));
+        })
+    };
+    let page = twice(&[1, 2, 3]);
+    let says = |page: &Sample| page.asked().your_answer;
+    assert_eq!(says(&page), "Your answer: the first track is kept, the second is kept, the third is left out.");
+    assert_eq!(became(&page, 3), ["It is left out. Another sound track is exactly the same."]);
+
+    let hangs = answered(&page, &[(2, "drop")]);
+    assert!((1..=3).all(|stream| became(&hangs, stream).is_empty()));
+    let chooses = "lazymkv chooses the others by itself.";
+    assert_eq!(says(&hangs), format!("Your answer: the second track is left out. {chooses}"));
+    // The one that plays first is named after them.
+    let first = answered(&hangs, &[(1, "keep")]);
+    assert_eq!(says(&first), format!("Your answer: the first track is kept, the second is left out. {chooses}"));
+    let others = answered(&twice(&[1, 2, 3, 4]), &[(2, "drop"), (4, "default")]);
+    let kept = "Your answer: the second track is left out, the fourth is kept. The fourth plays first.";
+    assert_eq!(says(&others), format!("{kept} {chooses}"));
+    // Every track of the question has an answer, so there are no others.
+    let both = answered(&twice(&[2, 3]), &[(2, "drop"), (3, "commentary")]);
+    assert_eq!(says(&both), "Your answer: the first track is left out, the second is kept.");
+    // A question without an answer says what stands.
+    let subtitles = QuestionId::Subtitles(key(1));
+    let untouched = says(&page.at(&subtitles));
+    assert!(untouched.contains(" are kept"), "{untouched}");
+    assert_eq!(says(&hangs.at(&subtitles)), untouched);
+}
+
 #[test]
 fn the_two_ways_to_leave_a_commentary() {
     let page = Sample::opened("tracks");
@@ -269,25 +398,26 @@ fn where_a_player_lists_the_track() {
     assert_eq!(track(&no_file, &sound(3)).play, None);
 }
 
+/// A screen reader hears what stands above the track, and its language.
 #[test]
 fn every_track_has_a_name_of_its_own() {
     let names_of = |page: Sample| all_of(page.asked()).into_iter().map(|group| group.name).collect::<Vec<_>>();
     let (sounds, texts) = (names_of(Sample::opened("tracks")), names_of(at_subtitles()));
-    assert_eq!((sounds.len(), texts.len()), (6, 24));
-    let all: BTreeSet<&String> = sounds.iter().chain(&texts).collect();
-    assert_eq!(all.len(), 30);
-    assert_eq!(sounds[0], "Sound track 2, English");
-    assert_eq!(texts[0], "Subtitle track 1, English");
-    assert_eq!(texts[4], "Subtitle track 5, Japanese");
+    let different = |names: &[String]| names.iter().collect::<BTreeSet<_>>().len();
+    assert_eq!((sounds.len(), different(&sounds)), (6, 6));
+    assert_eq!((texts.len(), different(&texts)), (24, 24));
+    assert_eq!(sounds[0], "Second track, English");
+    assert_eq!((texts[0].as_str(), texts[4].as_str()), ("First track, English", "Fifth track, Japanese"));
+    assert!(texts.iter().any(|name| name.starts_with("Track 11, ")), "{texts:?}");
 
-    // Without a language that has a name, the number alone.
+    // Without a language that has a name, the head alone.
     let unnamed = with("kettles", |doc| {
         doc.titles[0].tracks[1].language = None;
         doc.titles[0].tracks[2].language = Some("qqq".to_string());
     });
-    assert_eq!(names_of(unnamed), ["Subtitle track 1", "Subtitle track 2"]);
+    assert_eq!(names_of(unnamed), ["First track", "Second track"]);
     let unnamed = with("tracks", |doc| doc.titles[0].tracks[1].language = Some("und".to_string()));
-    assert_eq!(names_of(unnamed)[0], "Sound track 2");
+    assert_eq!(names_of(unnamed)[0], "Second track");
 }
 
 #[test]
@@ -329,8 +459,15 @@ fn your_answer_for_tracks() {
             video.items.push(item);
         }
     });
-    let says = many.answered(&sound(35), "default").asked().your_answer;
+    let says = many.clone().answered(&sound(35), "default").asked().your_answer;
     assert_eq!(says, "Your answer: 10 tracks are kept, 1 is left out. Track 11 plays first.");
+    // Alone it is counted, since it has no word for its place.
+    let mut doc = many.flow.doc().clone();
+    doc.titles[0].tracks[4].became = Became::Other;
+    let alone = |word: &str| Sample::of(doc.clone()).answered(&sound(35), word).asked().your_answer;
+    let chooses = "lazymkv chooses the others by itself.";
+    assert_eq!(alone("drop"), format!("Your answer: 1 track is left out. {chooses}"));
+    assert_eq!(alone("default"), format!("Your answer: 1 track is kept. Track 11 plays first. {chooses}"));
 }
 
 /// An older or a newer engine: a track that a question has and the video's list of tracks lacks keeps its row and its
@@ -339,7 +476,7 @@ fn your_answer_for_tracks() {
 fn a_track_that_is_not_in_the_list_can_be_answered() {
     let page = with("tracks", |doc| doc.titles[0].tracks.clear());
     let second = track(&page, &sound(2));
-    assert_eq!((second.head.as_deref(), second.name.as_str()), (Some("Second track"), "Sound track 2"));
+    assert_eq!((second.head.as_deref(), second.name.as_str()), (Some("Second track"), "Second track"));
     assert_eq!((second.about, chosen(&track(&page, &sound(2)))), (vec![], vec!["keep"]));
     assert_eq!(second.play.map(|play| play.place), Some(None));
     // Its lines stand there too.

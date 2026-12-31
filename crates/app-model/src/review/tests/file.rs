@@ -4,7 +4,7 @@ use lazymkv_core::review::ReviewReason;
 use lazymkv_core::review_doc::FileThere;
 
 use super::*;
-use crate::samples::{at, SampleClock, NOW};
+use crate::samples::{at, NOW};
 use crate::times::Clock;
 
 /// The field of the file in the way of the first video.
@@ -33,7 +33,7 @@ fn the_file_that_is_there_has_its_name_size_and_date() {
     let page = Sample::opened("file-there");
     let there = the_only(&page);
     assert_eq!((there.head.as_deref(), there.name.as_str()), (Some(name), name));
-    assert_eq!(there.about, [format!("58 GB, from {}", SampleClock.date(1_781_870_400))]);
+    assert_eq!(there.about, ["58 GB, from 12/16/2026"]);
     let heads: Vec<&str> = there.answers.iter().map(|answer| answer.head.as_str()).collect();
     assert_eq!(heads, ["Both.", "The new one.", "The old one."]);
 

@@ -20,7 +20,6 @@ const USUAL: &[&str] = &[text::VERSION_EXTENDED, text::VERSION_DIRECTOR, text::V
 const NAMED: usize = 3;
 
 pub(super) fn asked(view: &View, question: &Question) -> Asked {
-    let question = &without_episodes(question);
     let doc = view.flow.doc();
     let whole = question.fields.iter().find(|field| field.id == WHOLE_ID);
     let videos = question.fields.iter().filter(|field| field.id != WHOLE_ID);
@@ -58,14 +57,6 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let answer = of_the_whole.into_iter().chain(says(view, rows)).collect();
     let (folded, search, foot) = (None, None, Vec::new());
     Asked { said: above, open, folded, search, foot, your_answer: your_answer(answer) }
-}
-
-/// `question` without the answer "an episode". `core` takes a word that it does not know for an episode's number, so on
-/// a movie's disc such an answer is one of a newer engine. This page has no words for it and no field.
-fn without_episodes(question: &Question) -> Question {
-    let mut question = question.clone();
-    question.fields.iter_mut().for_each(|field| field.choices.retain(|choice| choice.does != Does::Episode));
-    question
 }
 
 /// A video with what is known about it and its answers.

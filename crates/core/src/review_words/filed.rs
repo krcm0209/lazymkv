@@ -47,6 +47,8 @@ pub struct Filed {
 /// One kept track in words. Def and Use as for `Filed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FiledTrack {
+    /// Which one it is, by the number of `DocTrack.stream`. It is never shown.
+    pub stream: u32,
     /// "English, for 8 speakers", as `track` has it.
     pub name: String,
     /// Whether a player starts with it. No track of a kind has it where only the engine can tell which one does, such
@@ -77,7 +79,7 @@ pub fn filed(flow: &Flow, title: &str) -> Option<Filed> {
     }
     let sound = sound(&tracks);
     let subtitles = subtitles(&tracks);
-    let first_sound = first_sound(&sound);
+    let first_sound = first_sound(&tracks, &sound);
     let first_subtitles = first_subtitles(&tracks, first_sound);
     let all = |kind: StreamKind| tracks.iter().filter(|each| each.track.kind == kind).count();
     let is_first = |each: &Judged, first: Option<&Judged>| first.is_some_and(|first| first.stream() == each.stream());
@@ -204,7 +206,7 @@ impl Judged<'_> {
             }
             Goes::Sound(None) | Goes::Subtitles { .. } | Goes::LeftOut => None,
         };
-        FiledTrack { name: name(self.track), plays_first, what: what.map(str::to_string) }
+        FiledTrack { stream: self.stream(), name: name(self.track), plays_first, what: what.map(str::to_string) }
     }
 }
 
@@ -536,13 +538,27 @@ impl Languages {
 
 /// The one that the user gave the first place, else the one that the decision did, while it is the movie's own sound
 /// and an answer did not take away what it had that place by. `kept`: in their order.
-fn first_sound<'a, 'b>(kept: &'b [Judged<'a>]) -> Option<&'b Judged<'a>> {
+fn first_sound<'a, 'b>(tracks: &[Judged], kept: &'b [Judged<'a>]) -> Option<&'b Judged<'a>> {
     let stays = |(at, each): &(usize, &Judged)| {
         // The very first one of the list plays first, or one that an earlier answer named.
-        each.track.first && each.goes == Goes::Sound(None) && (*at == 0 || (!each.is_changed() && each.order() != 1))
+        each.track.first && each.is_own() && (*at == 0 || (!each.is_changed() && each.order() != 1))
     };
     let chosen = kept.iter().find(|each| each.chosen_first);
-    chosen.or_else(|| kept.iter().enumerate().find(stays).map(|(_, each)| each))
+    let decided = || kept.iter().enumerate().find(stays).map(|(_, each)| each);
+    chosen.or_else(decided).or_else(|| first_beside_a_special(tracks, kept))
+}
+
+/// The same where a special track had the place, which it has only for want of the movie's own sound
+/// (`review_doc::first_sound`). It keeps the place while no answer about sound says something new, and gives it to a
+/// track that the user keeps as the movie's own. Of several such ones nobody knows here which one that is.
+fn first_beside_a_special<'a, 'b>(tracks: &[Judged], kept: &'b [Judged<'a>]) -> Option<&'b Judged<'a>> {
+    let mut sound = tracks.iter().filter(|each| each.track.kind == StreamKind::Audio);
+    let special = sound.clone().find(|each| each.track.first && !each.was_own())?;
+    if !sound.any(Judged::is_changed) {
+        return kept.iter().find(|each| each.stream() == special.stream());
+    }
+    let mut own = kept.iter().filter(|each| each.is_own());
+    own.next().filter(|_| own.next().is_none())
 }
 
 /// The one that the decision has the player turn on, while nothing that this hangs on changed: the sound that plays

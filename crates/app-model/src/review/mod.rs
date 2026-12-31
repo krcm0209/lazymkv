@@ -29,6 +29,7 @@ use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::review_doc::{shown_text, DocTitle, IdentityCandidate, ReviewDoc, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, QuestionId, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
+use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_platform::video_path;
 
 use crate::status::{with_a_large_letter, PressedDisc, SignText};
@@ -422,6 +423,7 @@ fn named(view: &View, identity: TmdbIdentity) -> Option<Named> {
 
 /// What `question` shows.
 pub(crate) fn question(view: &View, question: &Question) -> Asked {
+    let question = &with_known_answers(question);
     match &question.id {
         QuestionId::Identity => movie::asked(view, question),
         QuestionId::Folder => folder::asked(view, question),
@@ -431,6 +433,23 @@ pub(crate) fn question(view: &View, question: &Question) -> Asked {
         QuestionId::Damage => file::damaged(view, question),
         QuestionId::Episodes => plain(view, question),
     }
+}
+
+/// `question` without the answers of a newer engine. `core` takes a word that it does not know for a kind of answer
+/// that it does know: a video's for an episode's number, a track's for further subtitles, a file's for "Both.". This
+/// page has no words for such an answer, and on a movie's disc no video is an episode.
+fn with_known_answers(question: &Question) -> Question {
+    let is_known = |choice: &Choice| match choice.does {
+        Does::Episode => question.id == QuestionId::Episodes,
+        Does::KeepFurther => {
+            [SubtitleRole::Special, SubtitleRole::Further].iter().any(|role| role.as_str() == choice.word)
+        }
+        Does::Both => choice.word == "keep_both",
+        _ => true,
+    };
+    let mut known = question.clone();
+    known.fields.iter_mut().for_each(|field| field.choices.retain(is_known));
+    known
 }
 
 /// A question of a kind that has no file of its own: a group for each field, with what `core` says of its answers.
@@ -547,13 +566,16 @@ fn under_the_sign(said: &[Said], rows: &[&str]) -> Vec<String> {
 }
 
 /// The line with the answer. `sentences` begin with a small letter, as they stand after "Your answer:"; a second one
-/// begins anew.
+/// begins anew, but the program's name has a small letter everywhere.
 fn your_answer(sentences: Vec<String>) -> String {
     let mut sentences = sentences.into_iter();
     let Some(mut answer) = sentences.next() else { return text::NOTHING_CHOSEN.to_string() };
     for sentence in sentences {
         answer.push(' ');
-        answer.push_str(&with_a_large_letter(&sentence));
+        match sentence.starts_with(words::NAME) {
+            true => answer.push_str(&sentence),
+            false => answer.push_str(&with_a_large_letter(&sentence)),
+        }
     }
     filled(text::YOUR_ANSWER, &[("answer", &answer)])
 }

@@ -21,7 +21,7 @@ use crate::review_doc::tests::{self as real, choices};
 use crate::review_doc::{FileThere, HeldAs, ItemKind, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::{Became, DocTrack, Fact};
 use crate::review_flow::{By, Does, Field, Missing, COPIED_ID, DAMAGE_ID};
-use crate::tracks::audio::AudioFacts;
+use crate::tracks::audio::{AudioDrop, AudioFacts};
 use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{Counts, SoundKind, SubtitleRole};
 
@@ -1368,7 +1368,8 @@ struct Compared {
 
 /// `filed` beside the decision, for a user with today's answers on what to keep but for `changes`, who said `earlier`
 /// at the question before: each answer to a track of `film` alone, and each two together. The size of a track ends in
-/// its number, so that the words tell which one it is: 8001 speakers has track 1 with 8.
+/// its number, so that the words tell which one it is: 8001 speakers has track 1 with 8. Before any answer the marks of
+/// `filed` are the decision's.
 fn compared(film: &choices::Movie, changes: &[(Key, &str)], earlier: &Overrides) -> Vec<Compared> {
     let keep = choices::group(changes);
     let sheet = |answers: &Overrides| {
@@ -1384,6 +1385,11 @@ fn compared(film: &choices::Movie, changes: &[(Key, &str)], earlier: &Overrides)
     let first = title.tracks.iter().find(|track| track.kind == StreamKind::Audio && track.first);
     let first = first.map(|track| track.stream);
     let was_kept = kept(&before, &title.key);
+    let untouched = filed(&before, &title.key).unwrap();
+    let marked = untouched.sound.iter().chain(&untouched.subtitles).filter(|track| track.plays_first);
+    let marked: BTreeSet<u32> = marked.map(|track| track.stream).collect();
+    let decided = title.tracks.iter().filter(|track| track.first).map(|track| track.stream);
+    assert_eq!(marked, decided.collect(), "{:?}", title.tracks);
     let tracks = || title.items.iter().filter(|item| item.stream.is_some());
     let words: Vec<(&Item, &str)> =
         tracks().flat_map(|item| item.answers.iter().map(move |word| (item, word.as_str()))).collect();
@@ -1546,6 +1552,12 @@ fn set_ups() -> Vec<SetUp> {
             },
         ),
         set_up(
+            "a commentary plays first for want of the movie's own sound",
+            choices::Movie::of("en", &[&commentary, choices::GER_AC3_2CH, real::ENG_PGS]),
+            &[(Key::Commentaries, "keep")],
+            |_| false,
+        ),
+        set_up(
             "only ordinary subtitles are kept",
             in_two_kinds(),
             &[(Key::SubtitlesForDeaf, "ordinary"), (Key::SubtitleLanguages, "every")],
@@ -1607,6 +1619,39 @@ fn a_simpler_copy_goes_with_its_track() {
     assert_eq!(with(&[("audio 1", "drop")])[..2], [line("3 speakers", None), line("4 speakers", Some(COMMENTARY))]);
     let both = [line("1 speaker", Some(COMMENTARY)), line("2 speakers", Some(COMMENTARY))];
     assert_eq!(with(&[("audio 1", "commentary")])[1..3], both);
+}
+
+/// A special track plays first where none of the movie's own sound is kept, and only there.
+#[test]
+fn a_special_track_that_plays_first_is_marked() {
+    let alone = || {
+        let mut doc = numbered();
+        let video = &mut doc.titles[0];
+        for stream in [1, 2, 3] {
+            let track = video.tracks.iter_mut().find(|track| track.stream == stream).unwrap();
+            let why = AudioDrop::UnwantedLanguage;
+            (track.became, track.first) = (Became::LeftOutSound { why, by_rules: true }, false);
+            let id = format!("{} audio {stream}", video.key);
+            video.items.iter_mut().find(|item| item.id == id).unwrap().stands = "drop".to_string();
+        }
+        video.tracks.iter_mut().find(|track| track.stream == 4).unwrap().first = true;
+        doc
+    };
+    let first = |answers: &[(&str, &str)]| {
+        let flow = with_answers(alone(), answers);
+        let sound = filed(&flow, &page::key(1)).unwrap().sound;
+        sound.into_iter().find(|track| track.plays_first).map(|track| track.stream)
+    };
+    assert_eq!(first(&[]), Some(4));
+    // An answer that says the same again changes nothing.
+    assert_eq!(first(&[("audio 4", "commentary"), ("audio 6", "as_it_is")]), Some(4));
+    // The movie's own sound goes before it. Of two such tracks only lazymkv can tell which one plays first.
+    assert_eq!(first(&[("audio 2", "default")]), Some(2));
+    assert_eq!(first(&[("audio 2", "keep")]), Some(2));
+    assert_eq!(first(&[("audio 4", "keep")]), Some(4));
+    assert_eq!(first(&[("audio 2", "keep"), ("audio 3", "keep")]), None);
+    // Without an answer that gives the place to another one, one that goes leaves it open.
+    assert_eq!(first(&[("audio 4", "drop")]), None);
 }
 
 /// Which track takes the first place of one that is left out is decided when the video is made again (RP-R13).

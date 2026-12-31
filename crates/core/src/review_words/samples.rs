@@ -47,7 +47,7 @@ pub(crate) fn samples() -> Vec<(&'static str, ReviewDoc)> {
         ("whole-copy", whole_copy()),
         ("dvd-copy", dvd_copy()),
         ("tracks", tracks()),
-        ("file-there", page::file_there(0, Some("2160p 2"), Some(DAY + 30 * 86_400))),
+        ("file-there", file_there()),
         ("damaged", page::damaged(1, json!(["verify_failed", "read_errors"]))),
         ("everything", everything()),
         ("nothing-asked", nothing_asked()),
@@ -304,6 +304,15 @@ fn tracks() -> ReviewDoc {
     doc
 }
 
+/// A file where the movie goes. It is from December 2026, the only month that the clock of the app's samples knows.
+fn file_there() -> ReviewDoc {
+    let mut doc = page::file_there(0, Some("2160p 2"), Some(DAY + 30 * 86_400));
+    let in_the_way = doc.titles[0].items.iter_mut().find(|item| item.kind == ItemKind::Collision);
+    let file = FileThere { bytes: 58_300_000_000, modified_unix: DAY - 20 * 86_400 };
+    in_the_way.expect("the file in the way").file = Some(file);
+    doc
+}
+
 /// Every kind of question at once but for the movie, which is known: two folders, two versions with a doubt about the
 /// sound and the subtitles of each, a file where the first one goes, and a second one that may be damaged.
 fn everything() -> ReviewDoc {
@@ -521,7 +530,7 @@ fn as_offered(item: &mut Item, final_path: Option<&str>) {
             let path = final_path.expect("a path that a file can be at");
             item.path = Some(path.to_string());
             item.second_path = Some(path.replace(".mkv", " 2.mkv"));
-            item.file = Some(FileThere { bytes: 58_300_000_000, modified_unix: DAY - 200 * 86_400 });
+            item.file.get_or_insert(FileThere { bytes: 58_300_000_000, modified_unix: DAY - 200 * 86_400 });
         }
         // Only a track that stands as one of the further kinds offers that word.
         ItemKind::Subtitle => item.answers.retain(|word| word != "special" || item.stands == "special"),
