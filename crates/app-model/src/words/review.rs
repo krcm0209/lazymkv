@@ -71,10 +71,10 @@ pub const UNKNOWN_QUESTION: &str = "This disc has a question that this app does 
 
 /// Beside a movie or show: opens its page in the browser.
 pub const LOOK_IT_UP: &str = "Look it up";
-/// The same for a screen reader.
-pub const LOOK_UP_READS: &str = "Look up {title}, {year}, in your browser";
+/// The same for a screen reader. The words that are seen are in it, or nobody could press the button by saying them.
+pub const LOOK_UP_READS: &str = "Look it up: {title}, {year}, in your browser";
 /// The same where TMDb has no year.
-pub const LOOK_UP_READS_BARE: &str = "Look up {title} in your browser";
+pub const LOOK_UP_READS_BARE: &str = "Look it up: {title}, in your browser";
 /// Under the sign, after [`IS_ANOTHER_MOVIE`].
 pub const WHY_ANOTHER_MOVIE: &str = "You said that it is another movie. Search for it by name.";
 /// The search under the list.

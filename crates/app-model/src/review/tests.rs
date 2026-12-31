@@ -421,9 +421,9 @@ fn each_movie_says_what_it_is() {
     };
     let addresses = looks_up(&asked);
     assert_eq!(addresses[0].0, "https://www.themoviedb.org/movie/900001");
-    assert_eq!(addresses[0].1, "Look up Seven Quiet Kettles, 1994, in your browser");
+    assert_eq!(addresses[0].1, "Look it up: Seven Quiet Kettles, 1994, in your browser");
     assert_eq!(addresses[1].0, "https://www.themoviedb.org/tv/900002");
-    assert_eq!(addresses[3].1, "Look up Kettles at Sea in your browser");
+    assert_eq!(addresses[3].1, "Look it up: Kettles at Sea, in your browser");
     // Only such letters are in an address that the app opens (`platform::links`).
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-._~:/+%".contains(letter);
     assert!(addresses.iter().all(|(address, _)| address.chars().all(is_plain)));
@@ -493,7 +493,7 @@ fn a_movie_from_a_search_keeps_its_name() {
         let line = (answers[0].word.as_str(), answers[0].head.as_str(), answers[0].more.as_deref(), answers[0].chosen);
         assert_eq!(line, ("movie 900010", "Paper Lighthouse", Some("2001, movie."), true));
         let reads = answers[0].look_up_reads.as_deref();
-        assert_eq!(reads, Some("Look up Paper Lighthouse, 2001, in your browser"));
+        assert_eq!(reads, Some("Look it up: Paper Lighthouse, 2001, in your browser"));
         assert_eq!(asked.your_answer, "Your answer: this is the movie Paper Lighthouse from 2001.");
         assert_eq!(page.sign().small, "Paper Lighthouse · question 1 of 1");
         // Once another one is picked, nothing is left of it.

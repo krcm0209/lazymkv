@@ -78,8 +78,8 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Text | When |
 |---|---|
 | Look it up | beside each movie or show; opens its page on themoviedb.org in your browser |
-| Look up {title}, {year}, in your browser | a screen reader says this for that button |
-| Look up {title} in your browser | the same, for one without a year |
+| Look it up: {title}, {year}, in your browser | a screen reader says this for that button |
+| Look it up: {title}, in your browser | the same, for one without a year |
 | You said that it is another movie. Search for it by name. | above the list, after "It is another movie." |
 | Not in the list? Search by name | above the search |
 | Search by name | in its place, when there is nothing to pick from |

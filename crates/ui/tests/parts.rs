@@ -1060,7 +1060,8 @@ fn track() -> Group {
 }
 
 const ADDRESSES: [&str; 2] = ["https://example.org/seven-quiet-kettles", "https://example.org/kettles"];
-const LOOK_UPS: [&str; 2] = ["Look up Seven Quiet Kettles, 1994, in your browser", "Look up Kettles in your browser"];
+const LOOK_UPS: [&str; 2] =
+    ["Look it up: Seven Quiet Kettles, 1994, in your browser", "Look it up: Kettles, in your browser"];
 
 /// The answer with the button that looks it up, the one at this place in [`ADDRESSES`].
 fn with_look_up(answer: AnswerLine, at: usize) -> AnswerLine {
