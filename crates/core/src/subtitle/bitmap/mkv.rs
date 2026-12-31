@@ -1,7 +1,7 @@
 //! The Matroska reader of evidence.mks (design part 10.3, [OCR-2]): the EBML (Extensible Binary Meta Language)
-//! syntax of the subtitle-only file mkvmerge writes, read for one subtitle track's blocks with their content encoding
-//! (K1: zlib, or header stripping) undone, and the VobSub idx header of its CodecPrivate. A pure function of bytes
-//! (RP19).
+//! syntax of the subtitle-only file that ffmpeg writes (mkvmerge in an older job and in phase 0's recordings), read
+//! for one subtitle track's blocks with their content encoding (K1: zlib, as mkvmerge stored them, or header
+//! stripping) undone, and the VobSub idx header of its CodecPrivate. A pure function of bytes (RP19).
 
 use crate::subtitle::bitmap::{SubCodec, CODEC_PGS, CODEC_VOBSUB};
 

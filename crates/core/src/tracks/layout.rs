@@ -1,6 +1,6 @@
 //! Track metadata in the final file (design spec 8.10): the file's tracks in order (video as the scan lists it,
 //! audio in 8.6's order, subtitles by language and each language's forced, regular, SDH: the what-to-keep design, part
-//! 9.2), each with its language tag and name and the flags `mkvmerge` sets (default, forced, hearing-impaired,
+//! 9.2), each with its language tag and name and the flags `ffmpeg` sets (default, forced, hearing-impaired,
 //! original, and on a sound track commentary and visual-impaired: the same design, part 9.4), every default flag
 //! explicit, the default-subtitle rule, and chapters kept. Pure (RP19): it reads the scan's title and the decisions of
 //! Tasks 8 (audio) and 10 (subtitles). Written from the spec (RP20). Task 12's `verify_final` checks a partial file
@@ -193,7 +193,8 @@ pub fn default_subtitle(
 
 /// A stream's language tag: None for a stream with no language as 8.6 "Languages" defines it ("A stream with no code or
 /// `und`"; an empty code or "-" counts as no code), else its code. Independent of Task 8's grouping by
-/// `lang::is_no_language`: "zxx", "mul" and "mis" are ISO 639-2 codes `mkvmerge` accepts, and they keep their tag.
+/// `lang::is_no_language`: "zxx", "mul" and "mis" are ISO 639-2 codes that a Matroska file can hold, and they keep
+/// their tag.
 pub(crate) fn language_tag(code: Option<&str>) -> Option<String> {
     match code {
         None => None,
