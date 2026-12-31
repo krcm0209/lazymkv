@@ -9,6 +9,9 @@
 //! 5. another document, for the movie or show that the answers name;
 //! 6. a show, which the text window asks about for now (RP-R9).
 //!
+//! Answers that replace a file go out only after a last look: the press asks for the document, and if it is the one
+//! that the last page was made with, that press sends them (RP-E47).
+//!
 //! A way back goes past none of it: the answers stay, and the gate stands before the next way forward.
 
 use lazymkv_core::lookup::tmdb::TmdbKind;
@@ -17,7 +20,7 @@ use lazymkv_core::review_doc::{HeldAs, ReviewWith, FOLDER_ID, IDENTITY_ID};
 use lazymkv_core::review_flow::{Does, Field, Flow, Missing, Question, QuestionId, COPIED_ID};
 use lazymkv_core::review_words;
 
-use super::{End, Failed, Goal, Kind, Out, Second, Talk, What, Why, BY_ITSELF};
+use super::{Comes, End, Failed, Goal, Kind, Out, Second, Talk, What, Why, BY_ITSELF};
 use crate::review::versions::version_word;
 use crate::review::{choice_of, given, question_of, title_with, with_known_answers, Notice, Step};
 use crate::words::review as text;
@@ -30,10 +33,10 @@ struct Problem {
 }
 
 impl Talk {
-    /// Goes to `goal`, as far as the gate lets it. `is_pressed`: somebody pressed a button at this moment. Else the
-    /// document has come that such a press waited for. Then the answers are not sent, and another document is asked for
-    /// only so many times.
-    pub(super) fn passes(&mut self, goal: Goal, is_pressed: bool, out: &mut Out) -> Option<End> {
+    /// Goes to `goal`, as far as the gate lets it. If a document has come that a press waited for, another one is asked
+    /// for only so many times, and the answers are sent only after the last look.
+    pub(super) fn passes(&mut self, goal: Goal, comes: Comes, out: &mut Out) -> Option<End> {
+        let is_pressed = comes == Comes::Pressed;
         if self.flow.is_none() || goal == Goal::Stay {
             return None;
         }
@@ -49,7 +52,11 @@ impl Talk {
             return None;
         }
         if is_pressed && !out.away && self.is_old() {
-            let why = if self.wish().is_some() { Why::Wish } else { Why::Changed };
+            let why = match self.wish() {
+                Some(_) => Why::Wish,
+                None if goal == Goal::Send && self.replaces() => Why::LastLook,
+                None => Why::Changed,
+            };
             self.asks(why, goal, out);
             return None;
         }
@@ -74,8 +81,8 @@ impl Talk {
         match goal {
             Goal::Stay => {}
             Goal::Next => self.goes_on(),
-            Goal::Send if is_pressed => self.sends_answers(out),
-            Goal::Send => self.arrives(Step::LookItOver),
+            Goal::Send if comes == Comes::Waited => self.arrives(Step::LookItOver),
+            Goal::Send => self.sends_answers(comes, out),
             Goal::To(step) => self.arrives(step),
         }
         None
@@ -258,8 +265,13 @@ impl Talk {
         Some(flow)
     }
 
-    /// Sends the answers, from the last page (RP-R8).
-    fn sends_answers(&mut self, out: &mut Out) {
+    /// Whether the answers replace a file. Those that delete the copy need a yes too, and are never sent.
+    fn replaces(&self) -> bool {
+        self.questions().iter().flat_map(|question| &question.fields).any(needs_a_yes)
+    }
+
+    /// Sends the answers, from the last page (RP-R8). Where they replace a file, the last look comes first.
+    fn sends_answers(&mut self, comes: Comes, out: &mut Out) {
         if let Some(step) = self.first_unseen(&Step::LookItOver) {
             self.goes_to(step);
             return;
@@ -271,6 +283,7 @@ impl Talk {
             let _ = last.accept(IDENTITY_ID);
         }
         match last.approval() {
+            Ok(_) if self.replaces() && comes != Comes::Looked => self.asks(Why::LastLook, Goal::Send, out),
             Ok(payload) => self.sends(Kind::Answers, payload, out),
             Err(refusal) => {
                 let sentence = says(flow, &refusal);
@@ -317,7 +330,7 @@ impl Talk {
                 self.agreed.insert(field.clone());
                 let goal = self.sure.take()?.goal;
                 self.is_another = true;
-                self.passes(goal, true, out)
+                self.passes(goal, Comes::Pressed, out)
             }
         }
     }

@@ -44,6 +44,7 @@ fn a_second_press_is_no_yes_to_the_next_file() {
     assert!(!desk.is_sure());
     desk.press(Press::Open(Step::LookItOver));
     desk.press(Press::Send);
+    desk.comes(&two_files());
     let collisions = desk.last().payload["overrides"]["collision"].as_array().unwrap().clone();
     assert_eq!(collisions.iter().filter(|answer| answer["action"] == json!("replace")).count(), 2);
 }

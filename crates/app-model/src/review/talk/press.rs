@@ -8,7 +8,7 @@ use lazymkv_core::review_words;
 
 use super::gate::says;
 use super::page::NoClock;
-use super::{End, Goal, Out, Talk, Wants, What};
+use super::{Comes, End, Goal, Out, Talk, Wants, What};
 use crate::review::movie::{address, word_of, SEARCH};
 use crate::review::versions::name_in;
 use crate::review::{choice_of, chosen, given, list, path_of, typed_version, Group, Press, Step};
@@ -56,10 +56,12 @@ impl Talk {
                 self.goes_back();
                 None
             }
-            Press::Next if self.can_go_on(out) && self.at != Step::LookItOver => self.passes(Goal::Next, true, out),
+            Press::Next if self.can_go_on(out) && self.at != Step::LookItOver => {
+                self.passes(Goal::Next, Comes::Pressed, out)
+            }
             Press::Send if self.can_go_on(out) => {
                 let goal = if self.at == Step::LookItOver { Goal::Send } else { Goal::To(Step::LookItOver) };
-                self.passes(goal, true, out)
+                self.passes(goal, Comes::Pressed, out)
             }
             Press::Delete if self.can_go_on(out) && self.flow.is_some() => {
                 self.asks_second(What::Delete { by_answers: false, preview: None, found: None }, Goal::Stay, out);
@@ -134,7 +136,7 @@ impl Talk {
         // Nothing was said yes to, so what the second question was about is asked again.
         self.closes_second(out);
         if place > here {
-            return self.passes(Goal::To(step), true, out);
+            return self.passes(Goal::To(step), Comes::Pressed, out);
         }
         self.stays();
         self.goes_to(step);

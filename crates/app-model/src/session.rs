@@ -1926,7 +1926,7 @@ mod tests {
         app.does(review::Press::Next);
         let before = app.review().expect("the page is open");
         app.on(Event::PageShown(Page::Help));
-        assert_eq!(app.on(Event::OpenReview(doc.job.clone())), [Command::ShowPage(Page::Review)]);
+        app.opens(&doc);
         assert_eq!(app.review().expect("the page is open").body, before.body);
         // The window shows the page of a conversation that is over: there is nothing on it.
         let mut app = App::reviewing(&docs);

@@ -1,8 +1,9 @@
 //! Tests of the conversation. The samples are the engine's answers, and each request is read as the engine reads it.
-//! What the engine does by itself, and what can go wrong, is in `engine.rs`; which page a press was made on is in
-//! `pages.rs`; what goes at random is in `random.rs`.
+//! What the engine does by itself, and what can go wrong, is in `engine.rs`; a file in the way that is another one now
+//! is in `files.rs`; which page a press was made on is in `pages.rs`; what goes at random is in `random.rs`.
 
 mod engine;
+mod files;
 mod pages;
 mod random;
 
@@ -1199,7 +1200,8 @@ fn replacing_asks_first() {
     desk.next();
     assert_eq!(desk.step(), Step::LookItOver);
     desk.press(Press::Send);
-    assert_eq!(desk.kinds(), ["review", "review_action"]);
+    desk.comes(&document("file-there"));
+    assert_eq!(desk.kinds(), ["review", "review", "review_action"]);
     assert_eq!(desk.last().payload["overrides"]["collision"][0]["action"], json!("replace"));
 }
 
@@ -1247,7 +1249,10 @@ fn later_and_back() {
         let count = desk.kinds().len();
         desk.press(Press::Later);
         desk.open(&first);
-        assert_eq!((desk.page(), desk.kinds().len()), (before.clone(), count));
+        // A file is in the way there, so it is looked at anew.
+        assert_eq!(desk.kinds().len(), count + 1);
+        desk.comes(&a_moment_later(&first));
+        assert_eq!(desk.page(), before);
     }
     // The other tracks stay folded open, and another page of the window hides this one.
     desk.reviews.hide();
@@ -1258,8 +1263,9 @@ fn later_and_back() {
     let Body::Question(Asked { folded: Some(folded), .. }) = &before.body else { panic!("other tracks") };
     assert!(folded.is_open);
     desk.reviews.hide();
+    let count = desk.kinds().len();
     desk.open(&second);
-    assert_eq!(desk.page(), before);
+    assert_eq!((desk.page(), desk.kinds().len()), (before, count));
 }
 
 #[test]

@@ -24,7 +24,7 @@ impl Talk {
     /// Whether `press` counts if it was made on the page `page` (P28, P30).
     pub(super) fn takes(&self, page: u64, press: &Press) -> bool {
         match press {
-            Press::Next | Press::Send | Press::Delete | Press::Sure(_) => page == self.number(),
+            Press::Next | Press::Send | Press::Again | Press::Delete | Press::Sure(_) => page == self.number(),
             // The word of a folder is its place in the document's list (P30).
             Press::Choose { .. } => page == self.number(),
             Press::Open(step) if self.is_later(step) => page == self.number(),
@@ -124,8 +124,10 @@ impl Talk {
     }
 
     /// Whatever a press waits for a document for, the page does not go there any more: the user did something else.
+    /// Neither does "Try again" for one that did not come.
     pub(super) fn stays(&mut self) {
         self.document.iter_mut().for_each(|document| document.goal = Goal::Stay);
+        self.failed.iter_mut().for_each(|failed| failed.goal = Goal::Stay);
     }
 
     // ---- What is on the page ----

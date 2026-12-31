@@ -10,8 +10,8 @@
 //! Which event leads to which request:
 //!
 //! - `review`, the document:
-//!   - The page of a disc opens, for the first time, after the job changed, or while the one that was asked for has not
-//!     come.
+//!   - The page of a disc opens, for the first time, after the job changed, while the one that was asked for has not
+//!     come, or where the one in hand names a file that is in the way.
 //!   - The job's line differs from the one that the document was made with, or a connection is new. That is counted: at
 //!     most [`BY_ITSELF`] times until the user presses something. While the page is hidden or somebody types it waits
 //!     for the next press.
@@ -19,6 +19,8 @@
 //!   - Next, a later line of the list, or the button that sends, when an answer needs another document. A document
 //!     that the engine did not make is asked for once. Where the press waited for one document, and the guess that it
 //!     takes then needs another one, that is counted as above.
+//!   - The button that sends, or "Replace it" at the question that came after it, where the answers replace a file: is
+//!     it still the one that the page showed?
 //!   - The answers or the deletion were refused with `out_of_date`.
 //!   - The answers, the deletion or a search were refused with `answered_already`, while the job's line says that the
 //!     disc still waits (P26).
@@ -26,13 +28,15 @@
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
 //!   connection while it is open.
 //! - `discard`: "Delete" at that question.
-//! - `review_action`: the button that sends, or "Replace it" at the question that came after that button.
+//! - `review_action`: the button that sends, or "Replace it" at the question that came after that button. Where the
+//!   answers replace a file, the document that this press asked for, if it is the same one.
 //! - Once more a `review` or an `identity_search` that was refused as `busy`, 3 seconds later and one time, and the
 //!   `review` that "Try again" stands beside. Never one of the two that change something.
 //!
-//! Every other event leads to none. So a press sends at most one `review_action` or `discard`, and neither an answer
-//! of the engine nor its news leads to one. What an answer leads to by itself ends: with the second refusal as `busy`,
-//! with the document after `out_of_date` or `answered_already`, or with the count.
+//! Every other event leads to none. So a press sends at most one `review_action` or `discard`. No news of the engine
+//! leads to one, and of its answers only the document that such a press waits for. What an answer leads to by itself
+//! ends: with the second refusal as `busy`, with the document after `out_of_date` or `answered_already`, or with the
+//! count.
 //!
 //! Each page has a number, and what the user does carries that of the page on which they did it ([`Did`]).
 //!
@@ -73,11 +77,12 @@ const BY_ITSELF: u8 = 3;
 /// older one than the page that is shown when it comes (P28).
 ///
 /// What leads on, sends or deletes counts only on the page that is shown: Next, a later line of the list, the button
-/// that sends, "Delete this copy", and both buttons of a second question. Else a second press would say yes to a
-/// question that came in between, which can look the same. So does an answer, since the word of a folder is its place
-/// in the document's list (P30). The rest counts at the same place of the same disc. So a text stays that was typed
-/// while a new document came, and none goes to another question or another disc. Leaving the page costs nothing, and
-/// counts wherever on that disc it was pressed. What the page says of the disc stays until a press on that very page.
+/// that sends, "Try again", "Delete this copy", and both buttons of a second question. Else a second press would say
+/// yes to a question that came in between, which can look the same. So does an answer, since the word of a folder is
+/// its place in the document's list (P30). The rest counts at the same place of the same disc. So a text stays that was
+/// typed while a new document came, and none goes to another question or another disc. Leaving the page costs nothing,
+/// and counts wherever on that disc it was pressed. What the page says of the disc stays until a press on that very
+/// page.
 ///
 /// That the second click of a double click does not count is the window's part. The page can be drawn anew between the
 /// two, and then that click is on the new page, and has its number.
@@ -290,6 +295,19 @@ enum Why {
     Wish,
     /// The answers were made with an old one.
     OutOfDate,
+    /// The answers replace a file, and go out if it is still the one that the last page was made with (RP-E47).
+    LastLook,
+}
+
+/// What brings the conversation to the gate.
+#[derive(Clone, Copy, PartialEq)]
+enum Comes {
+    /// Somebody pressed a button at this moment.
+    Pressed,
+    /// The document has come that such a press waited for.
+    Waited,
+    /// The same, and it was the last look before the answers go out: the files are those that the last page showed.
+    Looked,
 }
 
 /// A document that did not come.

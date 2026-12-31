@@ -3,12 +3,14 @@
 
 use lazymkv_core::ipc::JobSummary;
 use lazymkv_core::refusal::RefusalCode;
-use lazymkv_core::review_doc::{HeldAs, IdentityCandidate, ReviewDoc, DOC_FORMAT, IDENTITY_ID};
+use lazymkv_core::review_doc::{HeldAs, IdentityCandidate, ItemKind, ReviewDoc, DOC_FORMAT, IDENTITY_ID};
 use lazymkv_core::review_flow::{Flow, QuestionId};
 use lazymkv_core::review_words;
 use serde_json::{json, Value};
 
-use super::{Document, End, Failed, Goal, Kind, Line, Out, Sent, Step, Talk, Turn, Waits, What, Why, BY_ITSELF};
+use super::{
+    Comes, Document, End, Failed, Goal, Kind, Line, Out, Sent, Step, Talk, Turn, Waits, What, Why, BY_ITSELF,
+};
 use crate::incoming::Refused;
 use crate::review::movie::{found_nothing, SEARCH};
 use crate::review::Notice;
@@ -53,6 +55,15 @@ impl Talk {
             self.asks(why, Goal::Stay, out);
         }
         self.renews(out);
+        // Neither the job's line nor the stamp tells when another file has the place of one in the way (RP-E47).
+        if self.has_a_file_in_the_way() && !self.waits() && !out.away {
+            self.asks(Why::Changed, Goal::Stay, out);
+        }
+    }
+
+    fn has_a_file_in_the_way(&self) -> bool {
+        let mut titles = self.flow.iter().flat_map(|flow| &flow.doc().titles);
+        titles.any(|title| title.items.iter().any(|item| item.kind == ItemKind::Collision))
     }
 
     /// Asks for the document after a press, if the one in hand is an old one.
@@ -173,7 +184,7 @@ impl Talk {
 
         let is_told = match asked.why {
             Why::OutOfDate => true,
-            Why::Changed => !is_the_same || lost,
+            Why::Changed | Why::LastLook => !is_the_same || lost,
             Why::Wish => false,
         };
         if is_told {
@@ -193,12 +204,15 @@ impl Talk {
         let is_new_here = new.iter().any(|id| self.at == Step::Question(id.clone()));
         match (asked.why, first) {
             // Nobody is taken away from what they write.
-            (Why::Changed | Why::OutOfDate, Some(_)) if self.is_typing() => self.goes_to(self.at.clone()),
-            (Why::Changed | Why::OutOfDate, Some(first)) => self.goes_to(first),
+            (Why::Changed | Why::OutOfDate | Why::LastLook, Some(_)) if self.is_typing() => {
+                self.goes_to(self.at.clone());
+            }
+            (Why::Changed | Why::OutOfDate | Why::LastLook, Some(first)) => self.goes_to(first),
             (Why::Wish, _) if is_new_here => self.goes_to(self.at.clone()),
             // The press was not about the question that opened in place of the one that is gone.
             _ if is_gone || self.sure.is_some() => {}
-            _ => return self.passes(asked.goal, false, out),
+            (Why::LastLook, None) if !is_told => return self.passes(asked.goal, Comes::Looked, out),
+            _ => return self.passes(asked.goal, Comes::Waited, out),
         }
         None
     }

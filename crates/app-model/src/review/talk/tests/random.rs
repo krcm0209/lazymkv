@@ -85,6 +85,17 @@ impl Before {
     }
 }
 
+/// Where the document is that a press asked for before it sends: the answers replace a file, and it may be another one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum LastLook {
+    /// No press waits for one.
+    #[default]
+    None,
+    OnItsWay,
+    /// It did not come, and "Try again" asks for it.
+    Failed,
+}
+
 /// What a page is about. Two pages with one number would be the same in this.
 #[derive(Clone, Debug, PartialEq)]
 struct About {
@@ -112,12 +123,17 @@ struct Watcher {
     replaced: BTreeSet<String>,
     /// The last page, while nothing but second questions came after it.
     last: Option<Last>,
+    last_look: LastLook,
+    /// The document that came in this step is the one that was there.
+    is_the_same: bool,
     /// The second question came from "Delete this copy", and not from the answers.
     by_button: bool,
     /// An answer of the user went with a document since the last press.
     is_owed: bool,
     /// The disc is another one since the last press, or the engine said so.
     is_different: bool,
+    /// The engine said so, and no document has come since. A press does not change that.
+    is_out_of_date: bool,
     talks: usize,
     documents: usize,
     pages: BTreeMap<u64, About>,
@@ -190,7 +206,7 @@ impl Watcher {
             Press::Sure(false) => {
                 is_shown && matches!(page.body, Body::Sure(_)) && (page.offers(press) || !before.is_live)
             }
-            Press::Next | Press::Sure(true) | Press::Choose { .. } => is_shown && page.offers(press),
+            Press::Next | Press::Again | Press::Sure(true) | Press::Choose { .. } => is_shown && page.offers(press),
             Press::Open(step) if is_later(page, step) => is_shown && page.offers(press),
             _ => then.talk == now.talk && then.step == now.step && page.offers(press),
         }
@@ -202,6 +218,7 @@ impl Watcher {
         self.sent = desk.sent.len();
         assert!(sent.is_empty() || desk.link == Link::Live, "nobody is there to hear it: {:?}", self.steps);
 
+        self.is_the_same = false;
         // What the user did.
         let mut counted = None;
         match happened {
@@ -238,7 +255,51 @@ impl Watcher {
         self.takes_what_was_taken(desk);
         self.holds_the_answers(desk);
         self.holds_what_was_sent(desk, before, counted, &sent);
+        self.follows_the_last_look(desk, before, happened, counted, &sent);
         self.sees(desk);
+    }
+
+    /// Whether `press`, made on `page`, is one that sends the answers: from the last page, or from the question whether
+    /// a file is replaced that followed it.
+    fn sends(&self, page: &ReviewPage, press: &Press) -> bool {
+        let is_last = matches!(page.body, Body::Last(_)) && *press == Press::Send;
+        let is_file = matches!(&page.body, Body::Sure(sure) if sure.yes == "Replace it");
+        is_last || (is_file && *press == Press::Sure(true) && self.last.is_some())
+    }
+
+    /// Whether a press waits after this step for the document that comes before the answers go out.
+    fn follows_the_last_look(
+        &mut self,
+        desk: &Desk,
+        before: &Before,
+        happened: &Happened,
+        counted: Option<&Press>,
+        sent: &[Sent],
+    ) {
+        let asks = sent.iter().any(|sent| sent.kind == "review");
+        let is_waiting = desk.talk().document.is_some();
+        self.last_look = match (happened, counted, self.last_look) {
+            // It has come, or was refused. The first `busy` is asked once more.
+            (Happened::Answered { sent, answer, is_awaited: true }, ..) if sent.kind == "review" => match answer {
+                Ok(_) => LastLook::None,
+                Err(_) if is_waiting || self.last_look == LastLook::None => self.last_look,
+                Err(_) => LastLook::Failed,
+            },
+            (_, Some(Press::Again), LastLook::Failed) if asks => LastLook::OnItsWay,
+            (_, Some(Press::Fold | Press::Play { .. } | Press::CopyPath(_) | Press::ShowFolder(_)), look) => look,
+            (_, Some(Press::LookUp(_) | Press::ToFolders), look) => look,
+            (_, Some(press), _) => {
+                let page = before.page.as_ref().expect("somebody pressed a button on it");
+                match asks && self.sends(page, press) {
+                    true => LastLook::OnItsWay,
+                    false => LastLook::None,
+                }
+            }
+            _ if desk.link != Link::Live => LastLook::None,
+            // Another one was asked for, after news.
+            (_, None, LastLook::Failed) if asks => LastLook::None,
+            (_, None, look) => look,
+        };
     }
 
     fn pressed(&mut self, desk: &Desk, before: &Before, number: u64, press: &Press) {
@@ -333,7 +394,9 @@ impl Watcher {
             Ok(value) => value,
             Err(refused) => {
                 let says_so = [RefusalCode::OutOfDate, RefusalCode::AnsweredAlready];
-                self.is_different |= refused.code.is_some_and(|code| says_so.contains(&code));
+                if refused.code.is_some_and(|code| says_so.contains(&code)) {
+                    (self.is_different, self.is_out_of_date) = (true, true);
+                }
                 return;
             }
         };
@@ -353,8 +416,9 @@ impl Watcher {
         // When it was asked for makes no other document of it.
         let (stamp, aside_until_unix) = (doc.stamp.clone(), doc.aside_until_unix);
         let is_the_same = ReviewDoc { stamp, aside_until_unix, ..flow.doc().clone() } == doc;
+        self.is_the_same = is_the_same;
         self.documents += usize::from(!is_the_same);
-        self.is_different |= !is_the_same;
+        self.is_different |= !is_the_same || std::mem::take(&mut self.is_out_of_date);
         let before = users(flow);
         // What goes with a movie that the user picked themself is not told of (P29).
         let is_of_another = matches!(&sent.request, Request::Review { with, .. } if with != flow.asked());
@@ -444,11 +508,29 @@ impl Watcher {
         assert!(final_ones.len() <= 1, "{steps:?}");
         let Some(sent) = final_ones.first() else { return };
         let page = before.page.as_ref().expect("nobody sees it");
-        let counted = counted.unwrap_or_else(|| panic!("{} is sent by itself: {steps:?}", sent.kind));
-        // It is a press that sends it, on a button that is there.
-        assert!(page.offers(counted), "{steps:?}");
         let flow = self.flow();
+        // A file is replaced only with a document that has just come: a press that sends asked for it, and it is the
+        // one that the last page was made with.
+        let collisions = sent.payload["overrides"]["collision"].as_array().cloned().unwrap_or_default();
+        let replaced: Vec<&Value> = collisions.iter().filter(|answer| answer["action"] == json!("replace")).collect();
+        if !replaced.is_empty() {
+            assert!(counted.is_none() && self.last_look == LastLook::OnItsWay, "nobody looked: {steps:?}");
+            assert!(self.is_the_same && matches!(page.body, Body::Last(_)), "another one is there: {steps:?}");
+            self.holds_the_answers_sent(desk, sent);
+            for answer in &replaced {
+                let items = flow.doc().titles.iter().flat_map(|title| &title.items);
+                let mut files = items.filter(|item| item.kind == ItemKind::Collision);
+                let of_it = files.find(|item| item.path.as_deref() == answer["path"].as_str()).expect("a file");
+                assert!(self.replaced.contains(&of_it.id), "a file without a yes: {steps:?}");
+            }
+            self.tally.replacements += replaced.len();
+            self.tally.answers += 1;
+            return;
+        }
 
+        // Else it is a press that sends it, on a button that is there.
+        let counted = counted.unwrap_or_else(|| panic!("{} is sent by itself: {steps:?}", sent.kind));
+        assert!(page.offers(counted), "{steps:?}");
         if sent.kind == "discard" {
             let Body::Sure(sure) = &page.body else { panic!("a deletion without a question: {steps:?}") };
             assert_eq!((counted, sure.yes), (&Press::Sure(true), "Delete"), "a deletion without a yes: {steps:?}");
@@ -473,15 +555,20 @@ impl Watcher {
             return;
         }
 
-        // The answers go out from the last page, or from the question whether a file is replaced that followed it.
-        let is_last = matches!(page.body, Body::Last(_)) && *counted == Press::Send;
-        let is_file = matches!(&page.body, Body::Sure(sure) if sure.yes == "Replace it");
-        assert!(is_last || (is_file && *counted == Press::Sure(true)), "{counted:?}: {steps:?}");
+        assert!(self.sends(page, counted), "{counted:?}: {steps:?}");
+        self.holds_the_answers_sent(desk, sent);
+        self.tally.answers += 1;
+    }
+
+    /// The answers that go out are what was pressed and typed, and what the last page said.
+    fn holds_the_answers_sent(&self, desk: &Desk, sent: &Sent) {
+        let (steps, flow) = (&self.steps, self.flow());
         let shown = self.last.as_ref().unwrap_or_else(|| panic!("nobody saw what will happen: {steps:?}"));
         assert_eq!(shown.missing, None, "{steps:?}");
-        // They are what was pressed and typed, and what the page said.
         let is_asked = |at: &String| field(flow, at).is_some();
-        assert!(!self.names.keys().any(is_asked), "{:?} was not taken: {steps:?}", self.names);
+        // A name stays where the copy lacks the video by now, so that its row has no answers.
+        let takes_a_name = |at: &String| field(flow, at).is_some_and(|(_, asked)| version(&asked).is_some());
+        assert!(!self.names.keys().any(takes_a_name), "{:?} was not taken: {steps:?}", self.names);
         let is_open = self.search_counts && address(&self.search).is_some() && is_asked(&IDENTITY_ID.to_string());
         assert!(!is_open, "an address was not taken: {steps:?}");
         let mut all = flow.clone();
@@ -492,18 +579,6 @@ impl Watcher {
         let nothing = BTreeMap::new();
         let view = desk.talk().view(&SampleClock).expect("it has a document");
         assert_eq!(*shown, last(&View { flow, typed: &nothing, at: &Step::LookItOver, ..view }), "{steps:?}");
-
-        let mut replacements = 0;
-        let collisions = sent.payload["overrides"]["collision"].as_array().cloned().unwrap_or_default();
-        for answer in collisions.iter().filter(|answer| answer["action"] == json!("replace")) {
-            let items = flow.doc().titles.iter().flat_map(|title| &title.items);
-            let mut files = items.filter(|item| item.kind == ItemKind::Collision);
-            let of_it = files.find(|item| item.path.as_deref() == answer["path"].as_str()).expect("a file");
-            assert!(self.replaced.contains(&of_it.id), "a file without a yes: {steps:?}");
-            replacements += 1;
-        }
-        self.tally.answers += 1;
-        self.tally.replacements += replacements;
     }
 
     /// An end is only what the engine said.
@@ -582,12 +657,7 @@ fn changed(doc: &ReviewDoc, dice: &mut Dice) -> ReviewDoc {
         let title = dice.below(doc.titles.len());
         match dice.below(9) {
             0 => doc.titles[title].missing_from_copy ^= true,
-            1 => {
-                let mut items = doc.titles.iter_mut().flat_map(|title| &mut title.items);
-                if let Some(file) = items.find_map(|item| item.file.as_mut()) {
-                    file.bytes += 1;
-                }
-            }
+            1 => puts_another_file(&mut doc),
             2 if !doc.points.is_empty() => {
                 let at = dice.below(doc.points.len());
                 doc.points.remove(at);
@@ -612,9 +682,18 @@ fn changed(doc: &ReviewDoc, dice: &mut Dice) -> ReviewDoc {
     doc
 }
 
-/// What the engine answers to `sent`. `doc` is its present document of the job.
-fn answer(sent: &Sent, doc: &mut ReviewDoc, dice: &mut Dice) -> Result<Value, Refused> {
-    if dice.one_in(6) {
+/// Another file has the place of the one in the way. Nothing else tells of it, the stamp neither.
+fn puts_another_file(doc: &mut ReviewDoc) {
+    let mut items = doc.titles.iter_mut().flat_map(|title| &mut title.items);
+    if let Some(file) = items.find_map(|item| item.file.as_mut()) {
+        file.bytes += 1;
+    }
+}
+
+/// What the engine answers to `sent`. `doc` is its present document of the job. `is_calm`: nothing happened to the
+/// disc, and nothing goes wrong.
+fn answer(sent: &Sent, doc: &mut ReviewDoc, is_calm: bool, dice: &mut Dice) -> Result<Value, Refused> {
+    if !is_calm && dice.one_in(6) {
         let places = [None, Some(IDENTITY_ID), Some(FOLDER_ID), Some("t01-00801 title"), Some("t02-00802"), Some("x")];
         // Those that end the conversation come more seldom.
         let ends = [RefusalCode::NotWaiting, RefusalCode::NoJob];
@@ -622,13 +701,15 @@ fn answer(sent: &Sent, doc: &mut ReviewDoc, dice: &mut Dice) -> Result<Value, Re
         let code = if ends.contains(&code) && !dice.one_in(4) { RefusalCode::OutOfDate } else { code };
         return Err(refused(code, *dice.pick(&places)));
     }
-    if dice.one_in(20) {
+    if !is_calm && dice.one_in(20) {
         return Ok(dice.pick(&[Value::Null, json!(7), json!({"results": [{}]}), json!({"bytes": "many"})]).clone());
     }
     match &sent.request {
         Request::Review { with, .. } => {
-            if dice.one_in(2) {
+            if !is_calm && dice.one_in(2) {
                 *doc = changed(doc, dice);
+            } else if !is_calm && dice.one_in(4) {
+                puts_another_file(doc);
             }
             // The engine counts it from the moment in which it is asked.
             doc.aside_until_unix = doc.aside_until_unix.map(|until| until + 1 + dice.below(9) as u64);
@@ -679,6 +760,15 @@ fn replaces_both(desk: &mut Desk, watcher: &mut Watcher, doc: &ReviewDoc) {
     }
 }
 
+/// Then a yes to both, up to the button that sends.
+fn sends_both(desk: &mut Desk, watcher: &mut Watcher) {
+    while desk.is_sure() || desk.step() != Step::LookItOver {
+        let press = if desk.is_sure() { Press::Sure(true) } else { Press::Next };
+        does(desk, watcher, press);
+    }
+    does(desk, watcher, Press::Send);
+}
+
 fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
     let mut dice = Dice(seed);
     let mut desk = Desk::with(std::slice::from_ref(&doc));
@@ -689,6 +779,10 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
     if name == TWO_FILES && seed % 2 == 0 {
         replaces_both(&mut desk, &mut watcher, &doc);
         open.clear();
+        if seed % 4 == 0 {
+            sends_both(&mut desk, &mut watcher);
+            open.push(desk.last().id);
+        }
     }
     let (right, wrong) = ("https://www.themoviedb.org/movie/900005", "https://example.org/movie/1");
     let texts = ["", " ", "Extended Cut", "Final", right, right, wrong, "Kettles"];
@@ -706,9 +800,12 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
         // And the disc changes at times just before the answers are sent, with an engine that does not say how.
         let is_last = matches!(&before.page, Some(ReviewPage { body: Body::Last(_), .. }));
         let is_late = is_last && before.is_live && open.is_empty() && dice.one_in(5);
+        // Answers that replace a file wait for a document. Often it comes at once.
+        let is_look = watcher.last_look == LastLook::OnItsWay && open.len() == 1 && !dice.one_in(4);
         let choice = match (looks_on, is_late) {
             (true, _) => 6 * usize::from(open.is_empty()),
             (_, true) => 6,
+            _ if is_look => 0,
             _ => dice.below(20),
         };
         let step = match choice {
@@ -716,9 +813,17 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
             0..=5 if before.is_live && !open.is_empty() => {
                 let id = open.remove(dice.below(open.len()));
                 let sent = desk.sent.iter().find(|sent| sent.id == id).unwrap().clone();
-                let answer = match is_last && sent.kind == "review" && dice.one_in(2) {
+                // It is the same one half of the time, else they would hardly ever go out. Or it differs in one thing.
+                let luck = if is_look { dice.below(6) } else { 5 };
+                match luck {
+                    3 => puts_another_file(&mut doc),
+                    4 => doc.titles[0].seconds = Some(600 + dice.below(9_000) as u32),
+                    _ => {}
+                }
+                let is_calm = luck < 5;
+                let answer = match is_last && !is_calm && sent.kind == "review" && dice.one_in(2) {
                     true => Err(refused(RefusalCode::NotSaved, None)),
-                    false => answer(&sent, &mut doc, &mut dice),
+                    false => answer(&sent, &mut doc, is_calm, &mut dice),
                 };
                 let step = match &answer {
                     Ok(_) => format!("{} is answered", sent.kind),
@@ -846,10 +951,15 @@ fn nothing_goes_wrong_by_chance() {
     let mut all = [0; 8];
     // Those with a file in the way, and the one whose copy can be deleted and its movie remembered, have the most to
     // lose.
-    let often = ["everything", "file-there", "copied-as-a-show", TWO_FILES];
+    let often = ["everything", "file-there", "copied-as-a-show"];
     let samples = FILES.iter().map(|(name, _)| (*name, document(name)));
     for (name, doc) in samples.chain([(TWO_FILES, two_files())]) {
-        let runs = if often.contains(&name) { 4 * RUNS } else { RUNS };
+        // Two yeses in a row, and a document after them that is the same one, come seldom.
+        let runs = match name {
+            TWO_FILES => 8 * RUNS,
+            _ if often.contains(&name) => 4 * RUNS,
+            _ => RUNS,
+        };
         for run in 0..runs {
             let Tally { answers, replacements, deletions, remembered, texts, lost, late, ends } =
                 converse(name, doc.clone(), run);
