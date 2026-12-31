@@ -1,12 +1,16 @@
-//! The two pieces of text a Windows process start is given besides its program (SC-2): the command line that
-//! `CommandLineToArgvW` splits back into the program and its arguments, and the environment block of
-//! `CREATE_UNICODE_ENVIRONMENT`. Pure, so every system compiles and tests them; `win::user_start` and `win::app` use
-//! them.
+//! The pieces of text a Windows process start is given besides its program: the command line that
+//! `CommandLineToArgvW` splits back into the program and its arguments, the environment block of
+//! `CREATE_UNICODE_ENVIRONMENT` (SC-2), and Explorer's command line, which Explorer splits by rules of its own
+//! (RP-R20). Pure, so every system compiles and tests them; `win::user_start` and `win::app` use the first two.
 
 /// The refusal of a NUL in the program or an argument: no command line can carry one.
 const NUL_IN_LINE: &str = "a NUL in the program or an argument";
 /// The refusal of a double quote in the program: its quotes are taken as they stand, with no escape.
 const QUOTE_IN_PROGRAM: &str = "a double quote in the program";
+/// The refusal of a double quote in the path Explorer is given: there is no escape for it there.
+const QUOTE_IN_PATH: &str = "a double quote in the path";
+/// The refusal of a line break in Explorer's command line.
+const BREAK_IN_LINE: &str = "a line break in the program or the path";
 /// The refusal of an empty variable name.
 const EMPTY_NAME: &str = "an empty variable name";
 /// The refusal of a variable name holding `=` or NUL.
@@ -55,6 +59,38 @@ pub fn windows_command_line(program: &str, args: &[String]) -> Result<String, &'
         line.push('"');
     }
     Ok(line)
+}
+
+/// How Explorer is to take a path (RP-R20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InExplorer {
+    /// Open the file in the program that opens its kind.
+    Open,
+    /// Show the file in its folder.
+    ShowInFolder,
+}
+
+/// Explorer's whole command line for a path that `video_path` gave (RP-R20). Both are always quoted and taken as they
+/// stand: in `/select,"<path>"` the quotes begin after the comma, which `windows_command_line` cannot write. Err for a
+/// NUL, a line break or a double quote in either, whatever was checked before.
+pub fn explorer_line(explorer: &str, path: &str, how: InExplorer) -> Result<String, &'static str> {
+    if explorer.contains('\0') || path.contains('\0') {
+        return Err(NUL_IN_LINE);
+    }
+    if explorer.contains(['\r', '\n']) || path.contains(['\r', '\n']) {
+        return Err(BREAK_IN_LINE);
+    }
+    if explorer.contains('"') {
+        return Err(QUOTE_IN_PROGRAM);
+    }
+    if path.contains('"') {
+        return Err(QUOTE_IN_PATH);
+    }
+    let before = match how {
+        InExplorer::Open => "",
+        InExplorer::ShowInFolder => "/select,",
+    };
+    Ok(format!("\"{explorer}\" {before}\"{path}\""))
 }
 
 /// The environment block of `pairs` (SC-2): `NAME=value` items in UTF-16, sorted by name without regard to ASCII case
@@ -123,5 +159,22 @@ mod tests {
         assert_eq!(windows_command_line(r"C:\bin\a.exe", &[]).unwrap(), r#""C:\bin\a.exe""#);
         let tab = windows_command_line(r"C:\bin\a.exe", &["tab\there".into()]).unwrap();
         assert_eq!(tab, "\"C:\\bin\\a.exe\" \"tab\there\"");
+    }
+
+    #[test]
+    fn explorer_gets_the_path_in_quotation_marks() {
+        let explorer = r"C:\Windows\explorer.exe";
+        let line = |path: &str, how| explorer_line(explorer, path, how);
+        let open = line(r"D:\a,b\c.mkv", InExplorer::Open).unwrap();
+        assert_eq!(open, r#""C:\Windows\explorer.exe" "D:\a,b\c.mkv""#);
+        let show = line(r"D:\a,b\c.mkv", InExplorer::ShowInFolder).unwrap();
+        assert_eq!(show, r#""C:\Windows\explorer.exe" /select,"D:\a,b\c.mkv""#);
+        for how in [InExplorer::Open, InExplorer::ShowInFolder] {
+            for bad in ["\"", "\0", "\r", "\n"] {
+                assert!(line(&format!(r"D:\a{bad}b.mkv"), how).is_err(), "{bad:?} in the path");
+                let program = format!(r"C:\a{bad}b.exe");
+                assert!(explorer_line(&program, r"D:\c.mkv", how).is_err(), "{bad:?} in the program");
+            }
+        }
     }
 }
