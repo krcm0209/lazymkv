@@ -9,6 +9,14 @@ const DIGITS_BESIDE: f32 = 980.0;
 /// Below this width, in pixels at 100%, the cards stand in one column.
 const CARDS_BESIDE: f32 = 980.0;
 
+/// Below this width, in pixels at 100%, the list of the questions stands above the open one and not at its left
+/// (RP-R15).
+const LIST_BESIDE: f32 = 980.0;
+
+/// From this width of the window on, in pixels at 100%, two tracks of a question stand beside each other, with the list
+/// at their left. Each then has the room for its answers in short lines.
+const TRACKS_BESIDE: f32 = 1150.0;
+
 /// Below this width, in pixels at 100%, the pages' buttons are no longer in the bar but in a row of their own below it.
 /// When later pages make the bar's row longer, this may grow, but not above 960: a window on one half of a screen that
 /// is 1920 wide keeps all of it in the bar (Ruling SH-E44).
@@ -28,6 +36,16 @@ pub fn digits_beside(width: f32) -> bool {
 /// Whether the cards stand beside each other in a window this wide, in pixels at 100%.
 pub fn cards_beside(width: f32) -> bool {
     width >= CARDS_BESIDE
+}
+
+/// Whether the list of the questions stands at the left of the open one in a window this wide, in pixels at 100%.
+pub fn list_beside(width: f32) -> bool {
+    width >= LIST_BESIDE
+}
+
+/// Whether two tracks of a question stand beside each other in a window this wide, in pixels at 100%.
+pub fn tracks_beside(width: f32) -> bool {
+    width >= TRACKS_BESIDE
 }
 
 /// Whether the bar has room for the pages' buttons in a window this wide, in pixels at 100%.
@@ -162,6 +180,9 @@ mod tests {
     fn a_narrow_window_has_one_column_and_a_row_for_the_pages() {
         let widths = [1280.0, 980.0, 979.0, 760.0, 759.0, 640.0, 639.0, 320.0];
         assert_eq!(widths.map(cards_beside), [true, true, false, false, false, false, false, false]);
+        assert_eq!(widths.map(list_beside), [true, true, false, false, false, false, false, false]);
+        assert_eq!(widths.map(tracks_beside), [true, false, false, false, false, false, false, false]);
+        assert!(tracks_beside(1150.0) && !tracks_beside(1149.0));
         assert_eq!(widths.map(running_in_bar), [true, true, true, true, false, false, false, false]);
         assert_eq!(widths.map(pages_in_bar), [true, true, true, true, true, true, false, false]);
     }

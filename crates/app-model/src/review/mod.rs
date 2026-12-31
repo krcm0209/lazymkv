@@ -8,16 +8,20 @@
 //! [`movie`], [`folder`], [`versions`], [`tracks`] for the sound and the subtitles, and [`file`] for a file in the way
 //! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]). The end of the page,
 //! and the second question before something is deleted or replaced, are in [`last`]. What happens when somebody presses
-//! something, and what is asked of the engine, is in [`talk`], which also puts the page together.
+//! something, and what is asked of the engine, is in [`talk`], which also puts the page together. Where the focus goes
+//! when the page changes is in [`focus`].
 //!
 //! The values here hold titles, paths and what somebody typed. None of them goes into a log.
 
 mod file;
+mod focus;
 mod folder;
 mod last;
 mod movie;
-#[cfg(test)]
-pub(crate) mod samples;
+#[cfg(any(test, feature = "samples"))]
+pub mod rehearsal;
+#[cfg(any(test, feature = "samples"))]
+pub mod samples;
 mod talk;
 #[cfg(test)]
 mod tests;
@@ -40,7 +44,10 @@ use crate::words::{self, filled, review as text};
 /// Which question a [`Step`] leads to.
 pub use lazymkv_core::review_flow::QuestionId;
 
+pub use focus::{FieldText, Goes, Lead};
 pub use last::{Block, Lacks, Last, Row, Sure};
+/// The field of the search, for [`Did::Typed`].
+pub use movie::SEARCH;
 pub use talk::{Banner, Did, Ended, NextDisc, Reviews, Wants};
 
 /// Where the page is: at a question, or at its end.

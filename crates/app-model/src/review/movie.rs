@@ -13,7 +13,7 @@ use super::{
 use crate::words::{filled, review as text};
 
 /// The search's place in `View.typed` and `View.problems`. No field of a `Flow` has this name.
-pub(crate) const SEARCH: &str = "search";
+pub const SEARCH: &str = "search";
 
 /// The site whose addresses are answers, and what its address can begin with.
 const SITE: &str = "themoviedb.org";
