@@ -15,7 +15,8 @@
 //! there is checked on every system.
 //! `packaging/installer/lazymkv.iss`, the script of the Setup file, is read as text on every system; on Windows its
 //! folders are held against `tree.ps1`'s list. `packaging/installer/build.ps1`, which builds the Setup file, is parsed
-//! on Windows.
+//! on Windows, and so is `packaging/installer/install-test.ps1`, which tries the Setup file in the release's run; the
+//! parts that it knows are read on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
 //! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
@@ -140,12 +141,14 @@ fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
 
 /// Notes calls 8 and 13 (pull request 6's Task 4): the release job's assembly script and the zip's smoke script, which
 /// the mini PC also runs under Windows PowerShell 5.1, `archive.ps1` and `tree.ps1`, files of functions that are
-/// dot-sourced, and the release job's `earlier.ps1` parse there without errors; none runs here.
+/// dot-sourced, the release job's `earlier.ps1`, and the installer's two scripts parse there without errors; none runs
+/// here.
 #[cfg(windows)]
 #[test]
 fn the_release_scripts_parse_without_errors() {
     let release = ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1", "earlier.ps1"].map(release_file);
-    for path in release.into_iter().chain([installer_file("build.ps1")]) {
+    let installer = ["build.ps1", "install-test.ps1"].map(installer_file);
+    for path in release.into_iter().chain(installer) {
         let name = path.display();
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert!(text.is_ascii(), "{name}: PowerShell 5.1 reads a file with no byte order mark in the system code page");
@@ -1432,8 +1435,64 @@ fn the_release_workflow_builds_the_app_in_a_job_of_its_own() {
     assert!(package.contains(&"needs: [ffmpeg, menu-runtime, app]"), "{package:?}");
     assert!(package.contains(&"name: lazymkv-app-windows-x64"), "{package:?}");
     assert!(package.iter().any(|line| line.contains("-App (Join-Path $env:RUNNER_TEMP 'app')")), "{package:?}");
-    assert!(job(&release, "publish").contains(&"needs: [package, gate-selftest, app]"));
+    let publish = job(&release, "publish");
+    let needs = publish.iter().find_map(|line| line.strip_prefix("needs: [")?.strip_suffix(']'));
+    let needs: Vec<&str> = needs.expect("the publish job waits for others").split(", ").collect();
+    for other in ["package", "gate-selftest", "app"] {
+        assert!(needs.contains(&other), "the publish job does not wait for {other}: {needs:?}");
+    }
     assert!(!code_lines(&release).iter().any(|line| line.contains("!crates/")), "a part of the crates is left out");
+}
+
+/// The installer's plan, task 6: Setup is run on a Windows of its own for each part that `install-test.ps1` knows, a
+/// failed part ends no other, and a draft release waits for all of them. The package job builds a second Setup file for
+/// it, with a retired file of its own, and that one is not among the release's files. Textual, on every system.
+#[test]
+fn the_release_workflow_runs_each_part_of_the_install_test() {
+    let path = installer_file("install-test.ps1");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let script = code_lines(&text);
+    let set = "[Parameter(Mandatory = $true)][ValidateSet(";
+    let known = script
+        .iter()
+        .find_map(|line| line.strip_prefix(set)?.strip_suffix(")][string]$Part,"))
+        .expect("install-test.ps1 names its parts in the ValidateSet of -Part");
+    let known: Vec<&str> = known.split(", ").map(|part| part.trim_matches('\'')).collect();
+    assert!(known.contains(&"update") && known.contains(&"refused"), "{known:?}");
+    for part in &known {
+        let runs = format!("'{part}' {{ Test-");
+        assert!(script.iter().any(|line| line.starts_with(&runs)), "install-test.ps1 knows {part} and does not run it");
+    }
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let install = job(&release, "install");
+    for line in [
+        "needs: package",
+        "runs-on: windows-latest",
+        "fail-fast: false",
+        &format!("part: [{}]", known.join(", ")),
+        "name: lazymkv-release-dry-run",
+        "name: lazymkv-update-setup",
+        "if: always()",
+        "name: lazymkv-install-${{ matrix.part }}",
+    ] {
+        assert!(install.contains(&line), "the install job lacks {line}: {install:?}");
+    }
+    assert!(install.iter().any(|line| line.contains(r"'packaging\installer\install-test.ps1'")), "{install:?}");
+
+    let package = job(&release, "package");
+    let at = |part: &str| -> usize {
+        let found = package.iter().position(|line| line.contains(part));
+        found.unwrap_or_else(|| panic!("the package job lacks {part}: {package:?}"))
+    };
+    assert!(at(r"'packaging\release\assemble.ps1'") < at(r"'packaging\installer\build.ps1'"));
+    at(r"bin\retired-test.txt");
+    at("-Out (Join-Path $env:RUNNER_TEMP 'update-setup')");
+    at("name: lazymkv-update-setup");
+    at("path: ${{ runner.temp }}/update-setup");
+    let publish = job(&release, "publish");
+    assert!(publish.contains(&"needs: [package, install, gate-selftest, app]"), "{publish:?}");
 }
 
 /// SP-E104: nothing else shows that a real engine starts the real app. Where no `lazymkv.exe` ran before, as on

@@ -28,7 +28,13 @@ name: Release
 # resources (C1, call 13), and the menu runtime and the launcher where the release puts them (MR4-R12). At its end
 # lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the Setup file, the source
 # archives, the build settings, the model files, their attribution and SHA256SUMS, twelve files, are uploaded as the
-# artifact lazymkv-release-dry-run, kept 14 days (call 14).
+# artifact lazymkv-release-dry-run, kept 14 days (call 14). The job also builds a second Setup file from the same tree,
+# whose list of retired files names one that no release has, and uploads it as lazymkv-update-setup, kept a day. It is
+# for the next job alone and in no release.
+#
+# The install job tries the Setup file with packaging/installer/install-test.ps1, each part of that script on a fresh
+# Windows of its own and all at the same time: it installs, updates with the second Setup file, and brings about each
+# failure and each refusal. Setup's logs are uploaded as lazymkv-install-<part>, also after a failure.
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
@@ -318,6 +324,22 @@ jobs:
             -App (Join-Path $env:RUNNER_TEMP 'app') `
             -Out (Join-Path $env:RUNNER_TEMP 'release-dry-run')
 
+      # What the install job updates with. The list's one name is a file that the test lays down to see Setup delete it.
+      # assemble.ps1 left the tree and Inno Setup in its work folder.
+      - name: Build a second Setup file for the install test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'release-dry-run'
+          $setups = @(Get-ChildItem -LiteralPath $out -Filter 'lazymkv-*-setup.exe' -File)
+          if ($setups.Count -ne 1) { throw "$out holds $($setups.Count) Setup files, not one" }
+          $version = $setups[0].Name -replace '^lazymkv-(.+)-setup\.exe$', '$1'
+          $retired = Join-Path $env:RUNNER_TEMP 'retired-for-the-test.txt'
+          [IO.File]::WriteAllText($retired, "bin\retired-test.txt`n")
+          $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\installer\build.ps1'
+          & $script -Tree "$out-work\lazymkv-$version" -Version $version -Work "$out-work" -Retired $retired `
+            -Out (Join-Path $env:RUNNER_TEMP 'update-setup')
+
       # C1 and call 13: the zip's tree in a folder only SYSTEM and Administrators can write. It is directly below
       # Program Files, since the engine starts no desktop app from below a folder that an ordinary program could change
       # (SP-E104). It stays there: this machine is thrown away after the job.
@@ -341,13 +363,69 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload the second Setup file
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-update-setup
+          path: ${{ runner.temp }}/update-setup
+          if-no-files-found: error
+          retention-days: 1
+
+  # Setup on a Windows that has never had lazymkv. The parts are install-test.ps1's.
+  install:
+    name: the Setup file (${{ matrix.part }})
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [update, refused]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the release dry run
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-release-dry-run
+          path: ${{ runner.temp }}/release
+
+      - name: Download the second Setup file
+        uses: actions/download-artifact@v4
+        with:
+          name: lazymkv-update-setup
+          path: ${{ runner.temp }}/update-setup
+
+      - name: Try the Setup file
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = foreach ($folder in @('release', 'update-setup')) {
+            $found = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP $folder) -Filter '*-setup.exe' -File)
+            if ($found.Count -ne 1) { throw "the artifact in $folder holds $($found.Count) Setup files, not one" }
+            $found[0].FullName
+          }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\installer\install-test.ps1'
+          & $script -Setup $files[0] -Update $files[1] -Part $env:PART -Out (Join-Path $env:RUNNER_TEMP 'install-test')
+
+      - name: Upload Setup's logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazymkv-install-${{ matrix.part }}
+          path: ${{ runner.temp }}/install-test
+          if-no-files-found: warn
+          retention-days: 14
+
   publish:
     # D1 and T6-R11: a draft release, for a pushed v* tag only (a push event, so not a run started by hand on a tag
     # ref), after gate.sh publish passes. GH_TOKEN and GH_REPO are set only on the step that creates the draft, and
     # the checkout does not keep the token in .git/config.
     name: publish (draft release)
     runs-on: ubuntu-24.04
-    needs: [package, gate-selftest, app]
+    needs: [package, install, gate-selftest, app]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
