@@ -21,7 +21,7 @@ const FAINT: f32 = 0.3;
 pub struct OnCarpet {
     content: AnyElement,
     view: Size<Pixels>,
-    picture: Picture,
+    picture: Option<Picture>,
     lit: bool,
 }
 
@@ -32,8 +32,12 @@ pub struct OnCarpet {
 /// window and gets the room that is left there: with too little for all of it, it is lower and its drawing smaller, not
 /// cut, and with less than that there is none ([`layout::carpet`]). So it never makes a page scroll that fits without
 /// it. It is faint unless `lit`.
-pub fn on_carpet(content: impl IntoElement, view: Size<Pixels>, picture: &Picture, lit: bool) -> OnCarpet {
-    OnCarpet { content: content.into_any_element(), view, picture: picture.clone(), lit }
+///
+/// Without `picture`, as in a contrast theme, there is never a strip. The page still goes through here then: a screen
+/// reader knows each part by its id and those around it, and this is one of them. So nothing on the page changes its
+/// id with the theme.
+pub fn on_carpet(content: impl IntoElement, view: Size<Pixels>, picture: Option<&Picture>, lit: bool) -> OnCarpet {
+    OnCarpet { content: content.into_any_element(), view, picture: picture.cloned(), lit }
 }
 
 impl RenderOnce for OnCarpet {
@@ -45,7 +49,7 @@ impl RenderOnce for OnCarpet {
         let high = content.layout_as_root(space, window, cx).height;
         let one = rem(1.0).to_pixels(window.rem_size());
         let room = f32::from(view.height - high) / f32::from(one);
-        let strip = layout::carpet(room).map(|strip| tiles(picture).h(rem(strip)));
+        let strip = picture.zip(layout::carpet(room)).map(|(picture, strip)| tiles(picture).h(rem(strip)));
         let strip = strip.map(|strip| if lit { strip } else { strip.opacity(FAINT) });
         let content = canvas(
             move |bounds, window, cx| {

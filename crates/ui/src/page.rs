@@ -515,14 +515,11 @@ impl Render for MainPage {
             .w_full()
             .children(two_rows.then(|| self.second_row(side, &skin, window, cx)))
             .child(self.main(review, width, side, &skin, window));
-        let content = if skin.look.decorated {
-            // The page has all of the window but the bar.
-            let bar = skin.whole(if two_rows { ROW } else { BAR });
-            let view = size(window_size.width, window_size.height - bar);
-            on_carpet(content, view, &self.carpet, !self.lights_out(&skin)).into_any_element()
-        } else {
-            content.into_any_element()
-        };
+        // The page has all of the window but the bar.
+        let bar = skin.whole(if two_rows { ROW } else { BAR });
+        let view = size(window_size.width, window_size.height - bar);
+        let carpet = skin.look.decorated.then_some(&self.carpet);
+        let content = on_carpet(content, view, carpet, !self.lights_out(&skin));
         let page = div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content);
         // The kit's element around it scrolls to the control that gets the focus. It also takes the mouse wheel and
         // scrolls the page with it, in place of GPUI's own way. Despite its name nothing bounces on Windows.
