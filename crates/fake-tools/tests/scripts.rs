@@ -1152,6 +1152,16 @@ fn setup_section<'a>(script: &'a [String], name: &str) -> Vec<&'a str> {
     lines
 }
 
+/// The lines of one procedure or function of the Setup script's `code`, without its first line `head`.
+fn setup_procedure<'a>(code: &[&'a str], head: &str) -> Vec<&'a str> {
+    let from = code.iter().position(|line| *line == head).unwrap_or_else(|| panic!("the script has no {head}"));
+    code[from + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| !line.starts_with("procedure ") && !line.starts_with("function "))
+        .collect()
+}
+
 /// Setup and the removal delete only files they name: no section and no word of Inno Setup's that takes a whole folder,
 /// and no wildcard where something is deleted. The release's files are taken by one wildcard alone, since `tree.ps1`
 /// has their list. Textual, on every system.
@@ -1295,10 +1305,10 @@ fn the_setup_script_has_the_settings_that_the_plan_fixes() {
     assert!(icon.is_file(), "{} is not there", icon.display());
 }
 
-/// What Setup says itself is in its script once, in the plan's words, and what `lazymkvctl setup` and `lazymkv.exe` say
-/// is not: their sentences are shown as they come. The one exception is two words of `setup start`, by which the script
-/// knows an engine that is still starting. Every stop names the program to watch, or a Setup that was closed would
-/// leave a stop behind. Textual, on every system.
+/// What Setup and the uninstaller say themselves is in their script once, in the plan's words, and what `lazymkvctl
+/// setup` and `lazymkv.exe` say is not: their sentences are shown as they come. The one exception is two words of
+/// `setup start`, by which the script knows an engine that is still starting. Every stop names the program to watch, or
+/// a Setup that was closed would leave a stop behind. Textual, on every system.
 #[test]
 fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
     let script = setup_script();
@@ -1318,12 +1328,15 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
         "'Run this file again.'",
         "'A part of lazymkv, '",
         "', could not run. Windows or a virus scanner may have blocked it.'",
+        "'A part of lazymkv is missing, so it can''t be removed. Run its Setup again, then remove it.'",
+        "'Also delete your settings, lazymkv''s list of discs, and the stored passwords?'",
+        "'Your movies and shows stay where they are in any case, and so do unfinished rips.'",
     ] {
         assert_eq!(code.matches(sentence).count(), 1, "{sentence}");
     }
     assert!(code.contains("'Starting lazymkv'"));
     for theirs in ["has stopped", "working on a disc", "lazymkv runs", "did not start.", "was here before",
-                   "data folder of its own", "set itself up"] {
+                   "data folder of its own", "set itself up", "can be removed", "is installed for", "to be deleted"] {
         assert!(!code.contains(theirs), "a sentence of our programs: {theirs}");
     }
 
@@ -1342,18 +1355,74 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
 #[test]
 fn setup_starts_lazymkv_before_it_says_that_it_did_not_finish() {
     let script = setup_script();
-    let code = setup_section(&script, "Code");
-    let head = "procedure DeinitializeSetup;";
-    let from = code.iter().position(|line| *line == head).unwrap_or_else(|| panic!("the script has no {head}"));
-    let body: Vec<&str> = code[from + 1..]
-        .iter()
-        .copied()
-        .take_while(|line| !line.starts_with("procedure ") && !line.starts_with("function "))
-        .collect();
+    let body = setup_procedure(&setup_section(&script, "Code"), "procedure DeinitializeSetup;");
     let places = |start: &str| -> Vec<usize> { (0..body.len()).filter(|at| body[*at].starts_with(start)).collect() };
     let (starts, says) = (places("StartAgain;"), places("Say("));
     assert!(starts.len() == 1 && !says.is_empty(), "{body:?}");
     assert!(says.iter().all(|say| starts[0] < *say), "the box comes before the start: {body:?}");
+}
+
+/// Inno Setup holds `SetupMutex` for Setup alone, so the uninstaller itself looks for the same names and takes them,
+/// and says Setup's sentence, which stays in one place (IN-R15). Textual, on every system.
+#[test]
+fn the_removal_and_setup_are_never_open_at_once() {
+    let script = setup_script();
+    let settings = setup_section(&script, "Setup");
+    let names = settings.iter().find_map(|line| line.strip_prefix("SetupMutex=")).expect("Setup has its names");
+    let code = setup_section(&script, "Code");
+    let body = setup_procedure(&code, "function InitializeUninstall: Boolean;");
+    let look = format!("Result := not CheckForMutexes('{names}');");
+    let mut taken: Vec<&str> = body.iter().filter_map(|line| line.strip_prefix("CreateMutex('")).collect();
+    taken.iter_mut().for_each(|name| *name = name.trim_end_matches("');"));
+    assert!(body.contains(&look.as_str()), "{look}: {body:?}");
+    assert_eq!(taken, names.split(',').collect::<Vec<_>>());
+    assert!(body.contains(&"Say(SetupMessage(msgSetupAppRunningError));"), "{body:?}");
+    assert!(!code.join(" ").contains("open already"), "the sentence belongs to [Messages]");
+}
+
+/// IN-R21: up to the tasks a removal can be broken off with nothing deleted, so lazymkv stops first, then the tasks go,
+/// and only then what `setup undo` deletes. A removal that is broken off starts lazymkv before the box, which waits for
+/// a click, and `Abort` comes last, since nothing runs after it. Textual, on every system.
+#[test]
+fn a_removal_deletes_nothing_until_lazymkv_has_stopped_and_its_tasks_are_gone() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let in_order = |head: &str, steps: &[&str]| {
+        let body = setup_procedure(&code, head);
+        let places: Vec<usize> = steps
+            .iter()
+            .map(|step| {
+                let found: Vec<usize> = (0..body.len()).filter(|at| body[*at].contains(step)).collect();
+                assert_eq!(found.len(), 1, "{step}: {body:?}");
+                found[0]
+            })
+            .collect();
+        assert!(places.is_sorted(), "{steps:?} are at {places:?} of {body:?}");
+    };
+    in_order("function TakeAway: String;", &["StopIt(True)", "'--remove-tasks --quiet'", "'setup undo'"]);
+    in_order(
+        "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
+        &["StartAgain;", "Say(Refusal);", "Abort;"],
+    );
+    let whole = code.join(" ");
+    for once in ["StopIt(True)", "--remove-tasks", "setup undo", "Abort;"] {
+        assert_eq!(whole.matches(once).count(), 1, "{once}");
+    }
+}
+
+/// The user's settings and passwords go only when somebody says so: "No" is chosen already in the question, and a run
+/// that asks nothing takes the switch `/ALL` alone for "Yes". Textual, on every system.
+#[test]
+fn a_removal_keeps_the_users_data_unless_somebody_says_otherwise() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let body = setup_procedure(&code, "function DataGoesToo: Boolean;").join(" ");
+    for part in ["mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES", "CompareText(ParamStr(At), '/ALL') = 0"] {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+    }
+    let whole = code.join(" ");
+    assert_eq!(whole.matches("DataToo := ").count(), 1, "one place decides");
+    assert!(whole.contains("if DataToo then Words := Words + ' --all';"), "{whole}");
 }
 
 /// The assembly builds the Setup file from the tree it has checked, after the signing step, since the programs in the

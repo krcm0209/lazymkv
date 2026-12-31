@@ -15,6 +15,11 @@
 ; by their exit codes and shows what they write (docs/phase5/tasks-and-setup.md). Setup ends with 0; 7 for a refusal,
 ; with nothing changed; 5 for files that could not be replaced; or 100 and 101 (NoTasks and NotStarted). Inno Setup's
 ; other codes stay possible, such as 1 for a wrong Windows, 2 for Cancel, and 3 and 4 for a fatal error.
+;
+; The uninstaller runs the same code (the design, 5.7). It looks, asks whether the user's data goes too, stops lazymkv
+; and removes the tasks. Then lazymkvctl setup undo deletes what lazymkv made itself, and Inno Setup the files. It has
+; two codes: 0, and 1 for a removal that was broken off, with no file deleted. A silent one asks nothing. It keeps the
+; user's data unless it has the switch /ALL.
 
 #ifndef Version
   #error Version is not given: this script is compiled by build.ps1
@@ -74,7 +79,7 @@ ClickFinish=
 ConfirmUninstall=Remove lazymkv from this PC?
 ; Shown for a wrong processor too.
 WindowsVersionNotSupported=lazymkv needs Windows 11 on a PC with a 64-bit Intel or AMD processor.
-; Shown while another Setup holds SetupMutex.
+; Shown by Setup, and by the code of the uninstaller, while one of the two is open already.
 SetupAppRunningError=lazymkv's Setup or its removal is open already. Finish that first.
 
 ; Each folder of the release. Without the flag, a folder that was there before Setup would stay after the removal.
@@ -123,7 +128,8 @@ const
   NotStarted = 101;
 
 var
-  // The lazymkvctl.exe that this run calls: the new one, which Setup unpacks into its own temporary folder.
+  // The lazymkvctl.exe that this run calls: for Setup the new one, which it unpacks into its own temporary folder, and
+  // for the uninstaller the installed one.
   Ctl: String;
   // Whether this run shows no window and asks nothing.
   Quiet: Boolean;
@@ -138,14 +144,28 @@ var
   LastPage: String;
   // The page with the line of the step that runs, before the files.
   StepPage: TOutputMarqueeProgressWizardPage;
+  // Whether a removal takes the user's settings, list of discs and passwords too.
+  DataToo: Boolean;
+  // What a removal could not delete beside the files, one line each.
+  NotDeleted: String;
 
 function GetCurrentProcessId: DWORD; external 'GetCurrentProcessId@kernel32.dll stdcall';
 
-// Shows which step runs: on StepPage before the files and above the bar after them. Only one of the two is ever seen.
+// Shows which step runs. Setup shows it on StepPage before the files and above the bar after them, and only one of the
+// two is ever seen. The uninstaller has one window, and none before usUninstall and after the files: the line is then
+// left out, since no exception may come out of here.
 procedure ShowLine(const Line: String);
 begin
-  StepPage.SetText(Line, '');
-  WizardForm.StatusLabel.Caption := Line;
+  if IsUninstaller then begin
+    try
+      UninstallProgressForm.StatusLabel.Caption := Line;
+    except
+      Log('No window shows this line: ' + Line);
+    end;
+  end else begin
+    StepPage.SetText(Line, '');
+    WizardForm.StatusLabel.Caption := Line;
+  end;
 end;
 
 // Writes Text to the log, and shows it in a box unless this run is silent.
@@ -393,4 +413,106 @@ begin
   StartAgain;
   if FilesBegun and not Finished then
     Say(DidNotFinish);
+end;
+
+// Inno Setup takes the names of SetupMutex for Setup alone, so the uninstaller looks for them and takes them itself.
+// They are free again when it ends.
+function InitializeUninstall: Boolean;
+begin
+  Quiet := UninstallSilent;
+  Ctl := ExpandConstant('{app}\bin\lazymkvctl.exe');
+  Result := not CheckForMutexes('lazymkv-setup,Global\lazymkv-setup');
+  if Result then begin
+    CreateMutex('lazymkv-setup');
+    CreateMutex('Global\lazymkv-setup');
+  end else
+    Say(SetupMessage(msgSetupAppRunningError));
+end;
+
+// Looks whether lazymkv can be removed, and changes nothing. '' when it can, else the sentence to end with.
+function LookAtRemoval: String;
+var
+  Said: String;
+  Code: Integer;
+begin
+  Result := '';
+  if not FileExists(Ctl) or not FileExists(ExpandConstant('{app}\bin\lazymkv.exe')) then begin
+    Result := 'A part of lazymkv is missing, so it can''t be removed. Run its Setup again, then remove it.';
+    Exit;
+  end;
+  RunOurs(Ctl, 'setup check --remove', Code, Said);
+  if Code <> 0 then
+    Result := Said;
+end;
+
+// Asks whether the user's data goes too. A silent run asks nothing and takes the switch /ALL alone for "Yes".
+function DataGoesToo: Boolean;
+var
+  At: Integer;
+begin
+  Result := False;
+  if Quiet then begin
+    for At := 1 to ParamCount do
+      if CompareText(ParamStr(At), '/ALL') = 0 then
+        Result := True;
+  end else
+    Result := SuppressibleMsgBox(
+      'Also delete your settings, lazymkv''s list of discs, and the stored passwords?' + #13#10#13#10 +
+      'Your movies and shows stay where they are in any case, and so do unfinished rips.',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+// The steps before the files. '' when the files can go, else the sentence to end with: until the tasks are gone no file
+// is deleted, and the removal can be broken off. After that it goes on in any case. What could not be deleted then is
+// kept in NotDeleted (IN-R23).
+function TakeAway: String;
+var
+  Words, Said: String;
+  Code: Integer;
+begin
+  Result := StopIt(True);
+  if Result <> '' then
+    Exit;
+  // Inno Setup's own line for the rest, which it does not set again.
+  ShowLine(FmtMessage(SetupMessage(msgStatusUninstalling), ['lazymkv']));
+  RunOurs(ExpandConstant('{app}\bin\lazymkv.exe'), '--remove-tasks --quiet', Code, Said);
+  if Code <> 0 then begin
+    Result := Said;
+    Exit;
+  end;
+  MustStart := False;
+  Words := 'setup undo';
+  if DataToo then
+    Words := Words + ' --all';
+  RunOurs(Ctl, Words, Code, Said);
+  if Code <> 0 then
+    NotDeleted := Said;
+end;
+
+// A refusal comes only in the first two of these steps, before the files. There Abort ends the uninstaller with 1.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Refusal: String;
+begin
+  Refusal := '';
+  if CurUninstallStep = usAppMutexCheck then begin
+    Refusal := LookAtRemoval;
+    if Refusal = '' then
+      DataToo := DataGoesToo;
+  end else if CurUninstallStep = usUninstall then
+    Refusal := TakeAway
+  else if (CurUninstallStep = usPostUninstall) and (NotDeleted <> '') then
+    Say(NotDeleted);
+  if Refusal <> '' then begin
+    // As in DeinitializeSetup, the start comes before the box.
+    StartAgain;
+    Say(Refusal);
+    Abort;
+  end;
+end;
+
+// Always runs. It has something to start only after an exception that nobody foresaw.
+procedure DeinitializeUninstall;
+begin
+  StartAgain;
 end;
