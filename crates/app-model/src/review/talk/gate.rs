@@ -1,8 +1,9 @@
 //! What stands before every way forward (RP-R2): before Next, a later line of the list, "Look it over", and the button
 //! that sends. The gate stops at the first of these that applies:
 //!
-//! 1. a name of a version that is not taken, or an address in the search;
-//! 2. on Next, a field without an answer: what is shown as chosen is taken, but nothing that may be bad is;
+//! 1. a name of a version that is not taken, or an address in the search that is none of a movie, or that takes another
+//!    answer away;
+//! 2. a field of the open question without an answer: what is shown as chosen is taken, but nothing that may be bad is;
 //! 3. what `core` misses of the open question;
 //! 4. the second question, for a copy that the answers delete or a file that they replace, without the user's yes;
 //! 5. another document, for the movie or show that the answers name;
@@ -16,7 +17,7 @@ use lazymkv_core::review_doc::{HeldAs, ReviewWith, FOLDER_ID, IDENTITY_ID};
 use lazymkv_core::review_flow::{Does, Field, Flow, Missing, Question, QuestionId, COPIED_ID};
 use lazymkv_core::review_words;
 
-use super::{End, Goal, Kind, Out, Second, Talk, What, Why};
+use super::{End, Failed, Goal, Kind, Out, Second, Talk, What, Why, BY_ITSELF};
 use crate::review::versions::version_word;
 use crate::review::{choice_of, given, question_of, title_with, with_known_answers, Notice, Step};
 use crate::words::review as text;
@@ -29,28 +30,38 @@ struct Problem {
 }
 
 impl Talk {
-    /// Goes to `goal`, as far as the gate lets it. `may_ask`: a document can be asked for, which one that has just come
-    /// does not lead to again, and the answers can be sent, which only a press does.
-    pub(super) fn passes(&mut self, goal: Goal, may_ask: bool, out: &mut Out) -> Option<End> {
+    /// Goes to `goal`, as far as the gate lets it. `is_pressed`: somebody pressed a button at this moment. Else the
+    /// document has come that such a press waited for. Then the answers are not sent, and another document is asked for
+    /// only so many times.
+    pub(super) fn passes(&mut self, goal: Goal, is_pressed: bool, out: &mut Out) -> Option<End> {
         if self.flow.is_none() || goal == Goal::Stay {
             return None;
         }
         self.problems.clear();
         let to_the_end = goal == Goal::Send || goal == Goal::To(Step::LookItOver);
-        if !self.takes_address() || !self.takes_names(to_the_end) {
+        let answered = self.changed.clone();
+        let is_taken = self.takes_address();
+        // An address can take another answer away, as a click on a movie does. Nobody has seen yet what is there now.
+        if !is_taken || answered.iter().any(|field| !self.changed.contains(field)) || !self.takes_names(to_the_end) {
             return None;
         }
-        if may_ask && !out.away && self.is_old() {
+        if is_pressed && !out.away && self.is_old() {
             let why = if self.wish().is_some() { Why::Wish } else { Why::Changed };
             self.asks(why, goal, out);
             return None;
         }
-        if !self.takes_question(goal == Goal::Next, to_the_end) || self.has_to_be_sure(&goal, out) {
+        if !self.takes_question(to_the_end) || self.has_to_be_sure(&goal, out) {
             return None;
         }
         if self.wish().is_some() {
-            if may_ask && !out.away {
+            if out.away {
+                return None;
+            }
+            if is_pressed || self.by_itself < BY_ITSELF {
+                self.by_itself += u8::from(!is_pressed);
                 self.asks(Why::Wish, goal, out);
+            } else {
+                self.fails(text::BUSY.to_string(), Failed::Document(Why::Wish, goal));
             }
             return None;
         }
@@ -60,7 +71,7 @@ impl Talk {
         match goal {
             Goal::Stay => {}
             Goal::Next => self.goes_on(),
-            Goal::Send if may_ask => self.sends_answers(out),
+            Goal::Send if is_pressed => self.sends_answers(out),
             Goal::Send => self.arrives(Step::LookItOver),
             Goal::To(step) => self.arrives(step),
         }
@@ -90,9 +101,9 @@ impl Talk {
         self.has_none(problems)
     }
 
-    /// 2. and 3. What the open question lacks. On Next what is shown as chosen is taken first. What lacks at another
+    /// 2. and 3. What the open question lacks. What is shown as chosen is taken first (P27). What lacks at another
     /// question holds nobody here, but on the way to the end no answer goes along that this page can't show.
-    fn takes_question(&mut self, takes: bool, to_the_end: bool) -> bool {
+    fn takes_question(&mut self, to_the_end: bool) -> bool {
         let mut problems = Vec::new();
         let mut refused = Vec::new();
         for question in self.questions() {
@@ -113,7 +124,7 @@ impl Talk {
                     None
                 } else if hides || (is_here && field.must_choose) {
                     Some(self.misses(&Missing::Choice(field.id.clone())))
-                } else if is_here && takes {
+                } else if is_here {
                     self.accepts(&field.id)
                 } else {
                     None
@@ -213,19 +224,35 @@ impl Talk {
     /// 4. Asks a second time before the answers delete the copy or replace a file. A yes counts for the one answer that
     /// it was given to (`Talk.agreed`), and one to a deletion sends it at once, so that none is kept.
     fn has_to_be_sure(&mut self, goal: &Goal, out: &mut Out) -> bool {
-        let Some(flow) = &self.flow else { return false };
-        let what = if flow.deletes() {
+        let Some(shown) = self.as_shown() else { return false };
+        let what = if shown.deletes() {
             What::Delete { by_answers: true, preview: None, found: None }
         } else {
-            let questions = flow.questions();
+            let questions = self.questions();
             let mut fields = questions.iter().flat_map(|question| &question.fields);
-            let Some(field) = fields.find(|field| needs_a_yes(field) && !self.agreed.contains(&field.id)) else {
-                return false;
-            };
+            let stands = |field: &Field| shown.given(&field.id) == field.given.as_ref();
+            let is_open = |field: &&Field| needs_a_yes(field) && stands(field) && !self.agreed.contains(&field.id);
+            let Some(field) = fields.find(is_open) else { return false };
             What::Replace(field.id.clone())
         };
         self.asks_second(what, goal.clone(), out);
         true
+    }
+
+    /// The answers as the page shows them, for what they delete or replace. Where "another version" is chosen and its
+    /// name is not taken yet, it counts, and not lazymkv's guess for that video. They are asked only, and never sent.
+    pub(super) fn as_shown(&self) -> Option<Flow> {
+        let mut flow = self.flow.clone()?;
+        for question in self.questions() {
+            for field in &question.fields {
+                let name = self.typed.get(&field.id);
+                if let Some(word) = name.and_then(|name| version_word(&question, &field.id, name)) {
+                    // Also a word that `answer` refuses, as one without a name.
+                    flow.keep_typed(&field.id, &word);
+                }
+            }
+        }
+        Some(flow)
     }
 
     /// Sends the answers, from the last page (RP-R8).
@@ -259,12 +286,15 @@ impl Talk {
 
     pub(super) fn asks_second(&mut self, what: What, goal: Goal, out: &mut Out) {
         self.sure = Some(Second { what, goal });
+        self.is_another = true;
         self.previews(out);
     }
 
     /// The second question is gone, without an answer.
     pub(super) fn closes_second(&mut self, out: &mut Out) {
-        if let Some(Second { what: What::Delete { preview, .. }, .. }) = self.sure.take() {
+        let Some(Second { what, .. }) = self.sure.take() else { return };
+        self.is_another = true;
+        if let What::Delete { preview, .. } = what {
             out.old.extend(preview);
         }
     }
@@ -283,6 +313,7 @@ impl Talk {
             What::Replace(field) => {
                 self.agreed.insert(field.clone());
                 let goal = self.sure.take()?.goal;
+                self.is_another = true;
                 self.passes(goal, true, out)
             }
         }
@@ -309,31 +340,36 @@ impl Talk {
         self.settles_down();
     }
 
-    fn takes_back(&mut self, field: &str) {
+    pub(super) fn takes_back(&mut self, field: &str) {
         self.changed.retain(|each| each != field);
         if let Some(flow) = &mut self.flow {
             flow.take_back(field);
         }
     }
 
-    /// The answer that was given last of those without which the copy stays. Where more than one deletes it, the last
-    /// one that does so by itself. None while the copy stays.
+    /// The answer that "Keep it" takes back, None while the copy stays. Of those whose own effect is that something is
+    /// not kept, it is the last one without which the copy stays. Where two delete the copy, each by itself, it is the
+    /// last of the two. An answer of another kind goes only where none of these helps: a movie that was clicked on
+    /// after "Delete this copy and remember …" deletes nothing, though without it that answer would go too.
     fn last_that_deletes(&self) -> Option<String> {
-        let flow = self.flow.as_ref().filter(|flow| flow.deletes())?;
-        let without = |field: &str| {
+        let flow = self.as_shown().filter(Flow::deletes)?;
+        let stays_without = |field: &str| {
             let mut other = flow.clone();
             other.take_back(field);
-            other
+            !other.deletes()
         };
         let questions = flow.questions();
-        let deletes = |field: &str| {
-            let field = questions.iter().flat_map(|question| &question.fields).find(|each| each.id == field);
-            let does = field.and_then(|field| Some(choice_of(field, given(field)?)?.does));
-            matches!(does, Some(Does::DeleteCopy | Does::DeleteAndRemember | Does::TheOldOne | Does::LeaveOut))
+        let does = |field: &str| {
+            let field = questions.iter().flat_map(|question| &question.fields).find(|each| each.id == field)?;
+            Some(choice_of(field, given(field)?)?.does)
         };
-        let mut changed = self.changed.iter().rev();
-        let alone = changed.clone().find(|field| !without(field).deletes());
-        alone.or_else(|| changed.find(|field| deletes(field))).or(self.changed.last()).cloned()
+        let deletes = |field: &str| matches!(does(field), Some(Does::DeleteCopy | Does::DeleteAndRemember));
+        let leaves_out = |field: &str| matches!(does(field), Some(Does::TheOldOne | Does::LeaveOut | Does::Extra));
+        let last = |is_it: &dyn Fn(&str) -> bool| self.changed.iter().rev().find(|field| is_it(field)).cloned();
+        last(&|field| (deletes(field) || leaves_out(field)) && stays_without(field))
+            .or_else(|| last(&deletes))
+            .or_else(|| last(&stays_without))
+            .or_else(|| self.changed.last().cloned())
     }
 
     // ---- A show ----

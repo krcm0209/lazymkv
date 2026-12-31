@@ -1,13 +1,16 @@
 //! Tests of the conversation. The samples are the engine's answers, and each request is read as the engine reads it.
-//! What the engine does by itself, and what can go wrong, is in `engine.rs`; what goes at random is in `random.rs`.
+//! What the engine does by itself, and what can go wrong, is in `engine.rs`; which page a press was made on is in
+//! `pages.rs`; what goes at random is in `random.rs`.
 
 mod engine;
+mod pages;
 mod random;
 
 use lazymkv_core::ipc::{parse_request, Envelope, Request, PROTOCOL_VERSION};
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::refusal::RefusalCode;
-use lazymkv_core::review_doc::{IdentityCandidate, ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID};
+use lazymkv_core::review_doc::{IdentityCandidate, Item, PointKind, ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID};
+use lazymkv_core::review_facts::Fact;
 use lazymkv_core::review_flow::{By, QuestionId, COPIED_ID, DAMAGE_ID, WHOLE_ID};
 use lazymkv_core::review_words;
 use lazymkv_platform::TaskState;
@@ -91,12 +94,22 @@ impl Desk {
 
     fn does(&mut self, did: Did) -> Vec<Wants> {
         let jobs: Vec<&JobSummary> = self.jobs.iter().collect();
-        let wants = self.reviews.on(did, &jobs, self.now, &mut self.ids);
+        let wants = self.reviews.on(did, &jobs, &mut self.ids);
         self.took(wants)
     }
 
+    /// The number of the page that is shown, 0 if none is.
+    fn number(&self) -> u64 {
+        self.reviews.page(&self.link, &SampleClock).map_or(0, |page| page.number)
+    }
+
     fn press(&mut self, press: Press) -> Vec<Wants> {
-        self.does(Did::Pressed(press))
+        self.press_on(self.number(), press)
+    }
+
+    /// A press that was made on the page with the number `page`, and comes now.
+    fn press_on(&mut self, page: u64, press: Press) -> Vec<Wants> {
+        self.does(Did::Pressed { page, press })
     }
 
     fn choose(&mut self, field: &str, word: &str) {
@@ -109,7 +122,11 @@ impl Desk {
     }
 
     fn types(&mut self, field: &str, text: &str) {
-        assert_eq!(self.does(Did::Typed { field: field.to_string(), text: text.to_string() }), []);
+        self.types_on(self.number(), field, text);
+    }
+
+    fn types_on(&mut self, page: u64, field: &str, text: &str) {
+        assert_eq!(self.does(Did::Typed { page, field: field.to_string(), text: text.to_string() }), []);
     }
 
     /// The engine answers the request `id`.
@@ -227,6 +244,10 @@ impl Desk {
         &self.reviews.talks[JOB]
     }
 
+    fn talk_mut(&mut self) -> &mut Talk {
+        self.reviews.talks.get_mut(JOB).unwrap()
+    }
+
     fn flow(&self) -> &Flow {
         self.talk().flow.as_ref().expect("the document is there")
     }
@@ -256,9 +277,16 @@ impl Desk {
 
     /// Goes to the question `id` as if it had been reached before.
     fn jump(&mut self, id: &QuestionId) {
-        let talk = self.reviews.talks.get_mut(JOB).unwrap();
+        let talk = self.talk_mut();
         talk.reached = talk.flow.as_ref().unwrap().questions().into_iter().map(|question| question.id).collect();
-        talk.at = Step::Question(id.clone());
+        self.stands(Step::Question(id.clone()));
+    }
+
+    /// The page is at `step`, without a way there.
+    fn stands(&mut self, step: Step) {
+        let talk = self.talk_mut();
+        (talk.at, talk.is_another) = (step, true);
+        self.wait(1);
     }
 }
 
@@ -296,6 +324,28 @@ fn at_question(id: QuestionId) -> Step {
     Step::Question(id)
 }
 
+/// `everything` with a file in the way of each of its two videos.
+fn two_files() -> ReviewDoc {
+    let mut doc = document("everything");
+    let first = doc.titles[0].items.iter().find(|item| item.id == file(1)).unwrap().clone();
+    let path = doc.titles[1].final_path.clone().unwrap();
+    let second_path = Some(path.replace(".mkv", " 2.mkv"));
+    let second = Item { id: file(2), title: 2, second_path, path: Some(path), ..first };
+    doc.titles[1].items.push(second);
+    let at = doc.points.iter().position(|point| point.kind == PointKind::Collision).unwrap();
+    let mut point = doc.points[at].clone();
+    (point.title_key, point.items) = (Some(key(2)), vec![file(2)]);
+    point.facts = vec![Fact::Reason { reason: ReviewReason::PathCollision, title: Some(key(2)) }];
+    doc.points.insert(at + 1, point);
+    doc
+}
+
+/// The same document, asked for some seconds later.
+fn a_moment_later(doc: &ReviewDoc) -> ReviewDoc {
+    let aside_until_unix = doc.aside_until_unix.map(|until| until + 7);
+    ReviewDoc { stamp: Some("another".to_string()), aside_until_unix, ..doc.clone() }
+}
+
 /// The sample `name` as another job's.
 fn disc(name: &str, job: &str) -> ReviewDoc {
     ReviewDoc { job: job.to_string(), ..document(name) }
@@ -331,7 +381,8 @@ fn presses(page: &ReviewPage) -> Vec<Press> {
     all.extend(page.buttons.iter().filter(|button| !button.is_off).map(|button| button.press.clone()));
     match &page.body {
         Body::Question(asked) => {
-            for Group { field, play, answers, .. } in groups(asked) {
+            let folded = asked.folded.iter().filter(|folded| folded.is_open).flat_map(|folded| &folded.groups);
+            for Group { field, play, answers, .. } in asked.open.iter().chain(folded) {
                 for AnswerLine { word, look_up, .. } in answers {
                     all.push(Press::Choose { field: field.clone(), word: word.clone() });
                     all.extend(look_up.clone().map(Press::LookUp));
@@ -343,7 +394,8 @@ fn presses(page: &ReviewPage) -> Vec<Press> {
                 }
             }
             all.extend(asked.folded.iter().map(|_| Press::Fold));
-            all.extend(asked.search.iter().map(|_| Press::Search));
+            // It asks the engine.
+            all.extend(asked.search.iter().filter(|_| page.sign.lit).map(|_| Press::Search));
         }
         Body::Last(last) => {
             let rows = last.blocks.iter().flat_map(|block| &block.rows);
@@ -408,6 +460,9 @@ fn nothing_is_sent_before_the_last_page() {
             let opened = || {
                 let mut desk = Desk::opens(name);
                 desk.jump(&question.id);
+                if desk.page().offers(&Press::Fold) {
+                    desk.press(Press::Fold);
+                }
                 desk
             };
             let page = opened().page();
@@ -446,13 +501,17 @@ fn next_does_not_take_what_may_be_bad() {
                 desk.choose(FOLDER_ID, "new");
             }
             desk.jump(&question.id);
-            desk.next();
-            assert_eq!(desk.step(), at_question(question.id.clone()), "{name}");
-            for field in risky {
-                let sentence = desk.problem(&field.id).unwrap_or_else(|| panic!("{name}: nothing at {}", field.id));
-                assert!(sentence.ends_with('.'), "{sentence}");
-                assert_eq!(desk.given(&field.id), None, "{name}");
-                seen.insert(field.id);
+            // The list leads to the end where every question was open once, as here.
+            for way in [Press::Next, Press::Open(Step::LookItOver)] {
+                assert_eq!(desk.press(way.clone()), []);
+                assert_eq!(desk.step(), at_question(question.id.clone()), "{name}: {way:?}");
+                for field in &risky {
+                    let sentence = desk.problem(&field.id);
+                    let sentence = sentence.unwrap_or_else(|| panic!("{name}: nothing at {}", field.id));
+                    assert!(sentence.ends_with('.'), "{sentence}");
+                    assert_eq!(desk.given(&field.id), None, "{name}");
+                    seen.insert(field.id.clone());
+                }
             }
             // The other questions are not read about here.
             assert_eq!(desk.kinds(), ["review"], "{name}");
@@ -543,6 +602,60 @@ fn another_version_without_a_name_is_not_the_movie() {
     assert_eq!((desk.problem(&row(1)), desk.group(&row(1)).text), (None, None));
     desk.press(Press::Open(Step::LookItOver));
     assert_eq!(desk.step(), Step::LookItOver);
+}
+
+/// "Another version" is chosen in place of an answer that would delete the copy or replace a file. That one is not on
+/// the page any more, so nobody is asked about it.
+#[test]
+fn an_answer_that_was_replaced_counts_nowhere() {
+    let change = |desk: &mut Desk, to: QuestionId, field: &str, word: &str| {
+        desk.press(Press::Open(at_question(to)));
+        desk.choose(field, word);
+    };
+    // The file of video 1 stays, and video 2 was to be left out: then nothing is kept.
+    for name in ["", "Harbour Cut"] {
+        let mut desk = Desk::opens("everything");
+        desk.to_the_end(&[(FOLDER_ID, "new"), (&file(1), "keep_old"), (DAMAGE_ID, "use")]);
+        change(&mut desk, QuestionId::Titles, &row(2), "not_wanted");
+        assert!(desk.flow().deletes());
+        desk.choose(&row(2), "cut");
+        desk.types(&row(2), name);
+        assert_eq!(desk.given(&row(2)), None);
+        desk.press(Press::Back);
+        desk.next();
+        assert!(!desk.is_sure(), "{name:?}");
+        assert_eq!(desk.step(), at_question(QuestionId::Titles));
+        assert_eq!((desk.group(&row(2)).text.unwrap().text.as_str(), desk.kinds()), (name, vec!["review"]));
+    }
+    // lazymkv's own guess was to leave the video out, and it is not chosen either.
+    let mut doc = document("everything");
+    doc.titles[1].items.iter_mut().find(|item| item.id == row(2)).unwrap().stands = "not_wanted".to_string();
+    let mut desk = Desk::of(doc);
+    desk.jump(&QuestionId::Titles);
+    desk.choose(&row(2), "cut");
+    desk.types(&row(2), "Harbour Cut");
+    desk.talk_mut().flow.as_mut().unwrap().answer(&file(1), "keep_old", By::User).unwrap();
+    desk.press(Press::Back);
+    desk.choose(FOLDER_ID, "new");
+    desk.next();
+    assert!(!desk.is_sure());
+    desk.press(Press::Open(Step::LookItOver));
+    assert_eq!((desk.is_sure(), desk.given(&row(2))), (false, Some(("cut Harbour Cut", By::User))));
+
+    // The file of video 2 was to be replaced. A version with another name does not go there.
+    let mut desk = Desk::of(two_files());
+    let clicks = [(FOLDER_ID, "new"), (&*file(1), "keep_both"), (&*file(2), "keep_both"), (DAMAGE_ID, "use")];
+    desk.to_the_end(&clicks);
+    change(&mut desk, QuestionId::Collision(key(2)), &file(2), "replace");
+    change(&mut desk, QuestionId::Titles, &row(2), "cut");
+    desk.types(&row(2), "Harbour Cut");
+    desk.press(Press::Back);
+    desk.next();
+    assert!(!desk.is_sure());
+    // The name that it had: now the file is in the way, and the question comes.
+    desk.types(&row(2), "Extended Cut");
+    desk.next();
+    assert!(desk.is_sure());
 }
 
 #[test]
@@ -664,6 +777,13 @@ fn next_never_holds_somebody_for_another_question() {
     assert_eq!(desk.given(WHOLE_ID), None);
     desk.next();
     assert_eq!(desk.step(), at_question(QuestionId::Titles));
+
+    // Each way on takes what is shown as chosen, as Next does.
+    let mut desk = Desk::opens("whole-copy");
+    assert_eq!(chosen(&desk.group(&row(1))), ["feature"]);
+    desk.press(Press::Open(Step::LookItOver));
+    assert_eq!((desk.step(), desk.given(&row(1))), (Step::LookItOver, Some(("feature", By::Proposal))));
+    assert!(!desk.button(&Press::Send).is_off);
 
     // No video of it takes an answer, so nobody is kept there.
     let mut doc = document("whole-copy");
@@ -811,11 +931,95 @@ fn an_address_needs_no_search() {
     desk.press(Press::Search);
     let said = "This is not the address of a movie or a show on themoviedb.org.";
     assert_eq!((desk.asked().search.unwrap().said.as_deref(), desk.kinds()), (Some(said), vec!["review"]));
-    // A click on an answer after the address was typed is what counts.
+    // It says so each time, and nothing goes on for as long as it stands there.
+    for press in [Press::Search, Press::Next, Press::Next, Press::Open(Step::LookItOver), Press::Search] {
+        assert_eq!(desk.press(press.clone()), []);
+        assert_eq!(desk.step(), at_question(QuestionId::Identity), "{press:?}");
+        assert_eq!((desk.asked().search.unwrap().said.as_deref(), desk.kinds()), (Some(said), vec!["review"]));
+    }
+    // An answer that is clicked after it counts in its place.
+    desk.choose(IDENTITY_ID, "movie 900001");
+    desk.next();
+    assert_eq!(desk.step(), Step::LookItOver);
+
+    // So does one that is clicked after a right one was typed, until "Search" is pressed.
+    for searches in [false, true] {
+        let mut desk = Desk::opens("guessed");
+        desk.types(SEARCH, address);
+        desk.choose(IDENTITY_ID, "movie 900005");
+        let id = if searches { 900_011 } else { 900_005 };
+        if searches {
+            desk.press(Press::Search);
+            assert_eq!(desk.asked().search.unwrap().text, "");
+        }
+        assert_eq!(chosen(&desk.group(IDENTITY_ID)), [format!("movie {id}")]);
+        desk.next();
+        assert_eq!(desk.last().payload["identity"]["id"], json!(id));
+    }
+    // The same address typed once more after the click: now it is what came last.
+    let mut desk = Desk::opens("guessed");
     desk.types(SEARCH, address);
     desk.choose(IDENTITY_ID, "movie 900005");
+    desk.types(SEARCH, "");
+    desk.types(SEARCH, address);
     desk.next();
-    assert_eq!(desk.last().payload["identity"]["id"], json!(900_005));
+    assert_eq!(desk.last().payload["identity"]["id"], json!(900_011));
+}
+
+/// An address is an answer like a click, so it takes away "Delete this copy and remember …" too. Nobody is taken on
+/// from there before they saw that.
+#[test]
+fn an_address_that_takes_an_answer_away_stays() {
+    let mut desk = Desk::opens("copied-as-a-show");
+    desk.choose(COPIED_ID, "delete_and_remember");
+    desk.types(SEARCH, "https://www.themoviedb.org/movie/900011");
+    desk.next();
+    assert_eq!((desk.step(), desk.is_sure()), (at_question(QuestionId::Identity), false));
+    assert_eq!((desk.given(IDENTITY_ID), desk.given(COPIED_ID)), (Some(("movie 900011", By::User)), None));
+    assert_eq!(chosen(&desk.group(COPIED_ID)), ["go_on"]);
+    assert_eq!(desk.kinds(), ["review"]);
+    desk.next();
+    assert_eq!(desk.last().payload["identity"]["id"], json!(900_011));
+}
+
+/// Next waits for a document. Whoever presses "Search" does not want to go on.
+#[test]
+fn a_search_calls_a_waiting_next_off() {
+    for typed in ["Kettles", "https://www.themoviedb.org/movie/900001"] {
+        let mut desk = Desk::opens("unknown");
+        desk.types(SEARCH, typed);
+        desk.choose(IDENTITY_ID, "movie 900001");
+        desk.next();
+        assert_eq!(desk.kinds(), ["review", "review"]);
+        let on_its_way = desk.last().id;
+        desk.press(Press::Search);
+        let mut doc = made_for(document("unknown"), TmdbKind::Movie, 900_001);
+        doc.points.clear();
+        desk.answers(on_its_way, Ok(json!(doc)));
+        assert_eq!(desk.step(), at_question(QuestionId::Identity), "{typed}");
+    }
+}
+
+/// The document is out of date when Next is pressed. The new one comes, and lazymkv's guess, which that press takes,
+/// needs another one.
+#[test]
+fn next_goes_on_over_two_documents() {
+    let mut doc = document("guessed");
+    doc.identity.default = Some(1);
+    let mut desk = Desk::of(doc.clone());
+    assert_eq!(chosen(&desk.group(IDENTITY_ID)), ["movie 900005"]);
+    // While a name stands in the search the page does not ask by itself.
+    desk.types(SEARCH, "Kettles");
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    assert_eq!(desk.kinds(), ["review"]);
+    desk.next();
+    assert_eq!(desk.last().payload, json!({ "job": JOB }));
+    desk.comes(&doc);
+    assert_eq!((desk.kinds().len(), desk.last().payload["identity"]["id"].clone()), (3, json!(900_005)));
+    let mut second = made_for(doc, TmdbKind::Movie, 900_005);
+    second.points.clear();
+    desk.comes(&second);
+    assert_eq!((desk.step(), desk.kinds().len()), (Step::LookItOver, 3));
 }
 
 #[test]
@@ -917,6 +1121,33 @@ fn deleting_asks_first_and_sends_the_stamp() {
     assert!(!desk.kinds().contains(&"discard"));
 }
 
+/// "Keep it" takes back what deletes the copy, and no answer that only came after it.
+#[test]
+fn keep_it_takes_back_what_deletes() {
+    let mut desk = Desk::opens("copied-as-a-show");
+    desk.choose(IDENTITY_ID, "movie 900001");
+    desk.choose(COPIED_ID, "delete_and_remember");
+    desk.choose(IDENTITY_ID, "movie 900001");
+    desk.next();
+    desk.press(Press::Sure(false));
+    assert_eq!((desk.given(IDENTITY_ID), desk.given(COPIED_ID)), (Some(("movie 900001", By::User)), None));
+
+    // Two answers delete it here. The video that is left out has nothing to do with that.
+    let mut doc = document("everything");
+    doc.not_ripped = 1;
+    let mut desk = Desk::of(doc);
+    desk.jump(&QuestionId::Damage);
+    desk.choose(DAMAGE_ID, "delete");
+    desk.jump(&QuestionId::Identity);
+    desk.choose(COPIED_ID, "delete_and_remember");
+    desk.jump(&QuestionId::Titles);
+    desk.choose(&row(1), "not_wanted");
+    desk.next();
+    desk.press(Press::Sure(false));
+    let given = [DAMAGE_ID, COPIED_ID, &row(1)].map(|field| desk.given(field));
+    assert_eq!(given, [None, None, Some(("not_wanted", By::User))]);
+}
+
 #[test]
 fn replacing_asks_first() {
     let mut desk = Desk::opens("file-there");
@@ -954,8 +1185,7 @@ fn one_button_deletes_the_copy() {
     desk.to_the_end(&[(DAMAGE_ID, "use")]);
     assert_eq!(labels(&desk), ["Back", "Delete this copy", "Answer later", "Put it in my library"]);
     // A new document can leave the page at its end with answers that delete the copy.
-    let talk = desk.reviews.talks.get_mut(JOB).unwrap();
-    talk.flow.as_mut().unwrap().answer(DAMAGE_ID, "delete", By::User).unwrap();
+    desk.talk_mut().flow.as_mut().unwrap().answer(DAMAGE_ID, "delete", By::User).unwrap();
     assert_eq!(labels(&desk), ["Back", "Answer later", "Delete this copy"]);
     desk.press(Press::Send);
     assert_eq!((desk.sure().yes, desk.last().kind), ("Delete", "discard_preview"));
@@ -1184,7 +1414,7 @@ fn no_private_word_in_a_debug_text() {
     desk.choose(FOLDER_ID, "new");
     desk.next();
     desk.choose(&row(2), "cut");
-    let typed = Did::Typed { field: row(2), text: "Secret Cut".into() };
+    let typed = Did::Typed { page: desk.number(), field: row(2), text: "Secret Cut".into() };
     let mut said = format!("{typed:?}");
     desk.does(typed);
     let presses = presses(&desk.page()).into_iter().chain([
@@ -1194,7 +1424,7 @@ fn no_private_word_in_a_debug_text() {
         Press::Choose { field: row(2), word: "cut Secret Cut".into() },
     ]);
     for press in presses {
-        let did = Did::Pressed(press);
+        let did = Did::Pressed { page: desk.number(), press };
         said += &format!("{did:?}");
         for want in desk.does(did.clone()) {
             said += &format!("{want:?}");

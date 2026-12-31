@@ -16,7 +16,8 @@
 //!     for the next press.
 //!   - A press, while the document is an old one.
 //!   - Next, a later line of the list, or the button that sends, when an answer needs another document. A document
-//!     that the engine did not make is asked for once.
+//!     that the engine did not make is asked for once. Where the press waited for one document, and the guess that it
+//!     takes then needs another one, that is counted as above.
 //!   - The answers or the deletion were refused with `out_of_date`.
 //! - `identity_search`: "Search".
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
@@ -29,6 +30,8 @@
 //! Every other event leads to none. So a press sends at most one `review_action` or `discard`, and neither an answer
 //! of the engine nor its news leads to one. What an answer leads to by itself ends: with the second refusal as `busy`,
 //! with the document after `out_of_date`, or with the count.
+//!
+//! Each page has a number, and what the user does carries that of the page on which they did it ([`Did`]).
 //!
 //! The values here hold titles, paths and what somebody typed, so their `Debug` texts name none of it.
 
@@ -63,12 +66,22 @@ use crate::words::{self, filled, review as text};
 /// without end for an engine that tells of a change each time it is asked, or that goes away each time.
 const BY_ITSELF: u8 = 3;
 
-/// What the user did on the page.
+/// What the user did. `page` is the number of the page on which they did it ([`ReviewPage::number`]), which can be an
+/// older one than the page that is shown when it comes (P28).
+///
+/// What leads on, sends or deletes counts only on the page that is shown: Next, a later line of the list, the button
+/// that sends, "Delete this copy", and both buttons of a second question. Else a second press would say yes to a
+/// question that came in between, which can look the same. The rest counts at the same place of the same disc. So a
+/// text stays that was typed while a new document came, and none goes to another question or another disc. Leaving
+/// the page costs nothing, and counts wherever on that disc it was pressed.
+///
+/// That the second click of a double click does not count is the window's part. The page can be drawn anew between the
+/// two, and then that click is on the new page, and has its number.
 #[derive(Clone, PartialEq)]
 pub enum Did {
-    Pressed(Press),
+    Pressed { page: u64, press: Press },
     /// The whole text that now stands in a field: that of a video's version, or the search.
-    Typed { field: String, text: String },
+    Typed { page: u64, field: String, text: String },
     /// What became of [`Wants::OpenVideo`], with its job and its field.
     Opened { job: String, field: String, went: bool },
 }
@@ -127,11 +140,17 @@ pub struct Reviews {
     away: bool,
     /// Requests whose answers nobody waits for any more.
     old: BTreeSet<u64>,
+    /// The number of the last page of all discs.
+    pages: u64,
 }
 
 /// The conversation about one disc.
 struct Talk {
     job: String,
+    /// The pages that it had, by their numbers, with where each of them was. The last one is what is shown now.
+    pages: BTreeMap<u64, Step>,
+    /// What is shown now is another thing than the last of them.
+    is_another: bool,
     disc: PressedDisc,
     /// The job as the engine told of it last.
     line: Line,
@@ -322,27 +341,27 @@ impl Reviews {
     }
 
     /// What the user did. `jobs` are those that the engine lists, for the disc that is offered next.
-    pub fn on(&mut self, did: Did, jobs: &[&JobSummary], _now_unix: u64, ids: &mut Ids) -> Vec<Wants> {
-        let press = match did {
+    pub fn on(&mut self, did: Did, jobs: &[&JobSummary], ids: &mut Ids) -> Vec<Wants> {
+        let (page, press) = match did {
             Did::Opened { job, field, went } => {
                 if let Some(talk) = self.talks.get_mut(&job) {
                     talk.opened(&field, went);
                 }
                 return Vec::new();
             }
-            Did::Typed { field, text } => {
-                if let Some(talk) = self.shown.as_ref().and_then(|job| self.talks.get_mut(job)) {
+            Did::Typed { page, field, text } => {
+                let talk = self.shown.as_ref().and_then(|job| self.talks.get_mut(job));
+                if let Some(talk) = talk.filter(|talk| talk.was_here(page)) {
                     talk.types(&field, text);
                 }
                 return Vec::new();
             }
-            Did::Pressed(press) => press,
+            Did::Pressed { page, press } => (page, press),
         };
         let Some(job) = self.shown.clone() else { return Vec::new() };
+        let Some(talk) = self.talks.get_mut(&job).filter(|talk| talk.takes(page, &press)) else { return Vec::new() };
         if matches!(press, Press::Later | Press::ToStatus) {
-            if let Some(talk) = self.talks.get_mut(&job) {
-                talk.notice = None;
-            }
+            talk.notice = None;
             self.hide();
             return vec![Wants::Leave(None)];
         }
@@ -412,7 +431,8 @@ impl Reviews {
         Some(self.talks.get(self.shown.as_ref()?)?.page(link, clock))
     }
 
-    /// Lets the conversation about `job` do `act`, and ends it when that says so.
+    /// Lets the conversation about `job` do `act`, and ends it when that says so. What it shows then has a number of
+    /// its own if it is another thing than before.
     fn run(
         &mut self,
         job: &str,
@@ -427,6 +447,10 @@ impl Reviews {
         let mut wants = out.wants;
         if let Some(end) = end {
             wants.extend(self.ends(job, end, jobs));
+        } else if talk.is_another {
+            self.pages += 1;
+            talk.pages.insert(self.pages, talk.at.clone());
+            talk.is_another = false;
         }
         wants
     }
@@ -477,6 +501,8 @@ impl Talk {
     fn new(job: &JobSummary) -> Talk {
         Talk {
             job: job.id.clone(),
+            pages: BTreeMap::new(),
+            is_another: true,
             disc: PressedDisc::default(),
             line: Line::of(job),
             seen: None,
@@ -533,13 +559,13 @@ impl Line {
 impl fmt::Debug for Did {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Did::Pressed(press) => {
+            Did::Pressed { page, press } => {
                 // The name of the press, without what it is about.
                 let press = format!("{press:?}");
                 let name = press.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
-                write!(f, "Pressed({name})")
+                write!(f, "Pressed({name} on page {page})")
             }
-            Did::Typed { .. } => f.write_str("Typed"),
+            Did::Typed { page, .. } => write!(f, "Typed(on page {page})"),
             Did::Opened { went, .. } => f.debug_struct("Opened").field("went", went).finish_non_exhaustive(),
         }
     }

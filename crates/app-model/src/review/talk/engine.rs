@@ -140,6 +140,7 @@ impl Talk {
         let flow = Flow::new(doc);
         let first = flow.questions().into_iter().next();
         self.flow = Some(flow);
+        self.is_another = true;
         self.goes_to(first.map_or(Step::LookItOver, |question| Step::Question(question.id)));
         None
     }
@@ -147,8 +148,10 @@ impl Talk {
     /// A later document (RP-R3). An answer that does not fit any more goes, and the page says so.
     fn goes_on_with(&mut self, doc: ReviewDoc, asked: Document, out: &mut Out) -> Option<End> {
         let flow = self.flow.as_mut()?;
-        let with_that_stamp = ReviewDoc { stamp: doc.stamp.clone(), ..flow.doc().clone() };
-        let is_the_same = with_that_stamp == doc;
+        // The engine counts the days that a file is kept from the moment in which it is asked, to the second.
+        let (stamp, aside_until_unix) = (doc.stamp.clone(), doc.aside_until_unix);
+        let is_the_same = ReviewDoc { stamp, aside_until_unix, ..flow.doc().clone() } == doc;
+        self.is_another |= !is_the_same;
         let renewed = flow.renew(doc);
         self.given_up = flow.wants().filter(|wish| *wish == asked.with);
         let lost = self.changed.iter().any(|field| flow.given(field).is_none());
@@ -210,7 +213,7 @@ impl Talk {
     }
 
     /// Something that was asked for did not come, and can be asked for again.
-    fn fails(&mut self, sentence: String, failed: Failed) {
+    pub(super) fn fails(&mut self, sentence: String, failed: Failed) {
         self.notice = Some(Notice { text: sentence, again: true });
         self.failed = Some(failed);
     }

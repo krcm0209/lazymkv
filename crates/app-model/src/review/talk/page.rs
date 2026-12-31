@@ -61,6 +61,7 @@ impl Talk {
         let Some(view) = self.view(clock) else { return self.without_a_document(notice, lit) };
         let mut page = ReviewPage {
             job: self.job.clone(),
+            number: self.number(),
             list: list(&view),
             sign: sign(&view, lit),
             reads: reads(&view),
@@ -96,6 +97,7 @@ impl Talk {
         let reads = title.clone();
         ReviewPage {
             job: self.job.clone(),
+            number: self.number(),
             list: Vec::new(),
             sign: SignText { small, title, line: String::new(), lit },
             reads,
@@ -129,9 +131,11 @@ impl Talk {
         Notice { text: said, again: false }
     }
 
-    /// The second question, while it is open.
+    /// The second question, while it is open. It is about the answers as the page shows them.
     fn second(&self, view: &View) -> Option<Sure> {
-        match &self.sure.as_ref()?.what {
+        let what = &self.sure.as_ref()?.what;
+        let view = &View { flow: &self.as_shown()?, ..*view };
+        match what {
             What::Delete { found, .. } => {
                 let (found, came) = found.as_ref().map_or((None, 0), |(found, came)| (Some(found), *came));
                 Some(before_deleting(view, found, came))

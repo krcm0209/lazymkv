@@ -162,9 +162,12 @@ impl Talk {
         }
         self.stays();
         self.clears(field);
-        // "Another version" is chosen, and its name is typed after that. It begins with the one that it has.
-        if let Some(name) = self.name_so_far(field, word) {
+        if let Some((name, is_another)) = self.version_so_far(field, word) {
             self.typed.entry(field.to_string()).or_insert(name);
+            if is_another {
+                self.takes_back(field);
+                self.settles_down();
+            }
             return;
         }
         if let Err(sentence) = self.answers(field, word) {
@@ -172,14 +175,17 @@ impl Talk {
         }
     }
 
-    /// The name with which "another version" begins, None if `word` is another answer.
-    fn name_so_far(&self, field: &str, word: &str) -> Option<String> {
+    /// "Another version" is chosen, and its name is typed after that: the name with which it begins, which is the one
+    /// that the video has, and whether an answer that is no version stands in its place. That one is not chosen any
+    /// more, so it does not wait for the name. None if `word` is another answer.
+    fn version_so_far(&self, field: &str, word: &str) -> Option<(String, bool)> {
         let view = self.view(&NoClock)?;
         let question = self.question()?;
         let field = question.fields.iter().find(|each| each.id == field)?;
         let version = choice_of(field, word).filter(|choice| choice.does == Does::Version)?;
         let chosen = chosen(&view, field).map(|chosen| chosen.word).unwrap_or_default();
-        Some(name_in(version, &chosen).unwrap_or_default().to_string())
+        let name = name_in(version, &chosen).unwrap_or_default().to_string();
+        Some((name, given(field).is_some_and(|given| name_in(version, given).is_none())))
     }
 
     /// The user's own answer. What it is refused with is a sentence for the field.
@@ -212,6 +218,10 @@ impl Talk {
         }
         self.stays();
         self.clears(field);
+        if field == SEARCH && self.typed.get(SEARCH) != Some(&text) {
+            // It is typed after the last answer, also when it was there before that.
+            self.settled = None;
+        }
         self.typed.insert(field.to_string(), text);
     }
 
@@ -229,35 +239,38 @@ impl Talk {
         (!typed.is_empty() && self.settled.as_deref() != Some(typed)).then_some(typed)
     }
 
-    /// "Search". An address is an answer, and the engine takes a name (RP-R18).
+    /// "Search". An address is an answer, and the engine takes a name (RP-R18). It is always what stands in the field,
+    /// also if an answer was clicked since it was typed, or the same was searched for.
     fn wants_search(&mut self, out: &mut Out) {
         if self.at != Step::Question(QuestionId::Identity) || self.sure.is_some() || out.away {
             return;
         }
+        // Whoever looks for another movie does not want to go on with this one.
+        self.stays();
         self.clears(SEARCH);
         let typed = self.typed.get(SEARCH).map(|typed| typed.trim().to_string()).unwrap_or_default();
         if typed.is_empty() {
             let flow = self.flow.as_ref();
             let sentence = flow.and_then(|flow| review_words::refusal(flow.doc(), RefusalCode::NeedsAName, None));
             self.stands_at(SEARCH, sentence.unwrap_or_default());
-        } else if address(&typed).is_some() {
-            self.stays();
-            self.takes_address();
+        } else if let Some(read) = address(&typed) {
+            self.answers_by_address(read);
         } else {
             self.searches(typed, out);
         }
     }
 
-    /// Takes the address that was typed into the search as the answer. False where it is none of a movie or show.
+    /// Takes the address that stands in the search as the answer, unless an answer was clicked after it. False for one
+    /// that is no movie's or show's, for as long as it stands there.
     pub(super) fn takes_address(&mut self) -> bool {
-        let Some(typed) = self.unsettled().map(str::to_string) else { return true };
-        let taken = match address(&typed) {
-            // A name is searched for with the button. What is chosen without it stands on the page.
-            None => return true,
-            Some(Ok(word)) => self.answers(IDENTITY_ID, &word),
-            Some(Err(sentence)) => Err(sentence.to_string()),
-        };
-        match taken {
+        // A name is searched for with the button. What is chosen without it stands on the page.
+        let read = self.unsettled().and_then(address);
+        read.is_none_or(|read| self.answers_by_address(read))
+    }
+
+    /// The same for the address in the search that was read as `read`.
+    fn answers_by_address(&mut self, read: Result<String, &'static str>) -> bool {
+        match read.map_err(str::to_string).and_then(|word| self.answers(IDENTITY_ID, &word)) {
             Ok(()) => {
                 self.typed.remove(SEARCH);
                 self.settled = None;
@@ -265,7 +278,6 @@ impl Talk {
                 true
             }
             Err(sentence) => {
-                self.settled = Some(typed);
                 self.stands_at(SEARCH, sentence);
                 false
             }

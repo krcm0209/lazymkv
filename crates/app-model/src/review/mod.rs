@@ -52,6 +52,10 @@ pub enum Step {
 pub struct ReviewPage {
     /// The job that the page is about.
     pub job: String,
+    /// Which page it is (P28). No other one has it, of any disc, as long as the app runs. It changes with each step,
+    /// with each second question and with a document that differs, and not with an answer or a text. What the user does
+    /// carries it ([`Did`]), so that a press is only taken for the page that it was made on.
+    pub number: u64,
     /// The questions, from the first one, and the end.
     pub list: Vec<ListLine>,
     pub sign: SignText,
@@ -62,6 +66,51 @@ pub struct ReviewPage {
     pub body: Body,
     /// From the left.
     pub buttons: Vec<ReviewButton>,
+}
+
+impl ReviewPage {
+    /// Whether the page has `press`, and it is on.
+    ///
+    /// The app asks this of a page made at that moment, before it takes a press: one that comes late, as after a lost
+    /// connection or while the answers are on their way, is then for nothing that is there. [`Reviews::on`] looks at
+    /// the number beside that, since the same button can stand on two pages.
+    pub fn offers(&self, press: &Press) -> bool {
+        let (asked, last) = match &self.body {
+            Body::Question(asked) => (Some(asked), None),
+            Body::Last(last) => (None, Some(last)),
+            Body::Wait | Body::Sure(_) => (None, None),
+        };
+        let folded = asked.and_then(|asked| asked.folded.as_ref());
+        let unfolded = folded.filter(|folded| folded.is_open).into_iter().flat_map(|folded| &folded.groups);
+        let mut groups = asked.into_iter().flat_map(|asked| &asked.open).chain(unfolded);
+        let lacks = last.and_then(|last| last.missing.as_ref());
+        match press {
+            Press::ToStatus => true,
+            // "Change" too leads to a question of the list.
+            Press::Open(step) => self.list.iter().any(|line| line.can_go && line.step == *step),
+            Press::Choose { field, word } => {
+                groups.any(|group| group.field == *field && group.answers.iter().any(|answer| answer.word == *word))
+            }
+            Press::LookUp(address) => {
+                groups.flat_map(|group| &group.answers).any(|answer| answer.look_up.as_ref() == Some(address))
+            }
+            Press::Play { field, video } => {
+                let plays = |play: &PlayLine| play.video == *video;
+                groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(plays))
+            }
+            Press::CopyPath(path) | Press::ShowFolder(path) => {
+                groups.filter_map(|group| group.play.as_ref()).any(|play| play.path.as_ref() == Some(path))
+            }
+            Press::Fold => folded.is_some(),
+            // It asks the engine.
+            Press::Search => self.sign.lit && asked.is_some_and(|asked| asked.search.is_some()),
+            Press::ToFolders => lacks.is_some_and(|lacks| lacks.folders),
+            Press::Again => self.notice.as_ref().is_some_and(|notice| notice.again),
+            Press::Back | Press::Next | Press::Later | Press::Delete | Press::Sure(_) | Press::Send => {
+                self.buttons.iter().any(|button| button.press == *press && !button.is_off)
+            }
+        }
+    }
 }
 
 /// A line of the list of questions.

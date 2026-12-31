@@ -6,14 +6,45 @@ use lazymkv_core::review_flow::{By, Flow, Question, QuestionId};
 use super::gate::{can_be_answered, needs_a_yes};
 use super::page::NoClock;
 use super::{Goal, Talk};
-use crate::review::{is_answered, question, question_of, Asked, Group, Step};
+use crate::review::{is_answered, question, question_of, Asked, Group, Press, Step};
 
 impl Talk {
+    // ---- Which page a press was made on ----
+
+    /// The number of the page that is shown.
+    pub(super) fn number(&self) -> u64 {
+        self.pages.last_key_value().map_or(0, |(number, _)| *number)
+    }
+
+    /// Whether the page `page` was one of this disc, at the place where it is now.
+    pub(super) fn was_here(&self, page: u64) -> bool {
+        self.pages.get(&page) == Some(&self.at)
+    }
+
+    /// Whether `press` counts if it was made on the page `page` (P28).
+    pub(super) fn takes(&self, page: u64, press: &Press) -> bool {
+        match press {
+            Press::Next | Press::Send | Press::Delete | Press::Sure(_) => page == self.number(),
+            Press::Open(step) if self.is_later(step) => page == self.number(),
+            Press::Later | Press::ToStatus => self.pages.contains_key(&page),
+            _ => self.was_here(page),
+        }
+    }
+
+    /// Whether `step` comes after the place where the page is.
+    fn is_later(&self, step: &Step) -> bool {
+        let questions = self.questions();
+        let is_it = |question: &Question, step: &Step| *step == Step::Question(question.id.clone());
+        let place = |step: &Step| questions.iter().position(|question| is_it(question, step));
+        place(step).unwrap_or(questions.len()) > place(&self.at).unwrap_or(questions.len())
+    }
+
     // ---- Where the page is ----
 
     /// Opens `step`.
     pub(super) fn goes_to(&mut self, step: Step) {
         if self.at != step {
+            self.is_another = true;
             self.problems.clear();
             self.unfolded = false;
             self.copied = None;

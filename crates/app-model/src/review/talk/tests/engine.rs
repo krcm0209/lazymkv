@@ -84,8 +84,7 @@ fn a_changed_disc_keeps_what_fits() {
     desk.told(changes);
     assert_eq!(desk.kinds(), ["review", "review"]);
     assert!(is_waiting_line(&desk));
-    let mut doc = document("everything");
-    doc.stamp = Some("another".to_string());
+    let mut doc = a_moment_later(&document("everything"));
     desk.comes(&doc);
     assert_eq!(desk.page(), before);
 
@@ -199,9 +198,7 @@ fn a_yes_is_to_what_the_page_shows() {
     let mut desk = Desk::opens("everything");
     desk.press(Press::Delete);
     desk.told(changes);
-    let mut same = document("everything");
-    same.stamp = Some("another".to_string());
-    desk.comes(&same);
+    desk.comes(&a_moment_later(&document("everything")));
     assert!(desk.is_sure());
     desk.press(Press::Sure(true));
     assert_eq!((desk.last().kind, &desk.last().payload["stamp"]), ("discard", &json!("another")));
