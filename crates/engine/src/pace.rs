@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use lazymkv_core::codec::mkvmerge_names;
+use lazymkv_core::codec::file_codec_names;
 use lazymkv_core::disc::{disc, Disc, StreamKind, Title};
 use lazymkv_core::job::State;
 use lazymkv_core::keep::{FileTracks, PassesFile, TitleFacts};
@@ -37,8 +37,9 @@ use crate::steps::{disc_bytes, exit_file, gets_decided, staged_titles, step10_du
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// How long a piece has to count without a fall before its fraction says anything. MakeMKV counts to the end while it
-/// opens the disc, and then again from nothing.
+/// How long a piece has to count without a fall before its fraction says anything. The driver does not pass on how far
+/// the opening of the disc is, which it knows by MakeMKV's numbers for it. With other numbers MakeMKV still counts to
+/// the end here while it opens the disc, and then again from nothing.
 const SETTLE_MS: u64 = 120_000;
 
 /// What the listing says of the titles of one plan, by title key: the tables that stand in for a passes.json.
@@ -122,7 +123,7 @@ fn has_pictures_to_read(title: &Title) -> bool {
     title.streams.iter().any(|stream| {
         stream.kind == StreamKind::Subtitles
             && read_language(stream.language.as_deref())
-            && !mkvmerge_names(&stream.file_codec).iter().any(|name| is_text_codec(Some(name)))
+            && !file_codec_names(&stream.file_codec).iter().any(|name| is_text_codec(Some(name)))
     })
 }
 
@@ -249,6 +250,11 @@ fn which(work: &Work) -> Which {
     (work.kind.of_movie(), work.title.clone())
 }
 
+/// Whether MakeMKV does the work of `kind`. It opens the disc or its copy first, of which no fraction tells.
+fn opens_first(kind: PaceKind) -> bool {
+    matches!(kind.of_movie(), PaceKind::Rip | PaceKind::Copy | PaceKind::Extract)
+}
+
 /// A piece that runs.
 struct Piece {
     work: Work,
@@ -347,6 +353,13 @@ impl Watch {
         self.jobs.get(job)?.running.as_ref().map(|piece| piece.work.kind)
     }
 
+    /// The rip of `job` that runs and has no fraction yet, because MakeMKV still opens the disc for it.
+    pub(crate) fn opening(&self, job: &str) -> Option<&Work> {
+        let piece = self.jobs.get(job)?.running.as_ref()?;
+        let opens = piece.fraction.is_none() && piece.work.kind.of_movie() == PaceKind::Rip;
+        opens.then_some(&piece.work)
+    }
+
     /// The job of `record` as `estimate` takes it, at `now_ms` and in `state`, which can be a later one than the
     /// record's. None for a job that is over. The files in `job_dir` are read at the first line after a new plan, and
     /// those of the passes after each piece of news.
@@ -418,12 +431,13 @@ impl Watched {
 }
 
 impl Piece {
-    /// Takes the time, and the fraction when there is a new one. A fraction that falls, and a clock that was set back,
-    /// begin the count anew: now, at the newest fraction.
+    /// Takes the time, and the fraction when there is a new one. A fraction that falls, a clock that was set back, and
+    /// the first fraction of a piece that `opens_first` begin the count anew: now, at the newest fraction.
     fn count(&mut self, fraction: Option<f64>, now_ms: u64) {
         let last = self.fraction.unwrap_or(0.0);
         let newest = fraction.unwrap_or(last);
-        if newest < last || now_ms < self.seen_ms {
+        let is_open = self.fraction.is_none() && fraction.is_some() && opens_first(self.work.kind);
+        if is_open || newest < last || now_ms < self.seen_ms {
             (self.start_ms, self.from) = (now_ms, newest);
         }
         if now_ms < self.seen_ms {

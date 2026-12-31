@@ -12,7 +12,7 @@ use lazymkv_app_model::status::Status;
 use lazymkv_app_model::times::Clock;
 use lazymkv_platform::security::AppNames;
 use lazymkv_platform::win::{self, PipeConnector};
-use lazymkv_platform::{IpcConnector as _, PIPE_NAME, TaskSet};
+use lazymkv_platform::{PIPE_NAME, TaskSet, TrayView};
 
 use crate::MainPage;
 
@@ -66,7 +66,17 @@ impl Connection {
         self.session.status(&WindowsClock, unix_now())
     }
 
-    /// Has `page` show the same.
+    /// The icon beside the clock as it is now.
+    pub fn tray(&self) -> TrayView {
+        self.session.tray(&WindowsClock, unix_now())
+    }
+
+    /// The key of what the page has of `job` now, for [`MainPage::lead_to`]; None when it has nothing of it.
+    pub fn key_of(&self, job: &str) -> Option<String> {
+        self.session.key_of(job, unix_now())
+    }
+
+    /// Has `page` show the status page as it is now.
     pub fn show(&self, page: &WeakEntity<MainPage>, cx: &mut App) {
         let status = self.status();
         // An error means that the window was closed in this moment, which the channel tells of next.
@@ -74,9 +84,10 @@ impl Connection {
     }
 }
 
-/// Why the last start of the engine was refused, which it writes into a file.
+/// Why the last start of the engine was refused: it writes that into a file, unless it is the data folder that it
+/// refuses, which the app then sees for itself.
 pub fn read_refusal() -> LinkEvent {
-    LinkEvent::Refusal(PipeConnector::new(PIPE_NAME).last_refusal())
+    LinkEvent::Refusal(win::why_no_engine(unix_now()))
 }
 
 fn unix_now() -> u64 {
@@ -115,6 +126,7 @@ mod tests {
 
     use lazymkv_app_model::start::parse_args;
     use lazymkv_app_model::words;
+    use lazymkv_platform::TrayIcon;
 
     use super::*;
 
@@ -127,8 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn the_window_first_says_that_it_looks_for_the_engine() {
-        let first = Connection::new(|_| ()).status();
+    fn the_app_first_says_that_it_looks_for_the_engine() {
+        let connection = Connection::new(|_| ());
+        let said = format!("{}: {}", words::NAME, words::LINE_LOOKING);
+        assert_eq!(connection.tray(), TrayView { icon: TrayIcon::Ready, tooltip: said, lines: Vec::new() });
+        let first = connection.status();
         assert_eq!((first.sign.title.as_str(), first.sign.line.as_str()), (words::NAME, words::LINE_LOOKING));
         assert!(!first.sign.lit && first.cards.is_empty());
     }

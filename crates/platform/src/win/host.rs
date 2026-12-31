@@ -24,7 +24,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS, FILE_APPEND_DATA,
-    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -135,16 +135,15 @@ impl Host for WinHost {
         label_of(root)
     }
 
-    /// Design part 3.6; Ruling W18, amended after the whole-branch review (F1): the Program Files folder is the value
-    /// `ProgramFilesDir (x86)` (MakeMKV) or `ProgramFilesDir` (MKVToolNix) under `HKEY_LOCAL_MACHINE`'s
-    /// `CURRENT_VERSION_KEY`, read as `REG_SZ` with `RRF_NOEXPAND`, and never the `ProgramFiles(x86)` or
-    /// `ProgramFiles` variable, which a non-elevated process of the user can set for the elevated engine. None for a
-    /// value that cannot be read, is empty, still holds a `%` or is not absolute, since the folder must not come back
+    /// Design part 3.6; Ruling W18, amended after the whole-branch review (F1): MakeMKV alone has an install folder
+    /// that lazymkv looks in. The Program Files folder is the value `ProgramFilesDir (x86)` under
+    /// `HKEY_LOCAL_MACHINE`'s `CURRENT_VERSION_KEY`, read as `REG_SZ` with `RRF_NOEXPAND`, and never the
+    /// `ProgramFiles(x86)` variable, which a non-elevated process of the user can set for the elevated engine. None for
+    /// a value that cannot be read, is empty, still holds a `%` or is not absolute, since the folder must not come back
     /// from the environment through an expansion.
     fn default_install_path(&self, tool: Tool) -> Option<PathBuf> {
         let (value, below) = match tool {
             Tool::Makemkvcon => ("ProgramFilesDir (x86)", r"MakeMKV\makemkvcon64.exe"),
-            Tool::Mkvmerge => ("ProgramFilesDir", r"MKVToolNix\mkvmerge.exe"),
             Tool::Ffprobe | Tool::Ffmpeg | Tool::Java => return None,
         };
         let folder = registry_text(HKEY_LOCAL_MACHINE, CURRENT_VERSION_KEY, value, RRF_RT_REG_SZ | RRF_NOEXPAND)?;
@@ -313,13 +312,6 @@ fn writable(path: &Path) -> io::Result<bool> {
     let descriptor = descriptor_of(path)?;
     let rights = if path.is_dir() { FOLDER_WRITE_RIGHTS } else { FILE_WRITE_RIGHTS };
     descriptor_writable(descriptor.0, &filtered_token()?, rights)
-}
-
-/// `writable` for the folder `path`, which counts the right to change its attributes too: that one is enough to make a
-/// junction of an empty folder. Def: the installer's tasks, the final review (TS-E14). Use: `win::folder`.
-pub(super) fn folder_changeable(path: &Path) -> io::Result<bool> {
-    let descriptor = descriptor_of(path)?;
-    descriptor_writable(descriptor.0, &filtered_token()?, FOLDER_WRITE_RIGHTS | FILE_WRITE_ATTRIBUTES)
 }
 
 /// Whether `descriptor` grants `token`, which is `filtered_token`'s, any of `rights`; Err when it cannot be judged. It
@@ -642,13 +634,11 @@ mod tests {
 
     #[test]
     fn default_install_paths_are_the_registrys_program_files_folders_and_none_for_ffprobe() {
-        // Whole-branch review F1: the folders are the HKLM values, read here by `reg query` in a child process.
+        // Whole-branch review F1: the folder is the HKLM value, read here by `reg query` in a child process.
         let folder = |value: &str| PathBuf::from(reg_query(CURRENT_VERSION, value).expect("a Program Files value"));
         let host = WinHost::new();
         let makemkvcon = folder("ProgramFilesDir (x86)").join(r"MakeMKV\makemkvcon64.exe");
         assert_eq!(host.default_install_path(Tool::Makemkvcon), Some(makemkvcon));
-        let mkvmerge = folder("ProgramFilesDir").join(r"MKVToolNix\mkvmerge.exe");
-        assert_eq!(host.default_install_path(Tool::Mkvmerge), Some(mkvmerge));
         for tool in [Tool::Ffprobe, Tool::Ffmpeg, Tool::Java] {
             assert_eq!(host.default_install_path(tool), None, "{tool:?}");
         }
@@ -662,18 +652,16 @@ mod tests {
         let planted = Scratch::new("host-program-files");
         let text = child_lines(&[("ProgramFiles", planted.0.as_path()), ("ProgramFiles(x86)", planted.0.as_path())]);
         let host = WinHost::new();
-        for (tool, name) in [(Tool::Makemkvcon, "makemkvcon"), (Tool::Mkvmerge, "mkvmerge")] {
-            let ours = host.default_install_path(tool);
-            assert!(ours.is_some(), "this process has no {name} install path");
-            let expected = install_path_line(name, ours.as_deref());
-            let theirs = text.lines().find(|line| line.starts_with(&format!("install-path {name} ")));
-            // Only booleans reach the message: a moved path names the temporary folder, which holds the account name.
-            assert!(
-                theirs == Some(expected.as_str()),
-                "the child's {name} path differs from this process's; it lies under the planted folder: {}",
-                theirs.is_some_and(|line| line.contains(&*planted.0.to_string_lossy()))
-            );
-        }
+        let ours = host.default_install_path(Tool::Makemkvcon);
+        assert!(ours.is_some(), "this process has no makemkvcon install path");
+        let expected = install_path_line("makemkvcon", ours.as_deref());
+        let theirs = text.lines().find(|line| line.starts_with("install-path makemkvcon "));
+        // Only booleans reach the message: a moved path names the temporary folder, which holds the account name.
+        assert!(
+            theirs == Some(expected.as_str()),
+            "the child's makemkvcon path differs from this process's; it lies under the planted folder: {}",
+            theirs.is_some_and(|line| line.contains(&*planted.0.to_string_lossy()))
+        );
     }
 
     /// Review round 1 of pull request 3 (V14): a child whose USERPROFILE names a temporary folder, as a user variable
@@ -720,8 +708,8 @@ mod tests {
 
     /// The child `the_program_files_variables_do_not_move_the_install_paths` and
     /// `the_profile_variable_does_not_move_the_debug_log` start: this test binary running only this test, which writes
-    /// one `install_path_line` per tool and the `debug_log_line` when LAZYMKV_TEST_HELPER names `INSTALL_PATHS_CHILD`,
-    /// and does nothing otherwise.
+    /// the `install_path_line` of makemkvcon and the `debug_log_line` when LAZYMKV_TEST_HELPER names
+    /// `INSTALL_PATHS_CHILD`, and does nothing otherwise.
     #[test]
     #[ignore]
     fn install_paths_child() {
@@ -730,12 +718,9 @@ mod tests {
         }
         let host = WinHost::new();
         let mut out = std::io::stdout();
-        let mut lines: Vec<String> = [(Tool::Makemkvcon, "makemkvcon"), (Tool::Mkvmerge, "mkvmerge")]
-            .into_iter()
-            .map(|(tool, name)| install_path_line(name, host.default_install_path(tool).as_deref()))
-            .collect();
-        lines.push(debug_log_line(host.makemkv_debug_log().as_deref()));
-        for line in lines {
+        let path = host.default_install_path(Tool::Makemkvcon);
+        let installed = install_path_line("makemkvcon", path.as_deref());
+        for line in [installed, debug_log_line(host.makemkv_debug_log().as_deref())] {
             // A line of its own, apart from the test harness's progress text.
             out.write_all(format!("\n{line}\n").as_bytes()).unwrap();
         }

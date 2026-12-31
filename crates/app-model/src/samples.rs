@@ -1,24 +1,26 @@
 //! A made-up page for every state, for the tests, the trial program and the pictures of `crates/ui`. Each is made by
 //! [`status`] from messages of the kinds and in the order in which an engine sends them, so a sample cannot show a
-//! state that the app never would. The engine's sentences in them are those planned for its messages in parts. Until it
-//! sends those, a real entry shows its whole message, which is longer: with the title once more, and with commands to
-//! type. All titles, names and times are made up.
+//! state that the app never would. The engine's sentences in them are those of its messages in parts, letter for letter
+//! as `words.rs` of the engine has them. All titles, names and times are made up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::check_text::{CheckCode, CHECK_ROWS};
 use lazymkv_core::ipc::{
-    DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Progress,
-    SelfTest, SelfTestCheck, Snapshot, CANCELLED,
+    DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate, Notification, Overview, Plain,
+    Progress, SelfTest, SelfTestCheck, Snapshot, CANCELLED,
 };
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State};
-use lazymkv_core::keep::Key;
+use lazymkv_core::keep::{
+    Cuts, FirstTrack, Keep, KeepOrLeave, Key, Language, News, Scope, SoundLanguages, SoundTracks, SubtitleLanguages,
+};
+use lazymkv_core::review::ReviewReason;
 use lazymkv_core::settings::{Settings, SettingsProblem};
 use lazymkv_platform::TaskState;
 
 use crate::incoming::Incoming;
 use crate::link::Link;
-use crate::picture::Picture;
+use crate::picture::{KnownJob, Picture};
 use crate::status::{status, Status};
 use crate::times::Clock;
 use crate::words;
@@ -94,24 +96,60 @@ impl Story {
         self
     }
 
-    /// The drive `id` holds something else, or its disc says its name.
+    /// The drive `id` holds something else, or its disc says its name. Before the engine says that a drive is empty, it
+    /// says so of the job that had its disc there.
     pub(crate) fn drive(self, now: u64, id: &str, state: DriveState, label: Option<&str>) -> Story {
+        let had_it = |job: &&KnownJob| job.summary.drive == id && job.summary.disc.is_some();
+        let left = self.picture.jobs().filter(had_it).filter(|_| state == DriveState::Empty);
+        let left: Vec<String> = left.map(|job| job.summary.id.clone()).collect();
+        left.iter().fold(self, |story, job| story.place(now, job, None)).holds(now, drive(id, state, label))
+    }
+
+    /// The disc in the drive `id` is read, and waits for the one in work.
+    pub(crate) fn in_line(self, now: u64, id: &str, label: Option<&str>) -> Story {
+        self.holds(now, DriveSummary { in_line: true, ..drive(id, DriveState::Disc, label) })
+    }
+
+    /// The engine says what a drive holds.
+    pub(crate) fn holds(self, now: u64, drive: DriveSummary) -> Story {
         self.then(now, |overview| {
-            overview.drives.retain(|drive| drive.drive != id);
-            overview.drives.push(drive(id, state, label));
+            overview.drives.retain(|other| other.drive != drive.drive);
+            overview.drives.push(drive);
+        })
+    }
+
+    /// The answers on what to keep are these, and the engine tells what is open and what is new of them.
+    pub(crate) fn keeps(self, now: u64, keep: Keep) -> Story {
+        self.then(now, |overview| {
+            overview.keep_open = keep.open();
+            overview.keep_news = keep.news().map(News::text);
+            overview.settings.keep = Some(keep);
         })
     }
 
     /// A disc comes into drive E: and is read, and `job` begins a minute later.
     pub(crate) fn disc(self, now: u64, label: Option<&str>, job: JobSummary) -> Story {
         let job = JobSummary { created_unix: now + 60, updated_unix: now + 60, state: State::Detected, ..job };
-        self.drive(now, E, DriveState::Reading, None).job(job).drive(now + 60, E, DriveState::Disc, label)
+        self.drive(now, E, DriveState::Reading, None).job(with_disc(job)).drive(now + 60, E, DriveState::Disc, label)
     }
 
-    /// A job changes, at the time its record was written.
-    pub(crate) fn job(mut self, job: JobSummary) -> Story {
-        let now = job.updated_unix;
-        let update = JobUpdate { summary: job, plan: None, collisions: None };
+    /// A job changes, at the time its record was written. Its disc is where it was, unless `job` says where it is.
+    pub(crate) fn job(self, job: JobSummary) -> Story {
+        let known = self.picture.jobs().find(|known| known.summary.id == job.id);
+        let disc = job.disc.or(known.and_then(|known| known.summary.disc));
+        self.told(job.updated_unix, JobSummary { disc, ..job })
+    }
+
+    /// The disc of the job `id` comes, goes or waits, and nothing else of the job changes.
+    pub(crate) fn place(self, now: u64, id: &str, disc: Option<DiscPlace>) -> Story {
+        let known = self.picture.jobs().find(|job| job.summary.id == id).expect("a job that the app knows");
+        let summary = JobSummary { disc, ..known.summary.clone() };
+        self.told(now, summary)
+    }
+
+    /// The engine sends `summary`.
+    pub(crate) fn told(mut self, now: u64, summary: JobSummary) -> Story {
+        let update = JobUpdate { summary, plan: None, collisions: None };
         self.picture.take(Incoming::Job(Box::new(update)), now);
         self
     }
@@ -136,14 +174,28 @@ impl Story {
         self
     }
 
-    /// A message about the disc in `drive`, and the job it names.
+    /// A message about the disc in `drive`, and the job it names. It has no details.
     pub(crate) fn notice(
-        mut self,
+        self,
         now: u64,
         drive: &str,
         event: NotifyEvent,
         job: Option<&JobSummary>,
         said: &str,
+    ) -> Story {
+        let title = job.and_then(|job| job.title.clone());
+        let about = title.unwrap_or_else(|| format!("The disc in drive {}", drive.trim_end_matches(':')));
+        self.notice_in_parts(now, drive, event, job, Plain { about, said: said.into(), details: None })
+    }
+
+    /// The same with all its parts.
+    pub(crate) fn notice_in_parts(
+        mut self,
+        now: u64,
+        drive: &str,
+        event: NotifyEvent,
+        job: Option<&JobSummary>,
+        plain: Plain,
     ) -> Story {
         let notice = Notification {
             event,
@@ -151,8 +203,9 @@ impl Story {
             fingerprint: None,
             title: job.and_then(|job| job.title.clone()),
             drive: Some(drive.into()),
-            message: said.into(),
+            message: whole(&plain),
             time: now,
+            plain: Some(plain),
         };
         self.picture.take(Incoming::Notice(Box::new(notice)), now);
         self
@@ -175,7 +228,7 @@ impl Story {
 }
 
 pub(crate) fn drive(id: &str, state: DriveState, label: Option<&str>) -> DriveSummary {
-    DriveSummary { drive: id.into(), name: None, state, label: label.map(str::to_string) }
+    DriveSummary { drive: id.into(), name: None, state, label: label.map(str::to_string), in_line: false }
 }
 
 /// A row of the last check.
@@ -213,6 +266,26 @@ pub(crate) fn all_well() -> Overview {
     }
 }
 
+/// The answers of a user who had answered every question before the one on extras was there: movies in English, and
+/// nothing beside them.
+pub(crate) fn answered_before_the_extras() -> Keep {
+    let left_out = Some(KeepOrLeave::LeaveOut);
+    Keep {
+        scope: Some(Scope::Choose),
+        sound_languages: Some(SoundLanguages::List(vec![Language::Code("eng".into())])),
+        sound_tracks: Some(SoundTracks::First),
+        commentaries: left_out,
+        sound_for_blind: left_out,
+        music_only: left_out,
+        picture_in_picture: left_out,
+        first_track: Some(FirstTrack::Speakers),
+        subtitle_languages: Some(SubtitleLanguages::None),
+        cuts: Some(Cuts::Every),
+        asked: Some(1),
+        ..Keep::default()
+    }
+}
+
 /// A job whose record was last written at `updated`.
 pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> JobSummary {
     JobSummary {
@@ -234,8 +307,15 @@ pub(crate) fn job(id: &str, title: Option<&str>, updated: u64, state: State) -> 
         expected_disc_out_unix: None,
         expected_in_library_unix: None,
         expected: None,
+        plain: None,
+        disc: None,
         answered: false,
     }
+}
+
+/// `job` while its disc is in its drive.
+pub(crate) fn with_disc(job: JobSummary) -> JobSummary {
+    JobSummary { disc: Some(DiscPlace::In), ..job }
 }
 
 /// The job of "The Paper Lighthouse", which most of the samples are about. It began at 8:07 PM.
@@ -249,9 +329,17 @@ pub(crate) fn filed(id: &str, title: &str, episodes: Option<&str>, filed: u64) -
     JobSummary { episodes, filed_unix: Some(filed), ..job(id, Some(title), filed, State::Filed) }
 }
 
-/// The job with the engine's sentence on it.
-fn says(sentence: &str, job: JobSummary) -> JobSummary {
-    JobSummary { sentence: Some(sentence.into()), ..job }
+/// The job with the engine's message on it, which is about the job's title.
+fn says(said: &str, details: Option<&str>, job: JobSummary) -> JobSummary {
+    let about = job.title.clone().unwrap_or_default();
+    let plain = Plain { about, said: said.into(), details: details.map(str::to_string) };
+    JobSummary { sentence: Some(whole(&plain)), plain: Some(plain), ..job }
+}
+
+/// The whole text that comes with `plain`. The engine's own also has a command to type; the page shows neither.
+fn whole(Plain { about, said, details }: &Plain) -> String {
+    let details = details.as_ref().map(|details| format!(" Details: {details}"));
+    format!("{about}: {said}{}", details.unwrap_or_default())
 }
 
 pub(crate) fn failed(class: FailureClass, from: State) -> State {
@@ -272,7 +360,8 @@ fn evening() -> Story {
 /// A job that is held with a question.
 fn question() -> JobSummary {
     let held = job("kettles", Some(KETTLES), at(19, 40), State::NeedsReview { held: Held::DispositionGate });
-    says("There are two versions of this movie on the disc. Which one do you want?", held)
+    let held = JobSummary { review_reasons: vec![ReviewReason::MultipleFeatures], ..held };
+    says("More than one title on the disc could be the movie.", None, held)
 }
 
 /// When the disc that is copied comes out and is in the library.
@@ -297,22 +386,57 @@ fn disc_out() -> Story {
         .job_expected(lighthouse(at(20, 17), State::Inspecting), EXPECTED)
 }
 
-/// The copy of the lighthouse ends with `state`, and its disc stays in the drive.
-fn ended(state: State, class: FailureClass, message: Option<&str>, sentence: &str) -> Story {
-    let message = message.map(str::to_string);
-    let ended = JobSummary { class: Some(class), message, ..lighthouse(at(20, 15), state) };
-    copied_to(0.31, Times::default()).job(says(sentence, ended))
+/// The copy of the lighthouse ends in a failure of `class`, and its disc stays in the drive.
+fn ended(class: FailureClass, message: &str, said: &str, details: Option<&str>) -> Story {
+    let ended = lighthouse(at(20, 15), failed(class, State::Ripping));
+    let ended = JobSummary { class: Some(class), message: Some(message.into()), ..ended };
+    copied_to(0.31, Times::default()).job(says(said, details, ended))
 }
 
 /// The drive could not read the disc of the lighthouse.
 fn unreadable() -> Story {
+    let message = "title 0 (118 min) could not be read; the disc could not be ejected; take it out by hand, clean it \
+                   and put it in again";
     ended(
-        failed(FailureClass::MediaReadError, State::Ripping),
         FailureClass::MediaReadError,
-        Some("MSG 2003"),
+        message,
         "The drive could not read the whole disc. Clean the disc and put it in again, and I go on where I stopped. If \
          that does not help, try the other drive.",
+        Some(message),
     )
+}
+
+/// The job that the disc of the lighthouse gets in the drive F:, where the user puts it after the first drive failed.
+pub(crate) fn second_try(updated: u64, state: State) -> JobSummary {
+    let second = JobSummary { created_unix: at(19, 7), drive: "F:".into(), ..job("second", None, updated, state) };
+    let filed_unix = matches!(second.state, State::Filed).then_some(updated);
+    JobSummary { title: Some(LIGHTHOUSE.into()), fingerprint: "lighthouse".into(), filed_unix, ..second }
+}
+
+/// The drive E: cannot read the disc of the lighthouse.
+pub(crate) fn first_try() -> Story {
+    let state = failed(FailureClass::DriveIncapable, State::Fingerprinted);
+    let message = "the drive cannot read this kind of disc";
+    let first = JobSummary { created_unix: at(19, 3), ..lighthouse(at(19, 4), state) };
+    let first = JobSummary { class: Some(FailureClass::DriveIncapable), message: Some(message.into()), ..first };
+    let said = "This drive cannot read this kind of disc. Try the other drive.";
+    let first = says(said, Some(message), first);
+    evening().disc(at(19, 2), Some(LABEL), first.clone()).job(first)
+}
+
+/// Then the user puts it into the other drive, and it is copied there.
+pub(crate) fn in_the_other_drive() -> Story {
+    let story = first_try().drive(at(19, 5), E, DriveState::Empty, None);
+    let story = story.drive(at(19, 6), "F:", DriveState::Reading, None);
+    let story = story.job(with_disc(second_try(at(19, 7), State::Detected)));
+    story.drive(at(19, 7), "F:", DriveState::Disc, Some(LABEL)).job(second_try(at(19, 8), State::Ripping))
+}
+
+/// And there it is copied and filed, while the first try is still there.
+fn an_earlier_try() -> Story {
+    let story = in_the_other_drive().job(second_try(at(19, 50), State::Ejected { after_copy: false }));
+    let story = story.drive(at(19, 50), "F:", DriveState::Empty, None);
+    story.job(second_try(at(19, 51), State::Inspecting)).job(second_try(at(20, 14), State::Filed))
 }
 
 fn not_running(reason: Option<&str>, task: TaskState) -> Link {
@@ -396,7 +520,7 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
                     E,
                     NotifyEvent::EjectFailed,
                     Some(&lighthouse(at(20, 15), failed(FailureClass::MediaReadError, State::Ripping))),
-                    "I am done with the disc, but the drive did not let it go. Take it out by hand.",
+                    "The drive did not let the disc go. Take it out by hand.",
                 )
                 .page(),
         ),
@@ -433,10 +557,10 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
         (
             "stopped",
             ended(
-                failed(FailureClass::Unknown, State::Ripping),
                 FailureClass::Unknown,
-                Some(CANCELLED),
+                CANCELLED,
                 "Stopped, as you asked.",
+                None,
             )
             .page(),
         ),
@@ -448,8 +572,23 @@ fn in_the_drive() -> Vec<(&'static str, Status)> {
                 .drive(at(20, 17), E, DriveState::Disc, Some("HOLIDAY_PHOTOS"))
                 .page(),
         ),
+        (
+            // lazymkv still reads from the whole copy of the disc before.
+            "waits_for_its_turn",
+            copied_to(1.0, EXPECTED)
+                .job_expected(lighthouse(at(20, 16), State::Extracting), EXPECTED)
+                .drive(at(20, 16), E, DriveState::Empty, None)
+                .drive(at(20, 17), E, DriveState::Reading, None)
+                .in_line(NOW, E, Some("MARMALADE_S2"))
+                .page(),
+        ),
         ("nothing_happens", evening().drive(at(20, 10), E, DriveState::Disc, Some(LABEL)).page()),
     ]
+}
+
+/// The question was answered, and lazymkv goes on with that disc when the one in work is done.
+fn answered() -> Story {
+    copied_to(0.62, EXPECTED).job(JobSummary { answered: true, ..question() })
 }
 
 /// The states in which something waits.
@@ -457,6 +596,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
     let waits = State::AwaitingSpace { return_to: Box::new(State::Remuxing) };
     let waits = says(
         "There is not enough free space. Free some, and I go on by myself.",
+        Some(r"D:\lazymkv needs 2.3 GB more room (4.3 GB needed, 2 GB free)"),
         job("kettles", Some(KETTLES), at(19, 40), waits),
     );
     let in_drive = |reason: &str| {
@@ -474,6 +614,8 @@ fn waiting() -> Vec<(&'static str, Status)> {
         SelfTestCheck { host: Some("homeserver".into()), ..check("movies_root", CheckCode::NoAnswer, false) };
     vec![
         ("waiting", evening().job(waits).page()),
+        ("answered_and_waits", answered().page()),
+        ("an_earlier_try", an_earlier_try().page()),
         ("waits_for_its_disc", copied_to(0.31, Times::default()).drive(NOW - 60, E, DriveState::Empty, None).page()),
         (
             "waits_for_answers",
@@ -496,6 +638,7 @@ fn waiting() -> Vec<(&'static str, Status)> {
                 })
                 .page(),
         ),
+        ("a_new_question_after_an_update", evening().keeps(at(20, 0), answered_before_the_extras()).page()),
         ("set_up_open", evening().then(at(20, 0), |overview| overview.settings.setup_done = Some(false)).page()),
     ]
 }

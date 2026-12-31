@@ -44,7 +44,7 @@ working on a disc (`stop` alone); 4 not on Windows.
 4. a task of lazymkv belongs to another account that is not gone;
 5. the earlier task has a data folder of its own;
 6. an ordinary program can change the program's folder, or `bin`, `resources`, `menu-runtime` or `licenses` in it;
-7. the engine would refuse the data folder;
+7. the engine would refuse the data folder; the sentence says why, and to rename the folder;
 8. a newer version was installed, or used the data folder last (`last-version.txt`).
 
 `check --remove` asks for 1 and 4 only.
@@ -138,7 +138,7 @@ The plan has them in full. Where the code differs, the line says how.
 | TS-E11 | `setup stop` wants two looks in a row with nothing running, since an engine that Task Scheduler is just starting is in no list yet. | Half a second more. |
 | TS-E12 | A connection that breaks after the snapshot starts the 3 minutes anew, however long the question was out. | See the limits below. |
 | TS-E13 | The app starts whatever is wrong with the close event, and `app.log` says that Setup cannot end it. | Setup can't end that app; the user has to. |
-| TS-E14 | `setup undo` holds a folder open while it looks at it and deletes in it, and keeps a file of its own, `lazymkv-removal`, in it for that time. It deletes nothing where no folder is, and refuses one that a program without administrator rights could change. Any user may make folders in `C:\ProgramData`, so a look by the path says nothing about the folder that a later deletion by the same path reaches: a junction can come in between. A held folder can't be renamed or deleted. The file is there since a program that opened the folder before, for its attributes or its access list alone, does not show in Windows' sharing and could still make a junction of it, but only while the folder is empty. | A folder that another program has open to change it, or whose rights were opened by hand, stays and is named. |
+| TS-E14 | `setup undo` holds a folder open while it looks at it and deletes in it, and keeps a file of its own, `lazymkv-removal`, in it for that time. It deletes nothing where no folder is, and refuses one that the engine or the app would refuse. Since 2026-12-30 that is also one that others may change (`small-protections.md`). Any user may make folders in `C:\ProgramData`, so a look by the path says nothing about the folder that a later deletion by the same path reaches: a junction can come in between. A held folder can't be renamed or deleted. The file is there since a program that opened the folder before, for its attributes or its access list alone, does not show in Windows' sharing and could still make a junction of it, but only while the folder is empty. | A folder that another program has open to change it, or whose rights were opened by hand, stays and is named. |
 
 ## What CI answered
 

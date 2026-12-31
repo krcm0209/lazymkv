@@ -60,12 +60,21 @@ pub enum News {
 }
 
 impl News {
-    /// What the user is told.
-    pub fn text(self) -> &'static str {
+    /// What the user is told: `said`, and the command that asks the question where there is one.
+    pub fn text(self) -> String {
+        match self {
+            News::Extras => format!("{} Answer with lazymkvctl keep ask.", self.said()),
+            News::ExtrasByEverything => self.said().to_string(),
+        }
+    }
+
+    /// The same without the command, for a program that has a button for the question. Def: the desktop app's status
+    /// page, task 10.
+    pub fn said(self) -> &'static str {
         match self {
             News::Extras => {
                 "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say \
-                 what you want, they are left out as before. Answer with lazymkvctl keep ask."
+                 what you want, they are left out as before."
             }
             News::ExtrasByEverything => {
                 "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now \
@@ -740,6 +749,18 @@ mod tests {
             "lazymkv can now keep the extras of a disc. You chose to keep everything, so it keeps them from now on, \
              each as a file of its own. Copying a disc takes longer."
         );
+    }
+
+    /// A program with a button for the questions says the news without the command. Without a question both are one.
+    #[test]
+    fn the_news_can_be_said_without_the_command() {
+        assert_eq!(
+            News::Extras.said(),
+            "lazymkv can now keep the extras of a disc: making-of movies, trailers, deleted scenes. Until you say what \
+             you want, they are left out as before."
+        );
+        assert_eq!(News::Extras.text(), format!("{} Answer with lazymkvctl keep ask.", News::Extras.said()));
+        assert_eq!(News::ExtrasByEverything.said(), News::ExtrasByEverything.text());
     }
 
     #[test]

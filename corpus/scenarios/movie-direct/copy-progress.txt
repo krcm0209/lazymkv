@@ -1,0 +1,12 @@
+bitrate=N/A
+total_size=1000000
+out_time_us=N/A
+out_time=N/A
+speed=N/A
+progress=continue
+bitrate=N/A
+total_size=6144000
+out_time_us=N/A
+out_time=N/A
+speed=N/A
+progress=end

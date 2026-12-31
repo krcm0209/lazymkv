@@ -1,13 +1,13 @@
 //! Verification of a ripped title against the scan and of a remuxed final file against the decision's layout (design
 //! spec 6.2 step 7, 6.4 step 14, 9.4 messages 2003 and 4047; RP11). `verify_rip` checks MakeMKV's output: the duration
-//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count, and the tracks as an ordered match on type,
-//! output codec (attributes 41 and 42), language and channels, with a text-converted caption track expected right
-//! after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over the selection) not expected; a codec the
-//! table does not know is not compared, and the report says so. Read errors (`MSG:2003`) are carried with their count
-//! and offsets, never the drive's name. `verify_final` checks the remuxed file against the layout of 8.10, each track's
-//! codec and channels against the scan stream it comes from, and its chapters against the staged file's. A report's
-//! pairs map file track ids back to scan streams, so the subtitle evidence
-//! of 6.4 step 10 and the text rule's decisions are keyed by scan stream. Built on `reconcile`'s row builders
+//! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count (fewer chapters than the scan's is a note),
+//! and the tracks as an ordered match on type, output codec (attributes 41 and 42), language and channels, with a
+//! text-converted caption track expected right after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over
+//! the selection) not expected; a codec the table does not know is not compared, and the report says so. Read errors
+//! (`MSG:2003`) are carried with their count and offsets, never the drive's name. `verify_final` checks the remuxed
+//! file against the layout of 8.10, each track's codec and channels against the scan stream it comes from, and its
+//! chapters against the staged file's. A report's pairs map file track ids back to scan streams, so the subtitle
+//! evidence of 6.4 step 10 and the text rule's decisions are keyed by scan stream. Built on `reconcile`'s row builders
 //! (`expected_rows`, `removed_streams`), which stay the phase 0 rule, untouched (RP6). Written from the spec (RP20); no
 //! I/O (RP19): callers hand in parsed values, text or a `Tree`. Used by Tasks 13, 16 and 18.
 
@@ -15,11 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::codec::{mkvmerge_names, Family};
+use crate::codec::{file_codec_names, Family};
 use crate::disc::{Flags, Stream, StreamKind, Title, DURATION_MATCH_S};
 use crate::lang::norm_lang;
 use crate::reconcile::{expected_rows, removed_streams};
-use crate::recording::files::{MkvTrack, MkvmergeIdent, Packet, Selection, SubsIndexEntry};
+use crate::recording::files::{FileHeader, MkvTrack, Packet, Selection, SubsIndexEntry};
 use crate::recording::{read_text, Encoding, Errors, PathKey, Tree};
 use crate::review::{sorted_unique, ReviewReason};
 use crate::robot::{parse, Scan};
@@ -97,7 +97,7 @@ pub fn expected_tracks(title: &Title, selection: &[u32], removed: &BTreeSet<i64>
     caption_first(tracks)
 }
 
-/// The names `mkvmerge -J` may give the file's track of `stream`: `codec::mkvmerge_names` of `Stream.file_codec`
+/// The names `mkvmerge -J` may give the file's track of `stream`: `codec::file_codec_names` of `Stream.file_codec`
 /// (attribute 41 through `codec::output_codec` when present, else attributes 5 to 7). A file codec the table does not
 /// know expects attribute 41's own text when the stream has one, and nothing otherwise (the codec is then not
 /// compared). Spec 6.2 step 7 "Output codec", 6.4 step 14.
@@ -105,7 +105,7 @@ pub fn expected_codecs(stream: &Stream) -> Vec<String> {
     if stream.file_codec.family == Family::Unknown {
         return stream.output_codec.iter().cloned().collect();
     }
-    mkvmerge_names(&stream.file_codec).iter().map(|name| name.to_string()).collect()
+    file_codec_names(&stream.file_codec).iter().map(|name| name.to_string()).collect()
 }
 
 /// One stream as the file should hold it. Spec 6.2 step 7 "Output codec".
@@ -204,7 +204,8 @@ pub struct VerifyReport {
     /// `ident.container.properties.duration` in nanoseconds / 1e9.
     pub file_seconds: f64,
     /// The file's first chapter edition against the scan's attribute 8 (verify_rip; a scan count of 1 is also met by a
-    /// file with none, `rip_chapters_match`), or against the staged file's count when the layout keeps the chapters and
+    /// file with none, and fewer than the scan counts, but at least one, is met with a sentence in `unchecked`:
+    /// `rip_chapters`), or against the staged file's count when the layout keeps the chapters and
     /// 0 when it does not (verify_final, 8.10 "Chapters are kept").
     pub chapters_ok: bool,
     /// The scan's attribute 8 (verify_rip); the staged file's count, or 0 when the layout keeps no chapters
@@ -224,8 +225,9 @@ pub struct VerifyReport {
     /// DTS-HD Master Audio, file AC-3"), then the duration ("duration: expected 5400 s, file 5320.0 s"), then the chapters.
     pub mismatches: Vec<String>,
     /// One sentence per comparison not made, in track order: the codec of a track whose scan codec the codec table does
-    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"). They fail
-    /// nothing, so a correct rip of such a stream is neither ripped again nor held (6.2 step 7).
+    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"), then a
+    /// rip's fewer chapters (`rip_chapters`). They fail nothing, so a correct rip of such a title is neither ripped
+    /// again nor held (6.2 step 7).
     pub unchecked: Vec<String>,
     /// `read_errors` of the rip log (verify_rip); empty for a remux.
     pub read_errors: Vec<ReadError>,
@@ -306,13 +308,16 @@ fn codec_difference(codecs: &[String], track: &MkvTrack, found: &mut Compared) {
     }
 }
 
-/// mkvmerge's name for a DTS stream whose header says its sound was made as 6.1.
+/// The name of a DTS stream whose sound was made as 6.1, from either program that reads a file's header. `mkvmerge`
+/// goes by the stream's own mark. `ffprobe` gives the name only when the core carries the rear centre channel as a
+/// block of its own, XCh, and "DTS" otherwise.
 const DTS_ES: &str = "DTS-ES";
 
 /// Whether these counts are the two programs' counts of one DTS-ES track: 6 in the scan (MakeMKV counts the 5.1 core)
-/// and 7 in the file (mkvmerge adds the rear centre channel when the core carries it as a block of its own, XCh; a
-/// DTS-ES track without that block is 6 on both sides). Only for a scan codec that may have the name (`codecs`, which
-/// for a known codec means `Family::Dts`). Seen on one 4K disc. Spec 6.2 step 7.
+/// and 7 in the file (`mkvmerge` and `ffprobe` add the rear centre channel when it is a block of its own; a DTS-ES
+/// track without that block is 6 on both sides, and `ffprobe` calls it "DTS"). Only for a scan codec that may have the
+/// name (`codecs`, which for a known codec means `Family::Dts`). Seen with `mkvmerge` on one 4K disc; what `ffprobe`
+/// says is from FFmpeg's published source, and no rip of ours has shown it. Spec 6.2 step 7.
 fn dts_es_rear_channel(codecs: &[String], channels: u32, got: Option<i64>, track: &MkvTrack) -> bool {
     channels == 6 && got == Some(7) && track.codec == DTS_ES && codecs.iter().any(|name| name == DTS_ES)
 }
@@ -360,20 +365,35 @@ pub fn file_language(track: &MkvTrack) -> String {
 }
 
 /// `ident.container.properties.duration` (nanoseconds) in seconds.
-pub fn file_duration(ident: &MkvmergeIdent) -> f64 {
+pub fn file_duration(ident: &FileHeader) -> f64 {
     ident.container.properties.duration as f64 / 1e9
 }
 
 /// The file's chapter count: the first edition's `num_entries`, 0 without an edition.
-fn chapter_entries(ident: &MkvmergeIdent) -> i64 {
+fn chapter_entries(ident: &FileHeader) -> i64 {
     ident.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
-/// Whether a ripped file's `entries` chapters meet the scan's count. MakeMKV writes no chapter list into the file of a
-/// title that has one chapter (seen on one UHD under MakeMKV 2.1.0: three titles, both attempts of each), so a
-/// count of 1 is met by no entry or by one. Every other count is exact.
-fn rip_chapters_match(scan: u32, entries: i64) -> bool {
-    entries == i64::from(scan) || (scan == 1 && entries == 0)
+/// How a ripped file's chapter count stands to the scan's.
+enum RipChapters {
+    Met,
+    /// Fewer than the scan counts, but at least one.
+    Fewer,
+    Wrong,
+}
+
+/// A ripped file's `entries` chapters against the scan's count. MakeMKV writes no chapter list into the file of a title
+/// that has one chapter (seen on one UHD under MakeMKV 2.1.0: three titles, both attempts of each), so a count of 1 is
+/// met by no entry or by one. ffprobe leaves out a mark that does not lie after the ones before it, so fewer chapters
+/// than the scan's, but at least one, is no reason to rip again (FM-R5). Def: FM-8. Use: FM-8.
+fn rip_chapters(scan: u32, entries: i64) -> RipChapters {
+    if entries == i64::from(scan) || (scan == 1 && entries == 0) {
+        RipChapters::Met
+    } else if (1..i64::from(scan)).contains(&entries) {
+        RipChapters::Fewer
+    } else {
+        RipChapters::Wrong
+    }
 }
 
 /// "duration: expected <expected> s, file <file, one decimal> s".
@@ -382,13 +402,13 @@ fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
 }
 
 /// 6.2 step 7: duration_ok against the title's seconds; chapters `ident.chapters.first().map_or(0, |c| c.num_entries)`
-/// compared with `title.chapters` by rip_chapters_match; the ordered match of expected_tracks (removed from
-/// `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of `codecs`; an `unchecked`
-/// sentence, not a difference, for a codec the table does not know), language
-/// (`norm_lang` of property `language` on both sides; not on video) and channels (property `audio_channels`);
-/// read_errors of `rip_log`. `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
+/// compared with `title.chapters` by rip_chapters (fewer is an `unchecked` sentence); the ordered match of
+/// expected_tracks (removed from `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of
+/// `codecs`; an `unchecked` sentence, not a difference, for a codec the table does not know), language (`norm_lang` of
+/// property `language` on both sides; not on video) and channels (property `audio_channels`); read_errors of `rip_log`.
+/// `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
 /// `Disc::is_dvd`. Without a rip log nothing is removed and no read error is known.
-pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
+pub fn verify_rip(title: &Title, ident: &FileHeader, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
     let removed = rip_log.map(removed_streams).unwrap_or_default();
     let selected = i64::try_from(selection.len()).unwrap_or(i64::MAX);
     let unknown_removed: Vec<i64> = removed.iter().copied().filter(|&index| index >= selected).collect();
@@ -411,10 +431,22 @@ pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_l
         mismatches.push(duration_sentence(expected_seconds, file_seconds));
     }
     let entries = chapter_entries(ident);
-    let chapters_ok = rip_chapters_match(title.chapters, entries);
-    if !chapters_ok {
-        mismatches.push(format!("chapters: expected {}, file {entries}", title.chapters));
-    }
+    let mut unchecked = matched.unchecked;
+    let chapters_ok = match rip_chapters(title.chapters, entries) {
+        RipChapters::Met => true,
+        RipChapters::Fewer => {
+            unchecked.push(format!(
+                "chapters: the scan counts {}, the file lists {entries}; a mark at or before the time of an earlier \
+                 one is left out",
+                title.chapters
+            ));
+            true
+        }
+        RipChapters::Wrong => {
+            mismatches.push(format!("chapters: expected {}, file {entries}", title.chapters));
+            false
+        }
+    };
     VerifyReport {
         duration_ok: duration_passes,
         expected_seconds,
@@ -427,7 +459,7 @@ pub fn verify_rip(title: &Title, ident: &MkvmergeIdent, selection: &[u32], rip_l
         extra_tracks: matched.extra_tracks,
         unknown_removed,
         mismatches,
-        unchecked: matched.unchecked,
+        unchecked,
         read_errors: rip_log.map(read_errors).unwrap_or_default(),
         ok: duration_passes && chapters_ok && tracks_ok,
     }
@@ -461,7 +493,7 @@ fn file_flag(track: &MkvTrack, key: &str) -> bool {
 /// in `title`: the names of `expected_codecs`, not compared for a codec the table does not know; property
 /// `audio_channels` against attribute 14 on audio; a stream the title lacks is a difference), language (`norm_lang` on
 /// both sides; never on video, whose language 8.10 does not set), name (`track_name`; absent is none), then the four
-/// flags of every track and, on a sound track only, the commentary and visual-impaired flags (`remux_args` writes them
+/// flags of every track and, on a sound track only, the commentary and visual-impaired flags (`final_args` writes them
 /// nowhere else). Spec 6.4 step 14, 8.10; the what-to-keep design, part 9.4.
 fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Compared {
     let mut found = Compared::default();
@@ -514,7 +546,7 @@ fn final_differences(title: &Title, want: &OutputTrack, track: &MkvTrack) -> Com
 /// when not; each difference is a `mismatches` sentence and each comparison not made an `unchecked` one. The video
 /// track's language is not compared; `unknown_removed` and `read_errors` are empty. An empty layout never verifies
 /// ("tracks: the layout keeps no track").
-pub fn verify_final(layout: &Layout, title: &Title, staged: &VerifyReport, ident: &MkvmergeIdent) -> VerifyReport {
+pub fn verify_final(layout: &Layout, title: &Title, staged: &VerifyReport, ident: &FileHeader) -> VerifyReport {
     let matched = match_tracks(
         &layout.tracks,
         &ident.tracks,
@@ -688,7 +720,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use crate::disc::{disc, Flags, StreamKind, Title};
-    use crate::recording::files::{MkvmergeIdent, Selection, SubsIndexEntry};
+    use crate::recording::files::{FileHeader, Selection, SubsIndexEntry};
+    use crate::recording::header::file_header;
     use crate::recording::{MemTree, PathKey};
     use crate::review::ReviewReason;
     use crate::robot::{parse, Scan};
@@ -1177,7 +1210,7 @@ mod tests {
     }
 
     /// `mkvmerge -J`'s answer: the tracks, one chapter edition per entry of `chapters`, the duration in nanoseconds.
-    fn file(tracks: Vec<Value>, chapters: &[i64], duration_ns: i64) -> MkvmergeIdent {
+    fn file(tracks: Vec<Value>, chapters: &[i64], duration_ns: i64) -> FileHeader {
         let editions: Vec<Value> = chapters.iter().map(|entries| json!({"num_entries": entries})).collect();
         serde_json::from_value(json!({
             "tracks": tracks,
@@ -1449,8 +1482,7 @@ mod tests {
         };
         assert!(run(&[22]).chapters_ok);
         let short = run(&[21]);
-        assert_eq!((short.chapters_ok, short.file_chapters), (false, 21));
-        assert_eq!(short.mismatches, ["chapters: expected 22, file 21"]);
+        assert_eq!((short.chapters_ok, short.file_chapters), (true, 21));
         let none = run(&[]);
         assert_eq!(none.mismatches, ["chapters: expected 22, file 0"]);
         let two = run(&[22, 5]);
@@ -1486,6 +1518,47 @@ mod tests {
     fn only_a_count_of_one_is_met_by_no_chapter_list() {
         assert_eq!(report_of_chapters(2, &[]).mismatches, ["chapters: expected 2, file 0"]);
         assert_eq!(report_of_chapters(0, &[1]).mismatches, ["chapters: expected 0, file 1"]);
+    }
+
+    #[test]
+    fn fewer_chapters_than_the_scan_are_a_note() {
+        let fewer = report_of_chapters(22, &[21]);
+        assert!(fewer.chapters_ok && fewer.ok, "{:?}", fewer.mismatches);
+        assert!(fewer.mismatches.is_empty(), "{:?}", fewer.mismatches);
+        assert_eq!((fewer.scan_chapters, fewer.file_chapters), (22, 21));
+        assert_eq!(
+            fewer.unchecked,
+            ["chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is left \
+              out"]
+        );
+        assert_eq!(failure_reviews(&fewer, true), Vec::<ReviewReason>::new());
+        for (entries, sentence) in [(0, "chapters: expected 22, file 0"), (23, "chapters: expected 22, file 23")] {
+            let report = report_of_chapters(22, &[entries]);
+            assert!(!report.chapters_ok && !report.ok, "{entries}");
+            assert_eq!(report.mismatches, [sentence]);
+            assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+        }
+        let one = report_of_chapters(1, &[]);
+        assert!(one.ok && one.unchecked.is_empty(), "{:?}", one.unchecked);
+    }
+
+    #[test]
+    fn the_codec_sentence_stands_before_the_chapters_sentence() {
+        let title = Title { chapters: 22, ..title_of(&audio_scan(("A_OPUS", "Opus", "Opus"), "2"), 0) };
+        let tracks = vec![
+            track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng"})),
+            track(1, "audio", "Opus", json!({"language": "eng", "audio_channels": 2})),
+        ];
+        let report = verify_rip(&title, &file(tracks, &[21], 600_000_000_000), &[0, 1], None, false);
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(
+            report.unchecked,
+            [
+                "track 1: codec not compared, the codec table does not know the scan's codec (file Opus)",
+                "chapters: the scan counts 22, the file lists 21; a mark at or before the time of an earlier one is \
+                 left out",
+            ]
+        );
     }
 
     #[test]
@@ -1595,7 +1668,7 @@ mod tests {
     }
 
     /// The file of audio_scan: AVC video, then an audio track named `codec` with this language and channel count.
-    fn audio_file(codec: &str, language: &str, channels: i64) -> MkvmergeIdent {
+    fn audio_file(codec: &str, language: &str, channels: i64) -> FileHeader {
         let tracks = vec![
             track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng"})),
             track(1, "audio", codec, json!({"language": language, "audio_channels": channels})),
@@ -1645,6 +1718,29 @@ mod tests {
         // "DTS-ES" with 7. Three other "DTS-ES" tracks of the same file have 6 on both sides.
         for count in [6, 7] {
             assert_eq!(rip_and_final(DTS, "6", "DTS-ES", Some(count)), [Vec::<String>::new(), Vec::new()], "{count}");
+        }
+    }
+
+    /// Not seen in a recording: by FFmpeg's published source `ffprobe` gives a DTS-ES track the profile "DTS-ES" with 7
+    /// channels when the core carries the rear centre channel as a block of its own, and the profile "DTS" with 6 when
+    /// it does not. MakeMKV counts 6 for both.
+    #[test]
+    fn a_dts_es_track_verifies_by_ffprobes_header_with_the_rear_channel_and_without() {
+        let title = title_of(&audio_scan(DTS, "6"), 0);
+        for (profile, channels) in [("DTS-ES", 7), ("DTS", 6)] {
+            let answer = json!({
+                "streams": [
+                    {"index": 0, "codec_name": "h264", "codec_type": "video", "tags": {"language": "eng"}},
+                    {"index": 1, "codec_name": "dts", "profile": profile, "codec_type": "audio", "channels": channels,
+                     "tags": {"language": "eng"}},
+                ],
+                "chapters": [{"id": 1}],
+                "format": {"duration": "600.000000"},
+            });
+            let header = file_header(answer.to_string().as_bytes()).unwrap();
+            assert_eq!(header.tracks[1].codec, profile);
+            let report = verify_rip(&title, &header, &[0, 1], None, false);
+            assert_eq!((report.ok, report.mismatches), (true, Vec::<String>::new()), "{profile} {channels}");
         }
     }
 
@@ -1873,7 +1969,7 @@ mod tests {
         let mut layout = spanish_layout();
         layout.tracks[2].commentary = true;
         layout.tracks[2].visual_impaired = true;
-        // Only a sound track is compared on the two: `remux_args` writes them nowhere else.
+        // Only a sound track is compared on the two: `final_args` writes them nowhere else.
         tracks[0]["properties"]["flag_commentary"] = json!(true);
         tracks[3]["properties"]["flag_visual_impaired"] = json!(true);
         let report = verify_final(&layout, &spanish_title(), &staged(7150.1, 22), &file(tracks, &[22], BLURAY_NS));

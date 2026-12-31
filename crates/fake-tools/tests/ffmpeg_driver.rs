@@ -359,6 +359,29 @@ fn the_first_reason_stands_behind_the_exit_code() {
     }
 }
 
+/// What FFmpeg 8.1.2 wrote when the disk of the new file was full. It ended with 228, on Windows -28, and its own
+/// message says what the number does not.
+#[test]
+fn a_full_disk_is_said_in_words() {
+    let full = "[aost#0:1/copy @ 0x1] [error] Error submitting a packet to the muxer: No space left on device\n\
+        [out#0/matroska @ 0x7940c4c3c0] [error] Error muxing a packet\n\
+        [out#0/matroska @ 0x7940c4c3c0] [error] Task finished with error code: -28 (No space left on device)\n\
+        [out#0/matroska @ 0x7940c4c3c0] [error] Error writing trailer: No space left on device\n";
+    // A reason that stands before it does not hide it.
+    for errors in [full.to_string(), format!("{GUESS}{full}")] {
+        let copying = Copying::new("copy-full", &[r#""stderr":"errors.txt","exit_code":228"#],
+            &[("errors.txt", errors.as_bytes())]);
+        let failed = Err("there was no room left where ffmpeg was writing the new file".to_string());
+        assert_eq!(copying.film(100), failed, "{errors}");
+        assert_eq!(copying.subtitles(CEILING), failed, "{errors}");
+    }
+    // The name of a track is no error, and neither is a line of a lower level.
+    let name = "[info]       title           : No space left on device\n[a @ 0x1] [warning] No space left on device\n";
+    let copying = Copying::new("copy-full-name", &[r#""stderr":"errors.txt","exit_code":1"#],
+        &[("errors.txt", name.as_bytes())]);
+    assert_eq!(copying.film(100), Err("ffmpeg exited with code 1".to_string()));
+}
+
 /// FM-R9: FFmpeg may stop at a read error and still end with exit code 0. That comes before a changed time.
 #[test]
 fn a_rip_not_read_to_its_end_fails() {
@@ -441,8 +464,9 @@ impl Listing {
 
     /// The tracks 0 and 1 of the short film.
     fn run(&self) -> Result<PieceListing, String> {
+        let tracks = [(0, StreamKind::Video), (1, StreamKind::Audio)];
         run_within(&self.limits, &self.guard, &self.cancel, &|_| {}, |ctx| {
-            read_piece(ctx, &self.program, &self.film(), Piece::Whole, 30, &[0, 1], &self.out())
+            read_piece(ctx, &self.program, &self.film(), Piece::Whole, 30, &tracks, &self.out())
         })
         .unwrap()
     }

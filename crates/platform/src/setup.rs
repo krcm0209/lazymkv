@@ -112,8 +112,8 @@ pub trait SetupPc {
     fn look_at_app_folder(&self, path: &Path) -> Result<(), String>;
     /// Holds the engine's data folder `path`, so that what is deleted in it by its path is in this folder and no other.
     /// None when nothing is there. Err says why nothing may be deleted there: `look_at_folder` would refuse the folder,
-    /// something in it goes meanwhile, a program of the user without administrator rights could change it, or Windows
-    /// does not let it be held. Windows does not delete the folder itself while it is held.
+    /// something in it goes meanwhile, or Windows does not let it be held. Windows does not delete the folder itself
+    /// while it is held.
     fn hold_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String>;
     /// `hold_folder` for the desktop app's folder.
     fn hold_app_folder(&self, path: &Path) -> Result<Option<HeldFolder>, String>;

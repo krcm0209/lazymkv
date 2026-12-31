@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::{disc, Title};
-use lazymkv_core::recording::files::{rip_label, rip_labels, MkvmergeIdent, Selection, SubsIndexEntry};
+use lazymkv_core::recording::files::{rip_label, rip_labels, FileHeader, Selection, SubsIndexEntry};
 use lazymkv_core::recording::{read_json, read_text, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::review::ReviewReason;
@@ -114,7 +114,7 @@ fn verified(rec: &Rec, label: &str) -> Verified {
     let title = disc(&rec.scan).unwrap().title(number).unwrap().clone();
     let selection = selected_streams(&rec.scan, number, rip.selection).unwrap();
     let folder = rec.dir.join(label);
-    let ident: MkvmergeIdent =
+    let ident: FileHeader =
         read_json(&rec.tree, &folder.join("mkvmerge.json")).unwrap_or_else(|error| panic!("{label}: {error}"));
     let log = RIP_LOG_NAMES
         .iter()

@@ -44,6 +44,14 @@ fn lost() -> StagingHealth {
     StagingHealth { unanswered: Some("S does not answer (gone)".to_string()), out_of_space: false }
 }
 const MOVED: &str = "PRGV:65536,65536,65536\n";
+/// How MakeMKV gets ready in every rip and copy: it looks for the drives and opens the disc, and counts from nothing in
+/// both.
+const GETS_READY: &str = concat!(
+    "PRGT:5018,0,\"Scanning CD-ROM devices\"\nPRGV:0,0,65536\nPRGV:65536,65536,65536\nPRGV:0,0,65536\n",
+    "PRGT:3404,0,\"Opening Blu-ray disc\"\nPRGV:0,0,65536\nPRGV:0,8192,65536\nPRGV:0,13107,65536\n"
+);
+const SAVES_ALL: &str = "PRGT:5024,0,\"Saving all titles to MKV files\"\n";
+const COPIES_ALL: &str = "PRGT:5047,0,\"Copying all files\"\n";
 const SAVE_FAILED: &str = concat!(
     "MSG:5003,0,2,\"Failed to save title 0 to file title_t00.mkv\",\"Failed to save title %1 to file %2\",",
     "\"0\",\"title_t00.mkv\"\n"
@@ -783,6 +791,55 @@ fn a_write_error_fails_the_title_as_output() {
     let (ran, _, _) = rip_once(&scratch, &env, FAILED_RIP, &text, HEALTHY);
     let (failure, _) = rip_failure(&ran.outcome);
     assert_eq!(failure, Failure { class: FailureClass::Output, output: Some(OutputCause::WriteError) });
+}
+
+// ---- The share that a call tells of, and its opening of the disc ----
+
+/// The page shows what the driver tells of, so the count of the drives and of the opening stays here: 0%, 100%, 0%,
+/// 20% and 0% again before the copy began.
+#[test]
+fn a_rip_tells_only_how_far_the_copy_is() {
+    let scratch = Scratch::new("rip-copy-share");
+    let env = Env::new();
+    let text = format!("{VERSION}{GETS_READY}{ADDED_0}{SAVES_ALL}{SAVING}PRGV:0,0,65536\n{PROGRESS}{MOVED}{SAVED}");
+    let (ran, dir, _) = rip_once(&scratch, &env, ONE_MKV, &text, HEALTHY);
+    assert_eq!(ran.outcome, RipOutcome::Ripped { file: dir.join("title_t00.mkv") });
+    assert_eq!(*env.progress.lock().unwrap(), [0.0, 0.5, 1.0]);
+}
+
+#[test]
+fn a_whole_disc_copy_tells_only_how_far_the_copy_is() {
+    let scratch = Scratch::new("copy-copy-share");
+    let env = Env::new();
+    let text = format!("{VERSION}{GETS_READY}{BACKING_UP}{COPIES_ALL}PRGV:0,0,65536\n{PROGRESS}{MOVED}{COPY_DONE}");
+    let (ran, _, _) = copy_watched(&scratch, &env, &copy_scenario(0), &text, &|| HEALTHY, &Marks::default());
+    assert_eq!(ran.outcome, CopyOutcome::Copied { hash_errors: false });
+    assert_eq!(*env.progress.lock().unwrap(), [0.0, 0.5, 1.0]);
+}
+
+/// Nobody is told how far the opening is, but it moves, so neither the stall nor the read errors' limit ends a disc
+/// that opens slowly, and its drive is not marked. The shape of `progress_between_read_errors_starts_the_limit_again`,
+/// with a share that would end the rip at the first stall.
+#[test]
+fn a_disc_that_opens_slowly_is_neither_ended_nor_marked() {
+    let scratch = Scratch::new("rip-slow-opening");
+    let mut env = Env::new();
+    env.limits.read_errors = Duration::from_secs(4);
+    env.limits.stall = Duration::from_secs(4);
+    env.limits.read_error_rate = 100;
+    env.watchdog();
+    let pairs: String = [MOVED, PROGRESS].iter().cycle().take(40).map(|moved| format!("{READ_ERROR}{moved}")).collect();
+    let text = format!("{VERSION}{GETS_READY}{pairs}{SAVE_FAILED}{FAILED}");
+    let first = 1 + GETS_READY.lines().count();
+    let marks = Marks::default();
+    let started = Instant::now();
+    let (ran, _, _) =
+        rip_watched(&scratch, &env, &slow_scenario("mkv", "rip.txt", first, 80, 1), &text, &lost, &marks);
+    assert!(started.elapsed() > env.limits.read_errors, "{:?}", started.elapsed());
+    assert!(!ran.run.timed_out);
+    assert_eq!(ran.run.exit_code, Some(1), "the run ended by itself");
+    assert!(marks.taken().is_empty(), "{:?}", marks.taken());
+    assert!(env.progress.lock().unwrap().is_empty(), "{:?}", env.progress.lock().unwrap());
 }
 
 // ---- The limit on read errors without progress (PU5-R13) ----

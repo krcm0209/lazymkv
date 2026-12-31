@@ -1,6 +1,6 @@
 //! A process's token and the security descriptors lazymkv builds (design parts 3.2 to 3.5): the facts of a token, a
-//! SID's string form, and a descriptor built from SDDL (Security Descriptor Definition Language). For the tests, it
-//! also reads an object's owner and access list back as strings.
+//! SID's string form, a descriptor built from SDDL (Security Descriptor Definition Language), and the owner and the
+//! access list of a file or folder, read back as strings.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -9,34 +9,29 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, WIN32_ERROR};
 #[cfg(test)]
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
+use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-#[cfg(test)]
-use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenElevation, TokenElevationType,
-    TokenIntegrityLevel, TokenLinkedToken, TokenSessionId, TokenUser, ACL, PSECURITY_DESCRIPTOR, PSID,
+    GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenElevation,
+    TokenElevationType, TokenIntegrityLevel, TokenLinkedToken, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
     TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 #[cfg(test)]
-use windows_sys::Win32::Security::{
-    GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED,
-};
+use windows_sys::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 use super::mutex::look_up_account;
 use super::{wide, LocalMemory};
-use crate::security::{user_behind, ElevationType, TokenFacts};
+use crate::security::{user_behind, AclEntry, ElevationType, TokenFacts, PLAIN_ALLOW, PLAIN_DENY};
 
 /// The facts of this process's token (design part 3.2): the engine's start check, and the confirmation that the mini
 /// PC's SSH session is elevated. Def: T3-2. Use: T3-3, T3-11, T3-12, T3-23.
@@ -289,7 +284,7 @@ impl Descriptor {
 
     /// The descriptor's access list, or null when it has none (design part 3.5). Def: T3-2. Use: T3-3.
     pub(crate) fn dacl(&self) -> *mut ACL {
-        dacl_of(self.0)
+        dacl_of(self.0).unwrap_or(null_mut())
     }
 
     /// The SID of the descriptor's owner in its string form, or "" when it has none.
@@ -313,16 +308,52 @@ unsafe impl Send for Descriptor {}
 // SAFETY: as for Send: no call through `&Descriptor` writes the descriptor.
 unsafe impl Sync for Descriptor {}
 
-/// The access list of `descriptor`, or null when it reports none.
-fn dacl_of(descriptor: PSECURITY_DESCRIPTOR) -> *mut ACL {
+/// The access list of `descriptor`, or null when it has none.
+fn dacl_of(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<*mut ACL> {
     let (mut present, mut dacl, mut defaulted) = (0, null_mut(), 0);
     // SAFETY: `descriptor` is a valid descriptor, as every caller passes; the call writes the three values.
-    let read = unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
-    if read == 0 || present == 0 {
-        null_mut()
-    } else {
-        dacl
+    if unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(if present == 0 { null_mut() } else { dacl })
+}
+
+/// The entries of the access list of `descriptor`, in their order; None when it has no list, which lets everybody do
+/// everything, while an empty one lets nobody do anything. Def: the folder safety design. Use: `owner_and_list`.
+fn list_of(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Option<Vec<AclEntry>>> {
+    let dacl = dacl_of(descriptor)?;
+    if dacl.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: a non-null `dacl` points at the descriptor's access list, alive as long as the descriptor.
+    let count = unsafe { (*dacl).AceCount };
+    (0..u32::from(count)).map(|index| entry_of(dacl, index)).collect::<io::Result<_>>().map(Some)
+}
+
+/// The entry `index`, which is below the count of the access list `dacl`.
+fn entry_of(dacl: *const ACL, index: u32) -> io::Result<AclEntry> {
+    let mut ace = null_mut();
+    // SAFETY: `dacl` is a valid list and `index` below its count, as the caller passes; the call writes the entry's
+    // address to `ace`.
+    if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The entry as its header, in a binding whose address is never taken, so that the code scanner sees the null check
+    // cover the reads below.
+    let ace = ace.cast::<ACE_HEADER>();
+    if ace.is_null() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no entry"));
+    }
+    // SAFETY: a non-null `ace` points at the entry GetAce found, and every entry starts with an ACE_HEADER.
+    let ACE_HEADER { AceType: kind, AceFlags: flags, .. } = unsafe { *ace };
+    if !matches!(kind, PLAIN_ALLOW | PLAIN_DENY) {
+        return Ok(AclEntry { kind, flags, mask: 0, sid: String::new() });
+    }
+    // SAFETY: as above, and a plain entry that allows or denies is an ACCESS_ALLOWED_ACE.
+    let mask = unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask };
+    // An ACCESS_ALLOWED_ACE's SID starts at SidStart, inside the list.
+    let sid = ace.cast::<u8>().wrapping_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)).cast();
+    Ok(AclEntry { kind, flags, mask, sid: sid_string(sid)? })
 }
 
 /// The SID of the owner of `descriptor` in its string form, or "" when it has none.
@@ -341,19 +372,12 @@ fn owner_of(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<String> {
     }
 }
 
-/// One entry of an access list as a test reads it back (design parts 3.3 to 3.5). Def: T3-2.
-/// Use: T3-2, T3-3, T3-11.
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AclEntry {
-    /// The entry's type: 0 allows, 1 denies.
-    pub(crate) kind: u8,
-    /// The entry's inheritance flags.
-    pub(crate) flags: u8,
-    /// The rights the entry allows or denies.
-    pub(crate) mask: u32,
-    /// The SID the entry names, in its string form.
-    pub(crate) sid: String,
+/// The owner's SID, or "" when there is none, and the access list of the file or folder `handle`, which is open with
+/// `READ_CONTROL`; the list is None when there is none at all. Both come from one read. Def: the folder safety design.
+/// Use: `win::folder`.
+pub(crate) fn owner_and_list(handle: HANDLE) -> io::Result<(String, Option<Vec<AclEntry>>)> {
+    let descriptor = descriptor_of_handle(handle, SE_FILE_OBJECT)?;
+    Ok((owner_of(descriptor.0)?, list_of(descriptor.0)?))
 }
 
 /// An object's owner and access list as a test reads them back (design parts 3.3 to 3.5). Def: T3-2.
@@ -373,40 +397,15 @@ pub(crate) struct ReadBack {
 /// It panics on an entry that neither allows nor denies, since no lazymkv list holds one. Def: T3-2. Use: T3-2, T3-3.
 #[cfg(test)]
 pub(crate) fn read_descriptor(descriptor: PSECURITY_DESCRIPTOR) -> ReadBack {
-    // ACCESS_ALLOWED_ACE_TYPE and ACCESS_DENIED_ACE_TYPE, whose entries share ACCESS_ALLOWED_ACE's layout.
-    const ALLOWED: u8 = 0;
-    const DENIED: u8 = 1;
     let owner = owner_of(descriptor).expect("the owner's SID");
     let (mut control, mut revision) = (0u16, 0u32);
     // SAFETY: `descriptor` is a valid descriptor, as every caller passes; the call writes the control bits and the
     // revision.
     let read = unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) };
     assert_ne!(read, 0, "GetSecurityDescriptorControl: {}", io::Error::last_os_error());
-    let dacl = dacl_of(descriptor);
-    let mut entries = Vec::new();
-    // SAFETY: a non-null `dacl` points at the descriptor's access list, alive as long as the descriptor.
-    let count = if dacl.is_null() { 0 } else { unsafe { (*dacl).AceCount } };
-    for index in 0..u32::from(count) {
-        let mut ace = null_mut();
-        // SAFETY: `index` is below the list's AceCount; the call writes the entry's address to `ace`.
-        assert_ne!(unsafe { GetAce(dacl, index, &mut ace) }, 0, "GetAce: {}", io::Error::last_os_error());
-        // The entry as its header, in a binding whose address is never taken, so that the code scanner sees the
-        // null check below cover both reads in its branch.
-        let ace = ace.cast::<ACE_HEADER>();
-        let (header, mask) = if ace.is_null() {
-            panic!("GetAce wrote no entry")
-        } else {
-            // SAFETY: a non-null `ace` points at the entry GetAce found, and every entry starts with an ACE_HEADER.
-            let header = unsafe { *ace };
-            let kind = header.AceType;
-            assert!(matches!(kind, ALLOWED | DENIED), "entry type {kind} is neither allow nor deny");
-            // SAFETY: as above, and an allow or deny entry is an ACCESS_ALLOWED_ACE.
-            (header, unsafe { (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask })
-        };
-        // An ACCESS_ALLOWED_ACE's SID starts at SidStart, inside the list.
-        let sid = ace.cast::<u8>().wrapping_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)).cast();
-        let sid = sid_string(sid).expect("the entry's SID");
-        entries.push(AclEntry { kind: header.AceType, flags: header.AceFlags, mask, sid });
+    let entries = list_of(descriptor).expect("the access list").unwrap_or_default();
+    for AclEntry { kind, .. } in &entries {
+        assert!(matches!(*kind, PLAIN_ALLOW | PLAIN_DENY), "entry type {kind} is neither allow nor deny");
     }
     ReadBack { owner, protected: control & SE_DACL_PROTECTED != 0, entries }
 }
@@ -415,6 +414,11 @@ pub(crate) fn read_descriptor(descriptor: PSECURITY_DESCRIPTOR) -> ReadBack {
 /// 3.4). Def: T3-2. Use: T3-2, T3-11.
 #[cfg(test)]
 pub(crate) fn read_handle(handle: HANDLE, object: SE_OBJECT_TYPE) -> io::Result<ReadBack> {
+    descriptor_of_handle(handle, object).map(|descriptor| read_descriptor(descriptor.0))
+}
+
+/// The descriptor of the object `handle`, open with `READ_CONTROL`, of type `object`, with its owner and access list.
+fn descriptor_of_handle(handle: HANDLE, object: SE_OBJECT_TYPE) -> io::Result<LocalMemory> {
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: `handle` is open with READ_CONTROL, as every caller passes; the owner, group and list pointers may be
     // null, since the descriptor holds them; the call writes the descriptor it allocates with LocalAlloc.
@@ -430,7 +434,7 @@ pub(crate) fn read_handle(handle: HANDLE, object: SE_OBJECT_TYPE) -> io::Result<
             &mut descriptor,
         )
     };
-    read_back(status, descriptor)
+    own_descriptor(status, descriptor)
 }
 
 /// The owner and access list of the file or folder `path` (design part 3.5). Def: T3-2. Use: T3-3.
@@ -438,7 +442,7 @@ pub(crate) fn read_handle(handle: HANDLE, object: SE_OBJECT_TYPE) -> io::Result<
 pub(crate) fn read_path(path: &Path) -> io::Result<ReadBack> {
     let name = wide(path);
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `name` is NUL-terminated and outlives the call; the rest is as in `read_handle`.
+    // SAFETY: `name` is NUL-terminated and outlives the call; the rest is as in `descriptor_of_handle`.
     let status = unsafe {
         GetNamedSecurityInfoW(
             name.as_ptr(),
@@ -451,19 +455,19 @@ pub(crate) fn read_path(path: &Path) -> io::Result<ReadBack> {
             &mut descriptor,
         )
     };
-    read_back(status, descriptor)
+    own_descriptor(status, descriptor).map(|descriptor| read_descriptor(descriptor.0))
 }
 
-/// The read-back of the descriptor that a security-information call returned with `status`, freed once it is read.
-#[cfg(test)]
-fn read_back(status: WIN32_ERROR, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<ReadBack> {
+/// The descriptor that a security-information call returned with `status` and allocated with LocalAlloc, owned so that
+/// it is freed on drop.
+fn own_descriptor(status: WIN32_ERROR, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<LocalMemory> {
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
-    let read = read_descriptor(descriptor);
-    // SAFETY: the call allocated the descriptor with LocalAlloc; it is freed once, here.
-    unsafe { LocalFree(descriptor) };
-    Ok(read)
+    if descriptor.is_null() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Windows returned no security descriptor"));
+    }
+    Ok(LocalMemory(descriptor))
 }
 
 #[cfg(test)]

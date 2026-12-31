@@ -1982,7 +1982,7 @@ mod tests {
         assert!(!host.user_writable(Path::new("/tools")));
         host.set_writable(Path::new("/tools"));
         assert!(host.user_writable(Path::new("/tools")));
-        assert!(!host.user_writable(Path::new("/tools/mkvmerge")));
+        assert!(!host.user_writable(Path::new("/tools/ffprobe")));
         assert!(!host.user_writable(Path::new("/other")));
     }
 

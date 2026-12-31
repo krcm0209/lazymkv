@@ -10,6 +10,7 @@ use lazymkv_core::refusal::RefusalCode;
 use serde_json::json;
 
 mod pace;
+mod places;
 
 fn ok(event: Event) -> StepScript {
     StepScript::Result(StepResult { event: Some(event), message: None })
@@ -105,6 +106,42 @@ fn already_ripped_sends_already_ripped_and_ejects_outside_the_reducer() {
     assert_eq!(h.transitions(&id).len(), lines);
     assert_eq!(h.job_ids(), vec![id]);
     assert_eq!(h.drives_json()["drives"]["tok0"], json!({"fingerprint": null, "handled": false}));
+}
+
+/// SP-E106: the message before it says that the disc comes out. It is in another drive now than the one it was copied
+/// in, and that is the drive to go to.
+#[test]
+fn an_already_ripped_disc_that_the_drive_keeps_is_to_be_taken_out_by_hand() {
+    let h = Harness::new_scripted(disc_phase(), json!({}));
+    h.insert("tok0", "disc-a");
+    let id = id_of(&h, "disc-a");
+    h.wait("Ejected", |h| reached(h, &id, "Ejected"));
+    h.remove("tok0");
+    h.settle();
+    let lines = h.transitions(&id).len();
+    h.ejector().fail_next("stuck");
+    h.insert("tok1", "disc-a");
+    h.wait("eject_failed", |h| h.notifications().iter().any(|n| n.event == NotifyEvent::EjectFailed));
+    assert!(h.engine_log().contains("tok1: the eject of an already ripped disc failed: stuck"));
+    let sent = h.notifications();
+    let events: Vec<NotifyEvent> = sent.iter().map(|n| n.event.clone()).collect();
+    assert_eq!(events, [NotifyEvent::DiscDone, NotifyEvent::AlreadyRipped, NotifyEvent::EjectFailed]);
+    let stuck = &sent[2];
+    assert_eq!((stuck.job_id.as_deref(), stuck.drive.as_deref()), (Some(id.as_str()), Some("tok1")));
+    assert_eq!(stuck.fingerprint.as_deref(), Some(h.fingerprint("disc-a").as_str()));
+    let said = "I am done with the disc, but the drive did not let it go. Take it out by hand.";
+    let about = "The disc \"DISC-A\"";
+    assert_eq!(stuck.message, format!("{about}: {said}"));
+    assert_eq!(stuck.plain, Some(Plain { about: about.into(), said: said.into(), details: None }));
+    assert_eq!((h.ejector().calls(), h.transitions(&id).len()), (vec!["tok1".to_string()], lines));
+
+    // It is put in once more, and the drive lets it go.
+    h.remove("tok1");
+    h.insert("tok1", "disc-a");
+    h.wait("the second eject", |h| h.ejector().calls().len() == 2);
+    h.settle();
+    let again: Vec<NotifyEvent> = h.notifications()[3..].iter().map(|n| n.event.clone()).collect();
+    assert_eq!(again, [NotifyEvent::AlreadyRipped]);
 }
 
 /// The disc's own name is read from the job folder's local files; with a meta.json that cannot be read, the drive
@@ -391,7 +428,7 @@ fn an_unreadable_volume_sends_failed_with_a_null_job_id() {
     assert_eq!(sent[0].event, NotifyEvent::Failed { class: FailureClass::Unknown });
     assert_eq!((sent[0].job_id.clone(), sent[0].fingerprint.clone()), (None, None));
     assert_eq!(sent[0].drive.as_deref(), Some("tok0"));
-    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD film disc, so I leave it alone.");
+    assert_eq!(sent[0].message, "The disc in drive tok0: this is no Blu-ray or DVD movie disc, so I leave it alone.");
     assert!(h.engine_log().contains(
         "tok0: the disc's fingerprint could not be computed: the volume holds no BDMV/STREAM or VIDEO_TS files"));
     assert_eq!(std::fs::read_dir(h.data().join("jobs")).map(|d| d.count()).unwrap_or(0), 0);
@@ -936,6 +973,26 @@ impl Peer {
     fn overview(&mut self, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         let shown = |line: &serde_json::Value| line["type"] == json!("snapshot") || line["type"] == json!("overview");
         self.until(|line| shown(line) && done(&line["payload"]))["payload"].take()
+    }
+
+    /// The job `id` in the snapshot of this new client.
+    fn shown(&mut self, id: &str) -> serde_json::Value {
+        let snapshot = self.until(|line| line["type"] == json!("snapshot"));
+        let jobs = snapshot["payload"]["jobs"].as_array().unwrap();
+        jobs.iter().find(|job| job["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
+    }
+
+    /// The updates of the job `id` up to the first one that `last` takes.
+    fn updates(&mut self, id: &str, last: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+        let is_update =
+            |line: &serde_json::Value| line["type"] == json!("job_update") && line["payload"]["id"] == json!(id);
+        let mut seen = Vec::new();
+        loop {
+            seen.push(self.until(is_update)["payload"].take());
+            if seen.last().is_some_and(&last) {
+                return seen;
+            }
+        }
     }
 
     /// Waits until the engine shows the drives as `expected` (`drives_in`).
@@ -1967,6 +2024,50 @@ fn the_walk_that_settings_set_starts_leaves_the_drive_at_disc() {
     let refused = "tok0: no job starts: staging_root is unset";
     h.wait("the second walk", |h| h.engine_log().matches(refused).count() == 2);
     assert_eq!(drives_now(&h), ["tok0 disc DISC-A"]);
+}
+
+/// The desktop app shows the parts of a waiting or failed job on its page, and those of the notice as Windows' message.
+/// Both are made from the same record, so they say the same, and a new client reads them too.
+#[test]
+fn the_notice_and_the_summary_have_the_same_parts() {
+    let scan = |class| {
+        let event = Some(Event::ScanFailed { failure: failure(class) });
+        ("RunScan", StepScript::Result(StepResult { event, message: Some("made-up sentence".to_string()) }))
+    };
+    let h = Harness::new_scripted(vec![scan(FailureClass::ToolMissing), scan(FailureClass::Unknown)], json!({}));
+    let mut peer = Peer::open(&h);
+    for (disc, event, said) in [
+        ("disc-a", "waiting", "A program I need is missing or too old. I go on by myself once it is there."),
+        ("disc-b", "failed", "Something went wrong, and this disc is not filed."),
+    ] {
+        let id = id_of(&h, disc);
+        h.insert("tok0", disc);
+        h.deliver();
+        let notice = peer.until(|line| line["type"] == json!("notice") && line["payload"]["job_id"] == json!(id));
+        let notice = &notice["payload"];
+        assert_eq!(notice["event"], json!(event));
+        let update = peer.until(|line| {
+            line["type"] == json!("job_update") && line["payload"]["id"] == json!(id)
+                && !line["payload"]["sentence"].is_null()
+        });
+        let update = &update["payload"];
+        assert_eq!(update["sentence"], notice["message"]);
+        let name = disc.to_uppercase();
+        let parts = json!({"about": format!("The disc \"{name}\""), "said": said, "details": "made-up sentence"});
+        assert_eq!((&notice["plain"], &update["plain"]), (&parts, &parts), "{disc}");
+        let jobs = Peer::open(&h).overview(|overview| !overview["jobs"].is_null())["jobs"].take();
+        let shown = jobs.as_array().unwrap().iter().find(|job| job["id"] == json!(id)).unwrap();
+        assert_eq!(shown["plain"], parts, "{disc}");
+        h.remove("tok0");
+    }
+    // The disc of the failed job is out now, and only then its sentence asks for it (SP-E87). The host lists no drives
+    // here, so one without a disc is not shown at all.
+    Peer::open(&h).until_drives(&[]);
+    let id = json!(id_of(&h, "disc-b"));
+    let jobs = Peer::open(&h).overview(|overview| !overview["jobs"].is_null())["jobs"].take();
+    let shown = jobs.as_array().unwrap().iter().find(|job| job["id"] == id).unwrap();
+    let said = "Something went wrong, and this disc is not filed. Before you try again, put the disc in the drive.";
+    assert_eq!(shown["plain"]["said"], json!(said));
 }
 
 /// The failure is reported as every failed walk is, but the drive shows what is in it now.

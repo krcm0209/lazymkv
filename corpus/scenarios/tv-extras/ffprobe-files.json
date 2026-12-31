@@ -1,0 +1,17 @@
+{"responses":[
+ {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-44.json"},
+ {"args_contain":["stream_disposition","title_t01.mkv"],"stdout":"header-88.json"},
+ {"args_contain":["stream_disposition","title_t02.mkv"],"stdout":"header-44.json"},
+ {"args_contain":["stream_disposition","title_t04.mkv"],"stdout":"header-t04.json"},
+ {"args_contain":["stream_disposition","title_t05.mkv"],"stdout":"header-t05.json"},
+ {"args_contain":["stream_disposition","title_t06.mkv"],"stdout":"header-t06.json"},
+ {"args_contain":["stream_disposition","t00-00801.mkv.partial"],"stdout":"header-partial-44.json"},
+ {"args_contain":["stream_disposition","t01-00802.mkv.partial"],"stdout":"header-partial-88.json"},
+ {"args_contain":["stream_disposition","t02-00803.mkv.partial"],"stdout":"header-partial-44.json"},
+ {"args_contain":["stream_disposition","t03-00810.mkv.partial"],"stdout":"header-partial-t04.json"},
+ {"args_contain":["stream_disposition","t04-00811.mkv.partial"],"stdout":"header-partial-t05.json"},
+ {"args_contain":["stream_disposition","t05-00812.mkv.partial"],"stdout":"header-partial-t06.json"},
+ {"args_contain":["stream_disposition","Making the Stand-ins.mkv"],"stdout":"header-partial-t04.json"},
+ {"args_contain":["stream_disposition","Gag Reel.mkv"],"stdout":"header-partial-t05.json"},
+ {"args_contain":["stream_disposition","Extra 01 (4 min).mkv"],"stdout":"header-partial-t06.json"},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

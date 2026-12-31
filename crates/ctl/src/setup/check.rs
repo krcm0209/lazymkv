@@ -50,8 +50,13 @@ pub(crate) fn check(pc: &dyn SetupPc, this: &str, installed: Option<&str>) -> Re
     }
     let data = pc.data_folder();
     if let Some(folder) = &data {
-        let look = pc.look_at_folder(folder);
-        look.map_err(|detail| format!("lazymkv can't use its data folder. {detail}"))?;
+        pc.look_at_folder(folder).map_err(|detail| {
+            format!(
+                "lazymkv can't use its data folder. {detail}. Stop lazymkv if it runs, rename the folder {}, then run \
+                 Setup again. lazymkv makes a new folder, without your settings and your list of discs.",
+                folder.display()
+            )
+        })?;
     }
     let last = data.and_then(|folder| last_version(&folder, &|time| pc.pause(time)));
     not_older(this, installed, last.as_deref())
@@ -360,8 +365,13 @@ mod tests {
 
     #[test]
     fn a_data_folder_that_the_engine_would_refuse_is_refused() {
-        let pc = FakePc { data_look: Err("D is a link.".into()), ..with_folders("0.1.0\n") };
-        assert_eq!(check(&pc, "0.2.0", None), refused("lazymkv can't use its data folder. D is a link."));
+        let pc = FakePc { data_look: Err("D is a link".into()), ..with_folders("0.1.0\n") };
+        let sentence = format!(
+            "lazymkv can't use its data folder. D is a link. Stop lazymkv if it runs, rename the folder {}, then run \
+             Setup again. lazymkv makes a new folder, without your settings and your list of discs.",
+            pc.data_folder.as_ref().unwrap().display()
+        );
+        assert_eq!(check(&pc, "0.2.0", None), Err(sentence));
         assert_eq!(check_removal(&pc), Ok(()), "TS-R16");
     }
 
@@ -436,7 +446,7 @@ mod tests {
         let mut reasons = Vec::new();
         let mut note = |pc: &FakePc| reasons.push(check(pc, "0.1.0", None).unwrap_err());
         note(&pc);
-        pc.data_look = Err("D is a link.".into());
+        pc.data_look = Err("D is a link".into());
         note(&pc);
         pc.changeable.push(pc.program_folder.clone().unwrap());
         note(&pc);
