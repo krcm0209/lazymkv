@@ -705,7 +705,7 @@ fn fulfill(wants: Wants, outside: &Outside, sender: &Sender<Happened>, cx: &App)
             }
         }
         Wants::LookUp(address) => (outside.browser)(address),
-        // It leads to the set-up's folder step, which is not there yet (RP-R23).
+        // The set-up's folder step, which is not there yet. Until it is, no button leads to it (RP-R23).
         Wants::ToFolders => {}
         // The session has made other commands of these.
         Wants::Send { .. } | Wants::OpenSheet(_) | Wants::Leave(_) => {}

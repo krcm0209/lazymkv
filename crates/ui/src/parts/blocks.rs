@@ -106,18 +106,15 @@ fn row_of(
         .children(change)
 }
 
-/// What has to be answered first, and the button that leads there.
+/// What has to be answered first, and the button that leads there. A folder that has to be set first has none, as long
+/// as the page where that is done is not there (RP-R23).
 fn missing(
     lacks: &Lacks,
     around: &Around,
     on_press: &(impl Fn(Press, &mut Window, &mut App) + Clone + 'static),
 ) -> Div {
-    let leads = if lacks.folders {
-        Some((text::BUTTON_TO_FOLDERS, Press::ToFolders))
-    } else {
-        lacks.at.as_ref().map(|step| (text::BUTTON_TO_QUESTION, Press::Open(step.clone())))
-    };
-    let button = leads.map(|(label, press)| {
+    let button = lacks.at.as_ref().map(|step| {
+        let (label, press) = (text::BUTTON_TO_QUESTION, Press::Open(step.clone()));
         control_row([around.button("missing", "to-what-is-missing", ButtonKind::Second, label, press, on_press)])
     });
     let said = div().text_size(rem(19.0)).child(paragraph("missing", &lacks.text));
