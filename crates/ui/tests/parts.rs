@@ -1366,6 +1366,34 @@ fn a_folded_list_says_that_it_is_folded(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_button_that_plays_has_a_triangle_before_its_label(cx: &mut TestAppContext) {
+    start(cx);
+    let mut cx = open(cx, (400.0, 300.0), Skin::new(look(None), 100), |_, _| {
+        |now: &mut Drawing| {
+            let button = |id, kind| button(id, kind, words::PLAY_MOVIE, &now.skin, |_, _| ());
+            let both = [button("play", ButtonKind::Play), button("other", ButtonKind::Second)];
+            div().flex().flex_col().items_start().children(both).into_any_element()
+        }
+    });
+    // A screen reader is told the same of both.
+    let heard = heard(&mut cx);
+    let told = in_role(&heard, "Button").into_iter().map(|button| (&button["aria"]["label"], &button["children"]));
+    assert!(told.clone().all(|(label, _)| label == words::PLAY_MOVIE), "{heard}");
+    let children: Vec<usize> = told.map(|(_, children)| children.as_array().map_or(0, Vec::len)).collect();
+    assert!(children.len() == 2 && children[0] == children[1], "{heard}");
+    assert!(in_role(&heard, "Image").is_empty(), "{heard}");
+    // The room for it is 20 px, and 8 px more before the label.
+    let labels: Vec<Edges> = seen(&mut cx).iter().map(|label| edges(label.bounds())).collect();
+    let buttons: Vec<Edges> = controls(&mut cx, Role::Button).iter().map(|one| edges(one.bounds())).collect();
+    let before = |at: usize| labels[at][0] - buttons[at][0];
+    let after = |at: usize| buttons[at][2] - labels[at][2];
+    assert_eq!((labels.len(), buttons.len()), (2, 2));
+    assert!((before(0) - before(1) - 28.0).abs() <= 1.0, "{labels:?} in {buttons:?}");
+    assert!((after(0) - after(1)).abs() <= 1.0, "{labels:?} in {buttons:?}");
+    assert_eq!(buttons[0][3] - buttons[0][1], buttons[1][3] - buttons[1][1]);
+}
+
+#[gpui_kit::test]
 fn the_path_can_be_read_and_wraps(cx: &mut TestAppContext) {
     start(cx);
     let path = format!(r"C:\Videos\{}.mkv", "m".repeat(236));

@@ -11,6 +11,7 @@ use gpui_kit::{
 use lazymkv_app_model::colors::{Look, Rgb};
 use lazymkv_app_model::words;
 
+use super::mark::{Mark, mark};
 use crate::skin::{Skin, color, rem};
 
 /// How wide the focus ring's box is on each side of a button's face: 3 px of ring and 3 px of room.
@@ -23,6 +24,9 @@ pub enum ButtonKind {
     Main,
     /// Something else that can be done.
     Second,
+    /// The same for what plays a video: a triangle stands before its label. The label says it too, so the triangle is
+    /// nothing to a screen reader.
+    Play,
     /// A way out of the page's own matter, such as Help.
     Quiet,
     /// Something small that belongs to the words beside it. It looks like a link in a text.
@@ -59,7 +63,7 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
         // In a contrast theme a button's ground may be the page's own, so there it has an edge.
         ButtonKind::Main if look.decorated => (palette.button_ink, Some(palette.button), Some(palette.button)),
         ButtonKind::Main => (palette.button_ink, Some(palette.text), Some(palette.button)),
-        ButtonKind::Second => (palette.text, Some(palette.teal), Some(palette.black)),
+        ButtonKind::Second | ButtonKind::Play => (palette.text, Some(palette.teal), Some(palette.black)),
         ButtonKind::Quiet => (palette.text, Some(palette.tube_off), Some(palette.black)),
         ButtonKind::Link => (palette.teal, None, None),
         ButtonKind::Nav { current: true } => (palette.text, Some(palette.pink), None),
@@ -143,7 +147,7 @@ fn drawn(
     let group = SharedString::from(id.to_string());
     let face = div().flex().items_center().justify_center().min_w(rem(44.0)).line_height(relative(1.25));
     let face = match kind {
-        ButtonKind::Main | ButtonKind::Second => face
+        ButtonKind::Main | ButtonKind::Second | ButtonKind::Play => face
             .min_h(rem(48.0))
             .px(rem(24.0))
             .py(rem(8.0))
@@ -181,7 +185,15 @@ fn drawn(
     // Where a button gets less room than its label needs, the label wraps.
     let letters = |ink: Rgb| {
         let text = Text::new_inaccessible(label.clone()).test_text(label.clone());
-        div().min_w_0().text_center().text_color(color(ink)).child(text)
+        let words = div().min_w_0().text_center().text_color(color(ink)).child(text);
+        match kind {
+            // It has the color of the letters, also where the mouse changes that.
+            ButtonKind::Play => {
+                let sign = mark(Mark::Triangle, 20.0, 2.6, ink);
+                div().flex().items_center().min_w_0().gap(rem(8.0)).child(sign).child(words)
+            }
+            _ => words,
+        }
     };
     let face = if hover.letters == rest.letters {
         face.child(letters(rest.letters))
@@ -343,6 +355,7 @@ mod tests {
         let look = look(None);
         let others = [
             (ButtonKind::Second, NEON.text, Some(NEON.teal)),
+            (ButtonKind::Play, NEON.text, Some(NEON.teal)),
             (ButtonKind::Quiet, NEON.text, Some(NEON.tube_off)),
             (ButtonKind::Nav { current: true }, NEON.text, Some(NEON.pink)),
             (ButtonKind::Nav { current: false }, NEON.dusk, None),
@@ -377,6 +390,7 @@ mod tests {
         for kind in [
             ButtonKind::Main,
             ButtonKind::Second,
+            ButtonKind::Play,
             ButtonKind::Quiet,
             ButtonKind::Nav { current: true },
             ButtonKind::Nav { current: false },

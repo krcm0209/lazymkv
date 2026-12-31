@@ -21,7 +21,7 @@ pub fn play_line(
 ) -> Stateful<Div> {
     let aside = || div().text_size(rem(17.0)).text_color(color(around.skin.look.palette.dusk));
     let press = Press::Play { field: field.to_owned(), video: play.video.clone() };
-    let start = around.button(field, "play", ButtonKind::Second, &play.label, press, &on_press);
+    let start = around.button(field, "play", ButtonKind::Play, &play.label, press, &on_press);
     let place = play.place.as_ref().map(|place| aside().child(paragraph("place", place)));
     let file = play.path.as_ref().map(|path| {
         // One word that is longer than a line, as a path can be, goes on in the next line at any letter.

@@ -15,8 +15,10 @@ const PLACE: f32 = 24.0;
 pub(super) enum Mark {
     /// A check mark.
     Check,
-    /// A circle with a triangle in it, as on a button that plays a movie.
+    /// A circle with a triangle in it.
     Play,
+    /// A triangle alone, on a button that plays a video.
+    Triangle,
     /// An empty circle.
     Circle,
     /// A short line.
@@ -61,6 +63,11 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
             along(&mut triangle, &[(9.6, 8.2), (9.6, 15.8), (15.6, 12.0)]);
             triangle.close();
             Some(triangle)
+        }
+        Mark::Triangle => {
+            along(&mut pen, &[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5)]);
+            pen.close();
+            Some(pen)
         }
         Mark::Circle => None,
         Mark::Dash => {
@@ -107,6 +114,6 @@ fn paint(mark: Mark, line: f32, ink: Rgb, bounds: Bounds<Pixels>, window: &mut W
         }
         // The dot below the exclamation mark's line.
         Mark::Warning => window.paint_quad(circle((12.0, 17.65), line / 2.0).background(ink)),
-        Mark::Check | Mark::Dash | Mark::Power | Mark::Closed | Mark::Open => {}
+        Mark::Check | Mark::Triangle | Mark::Dash | Mark::Power | Mark::Closed | Mark::Open => {}
     }
 }
