@@ -112,7 +112,7 @@ For a track without the numbers only FFmpeg's line `invalid as first byte of an 
 
 ### Subtitle tracks without a packet
 
-A subtitle track that looks empty is either empty from the start or one that the rip has lost. One lost packet can be enough for that: a forced track can hold one picture and the packet that clears it (six recorded tracks have two packets), and without the picture it looks empty. MakeMKV's number in the header tells the two apart, for each track by itself (FM-R36):
+A subtitle track that looks empty is either empty from the start or one that the rip has lost. One lost packet can be enough for that: a forced track can hold one picture and the packet that clears it (some recorded tracks hold just that), and without the picture it looks empty. MakeMKV's number in the header tells the two apart, for each track by itself (FM-R36):
 
 - **FFmpeg read fewer packets than MakeMKV wrote:** the rip has lost the track or a part of it, also when the title's other tracks are whole. The title fails in step 10, before anything is listed or decided, and nothing is filed. The user reads `the rip lacks subtitle stream s:0: MakeMKV wrote 1200 packets, ffmpeg could read 0`, or `a part of subtitle stream s:0` when some packets were read, with every such track in the one sentence, and then the same words about Retry as for a film ("A hole in the rip" above). Retry copies the subtitles from the same rip again. When the staging share does not answer at that moment, the job waits for it.
 - **FFmpeg read as many or more, or the header has no number:** the title goes on, and a track without a packet is an empty one.
