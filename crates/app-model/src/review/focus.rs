@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use super::{Body, Press, ReviewPage, SEARCH};
+use super::{Body, Group, Press, ReviewPage, SEARCH};
+use crate::words::review as text;
 
 /// The part that gets the focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,7 +46,7 @@ impl Lead {
     pub fn pressed(&mut self, press: &Press) {
         self.goes_on = matches!(
             press,
-            Press::Next | Press::Send | Press::Open(_) | Press::Sure(_) | Press::Delete | Press::Again
+            Press::Next | Press::Send | Press::Open(_) | Press::Sure(true) | Press::Delete | Press::Again
         );
     }
 
@@ -69,12 +70,14 @@ impl Lead {
     }
 }
 
-/// The first field of `page` whose answer is missing or not taken. A search says as well that nothing was found, which
-/// holds nobody up. Next was held up by it only if nothing else says why the page is still there.
+/// The first field of `page` whose answer is missing or not taken. A video that could not be played lacks none, and a
+/// search says as well that nothing was found, which holds nobody up. Next was held up by the search only if nothing
+/// else says why the page is still there.
 fn lacking(page: &ReviewPage) -> Option<&str> {
     let Body::Question(asked) = &page.body else { return None };
     let folded = asked.folded.iter().filter(|folded| folded.is_open).flat_map(|folded| &folded.groups);
-    let group = asked.open.iter().chain(folded).find(|group| group.problem.is_some());
+    let lacks = |group: &&Group| group.problem.as_ref().is_some_and(|problem| problem != text::VIDEO_NOT_OPENED);
+    let group = asked.open.iter().chain(folded).find(lacks);
     let is_held_up = page.notice.is_none() && !page.buttons.iter().any(|button| button.waits);
     let search = asked.search.as_ref().filter(|search| is_held_up && search.said.is_some() && !search.waits);
     group.map(|group| group.field.as_str()).or(search.map(|_| SEARCH))
