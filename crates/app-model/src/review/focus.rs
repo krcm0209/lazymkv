@@ -2,6 +2,7 @@
 //! the page. The window draws both, and decides neither.
 
 use std::collections::VecDeque;
+use std::mem;
 
 use super::{Body, Press, ReviewPage, SEARCH};
 
@@ -34,7 +35,8 @@ impl ReviewPage {
 /// What the last press means for the focus.
 #[derive(Default)]
 pub struct Lead {
-    /// It was one that goes on. What it leads to can come later: the engine may have to be asked first.
+    /// It was one that goes on. What it leads to can come later: the engine may have to be asked first. It says nothing
+    /// of the page of another disc, or of one that opens.
     goes_on: bool,
 }
 
@@ -56,7 +58,7 @@ impl Lead {
     /// where it is. The page can be the same as before: Next was pressed again, and the same is still missing.
     pub fn to(&mut self, before: Option<&ReviewPage>, now: &ReviewPage) -> Option<Goes> {
         let is_new = before.is_none_or(|before| !before.is_same_place(now));
-        let led = self.goes_on;
+        let led = self.goes_on && before.is_some_and(|before| before.job == now.job);
         self.goes_on &= !is_new;
         if is_new && matches!(now.body, Body::Sure(_)) {
             return Some(Goes::ToTheSafeButton);
@@ -87,20 +89,26 @@ pub struct FieldText {
     was: String,
     /// What was typed since then, one text for each change.
     typed: VecDeque<String>,
+    /// The page's text is another one than the field's, and goes into it with the next drawing.
+    is_due: bool,
 }
 
 impl FieldText {
     /// The field comes onto the page, with this text.
     pub fn opens(&mut self, text: &str) {
-        *self = FieldText { was: text.to_string(), typed: VecDeque::new() };
+        *self = FieldText { was: text.to_string(), typed: VecDeque::new(), is_due: true };
     }
 
-    /// This is what now stands in the field, since somebody typed.
+    /// This is what now stands in the field, since somebody typed. The app hears of it, so a text of the app that is
+    /// not in the field yet is an old one.
     pub fn typed(&mut self, text: &str) {
         self.typed.push_back(text.to_string());
+        self.is_due = false;
     }
 
-    /// The page comes again, with this text. Whether the field has to take it: the app changed it by itself.
+    /// The page comes again, with this text. Whether the field has to take it: the app changed it by itself. Every page
+    /// has to pass here, also one that is never drawn: with only the last of several, a text that was typed and then
+    /// taken away by the app would look like one that never came.
     pub fn comes(&mut self, text: &str) -> bool {
         if self.was == text {
             return false;
@@ -109,9 +117,17 @@ impl FieldText {
         let place = self.typed.iter().position(|typed| typed == text);
         match place {
             Some(place) => drop(self.typed.drain(..=place)),
-            None => self.typed.clear(),
+            None => {
+                self.typed.clear();
+                self.is_due = true;
+            }
         }
         place.is_none()
+    }
+
+    /// The window is drawn. Whether the text of the page goes into the field now.
+    pub fn takes(&mut self) -> bool {
+        mem::take(&mut self.is_due)
     }
 }
 
@@ -232,6 +248,25 @@ mod tests {
         assert_eq!(window.shows(), "stays");
     }
 
+    /// The page closes, or shows another disc, before the press on it has led anywhere. What is missing on the page
+    /// that comes then was not asked for there.
+    #[test]
+    fn a_press_counts_only_on_its_page() {
+        let mut played = Rehearsal::of("unknown");
+        let before = played.page().unwrap();
+        played.press(Press::Next);
+        let lacks = played.page().unwrap();
+        let other_disc = ReviewPage { job: "job-2".to_string(), ..before.clone() };
+        let mut lead = Lead::default();
+        lead.pressed(&Press::Next);
+        assert_eq!(lead.to(Some(&before), &lacks), Some(Goes::ToTheField(IDENTITY_ID.to_string())));
+        for before in [None, Some(&other_disc)] {
+            lead.pressed(&Press::Next);
+            assert_eq!(lead.to(before, &lacks), Some(Goes::ToTheSign));
+            assert_eq!(lead.to(Some(&lacks), &lacks), None);
+        }
+    }
+
     #[test]
     fn a_search_never_moves_the_focus() {
         let mut window = Window::of(Rehearsal::of("unknown"));
@@ -300,5 +335,31 @@ mod tests {
         field.typed("Kettles at Sea");
         field.opens("Kettles");
         assert!(field.comes("Kettles at Sea"));
+    }
+
+    /// Several pages can come before the window is drawn again, and only then a text can go into its field.
+    #[test]
+    fn a_field_takes_what_came_since_it_was_drawn() {
+        let mut field = FieldText::default();
+        field.opens("Kettles");
+        assert!(field.takes(), "the text that it opens with");
+        assert!(!field.takes(), "once");
+        // An address is pasted, and Enter makes it the answer. The app takes it out of the field at once.
+        field.typed("themoviedb.org/movie/900011");
+        field.comes("themoviedb.org/movie/900011");
+        field.comes("");
+        field.comes("");
+        assert!(field.takes());
+        assert!(!field.takes());
+        // What only comes back is left out here, too.
+        field.typed("K");
+        field.comes("K");
+        assert!(!field.takes());
+        // Somebody goes on typing before that text is in the field. The app hears of all that stands there now.
+        field.comes("");
+        field.typed("Ke");
+        assert!(!field.takes());
+        field.comes("Ke");
+        assert!(!field.takes());
     }
 }
