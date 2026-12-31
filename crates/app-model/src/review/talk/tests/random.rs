@@ -287,8 +287,8 @@ impl Watcher {
                 Err(_) => LastLook::Failed,
             },
             (_, Some(Press::Again), LastLook::Failed) if asks => LastLook::OnItsWay,
-            (_, Some(Press::Fold | Press::Play { .. } | Press::CopyPath { .. } | Press::ShowFolder(_)), look) => look,
-            (_, Some(Press::LookUp(_) | Press::ToFolders), look) => look,
+            (_, Some(Press::Fold | Press::Play { .. } | Press::CopyPath { .. }), look) => look,
+            (_, Some(Press::ShowFolder { .. } | Press::LookUp(_) | Press::ToFolders), look) => look,
             (_, Some(press), _) => {
                 let page = before.page.as_ref().expect("somebody pressed a button on it");
                 match asks && self.sends(page, press) {
@@ -305,9 +305,10 @@ impl Watcher {
 
     fn pressed(&mut self, desk: &Desk, before: &Before, number: u64, press: &Press) {
         let page = before.page.as_ref().expect("somebody pressed a button on it");
-        let looks = matches!(press, Press::Fold | Press::Play { .. } | Press::CopyPath { .. } | Press::ShowFolder(_));
+        let looks = matches!(press, Press::Fold | Press::Play { .. } | Press::CopyPath { .. })
+            || matches!(press, Press::ShowFolder { .. } | Press::LookUp(_) | Press::ToFolders);
         // Who pressed it on an older page did not read what this one says.
-        if number == page.number && !looks && !matches!(press, Press::LookUp(_) | Press::ToFolders) {
+        if number == page.number && !looks {
             (self.is_owed, self.is_different) = (false, false);
         }
         match press {

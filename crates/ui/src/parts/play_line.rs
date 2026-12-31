@@ -29,9 +29,10 @@ pub fn play_line(
         let button = |id: &'static str, label: &'static str, press: Press| {
             around.button(field, id, ButtonKind::Quiet, label, press, &on_press)
         };
+        let (field_of, path_of) = (|| field.to_owned(), || path.clone());
         let buttons = control_row([
-            button("copy", text::BUTTON_COPY, Press::CopyPath { field: field.to_owned(), path: path.clone() }),
-            button("show", text::BUTTON_SHOW_IN_FOLDER, Press::ShowFolder(path.clone())),
+            button("copy", text::BUTTON_COPY, Press::CopyPath { field: field_of(), path: path_of() }),
+            button("show", text::BUTTON_SHOW_IN_FOLDER, Press::ShowFolder { field: field_of(), path: path_of() }),
         ]);
         // It is there as long as the buttons are, or a screen reader would not say it when it comes. It comes after
         // them, so neither moves.

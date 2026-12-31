@@ -25,7 +25,7 @@ impl Talk {
             Press::Fold
                 | Press::Play { .. }
                 | Press::CopyPath { .. }
-                | Press::ShowFolder(_)
+                | Press::ShowFolder { .. }
                 | Press::LookUp(_)
                 | Press::ToFolders
         );
@@ -85,8 +85,8 @@ impl Talk {
                 out.wants.push(Wants::CopyText(path));
                 None
             }
-            Press::ShowFolder(path) if self.has_path(&path) => {
-                out.wants.push(Wants::ShowInFolder(path));
+            Press::ShowFolder { field, path } if self.has_path(&path) => {
+                out.wants.push(Wants::ShowInFolder { job: self.job.clone(), field, path });
                 None
             }
             Press::LookUp(address) => {
@@ -105,7 +105,7 @@ impl Talk {
             | Press::Delete
             | Press::Again
             | Press::CopyPath { .. }
-            | Press::ShowFolder(_) => None,
+            | Press::ShowFolder { .. } => None,
         };
         if end.is_none() {
             self.renews(out);

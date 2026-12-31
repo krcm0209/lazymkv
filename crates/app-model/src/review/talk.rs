@@ -91,7 +91,7 @@ pub enum Did {
     Pressed { page: u64, press: Press },
     /// The whole text that now stands in a field: that of a video's version, or the search.
     Typed { page: u64, field: String, text: String },
-    /// What became of [`Wants::OpenVideo`], with its job and its field.
+    /// What became of a [`Wants::OpenVideo`] or a [`Wants::ShowInFolder`], with its job and its field.
     Opened { job: String, field: String, went: bool },
 }
 
@@ -104,7 +104,8 @@ pub enum Wants {
     OpenSheet(String),
     /// Plays the video at `path`. `job` and `field` are for [`Did::Opened`].
     OpenVideo { job: String, field: String, path: String },
-    ShowInFolder(String),
+    /// The same for showing it in its folder.
+    ShowInFolder { job: String, field: String, path: String },
     CopyText(String),
     /// Opens this address in the browser.
     LookUp(String),
@@ -633,7 +634,7 @@ impl fmt::Debug for Wants {
             }
             Wants::OpenSheet(_) => "OpenSheet",
             Wants::OpenVideo { .. } => "OpenVideo",
-            Wants::ShowInFolder(_) => "ShowInFolder",
+            Wants::ShowInFolder { .. } => "ShowInFolder",
             Wants::CopyText(_) => "CopyText",
             Wants::LookUp(_) => "LookUp",
             Wants::ToFolders => "ToFolders",

@@ -400,6 +400,11 @@ fn copies(field: &str, path: &str) -> Press {
     Press::CopyPath { field: field.to_string(), path: path.to_string() }
 }
 
+/// "Show it in its folder" at that field.
+fn shows(field: &str, path: &str) -> Press {
+    Press::ShowFolder { field: field.to_string(), path: path.to_string() }
+}
+
 /// What can be pressed on `page`, the button for "Try again" beside its notice too. A second question has no button for
 /// "Answer later", and the page is left all the same.
 fn presses(page: &ReviewPage) -> Vec<Press> {
@@ -418,7 +423,7 @@ fn presses(page: &ReviewPage) -> Vec<Press> {
                 }
                 if let Some(PlayLine { video, path, .. }) = play {
                     all.push(Press::Play { field: field.clone(), video: video.clone() });
-                    all.extend(path.iter().flat_map(|path| [copies(field, path), Press::ShowFolder(path.clone())]));
+                    all.extend(path.iter().flat_map(|path| [copies(field, path), shows(field, path)]));
                 }
             }
             all.extend(asked.folded.iter().map(|_| Press::Fold));
@@ -1472,7 +1477,8 @@ fn play_names_a_video_and_gets_its_path() {
     assert_eq!(desk.press(play(&row(1), 1)), opens(&row(1), path));
     let line = |desk: &Desk, field: &str| desk.group(field).play.expect("it can be played");
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(2)).path), (Some(path), None));
-    assert_eq!(desk.press(Press::ShowFolder(path.into())), [Wants::ShowInFolder(path.into())]);
+    let in_folder = Wants::ShowInFolder { job: JOB.into(), field: row(1), path: path.into() };
+    assert_eq!(desk.press(shows(&row(1), path)), [in_folder]);
     assert_eq!(desk.press(copies(&row(1), path)), [Wants::CopyText(path.into())]);
     assert!(line(&desk, &row(1)).copied);
     // The line stays, and a player that does not start says so there.
@@ -1494,7 +1500,7 @@ fn play_names_a_video_and_gets_its_path() {
     assert_eq!(desk.group(&row(1)).play, None);
     assert_eq!(desk.press(play(&row(1), 1)), []);
     assert_eq!(desk.press(copies(&row(1), r"D:\copy\title.exe")), []);
-    assert_eq!(desk.press(Press::ShowFolder(r"C:\Windows".into())), []);
+    assert_eq!(desk.press(shows(&row(1), r"C:\Windows")), []);
 
     // At a track the line stands at that track alone, and a problem at a folded one folds the others open.
     let mut desk = Desk::opens("tracks");
@@ -1580,7 +1586,7 @@ fn no_private_word_in_a_debug_text() {
         Wants::Send { id: 7, kind: "review_action", payload: json!({"job": JOB, "named": {"x": "Secret Cut"}}) },
         Wants::OpenSheet(JOB.into()),
         Wants::OpenVideo { job: JOB.into(), field: row(1), path: r"\\homeserver\a.mkv".into() },
-        Wants::ShowInFolder(r"\\homeserver\a.mkv".into()),
+        Wants::ShowInFolder { job: JOB.into(), field: row(1), path: r"\\homeserver\a.mkv".into() },
         Wants::CopyText(r"\\homeserver\a.mkv".into()),
         Wants::LookUp("https://www.themoviedb.org/movie/900001".into()),
         Wants::Leave(Some(Ended { job: JOB.into(), text: format!("The copy of {KETTLES} is deleted.") })),

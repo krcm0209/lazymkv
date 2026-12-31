@@ -109,12 +109,9 @@ impl ReviewPage {
                 let plays = |play: &PlayLine| play.video == *video;
                 groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(plays))
             }
-            Press::CopyPath { field, path } => {
+            Press::CopyPath { field, path } | Press::ShowFolder { field, path } => {
                 let has_it = |play: &PlayLine| play.path.as_ref() == Some(path);
                 groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(has_it))
-            }
-            Press::ShowFolder(path) => {
-                groups.filter_map(|group| group.play.as_ref()).any(|play| play.path.as_ref() == Some(path))
             }
             Press::Fold => folded.is_some(),
             // It asks the engine.
@@ -302,8 +299,8 @@ pub enum Press {
     Play { field: String, video: String },
     /// Copies this path. `field` is the group's where it was pressed, which says so then.
     CopyPath { field: String, path: String },
-    /// Shows the file at this path in its folder.
-    ShowFolder(String),
+    /// Shows the file at this path in its folder. `field` is the group's where it was pressed.
+    ShowFolder { field: String, path: String },
     /// Opens the folder step of the set-up.
     ToFolders,
     /// Asks the engine once more.
