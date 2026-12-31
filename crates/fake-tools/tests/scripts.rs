@@ -1606,9 +1606,9 @@ fn the_removal_and_setup_are_never_open_at_once() {
     assert!(!code.join(" ").contains("open already"), "the sentence belongs to [Messages]");
 }
 
-/// The engine works on a disc when the install test opens a second Setup and the uninstaller beside the first Setup, so
-/// both would fail without the names too. Only the code 1 with the sentence of `[Messages]` in the log shows that one
-/// of the two was open already. Textual, on every system.
+/// The engine works on a disc when the install test opens a second Setup and the uninstaller beside the first Setup,
+/// and Setup beside the uninstaller, so each would fail without the names too. Only the code 1 with the sentence of
+/// `[Messages]` in the log shows that one of the two was open already. Textual, on every system.
 #[test]
 fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
     let script = setup_script();
@@ -1617,13 +1617,34 @@ fn the_install_test_knows_the_refusal_of_a_second_setup_by_its_sentence() {
     let path = installer_file("install-test.ps1");
     let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let test = code_lines(&text);
-    for line in [
-        &format!("$alreadyOpen = \"{sentence}\""),
-        "Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen",
-        "Assert-Said (Invoke-Remove 1) $alreadyOpen",
-    ] {
+    for line in [&format!("$alreadyOpen = \"{sentence}\""), "Assert-Said (Invoke-Remove 1) $alreadyOpen"] {
         assert_eq!(test.iter().filter(|other| *other == &line).count(), 1, "{line}");
     }
+    let steps = install_test_function("function Test-Window {");
+    let opened: Vec<&String> = steps
+        .iter()
+        .filter(|line| line.starts_with("$end = ") || *line == "Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen")
+        .collect();
+    let beside = |open: &str| opened.windows(2).any(|two| two[0] == open && two[1].starts_with("Assert-Said "));
+    assert!(beside("$end = Open-Waiting -ByKey"), "beside the first Setup: {opened:?}");
+    assert!(beside("$end = Start-Waiting $removalWaits"), "beside the uninstaller: {opened:?}");
+}
+
+/// The script takes an answer file that is not there after 60 looks for a program that never began. `lazymkvctl` holds
+/// that file while it waits, for hours at a real disc, and only a wait that is longer than those looks shows that the
+/// script tells the two apart. A shorter one would pass just the same. Textual, on every system.
+#[test]
+fn the_install_test_waits_longer_than_an_answer_file_may_take_to_come() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code").join(" ");
+    for part in ["SetTimer(0, 0, 500, ", "(Looks >= 60) and not FileExists(AnswerFile)"] {
+        assert_eq!(code.matches(part).count(), 1, "{part}");
+    }
+    let steps = install_test_function("function Test-Window {");
+    let at = steps.iter().position(|line| line.starts_with("Start-Sleep -Seconds ")).expect("a long wait");
+    let seconds = steps[at].trim_start_matches("Start-Sleep -Seconds ").parse::<u32>().expect("whole seconds");
+    assert!(seconds * 1000 > 60 * 500, "{seconds} s");
+    assert_eq!(steps[at + 1], "Assert-Waits $removalWaits $end", "whether it still waits is asked right after");
 }
 
 /// A part of a window can go away between two looks at it, and only a look inside the wait is made again. So the
@@ -1709,7 +1730,8 @@ fn the_install_test_presses_keys_only_in_the_window_that_it_has_seen_in_front() 
 
 /// WCAG 2.2, 2.1.1 and 2.1.4: a wait must end by Tab and Enter, by Alt+N and by Esc, and not by Enter, Space or N
 /// alone. Setup's own box must be answered by a key once too. A click in place of one of them would pass a run just the
-/// same. Textual, on every system.
+/// same. And one wait must end because its window is asked to close: the last step asks that of a window that has to
+/// stay, which shows nothing when no such message arrives. Textual, on every system.
 #[test]
 fn the_install_test_ends_a_wait_by_each_of_its_keys() {
     let steps = install_test_function("function Test-Window {").join(" ");
@@ -1717,6 +1739,8 @@ fn the_install_test_ends_a_wait_by_each_of_its_keys() {
         "foreach ($key in @('Enter', 'Space', 'N')) { Push-Keys @($key) $waiting }",
         "Push-Keys @('Tab') $waiting Push-Keys @('Enter') 'Not now'",
         "Push-Keys @('Esc') $waiting",
+        "$end = Open-Waiting if (-not [InstallTest.User32]::AskToClose((Wait-Focus $waiting))) { throw 'the window was \
+         gone' } Wait-TakenBack $end [void](Assert-PutOff $before)",
         "Push-Keys @('Alt', 'N') $removalWaits",
         "$end = Open-Waiting -ByKey",
     ] {

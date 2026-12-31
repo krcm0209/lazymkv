@@ -29,8 +29,8 @@ name: Release
 # lazymkvctl setup check must say that lazymkv can be installed on the runner. The zip, the Setup file, the source
 # archives, the build settings, the model files, their attribution and SHA256SUMS, twelve files, are uploaded as the
 # artifact lazymkv-release-dry-run, kept 14 days (call 14). The job also builds a second Setup file from the same tree,
-# whose list of retired files names one that no release has, and uploads it as lazymkv-update-setup, kept a day. It is
-# for the next job alone and in no release.
+# whose list of retired files names one that no release has, and uploads it as lazymkv-update-setup, kept 14 days too,
+# so that the next job can be run again by itself. It is for that job alone and in no release.
 #
 # The install job tries the Setup file with packaging/installer/install-test.ps1, each part of that script on a fresh
 # Windows of its own and all at the same time: it installs, updates with the second Setup file, removes, and brings
@@ -371,7 +371,7 @@ jobs:
           name: lazymkv-update-setup
           path: ${{ runner.temp }}/update-setup
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14
 
   # Setup and the uninstaller on a Windows that has never had lazymkv. The parts are install-test.ps1's.
   install:

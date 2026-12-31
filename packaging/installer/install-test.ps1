@@ -16,12 +16,13 @@
 #             buttons as a click does and with the keyboard, and takes a picture of each page and box. First Setup
 #             installs lazymkv on a PC without it. Then Setup runs while the engine works on a disc: "Not now" and
 #             "Wait" in the box that asks, and "Not now" while Setup waits. In that wait a second Setup and the
-#             uninstaller must refuse, a key that is pressed by mistake must do nothing, the program behind the window
-#             is ended from outside, and the disc's step ends, once alone and once in the moment of "Not now". Until it
-#             ends the same engine must work on, and nothing may be changed. Then the uninstaller runs, also while the
-#             engine works on a disc: its two questions, "Not now" in its box and in its wait, which remove nothing,
-#             and "Stop now", which removes all but the settings and what else is in the data folder. All of it runs
-#             with an odd name of the temporary folder.
+#             uninstaller must refuse, a key that is pressed by mistake must do nothing, the window is asked to close,
+#             the program behind it is ended from outside, and the disc's step ends, once alone and once in the moment
+#             of "Not now". Until it ends the same engine must work on, and nothing may be changed. Then the uninstaller
+#             runs, also while the engine works on a disc: its two questions, "Not now" in its box and in its wait,
+#             which remove nothing, and "Stop now", which removes all but the settings and what else is in the data
+#             folder. In its wait Setup must refuse, and that wait is longer than the 30 s after which the script gives
+#             up a program that never began. All of it runs with an odd name of the temporary folder.
 #
 # It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
 # made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
@@ -755,8 +756,9 @@ function Invoke-Press($Button) {
     return $true
 }
 
-# Starts Setup or the uninstaller, $Exe, with its window, and waits for that 60 seconds at most, as all functions for
-# windows do. A failure ends in Write-State, which prints the windows and takes a picture.
+# Starts Setup or the uninstaller, $Exe, with its window, and waits for that 60 seconds at most, as the other functions
+# for windows do. Push-Keys can take 120, since it waits for the focus within a wait of its own. A failure ends in
+# Write-State, which prints the windows and takes a picture.
 function Start-Window([string]$Exe) {
     $name = 'setup'
     if ((Split-Path -Leaf $Exe) -like 'unins*') { $name = 'remove' }
@@ -969,6 +971,15 @@ function Start-Waiting([string]$Text, [switch]$ByKey) {
     return $end
 }
 
+# Fails when the open program does not wait any more: its window with $Text is there and has its button, and the engine
+# still has the stop. $End is where engine.log ended before that.
+function Assert-Waits([string]$Text, [int]$End) {
+    Wait-Window $Text
+    [void](Wait-Buttons @('Not now'))
+    if (Test-EngineSaid $takenBack $End) { throw 'nobody waits any more: the stop was taken back' }
+    Write-Host '  engine.log does not say that the stop was taken back'
+}
+
 # Opens Setup until it waits. Gives where engine.log ended before that.
 function Open-Waiting([switch]$ByKey) {
     [void](Open-Box)
@@ -1064,7 +1075,9 @@ function Test-Update {
     Set-Setting
     $kept = Get-Sha256Of $settings
     $before = Get-EngineStart
-    [void](Invoke-Setup $Setup 0)
+    $said = Invoke-Setup $Setup 0
+    # The version comes from Windows' list of apps, which has lazymkv since the step before.
+    Assert-Said $said "setup check --installed $version"
     if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
     $after = Get-EngineStart
     if ($after -eq $before) { throw "the engine that answers is the one from before Setup, started $before" }
@@ -1123,7 +1136,9 @@ function Test-Update {
     & cmdkey.exe /generic:lazymkv-theirs /user:theirs /pass:made-up-password | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /generic ended with $LASTEXITCODE" }
     Assert-Stored 'lazymkv:' 2
-    [void](Invoke-Remove 0)
+    $said = Invoke-Remove 0
+    # lazymkvctl says this for --remove alone.
+    Assert-Said $said 'lazymkv can be removed.'
     Assert-Removed $false
     if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
     Write-Host '  the settings are the same'
@@ -1270,9 +1285,7 @@ function Test-Window {
     # Both would also fail over the disc in work, with other words.
     Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen
     Assert-Said (Invoke-Remove 1) $alreadyOpen
-    Wait-Window $waiting
-    [void](Wait-Buttons @('Not now'))
-    if (Test-EngineSaid $takenBack $end) { throw 'the first Setup does not wait any more: its stop was taken back' }
+    Assert-Waits $waiting $end
 
     Write-Step 'Keys that do nothing while Setup waits, and "Not now" with Tab and Enter'
     foreach ($key in @('Enter', 'Space', 'N')) { Push-Keys @($key) $waiting }
@@ -1287,9 +1300,14 @@ function Test-Window {
     Wait-TakenBack $end
     [void](Assert-PutOff $before)
 
-    Write-Step '"Not now" with Esc while Setup waits'
+    Write-Step '"Not now" with Esc while Setup waits, and by closing the window'
     $end = Open-Waiting
     Push-Keys @('Esc') $waiting
+    Wait-TakenBack $end
+    [void](Assert-PutOff $before)
+    # The last step asks a window to close that must stay. This one shows that the message arrives.
+    $end = Open-Waiting
+    if (-not [InstallTest.User32]::AskToClose((Wait-Focus $waiting))) { throw 'the window was gone' }
     Wait-TakenBack $end
     [void](Assert-PutOff $before)
 
@@ -1377,6 +1395,12 @@ function Test-Window {
     Open-RemovalBox
     $end = Start-Waiting $removalWaits
     Write-Page 'removal-waiting'
+    # It would fail over the disc in work too, with other words.
+    Assert-Said (Invoke-Setup $Setup 1) $alreadyOpen
+    # The script takes an answer file that is not there after 30 s for a lazymkvctl that never began. This one is there
+    # and is held, as in each wait for a real disc. The engine is busy for 21 minutes, so the wait can't end by itself.
+    Start-Sleep -Seconds 35
+    Assert-Waits $removalWaits $end
     Push-Keys @('Alt', 'N') $removalWaits
     Wait-TakenBack $end
     Assert-RemovalPutOff $before
