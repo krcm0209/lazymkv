@@ -781,14 +781,24 @@ fn choosing_changes_only_your_answer(cx: &mut TestAppContext) {
         read(&mut played.window.cx).into_iter().filter(|part| part[0] == "Status").collect()
     };
     let (said, before) = (lines(&mut played), all(&mut played));
+    // What lazymkv decided for the first track is all that goes. Its room stays, so nothing else moves.
+    let Body::Question(Asked { open, .. }) = played.page().body else { panic!("no question") };
+    let decided = open[0].about[1].clone();
+    let mut without = before.1.clone();
+    without.remove(without.iter().position(|(text, _)| *text == decided).expect("what lazymkv decided"));
+    let heard = |played: &mut Played| {
+        read(&mut played.window.cx).into_iter().flatten().filter(|text| text.contains(&decided)).count()
+    };
+    let heard_before = heard(&mut played);
     played.go("tab", "RadioButton", "Keep it as the usual subtitles.");
     // The last answer of the list leaves the track out, and the one after that is the first again.
     for (key, is_as_before) in [("up", false), ("down", true)] {
         played.press(key);
         let now = all(&mut played);
         assert_eq!(now.0 == before.0, is_as_before, "{key}: {}", now.0);
-        assert_eq!((&now.1, &now.2), (&before.1, &before.2), "{key}");
-        assert_eq!(lines(&mut played), said, "{key}");
+        let (texts, count) = if is_as_before { (&before.1, heard_before) } else { (&without, heard_before - 1) };
+        assert_eq!((&now.1, &now.2), (texts, &before.2), "{key}");
+        assert_eq!((heard(&mut played), lines(&mut played)), (count, said.clone()), "{key}");
     }
 }
 

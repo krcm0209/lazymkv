@@ -205,6 +205,67 @@ fn what_becomes_of_a_track_is_not_said_after_another_answer() {
     assert_eq!(track(&german_first, &subtitles(7)).about, ["English, 1,207 lines"]);
 }
 
+/// The sentence under a track's name goes once an answer says something else, and what stands below it stays where it
+/// is, also under the mouse.
+#[test]
+fn a_sentence_that_goes_leaves_its_room() {
+    let sentence = |group: &Group| group.about.get(1).cloned();
+    let room = |page: &Sample, stream: u32| track(page, &sound(stream)).room;
+    let page = Sample::opened("tracks");
+    assert!(all_of(page.asked()).iter().all(|group| group.room.is_none()));
+    assert_eq!(room(&answered(&page, &[(2, "drop")]), 2).as_deref(), Some("It is kept."));
+    // The one that played first says nothing any more, though the answer is that of another track.
+    assert_eq!(room(&answered(&page, &[(3, "default")]), 1).as_deref(), Some("It plays first."));
+    // It is the sentence that was there just before the answer, and not the one of the beginning.
+    let copy = answered(&with_a_copy(), &[(1, "drop")]);
+    assert_eq!((became(&copy, 2), room(&copy, 2)), (vec![GOES_TOO.to_string()], None));
+    assert_eq!(room(&answered(&copy, &[(2, "keep")]), 2).as_deref(), Some(GOES_TOO));
+    // Nobody can tell what becomes of the others, so every sentence goes.
+    let twice = with("tracks", |doc| is_left_out(&mut doc.titles[0], 3, AudioDrop::Duplicate { of: 2 }));
+    let hangs = answered(&twice, &[(2, "drop")]);
+    let [before, after] = [&twice, &hangs].map(|page| all_of(page.asked()));
+    assert!(before.iter().all(|group| sentence(group).is_some()));
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!((sentence(after), &after.room), (None, &sentence(before)), "{}", after.name);
+    }
+    // Where there was none, there is no room for one either.
+    let another = with("tracks", |doc| doc.built_for.as_mut().expect("what it is made for").another = true);
+    assert!(all_of(answered(&another, &[(2, "drop")]).asked()).iter().all(|group| group.room.is_none()));
+}
+
+/// The same for each answer to each track of every sample, and for a second answer after it.
+#[test]
+fn no_answer_to_a_track_moves_its_own_answers() {
+    let stands = |group: &Group| group.room.clone().or(group.about.get(1).cloned());
+    let mut tried = 0;
+    for (name, _) in FILES {
+        let page = Sample::opened(name);
+        for question in page.flow.questions() {
+            if !matches!(question.id, QuestionId::Sound(_) | QuestionId::Subtitles(_)) {
+                continue;
+            }
+            let page = page.clone().at(&question.id);
+            for group in all_of(page.asked()) {
+                let mut now = page.clone();
+                for word in group.answers.iter().chain(group.answers.first()).map(|answer| answer.word.as_str()) {
+                    now = now.answered(&group.field, word);
+                    let after = all_of(now.asked());
+                    let own = after.iter().find(|each| each.field == group.field).unwrap();
+                    assert_eq!(stands(own), stands(&group), "{name}, {}: {word}", group.field);
+                    // Nor does it take the room of another track's sentence away.
+                    for (before, after) in all_of(page.asked()).iter().zip(&after) {
+                        let at = format!("{name}, {}: {word}", after.field);
+                        assert_eq!(stands(before).is_some(), stands(after).is_some(), "{at}");
+                        assert!(after.room.is_none() || after.about.len() < before.about.len(), "{at}");
+                    }
+                    tried += 1;
+                }
+            }
+        }
+    }
+    assert!(tried > 100, "{tried}");
+}
+
 /// A commentary plays first where it is the only sound that is kept, and no longer once the user keeps another track.
 #[test]
 fn a_commentary_that_played_first_gives_the_place_away() {

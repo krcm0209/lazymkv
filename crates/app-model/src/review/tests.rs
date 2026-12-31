@@ -1032,7 +1032,7 @@ fn shown_on(page: &Sample) -> Vec<String> {
         folded.groups
     });
     let groups: Vec<Group> = open.into_iter().chain(folded).collect();
-    for Group { head, name, about, lines, play, answers, text, problem, field: _ } in groups {
+    for Group { head, name, about, lines, play, answers, text, problem, field: _, room: _ } in groups {
         shown.extend(head.into_iter().chain([name]).chain(about).chain(lines).chain(problem));
         shown.extend(play.into_iter().flat_map(|play| [Some(play.label), play.place]).flatten());
         shown.extend(text.into_iter().flat_map(|text| [text.label.to_string(), text.text]));

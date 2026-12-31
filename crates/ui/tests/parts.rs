@@ -1062,6 +1062,7 @@ fn track() -> Group {
         head: Some("Second track".to_owned()),
         name: TRACK.to_owned(),
         about: vec!["English, 1,410 lines".to_owned()],
+        room: None,
         lines: Vec::new(),
         play: None,
         answers: vec![usual, answer("out", LEAVE)],
@@ -1534,6 +1535,38 @@ fn a_problem_stands_at_its_group(cx: &mut TestAppContext) {
     // The dot of the warning sign beside it, which is there in every color.
     let dots = grounds(&mut cx, coral);
     assert!(dots.len() == 1 && dots[0][2] <= said[0] && dots[0][1] >= said[1] && dots[0][3] <= said[3], "{dots:?}");
+}
+
+/// What lazymkv decided goes away once the user's answer says something else. The answers stay under the mouse, also
+/// where that sentence had more than one line.
+#[gpui_kit::test]
+fn a_sentence_that_goes_moves_nothing(cx: &mut TestAppContext) {
+    start(cx);
+    const DECIDED: &str = "It is kept as the usual subtitles. The player turns it on by itself.";
+    for (width, lines) in [(1200.0, 1), (320.0, 2)] {
+        let known = vec![track().about.remove(0), words::NOT_READ.to_owned()];
+        let mut decided = Group { about: known.clone(), ..track() };
+        decided.about.insert(1, DECIDED.to_owned());
+        let (_, asked, mut cx) = open_group(cx, (width, 900.0), decided);
+        let sentence = edges(shown(&mut cx, DECIDED).bounds());
+        let line = edges(shown(&mut cx, &known[0]).bounds());
+        let is_as_high = (sentence[3] - sentence[1]) / (line[3] - line[1]);
+        assert!(is_as_high >= lines as f32 - 0.1, "{width}: {sentence:?} and {line:?}");
+        let all = |cx: &mut VisualTestContext| {
+            let others = seen(cx).into_iter().filter(|shown| shown.text() != DECIDED);
+            let texts: Vec<_> = others.map(|shown| (shown.text().to_owned(), edges(shown.bounds()))).collect();
+            let answers: Vec<_> = controls(cx, Role::RadioButton).iter().map(|one| edges(one.bounds())).collect();
+            (texts, answers)
+        };
+        let before = all(&mut cx);
+
+        *asked.borrow_mut() = Group { about: known, room: Some(DECIDED.to_owned()), ..track() };
+        draw(&mut cx);
+        assert_eq!(all(&mut cx), before, "{width}");
+        assert!(seen(&mut cx).iter().all(|shown| shown.text() != DECIDED), "{width}");
+        let heard = heard(&mut cx);
+        assert!(!heard.to_string().contains(DECIDED), "{width}: {heard}");
+    }
 }
 
 #[gpui_kit::test]

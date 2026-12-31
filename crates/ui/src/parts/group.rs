@@ -52,9 +52,13 @@ pub(crate) fn group_while_said(
     let head = group.head.as_ref().map(|head| card_heading(2, head));
     let has_head = head.is_some();
     let about = (!group.about.is_empty()).then(|| {
+        // It is laid out where the sentence stood that went away, and nobody sees or hears it.
+        let room = group.room.as_ref().map(|text| div().invisible().child(Text::new_inaccessible(text.into())));
+        let mut known = paragraphs("about", &group.about);
         let about = div().min_w_0().text_size(rem(17.0)).text_color(color(palette.dusk));
         // Beside the head the letters of both stand on one line.
-        about.when(has_head, |about| about.pt(rem(4.0))).children(paragraphs("about", &group.about))
+        let about = about.when(has_head, |about| about.pt(rem(4.0)));
+        about.children(known.next()).children(room).children(known)
     });
     let top = (has_head || about.is_some())
         .then(|| div().flex().flex_wrap().items_start().gap_x(rem(10.0)).children(head).children(about));

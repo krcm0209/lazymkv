@@ -415,6 +415,7 @@ impl Render for Lines {
             head: Some("Third track".to_owned()),
             name: "Subtitle track 3".to_owned(),
             about: vec!["1,410 lines".to_owned()],
+            room: None,
             lines: LINES.map(str::to_owned).to_vec(),
             play: None,
             answers: vec![

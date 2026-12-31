@@ -192,6 +192,9 @@ pub struct Group {
     pub name: String,
     /// What is known about it.
     pub about: Vec<String>,
+    /// The sentence that was the second one of `about` before the user's answers took it away. Nobody sees or hears it.
+    /// It only holds its room, so that no answer moves away from under the mouse.
+    pub room: Option<String>,
     /// Lines of its subtitles.
     pub lines: Vec<String>,
     pub play: Option<PlayLine>,
@@ -576,6 +579,7 @@ fn group(view: &View, question: &Question, field: &Field) -> Group {
         head: None,
         name: review_words::asks(view.flow, question),
         about: Vec::new(),
+        room: None,
         lines: Vec::new(),
         play: None,
         answers: answers(view, field),
