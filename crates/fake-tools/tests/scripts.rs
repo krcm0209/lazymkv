@@ -1,20 +1,17 @@
-//! `scripts/engine-task.ps1`, the desktop task's script (P5; design parts 3.1, 3.5; Task T3-24), read and parsed here;
-//! on Windows its functions are called alone from its syntax tree; the script itself never runs, since running it
-//! registers a task, which needs the owner's yes (Owner decision 3). On Windows,
-//! `scripts/phase0/platform-ignored.ps1`, the desktop-session run of the platform's ignored tests (design part 12.4;
-//! Task T3-25), and `scripts/phase0/engine-ocr-trial.ps1`, the OCR trial's desktop-session steps (design part 10.9;
-//! pull request 5's Task 10), are read and parsed here too, never run.
-//! Pull request 6's sitting scripts, `scripts/phase0/ffmpeg-check.ps1` and `scripts/phase0/worker-check.ps1`, the
-//! helper functions they share, `scripts/phase0/check-common.ps1` (the review of pull request #21 (X13)), and
-//! `audio-levels.ps1`'s two roots (Task 5) are read on every system and parsed on Windows, never run.
+//! The repository's PowerShell scripts and release files, read on every system and, on Windows, parsed or called there
+//! function by function, never run as a whole.
+//! Of `scripts/phase0`: `platform-ignored.ps1`, the desktop-session run of the platform's ignored tests (design part
+//! 12.4; Task T3-25); `engine-ocr-trial.ps1`, the OCR trial's desktop-session steps (design part 10.9; pull request 5's
+//! Task 10); `ocr-goldens.ps1`; pull request 6's sitting scripts `ffmpeg-check.ps1` and `worker-check.ps1` with the
+//! helper functions they share, `check-common.ps1` (the review of pull request #21 (X13)); and `audio-levels.ps1`'s two
+//! roots (Task 5).
 //! `packaging/release/archive.ps1` is parsed on Windows, and its download function is called there with made-up files.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
-//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system. On Windows,
-//! `engine-task.ps1`'s list of a tree's files is held against its list.
+//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the task's
-//! script and of the smoke run that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads
-//! a file that CI deletes before it builds them (`.github/scripts/scope.sh prune`).
+//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
+//! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes before
+//! it builds them (`.github/scripts/scope.sh prune`).
 
 use std::fs;
 #[cfg(windows)]
@@ -24,14 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lazymkv_core::check_text::CHECK_ROWS;
-use lazymkv_platform::security::{folder_sddl, run_folder_sddl};
 use lazymkv_tools::menu_run::runtime::{parse_runtime_file, Layout};
-
-fn script() -> (PathBuf, String) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("scripts").join("engine-task.ps1");
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    (path, text)
-}
 
 /// The errors Windows PowerShell 5.1's parser finds in the script at `path`, one per line; empty when it parses
 /// (Ruling PF3-S25-26-6). PowerShell prints each error and exits with their count.
@@ -94,15 +84,13 @@ fn redacted(text: &str) -> String {
     result
 }
 
-/// What `call` prints, trimmed, after the functions named `functions` and the top-level assignments to the variables
-/// named `variables` of the script at `path` are dot-sourced alone from its syntax tree (review round 1 of pull request
-/// 3, V13): nothing else in the script runs (Owner decision 3). The snippet goes to a temporary .ps1 that Windows
-/// PowerShell 5.1 runs with `-File`; a call that fails panics with what PowerShell printed, `redacted`.
+/// What `call` prints, trimmed, after the functions named `functions` of the script at `path` are dot-sourced alone
+/// from its syntax tree (review round 1 of pull request 3, V13): nothing else in the script runs (Owner decision 3). The
+/// snippet goes to a temporary .ps1 that Windows PowerShell 5.1 runs with `-File`; a call that fails panics with what
+/// PowerShell printed, `redacted`.
 #[cfg(windows)]
-fn define_and_call(path: &Path, functions: &[&str], variables: &[&str], call: &str) -> String {
-    let quote = |items: &[&str]| {
-        items.iter().map(|item| format!("'{}'", item.replace('\'', "''"))).collect::<Vec<_>>().join(", ")
-    };
+fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
+    let names = functions.iter().map(|name| format!("'{}'", name.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
     // Windows PowerShell's own modules first: GitHub's windows-latest sets PSModulePath for PowerShell 7, whose edition of
     // Microsoft.PowerShell.Security Windows PowerShell 5.1 then finds first and cannot load, so Get-Acl fails with
     // CouldNotAutoloadMatchingModule (the CI run of the round's head; a planted module reproduced it on the mini PC).
@@ -113,24 +101,16 @@ fn define_and_call(path: &Path, functions: &[&str], variables: &[&str], call: &s
          $ast = [System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$tokens, [ref]$errors)\r\n\
          if ($errors.Count -gt 0) {{ throw \"the script does not parse: $($errors -join '; ')\" }}\r\n\
          $functionNames = @({functions})\r\n\
-         $variableNames = @({variables})\r\n\
          $texts = @()\r\n\
-         foreach ($statement in $ast.EndBlock.Statements) {{\r\n\
-             $left = $statement.Left\r\n\
-             if ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and \
-                 $left -is [System.Management.Automation.Language.VariableExpressionAst] -and \
-                 $variableNames -contains $left.VariablePath.UserPath) {{ $texts += $statement.Extent.Text }}\r\n\
-         }}\r\n\
          $isFunction = {{ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $functionNames -contains $node.Name }}\r\n\
          foreach ($definition in $ast.FindAll($isFunction, $true)) {{ $texts += $definition.Extent.Text }}\r\n\
-         if ($texts.Count -ne $functionNames.Count + $variableNames.Count) {{\r\n\
-             throw \"the script holds $($texts.Count) of the $($functionNames.Count + $variableNames.Count) definitions asked for\"\r\n\
+         if ($texts.Count -ne $functionNames.Count) {{\r\n\
+             throw \"the script holds $($texts.Count) of the $($functionNames.Count) definitions asked for\"\r\n\
          }}\r\n\
          . ([scriptblock]::Create($texts -join \"`r`n\"))\r\n\
          {call}\r\n",
         script = path.display().to_string().replace('\'', "''"),
-        functions = quote(functions),
-        variables = quote(variables),
+        functions = names,
     );
     let file = std::env::temp_dir().join(format!("{}.ps1", unique("lazymkv-scripts")));
     // A byte order mark, so Windows PowerShell 5.1 reads the snippet as UTF-8 rather than in the system code page.
@@ -148,272 +128,6 @@ fn define_and_call(path: &Path, functions: &[&str], variables: &[&str], call: &s
         redacted(&format!("powershell {}: {stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr).trim()))
     );
     stdout
-}
-
-#[test]
-fn the_task_script_names_the_task_the_run_folder_and_the_sign_in_trigger() {
-    let (_, text) = script();
-    for needle in [
-        "$name = 'lazymkv-engine'",
-        r"$run = 'C:\lazymkv\run'",
-        r"$release = 'C:\lazymkv\target\release'",
-        "-LogonType Interactive -RunLevel Highest",
-        "-ExecutionTimeLimit ([TimeSpan]::Zero)",
-        // Pull request 7's notes, call 10: the run folder without -Zip, the tree's bin with it.
-        "-WorkingDirectory $bin",
-        "$bin = $run",
-        r"$bin = Join-Path $tree 'bin'",
-        "ENGINE-TASK-DONE status=",
-        // Review round 1 of pull request 3 (G1): Owner decision 13's check meets the release folder and each program
-        // (without -Zip, call 10).
-        "$checked = @($trees) + @($release) + $programs",
-        "foreach ($path in $checked)",
-        // OR-4: the task starts the engine at the owner's own sign-in, 30 s after it.
-        "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user",
-        "$trigger.Delay = 'PT30S'",
-        "-Trigger $trigger",
-        "-UserId $user -LogonType Interactive",
-        // OR-10: the engine hides its console window first.
-        "-Argument \"--no-window --data $Data\"",
-        "-Argument '--no-window'",
-    ] {
-        assert!(text.contains(needle), "the script lacks {needle}");
-    }
-    // Ruling T3-24-c: the run folder's parent is checked with the build trees, since whoever can write it can rename
-    // the run folder away and put its own in its place.
-    assert!(text.contains("$trees = (Split-Path $run), "), "the script does not check the run folder's parent");
-}
-
-/// Design part 3.5, amended by the owner's ruling on review C1 (OR-3): the run folder gets the data folder's protected
-/// list with read and execute for the owner, one string with `run_folder_sddl`'s, so that `lazymkvctl share-login`
-/// starts from a prompt that is not elevated.
-#[test]
-fn the_run_folders_list_is_the_data_folders_with_execute_for_the_owner() {
-    let (_, text) = script();
-    assert!(text.contains(&run_folder_sddl("$sid")), "the script's list is not run_folder_sddl's");
-    assert!(!text.contains(&folder_sddl("$sid")), "the script still sets the data folder's list");
-}
-
-/// libbluray's version, from `packaging/tools.json`: the two Java archives' names hold it.
-fn libbluray_version() -> String {
-    let path = release_file("../tools.json");
-    let manifest = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("tools.json is JSON");
-    manifest["menu_runtime"]["libbluray"]["version"].as_str().expect("libbluray's version").to_owned()
-}
-
-/// Call 18, T5-R35: the OCR worker is copied into the run folder with the other programs, and a release tree without
-/// it refuses the deploy; SC-7 and SC-22: so are agent mode's runner and menu tool, which the engine's step needs
-/// beside the engine; MR4-R13: so is the menu launcher, and a tree holds the menu runtime too. The archives' names are
-/// held to `packaging/tools.json`'s libbluray, so a new libbluray fails here until the script follows.
-#[test]
-fn the_task_script_requires_lazymkv_ocr() {
-    let (_, text) = script();
-    let required = "$required = 'lazymkv-engine.exe', 'lazymkvctl.exe', 'lazymkv-ocr.exe', 'lazymkv-menu-run.exe', \
-                    'lazymkv-menu.exe', 'lazymkv-menu-launch.exe'";
-    assert!(code_lines(&text).contains(&required), "the six programs");
-    let version = libbluray_version();
-    let tree = format!(
-        "$treeFiles = 'bin\\lazymkv-engine.exe', 'bin\\lazymkvctl.exe', 'bin\\lazymkv-ocr.exe', \
-         'bin\\lazymkv-menu-run.exe', 'bin\\lazymkv-menu.exe', 'bin\\lazymkv-menu-launch.exe', 'bin\\lazymkv.exe', \
-         'resources\\mkvmerge.exe', 'resources\\ffprobe.exe', 'resources\\ffmpeg.exe', \
-         'menu-runtime\\runtime.json', 'menu-runtime\\menu-drive.exe', \
-         'menu-runtime\\java\\libbluray-j2se-{version}.jar', 'menu-runtime\\java\\libbluray-awt-j2se-{version}.jar'"
-    );
-    assert!(code_lines(&text).contains(&tree.as_str()), "the release tree's fourteen files: {tree}");
-    for stale in ["three programs", "five programs", "eight files"] {
-        assert!(!text.contains(stale), "a comment still counts {stale}");
-    }
-    assert!(!text.contains("$optional"), "the script still lists an optional program");
-}
-
-/// MR4-R13: after an extraction the writers check meets the menu runtime's two folders too, since a writer of either
-/// could put its own runtime in place. Textual, on every system.
-#[test]
-fn the_task_script_checks_the_runtimes_folders_for_writers() {
-    let (_, text) = script();
-    let installed = "$installed = @($into, $tree, $bin, (Join-Path $tree 'resources'), (Join-Path $tree 'menu-runtime'), \
-                     (Join-Path $tree 'menu-runtime\\java')) + @($treeFiles | ForEach-Object { Join-Path $tree $_ })";
-    assert!(code_lines(&text).contains(&installed), "the installed folders and files: {installed}");
-}
-
-/// MR4-R13: on the machine that deploys, the script has no `packaging` folder, so it holds its own list of a tree's
-/// files. It is `Get-ReleaseFiles`' list without the licence files, letter case included, both sorted ordinally.
-#[cfg(windows)]
-#[test]
-fn the_task_scripts_tree_is_the_releases_without_its_licences() {
-    let (path, _) = script();
-    let call = format!(
-        ". '{list}'\r\n\
-         [string[]]$have = $treeFiles\r\n\
-         [string[]]$want = @(Get-ReleaseFiles '{version}' | Where-Object {{ -not $_.StartsWith('licenses\\', [StringComparison]::Ordinal) }})\r\n\
-         [Array]::Sort($have, [StringComparer]::Ordinal)\r\n\
-         [Array]::Sort($want, [StringComparer]::Ordinal)\r\n\
-         $have\r\n\
-         '--'\r\n\
-         $want",
-        list = quoted(&release_file("tree.ps1")),
-        version = libbluray_version(),
-    );
-    let output = define_and_call(&path, &[], &["treeFiles"], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    let divider = lines.iter().position(|line| *line == "--").unwrap_or_else(|| panic!("no divider: {output}"));
-    let (have, want) = (&lines[..divider], &lines[divider + 1..]);
-    assert_eq!(want.len(), 14, "{output}");
-    assert_eq!(have, want);
-}
-
-/// Pull request 7's notes, call 10 (T7-R4): `-Zip` and `-Sha256` are declared empty and refused one without the other,
-/// and the zip is hashed only as its copy in the run folder: `Get-FileHash` appears only in `Get-ZipProblem`'s body,
-/// whose one call is on `$copy`, the run folder's `release.zip`, and the line that names `-Zip`'s own file copies it
-/// there or checks that it is one, never hashes or extracts it. Textual, on every system.
-#[test]
-fn the_task_script_takes_a_zip_only_with_its_hash() {
-    let (_, text) = script();
-    let code = code_lines(&text);
-    let start = code.iter().position(|line| *line == "param(").expect("a param block");
-    let end = start + code[start..].iter().position(|line| *line == ")").expect("the param block ends");
-    for declared in ["[string]$Zip = ''", "[string]$Sha256 = ''"] {
-        assert!(code[start..end].iter().any(|line| line.trim_end_matches(',') == declared), "param lacks {declared}");
-    }
-    let refusal = "-Zip and -Sha256 go together: the hash is the zip's line in the release workflow's SHA256SUMS";
-    assert!(text.contains(refusal), "the script lacks the refusal: {refusal}");
-
-    let lines: Vec<&str> = text.lines().collect();
-    let definition = lines
-        .iter()
-        .position(|line| line.starts_with("function Get-ZipProblem("))
-        .expect("the script defines Get-ZipProblem");
-    let close = definition + lines[definition..].iter().position(|line| *line == "}").expect("its definition ends");
-    let hashing: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| !line.trim_start().starts_with('#') && line.contains("Get-FileHash"))
-        .map(|(at, _)| at)
-        .collect();
-    assert!(!hashing.is_empty(), "the script hashes nothing");
-    for at in hashing {
-        assert!(at > definition && at < close, "Get-FileHash outside Get-ZipProblem: {}", lines[at]);
-    }
-    let calls: Vec<&str> =
-        code.iter().copied().filter(|line| line.contains("Get-ZipProblem") && !line.starts_with("function ")).collect();
-    assert_eq!(calls, ["$problem = Get-ZipProblem $copy $Sha256"], "Get-ZipProblem is asked about the copy alone");
-    assert!(code.contains(&r"$copy = Join-Path $run 'release.zip'"), "the copy is not the run folder's release.zip");
-    assert!(text.contains("Copy-Item -LiteralPath $Zip -Destination $copy -Force"), "the zip is not copied to $copy");
-    // The final review of pull request 7 (IS-3): PowerShell's variable names ignore case, so `$zip`, `$ZIP` and
-    // `${Zip}` at script scope are `-Zip` too; inside a function, `$zip` is that function's own parameter.
-    let zip_lines: Vec<&str> = script_scope_lines(&text).into_iter().filter(|line| names_zip(line)).collect();
-    assert!(zip_lines.contains(&"try { Copy-Item -LiteralPath $Zip -Destination $copy -Force }"), "{zip_lines:?}");
-    for line in zip_lines {
-        for reader in ["Get-FileHash", "Get-ZipProblem", "Expand-ReleaseTree", "Expand-Archive"] {
-            assert!(!line.to_ascii_lowercase().contains(&reader.to_ascii_lowercase()), "-Zip's own file reaches {reader}: {line}");
-        }
-    }
-    let extractions: Vec<&str> =
-        code.iter().copied().filter(|line| line.contains("Expand-ReleaseTree") && !line.starts_with("function ")).collect();
-    assert_eq!(extractions, ["try { $tree = Expand-ReleaseTree $copy $into }"], "Expand-ReleaseTree is called on the copy alone");
-}
-
-/// The code lines of a PowerShell script outside its functions' bodies (a function begins with `function ` and ends
-/// with `}`, both at the start of a line, as the scripts here write them): trimmed, neither empty nor a comment.
-fn script_scope_lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if line.starts_with("function ") {
-            inside = true;
-        } else if inside {
-            inside = line != "}";
-        } else {
-            let line = line.trim();
-            if !line.is_empty() && !line.starts_with('#') {
-                lines.push(line);
-            }
-        }
-    }
-    lines
-}
-
-/// Whether `line` names the variable Zip in any ASCII case: `$zip`, `${zip}` or `$script:zip`, not followed by a
-/// further letter, digit or underscore (so `$zipped` is another variable).
-fn names_zip(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    if lower.contains("${zip}") || lower.contains("${script:zip}") {
-        return true;
-    }
-    ["$zip", "$script:zip"].iter().any(|name| {
-        lower.match_indices(name).any(|(at, _)| {
-            lower[at + name.len()..].chars().next().map_or(true, |next| !(next.is_ascii_alphanumeric() || next == '_'))
-        })
-    })
-}
-
-/// The final review of pull request 7 (IS-4): the order of the script's safety steps, read from its code lines. The
-/// planted-file check comes before any removal; with -Zip, the zip's check, the removal of the earlier tree, the
-/// extraction, the owner change, the tree's check, the writers check over the installed files, the task's
-/// registration, the removal of the loose programs and the task's start come in that order; and the writers check over
-/// the installed files never consults -AcceptWritableBuild. Textual, on every system.
-#[test]
-fn the_task_script_takes_its_safety_steps_in_order() {
-    let (_, text) = script();
-    let code = code_lines(&text);
-    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
-    let flow = &code[main..];
-    // The one line of the main flow that `matches`.
-    let at = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
-        let found: Vec<usize> = flow.iter().enumerate().filter(|(_, line)| matches(line)).map(|(at, _)| at).collect();
-        assert_eq!(found.len(), 1, "{what}: {:?}", found.iter().map(|at| flow[*at]).collect::<Vec<_>>());
-        found[0]
-    };
-    let planted = at("the planted-file check", &|line| line == "$problem = Get-PlantedProblem $run $loose");
-    let first_removal = flow
-        .iter()
-        .position(|line| line.contains("Remove-Earlier") || line.contains("Remove-Item"))
-        .expect("the main flow removes something");
-    assert!(planted < first_removal, "a removal comes before the planted-file check: {}", flow[first_removal]);
-    let steps = [
-        ("the zip's check", at("the zip's check", &|line| line == "$problem = Get-ZipProblem $copy $Sha256")),
-        ("the earlier tree's removal", at("the earlier tree's removal", &|line| line == "Remove-Earlier $into")),
-        ("the extraction", at("the extraction", &|line| line == "try { $tree = Expand-ReleaseTree $copy $into }")),
-        ("the owner change", at("the owner change", &|line| line.starts_with("& icacls.exe $into /setowner "))),
-        ("the tree's check", at("the tree's check", &|line| line == "$problem = Get-TreeProblem $tree")),
-        ("the installed files' writers", at("the installed files' writers", &|line| line == "foreach ($path in $installed) {")),
-        ("the registration", at("the registration", &|line| line.starts_with("Register-ScheduledTask "))),
-        (
-            "the loose programs' removal",
-            at("the loose programs' removal", &|line| {
-                line == "foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }"
-            }),
-        ),
-        ("the start", at("the start", &|line| line.starts_with("Start-ScheduledTask "))),
-    ];
-    for pair in steps.windows(2) {
-        assert!(pair[0].1 < pair[1].1, "{} does not come before {}", pair[0].0, pair[1].0);
-    }
-    // The installed files' loop, to the brace that closes it.
-    let start = steps[5].1;
-    let mut depth = 0i32;
-    let mut end = start;
-    for (offset, line) in flow[start..].iter().enumerate() {
-        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-        if depth <= 0 {
-            end = start + offset;
-            break;
-        }
-    }
-    assert!(end > start, "the installed files' loop does not close");
-    for line in &flow[start..=end] {
-        assert!(!line.to_ascii_lowercase().contains("acceptwritablebuild"), "the installed files' check consults it: {line}");
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn the_task_script_parses_without_errors() {
-    let (path, text) = script();
-    assert!(text.is_ascii(), "Windows PowerShell 5.1 reads a file without a byte order mark in the system code page");
-    let errors = parse_errors(&path);
-    assert!(errors.is_empty(), "{errors}");
 }
 
 /// Notes calls 8 and 13 (pull request 6's Task 4): the release job's assembly script and the zip's smoke script, which
@@ -456,7 +170,7 @@ fn a_pinned_file_comes_from_a_good_kept_copy_or_from_its_address() {
          catch {{ \"refused=$($_.Exception.Message -like '*not the pinned*')\" }}",
         folder = quoted(&folder),
     );
-    let printed = define_and_call(&release_file("archive.ps1"), &["Get-Sha256", "Get-Pinned"], &[], &call);
+    let printed = define_and_call(&release_file("archive.ps1"), &["Get-Sha256", "Get-Pinned"], &call);
     let _ = fs::remove_dir_all(&folder);
     assert_eq!(
         printed.lines().map(str::trim).collect::<Vec<_>>(),
@@ -534,188 +248,6 @@ fn the_engine_ocr_trial_script_parses_sets_rten_num_threads_for_rows_and_prints_
     }
 }
 
-/// Review round 1 of pull request 3 (V13): the task's argument line is not quoted, Task Scheduler may expand a percent
-/// sign in it, and the engine reads a relative folder against the run folder, protects whatever folder it is given and
-/// creates only the last component, so `Get-DataProblem` refuses every `-Data` but a full local folder path below a
-/// drive's root, outside the run folder, whose parent exists. It refuses too a folder that holds the run folder or a
-/// build tree, or lies in a build tree, which scripts/box.sh or cargo clean recreates, or elsewhere under their parent,
-/// which a non-elevated process may write (the round's final review (W12)); the trees are the script's own. C: paths
-/// only, since the runner may have no D:.
-#[cfg(windows)]
-#[test]
-fn the_task_scripts_data_check_refuses_what_the_task_line_would_split_or_misplace() {
-    let (path, _) = script();
-    let missing = format!(r"'C:\{}\data'", unique("no-such-parent"));
-    let run = r"'C:\lazymkv\run'";
-    let accepted = [
-        (r"'C:\lazymkv-data'", run),
-        (r"'C:\lazymkv-data\'", run),
-        (r"'C:\lazymkv-running'", r"'C:\lazymkv-run'"),
-    ];
-    let refused = [
-        r"'C:\lazymkv data'",
-        r"('C:\a' + [char]34 + 'b')",
-        r"'C:\a%TEMP%'",
-        "'data'",
-        r"'\data'",
-        "'C:data'",
-        r"'C:\'",
-        r"'C:\x\..'",
-        r"'C:\lazymkv\run'",
-        r"'C:\LAZYMKV\RUN\data'",
-        r"'C:\lazymkv\run\..\run\data'",
-        missing.as_str(),
-        r"'C:\lazymkv'",
-        r"'C:\lazymkv\'",
-        r"'C:\lazymkv\other'",
-        r"'C:\lazymkv\src\data'",
-        r"'C:\LAZYMKV\TARGET\x'",
-        r"('C:\lazymkv-data' + [char]10)",
-    ];
-    // What the last six refusals say: the folder the value holds or lies in, or the first check's text.
-    let texts = [
-        r"holds C:\lazymkv\run",
-        r"holds C:\lazymkv\run",
-        r"is in C:\lazymkv, the run folder's parent",
-        r"is in C:\lazymkv\src,",
-        r"is in C:\lazymkv\target,",
-        "is not a full local folder path",
-    ];
-    let cases = accepted.iter().copied().chain(refused.iter().map(|data| (*data, run))).collect::<Vec<_>>();
-    // A refusal's text is printed on one line, since a value with a newline puts one in it.
-    let call = cases
-        .iter()
-        .map(|(data, run)| {
-            format!(
-                "$problem = Get-DataProblem {data} {run} $trees; \
-                 if ($problem) {{ \"refused: $($problem -replace '\\r?\\n', '<newline>')\" }} else {{ 'accepted' }}"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    let output = define_and_call(&path, &["Get-DataProblem"], &["run", "trees"], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), cases.len(), "{output}");
-    for ((data, run), line) in cases.iter().zip(&lines).take(accepted.len()) {
-        assert_eq!(*line, "accepted", "-Data {data} with the run folder {run}");
-    }
-    for ((data, _), line) in cases.iter().zip(&lines).skip(accepted.len()) {
-        assert!(line.starts_with("refused: -Data "), "-Data {data}: {line}");
-    }
-    for ((data, line), text) in refused.iter().zip(&lines[accepted.len()..]).skip(refused.len() - texts.len()).zip(texts) {
-        assert!(line.contains(text), "-Data {data}: {line} lacks {text}");
-    }
-}
-
-/// Review round 1 of pull request 3 (V15): when lazymkvctl status never answered, the text follows the task's state
-/// and last result: a running engine sends the reader to engine.log, an exit with 1 or 2 to `start-refused.json`, which
-/// holds a start-up refusal once the data folder was checked, and to the printed command, since an earlier refusal
-/// reaches only the task's console window, Task Scheduler's own codes (0x0004xxxx, 0x8004xxxx, 0x8007xxxx) to the
-/// owner's logon, and any other result, the engine's own exit code, to engine.log and the printed command (the round's
-/// final review (W11)). The results are given in decimal, since PowerShell reads 0xC0000005 as a negative Int32 and
-/// Task Scheduler's LastTaskResult is unsigned.
-#[cfg(windows)]
-#[test]
-fn the_task_scripts_no_answer_text_follows_the_tasks_state_and_result() {
-    let (path, _) = script();
-    let command = r"C:\lazymkv\run\lazymkv-engine.exe --data C:\x";
-    // 0x41301 running, 1, 0x41303 not yet run, 0, 0xC0000005, 0x80070002.
-    let results = [
-        ("Running", 267_009_u64),
-        ("Ready", 1),
-        ("Ready", 267_011),
-        ("Ready", 0),
-        ("Ready", 3_221_225_477),
-        ("Ready", 2_147_942_402),
-    ];
-    let call = results
-        .iter()
-        .map(|(state, result)| format!("Get-NoAnswerText '{state}' {result} 'C:\\x' '{command}'"))
-        .collect::<Vec<_>>()
-        .join("\r\n");
-    let output = define_and_call(&path, &["Get-NoAnswerText"], &[], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), results.len(), "{output}");
-    let reason = r"C:\x\start-refused.json";
-    let exited = |code: &'static str| vec![code, r"C:\x\engine.log", reason, command, "hidden console window"];
-    for (line, needles) in lines.iter().zip([
-        vec![r"C:\x\engine.log", r"C:\x"],
-        vec![reason, command, "hidden console window"],
-        vec!["0x00041303", "logged on"],
-        exited("exited with 0x00000000"),
-        exited("exited with 0xC0000005"),
-        vec!["0x80070002", "logged on"],
-    ]) {
-        for needle in needles {
-            assert!(line.contains(needle), "{line} lacks {needle}");
-        }
-    }
-}
-
-/// Review round 1 of pull request 3 (V15): with no -Data, the script names the data folder the engine's
-/// `win::program_data` reads from the registry (whole-branch review F2), never `$env:ProgramData`.
-#[cfg(windows)]
-#[test]
-fn the_task_scripts_data_folder_is_the_engines() {
-    let (path, text) = script();
-    assert!(!text.contains("$env:ProgramData"), "the script reads ProgramData from the environment");
-    let output = define_and_call(&path, &["Get-DataFolder"], &[], "Get-DataFolder ''\r\nGet-DataFolder 'C:\\x'");
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), 2, "{output}");
-    let engines = lazymkv_platform::win::program_data().expect("the registry names ProgramData");
-    assert!(lines[0].eq_ignore_ascii_case(&engines.to_string_lossy()), "{} is not {}", lines[0], engines.display());
-    assert_eq!(lines[1], r"C:\x");
-}
-
-/// Review round 1 of pull request 3 (R4): the run folder's read-back compares with the access list as Windows writes it
-/// back, where the built-in Administrator's SID becomes LA. The SIDs are built at run time from the current account's
-/// domain, and PowerShell compares them, so none is written here or printed (RP21).
-#[cfg(windows)]
-#[test]
-fn the_task_scripts_read_back_expects_aliases_as_windows_writes_them() {
-    let (path, _) = script();
-    let reader = folder_sddl("$d-1999");
-    let administrator = folder_sddl("$d-500");
-    let call = format!(
-        "$d = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.AccountDomainSid.Value\r\n\
-         $written = Get-WrittenAces \"{reader}\"\r\n\
-         if ($written -ceq \"{aces}\") {{ 'same' }} else {{ 'differs' }}\r\n\
-         $written = Get-WrittenAces \"{administrator}\"\r\n\
-         if ($written.EndsWith('(A;OICI;FR;;;LA)')) {{ 'LA' }} elseif ($written.EndsWith(\"(A;OICI;FR;;;$d-500)\")) {{ 'literal' }} else {{ 'other' }}",
-        aces = &reader[5..],
-    );
-    let output = define_and_call(&path, &["Get-WrittenAces"], &[], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines, ["same", "LA"], "{output}");
-}
-
-/// OR-3, the owner's ruling on review C1: Windows reads the run folder's `FRFX` and writes it back as one mask,
-/// FILE_GENERIC_READ with FILE_GENERIC_EXECUTE (0x1200a9), which the script's read-back then compares like with like.
-#[cfg(windows)]
-#[test]
-fn the_run_folders_list_reads_back_as_read_and_execute() {
-    let (path, _) = script();
-    let call = format!(
-        "$d = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.AccountDomainSid.Value\r\n\
-         $written = Get-WrittenAces \"{run}\"\r\n\
-         if ($written -like \"*(A;OICI;0x1200a9;;;$d-1999)\") {{ 'read and execute' }} else {{ 'other' }}",
-        run = run_folder_sddl("$d-1999"),
-    );
-    let output = define_and_call(&path, &["Get-WrittenAces"], &[], &call);
-    assert_eq!(output.lines().map(str::trim).collect::<Vec<_>>(), ["read and execute"], "{output}");
-}
-
-/// Runs icacls with `args` and panics when it fails, with what icacls printed, `redacted`.
-#[cfg(windows)]
-fn icacls(args: &[&std::ffi::OsStr]) {
-    let output = std::process::Command::new("icacls").args(args).output().expect("icacls starts");
-    assert!(
-        output.status.success(),
-        "{}",
-        redacted(&format!("icacls {}: {}", output.status, String::from_utf8_lossy(&output.stdout).trim()))
-    );
-}
-
 /// A scratch folder below the temp folder, its access list reset and the folder removed on drop.
 #[cfg(windows)]
 struct Scratch(PathBuf);
@@ -728,303 +260,10 @@ impl Drop for Scratch {
     }
 }
 
-/// Review round 1 of pull request 3 (G1): an entry set on a program file alone never shows in its folder's list, so
-/// `Get-Writers` reads the file's own list, which is why the script checks each program copied from the release folder.
-#[cfg(windows)]
-#[test]
-fn the_writers_check_sees_an_entry_a_program_file_alone_carries() {
-    let (path, _) = script();
-    let scratch = Scratch(std::env::temp_dir().join(unique("lazymkv-writers")));
-    fs::create_dir(&scratch.0).expect("the scratch folder is made");
-    let folder = scratch.0.as_os_str();
-    let grants = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
-    icacls(&[&[folder][..], &grants.map(std::ffi::OsStr::new)[..]].concat());
-    let program = scratch.0.join("lazymkv-engine.exe");
-    fs::write(&program, b"").expect("the program file is made");
-    icacls(&[program.as_os_str(), "/grant".as_ref(), "*S-1-5-11:(W)".as_ref()]);
-    let call = format!(
-        "'folder: ' + ((Get-Writers '{}') -join ',')\r\n'program: ' + ((Get-Writers '{}') -join ',')",
-        scratch.0.display(),
-        program.display()
-    );
-    let output = define_and_call(&path, &["Get-Writers"], &["trusted", "writeMask"], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), 2, "{output}");
-    let authenticated = "S-1-5-11";
-    let folder = lines[0].strip_prefix("folder:").expect("the folder's line");
-    let program = lines[1].strip_prefix("program:").expect("the program's line");
-    assert!(!folder.trim().split(',').any(|sid| sid == authenticated), "the folder's writers hold {authenticated}");
-    assert!(program.trim().split(',').any(|sid| sid == authenticated), "the program's writers lack {authenticated}");
-}
-
 /// `path` as a single-quoted PowerShell string's content.
 #[cfg(windows)]
 fn quoted(path: &Path) -> String {
     path.display().to_string().replace('\'', "''")
-}
-
-/// Pull request 7's notes, call 10: `Get-ZipProblem` refuses a file that is not there, a hash that is not 64 hex
-/// digits (short, long, not hex, empty, or ending in a newline) and one that is not the file's, and passes the file's
-/// own in either case. The zip is made inside the PowerShell call by `Compress-Archive` in a fresh temp folder that is
-/// removed afterwards; a refusal's text is printed on one line.
-#[cfg(windows)]
-#[test]
-fn the_zip_check_refuses_a_missing_file_a_malformed_hash_and_a_wrong_hash_and_passes_the_right_one() {
-    let (path, _) = script();
-    let folder = std::env::temp_dir().join(unique("lazymkv-zip-check"));
-    let call = format!(
-        "$ProgressPreference = 'SilentlyContinue'\r\n\
-         $folder = '{folder}'\r\n\
-         New-Item -ItemType Directory -Path $folder | Out-Null\r\n\
-         try {{\r\n\
-             $file = Join-Path $folder 'a.txt'\r\n\
-             Set-Content -LiteralPath $file -Value 'a'\r\n\
-             $zip = Join-Path $folder 'a.zip'\r\n\
-             Compress-Archive -LiteralPath $file -DestinationPath $zip\r\n\
-             $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash\r\n\
-             $cases = @(\r\n\
-                 @('missing', (Join-Path $folder 'none.zip'), $hash),\r\n\
-                 @('short', $zip, ($hash.Substring(1))),\r\n\
-                 @('long', $zip, ($hash + '0')),\r\n\
-                 @('not hex', $zip, ('g' * 64)),\r\n\
-                 @('empty', $zip, ''),\r\n\
-                 @('newline', $zip, ($hash + [char]10)),\r\n\
-                 @('wrong', $zip, ('0' * 64)),\r\n\
-                 @('upper', $zip, ($hash.ToUpperInvariant())),\r\n\
-                 @('lower', $zip, ($hash.ToLowerInvariant()))\r\n\
-             )\r\n\
-             foreach ($case in $cases) {{\r\n\
-                 $case[0] + ': ' + ((Get-ZipProblem $case[1] $case[2]) -replace '\\r?\\n', '<newline>')\r\n\
-             }}\r\n\
-         }} finally {{\r\n\
-             Remove-Item -LiteralPath $folder -Recurse -Force\r\n\
-         }}",
-        folder = quoted(&folder),
-    );
-    let output = define_and_call(&path, &["Get-ZipProblem"], &[], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), 9, "{}", redacted(&output));
-    let malformed = "is not 64 hexadecimal digits; the hash is the zip's line in the release workflow's SHA256SUMS";
-    let expected = [
-        ("missing: ", Some(r"\none.zip is not a file")),
-        ("short: ", Some(malformed)),
-        ("long: ", Some(malformed)),
-        ("not hex: ", Some(malformed)),
-        ("empty: ", Some(malformed)),
-        ("newline: ", Some(malformed)),
-        ("wrong: ", Some("'s SHA-256 is ")),
-        ("upper:", None),
-        ("lower:", None),
-    ];
-    for (line, (label, needle)) in lines.iter().zip(expected) {
-        match needle {
-            Some(needle) => {
-                let refusal = line.strip_prefix(label).unwrap_or_else(|| panic!("{} is not {label}", redacted(line)));
-                assert!(refusal.contains(needle), "{label}{} lacks {needle}", redacted(refusal));
-            }
-            None => assert_eq!(*line, label, "{}", redacted(line)),
-        }
-    }
-    assert!(lines[6].contains(&format!("not -Sha256's {}", "0".repeat(64))), "{}", redacted(lines[6]));
-    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
-}
-
-/// Pull request 7's notes, call 10: `Expand-ReleaseTree` removes an earlier `$into`, extracts the zip there and returns
-/// its one top-level folder named `lazymkv-*`; a zip with two top-level entries, with one folder of another name, or
-/// with one file named `lazymkv-*`, throws. The zips are made inside the PowerShell call by `Compress-Archive` in a
-/// fresh temp folder that is removed afterwards.
-#[cfg(windows)]
-#[test]
-fn the_extraction_returns_the_one_lazymkv_folder_and_replaces_an_earlier_tree() {
-    let (path, _) = script();
-    let folder = std::env::temp_dir().join(unique("lazymkv-zip-tree"));
-    let call = format!(
-        "$ProgressPreference = 'SilentlyContinue'\r\n\
-         $folder = '{folder}'\r\n\
-         New-Item -ItemType Directory -Path $folder | Out-Null\r\n\
-         try {{\r\n\
-             $src = Join-Path $folder 'src'\r\n\
-             $good = Join-Path $src 'lazymkv-1.2.3-windows-x64'\r\n\
-             New-Item -ItemType Directory -Path (Join-Path $good 'bin') | Out-Null\r\n\
-             Set-Content -LiteralPath (Join-Path $good 'bin\\a.txt') -Value 'a'\r\n\
-             $other = Join-Path $src 'other-1.2.3'\r\n\
-             New-Item -ItemType Directory -Path $other | Out-Null\r\n\
-             Set-Content -LiteralPath (Join-Path $other 'a.txt') -Value 'a'\r\n\
-             $loose = Join-Path $src 'lazymkv-loose.txt'\r\n\
-             Set-Content -LiteralPath $loose -Value 'a'\r\n\
-             Compress-Archive -LiteralPath $good -DestinationPath (Join-Path $folder 'good.zip')\r\n\
-             Compress-Archive -LiteralPath $good, $loose -DestinationPath (Join-Path $folder 'two.zip')\r\n\
-             Compress-Archive -LiteralPath $other -DestinationPath (Join-Path $folder 'other.zip')\r\n\
-             Compress-Archive -LiteralPath $loose -DestinationPath (Join-Path $folder 'file.zip')\r\n\
-             $into = Join-Path $folder 'into'\r\n\
-             New-Item -ItemType Directory -Path $into | Out-Null\r\n\
-             Set-Content -LiteralPath (Join-Path $into 'stray.txt') -Value 'a'\r\n\
-             $tree = Expand-ReleaseTree (Join-Path $folder 'good.zip') $into\r\n\
-             'tree: ' + (Split-Path $tree -Leaf)\r\n\
-             'file: ' + (Test-Path -LiteralPath (Join-Path $tree 'bin\\a.txt') -PathType Leaf)\r\n\
-             'stray: ' + (Test-Path -LiteralPath (Join-Path $into 'stray.txt'))\r\n\
-             'entries: ' + @(Get-ChildItem -LiteralPath $into -Force).Count\r\n\
-             foreach ($bad in 'two', 'other', 'file') {{\r\n\
-                 try {{ Expand-ReleaseTree (Join-Path $folder ($bad + '.zip')) $into | Out-Null; $bad + ': returned' }}\r\n\
-                 catch {{ $bad + ': threw ' + $_.Exception.Message }}\r\n\
-             }}\r\n\
-         }} finally {{\r\n\
-             Remove-Item -LiteralPath $folder -Recurse -Force\r\n\
-         }}",
-        folder = quoted(&folder),
-    );
-    let output = define_and_call(&path, &["Expand-ReleaseTree", "Remove-Earlier", "Get-LinkBelow"], &[], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    let refusal = "top-level entries, not one folder lazymkv-<version>";
-    assert_eq!(
-        lines,
-        [
-            "tree: lazymkv-1.2.3-windows-x64".to_owned(),
-            "file: True".to_owned(),
-            "stray: False".to_owned(),
-            "entries: 1".to_owned(),
-            format!("two: threw the zip holds 2 {refusal}"),
-            format!("other: threw the zip holds 1 {refusal}"),
-            format!("file: threw the zip holds 1 {refusal}"),
-        ],
-        "{}",
-        redacted(&output)
-    );
-    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
-}
-
-/// Pull request 7's notes, call 10: `Get-TreeProblem` passes a tree with the fourteen files of `$treeFiles` and
-/// otherwise names the first one missing, in their order; a folder in a file's place, or no tree at all, lacks it too.
-/// The tree is made inside the PowerShell call in a fresh temp folder that is removed afterwards.
-#[cfg(windows)]
-#[test]
-fn the_tree_check_names_the_first_file_a_tree_lacks() {
-    let (path, _) = script();
-    let folder = std::env::temp_dir().join(unique("lazymkv-tree-check"));
-    let call = format!(
-        "$tree = '{folder}'\r\n\
-         foreach ($sub in 'bin', 'resources', 'menu-runtime\\java') {{ New-Item -ItemType Directory -Path (Join-Path $tree $sub) -Force | Out-Null }}\r\n\
-         try {{\r\n\
-             foreach ($file in $treeFiles) {{ Set-Content -LiteralPath (Join-Path $tree $file) -Value '' }}\r\n\
-             'full: ' + (Get-TreeProblem $tree)\r\n\
-             Remove-Item -LiteralPath (Join-Path $tree 'menu-runtime\\runtime.json')\r\n\
-             'no runtime file: ' + (Get-TreeProblem $tree)\r\n\
-             Remove-Item -LiteralPath (Join-Path $tree 'resources\\ffprobe.exe')\r\n\
-             'no ffprobe: ' + (Get-TreeProblem $tree)\r\n\
-             Remove-Item -LiteralPath (Join-Path $tree 'bin\\lazymkvctl.exe')\r\n\
-             'no ctl: ' + (Get-TreeProblem $tree)\r\n\
-             Remove-Item -LiteralPath (Join-Path $tree 'bin\\lazymkv-engine.exe')\r\n\
-             New-Item -ItemType Directory -Path (Join-Path $tree 'bin\\lazymkv-engine.exe') | Out-Null\r\n\
-             'engine folder: ' + (Get-TreeProblem $tree)\r\n\
-             'no tree: ' + (Get-TreeProblem (Join-Path $tree 'none'))\r\n\
-         }} finally {{\r\n\
-             Remove-Item -LiteralPath $tree -Recurse -Force\r\n\
-         }}",
-        folder = quoted(&folder),
-    );
-    let output = define_and_call(&path, &["Get-TreeProblem"], &["treeFiles"], &call);
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(
-        lines,
-        [
-            "full:",
-            r"no runtime file: the release tree lacks menu-runtime\runtime.json",
-            r"no ffprobe: the release tree lacks resources\ffprobe.exe",
-            r"no ctl: the release tree lacks bin\lazymkvctl.exe",
-            r"engine folder: the release tree lacks bin\lazymkv-engine.exe",
-            r"no tree: the release tree lacks bin\lazymkv-engine.exe",
-        ],
-        "{}",
-        redacted(&output)
-    );
-    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
-}
-
-/// The review of Task 4 of pull request 7 (finding 1): `Get-PlantedProblem` passes a run folder holding the six
-/// programs, a real `release` folder and a `release.zip` file, and refuses one whose `release` is a junction, one with
-/// an unknown name, a `release` that is a file and a `release.zip` that is a folder; and `Remove-Earlier` refuses a
-/// junction, or a folder holding one, and removes a real folder. The junctions' target keeps its file throughout. The
-/// stand-ins and junctions (`cmd /c mklink /J`) are made inside the PowerShell call in a fresh temp folder; the
-/// junctions are removed alone with `rmdir` before the folder is.
-#[cfg(windows)]
-#[test]
-fn the_planted_check_and_the_removal_refuse_a_link_and_leave_its_target_whole() {
-    let (path, _) = script();
-    let folder = std::env::temp_dir().join(unique("lazymkv-planted"));
-    let call = format!(
-        "$root = '{folder}'\r\n\
-         New-Item -ItemType Directory -Path $root | Out-Null\r\n\
-         $junction = Join-Path $root 'junction\\release'\r\n\
-         $inner = Join-Path $root 'nested\\release\\inner'\r\n\
-         try {{\r\n\
-             $target = Join-Path $root 'target'\r\n\
-             New-Item -ItemType Directory -Path $target | Out-Null\r\n\
-             $kept = Join-Path $target 'kept.txt'\r\n\
-             Set-Content -LiteralPath $kept -Value 'a'\r\n\
-             foreach ($name in 'good', 'junction', 'unknown', 'file', 'folder', 'nested') {{\r\n\
-                 $run = Join-Path $root $name\r\n\
-                 New-Item -ItemType Directory -Path $run | Out-Null\r\n\
-                 foreach ($program in $required) {{ Set-Content -LiteralPath (Join-Path $run $program) -Value '' }}\r\n\
-             }}\r\n\
-             New-Item -ItemType Directory -Path (Join-Path $root 'good\\release') | Out-Null\r\n\
-             Set-Content -LiteralPath (Join-Path $root 'good\\release\\a.txt') -Value 'a'\r\n\
-             Set-Content -LiteralPath (Join-Path $root 'good\\release.zip') -Value ''\r\n\
-             cmd /c mklink /J $junction $target | Out-Null\r\n\
-             if ($LASTEXITCODE -ne 0) {{ throw \"mklink /J exited $LASTEXITCODE\" }}\r\n\
-             Set-Content -LiteralPath (Join-Path $root 'unknown\\other.txt') -Value ''\r\n\
-             Set-Content -LiteralPath (Join-Path $root 'file\\release') -Value ''\r\n\
-             New-Item -ItemType Directory -Path (Join-Path $root 'folder\\release.zip') | Out-Null\r\n\
-             New-Item -ItemType Directory -Path (Join-Path $root 'nested\\release') | Out-Null\r\n\
-             cmd /c mklink /J $inner $target | Out-Null\r\n\
-             if ($LASTEXITCODE -ne 0) {{ throw \"mklink /J exited $LASTEXITCODE\" }}\r\n\
-             foreach ($name in 'good', 'junction', 'unknown', 'file', 'folder', 'nested') {{\r\n\
-                 $name + ': ' + (Get-PlantedProblem (Join-Path $root $name) $required)\r\n\
-             }}\r\n\
-             foreach ($earlier in $junction, (Join-Path $root 'nested\\release')) {{\r\n\
-                 try {{ Remove-Earlier $earlier; 'remove: returned' }} catch {{ 'remove: threw ' + $_.Exception.Message }}\r\n\
-             }}\r\n\
-             'kept: ' + (Test-Path -LiteralPath $kept -PathType Leaf)\r\n\
-             'inner: ' + (Test-Path -LiteralPath $inner)\r\n\
-             Remove-Earlier (Join-Path $root 'good\\release')\r\n\
-             'good release: ' + (Test-Path -LiteralPath (Join-Path $root 'good\\release'))\r\n\
-         }} finally {{\r\n\
-             foreach ($link in $junction, $inner) {{ if (Test-Path -LiteralPath $link) {{ cmd /c rmdir $link }} }}\r\n\
-             Remove-Item -LiteralPath $root -Recurse -Force\r\n\
-         }}",
-        folder = quoted(&folder),
-    );
-    let output = define_and_call(
-        &path,
-        &["Get-PlantedProblem", "Get-LinkBelow", "Remove-Earlier"],
-        &["required"],
-        &call,
-    );
-    let lines = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(lines.len(), 11, "{}", redacted(&output));
-    let expected = [
-        ("good:", None),
-        ("junction: ", Some(r"\junction holds the link release, which this script never makes")),
-        ("unknown: ", Some(r"\unknown holds other.txt, which this script did not put there")),
-        ("file: ", Some(r"\file\release is a file, not the folder")),
-        ("folder: ", Some(r"\folder\release.zip is a folder, not the zip's copy")),
-        // The planted check reads the run folder's own entries; a link deeper down is Remove-Earlier's to refuse.
-        ("nested:", None),
-        ("remove: threw ", Some(r"\junction\release is a link, which this script never makes")),
-        ("remove: threw ", Some(r"\nested\release\inner is a link, which this script never makes")),
-        ("kept: True", None),
-        ("inner: True", None),
-        ("good release: False", None),
-    ];
-    for (line, (label, needle)) in lines.iter().zip(expected) {
-        match needle {
-            Some(needle) => {
-                let text = line.strip_prefix(label).unwrap_or_else(|| panic!("{} is not {label}", redacted(line)));
-                assert!(text.contains(needle), "{label}{} lacks {needle}", redacted(text));
-            }
-            None => assert_eq!(*line, label, "{}", redacted(line)),
-        }
-    }
-    assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
 }
 
 /// A program that runs as `lazymkv.exe` in `folder`: a copy of Windows' command prompt, which waits for its input. A
@@ -1071,132 +310,6 @@ fn long_scratch(stem: &str) -> (Scratch, PathBuf) {
     let long = fs::canonicalize(&scratch.0).expect("the folder has a long path").display().to_string();
     let long = PathBuf::from(long.strip_prefix(r"\\?\").unwrap_or(&long));
     (scratch, long)
-}
-
-/// `lazymkvctl stop` leaves the desktop app running, and a running program's file cannot be removed: the script refuses
-/// while a `lazymkv.exe` runs from the run folder, and asks before it removes anything. An app that runs from
-/// elsewhere, also from a folder whose name only begins like the run folder's, does not stop it.
-#[test]
-fn a_running_app_stops_the_install_before_anything_is_removed() {
-    let (_, text) = script();
-    let code = code_lines(&text);
-    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
-    let flow = &code[main..];
-    let call = "$problem = Get-RunningAppProblem $run";
-    let asked = flow.iter().position(|line| *line == call).expect("the app is asked for");
-    assert_eq!(flow[asked + 1], "if ($problem) { throw $problem }");
-    let changes =
-        ["Remove-Earlier", "Remove-Item", "Copy-Item", "New-Item", "SetAccessControl", "Register-ScheduledTask"];
-    let changed = |line: &&str| changes.iter().any(|change| line.contains(change));
-    let first = flow.iter().position(changed).expect("a change");
-    assert!(asked < first, "something is changed before the app is asked for: {}", flow[first]);
-
-    #[cfg(windows)]
-    {
-        let (path, _) = script();
-        let (_scratch, root) = long_scratch("lazymkv-running-app");
-        let run = root.join("run");
-        let elsewhere = root.join("run-other");
-        fs::create_dir(&run).expect("the run folder is made");
-        let ask = format!("'run: ' + (Get-RunningAppProblem '{}')", quoted(&run));
-        let call = || define_and_call(&path, &["Get-RunningAppProblem"], &[], &ask);
-        let _other = StandInApp::start(&elsewhere);
-        assert_eq!(call(), "run:", "an app that runs from another folder");
-        let refusal = "run: the lazymkv icon is open; choose Close this icon in its menu, then run the script again";
-        for folder in [run.clone(), run.join(r"release\lazymkv-1.2.3\bin")] {
-            let _app = StandInApp::start(&folder);
-            assert_eq!(call(), refusal, "{}", redacted(&folder.display().to_string()));
-        }
-    }
-}
-
-/// SP-E105: the engine starts no app that an ordinary program could change (SH-R13), and on a developer's machine it
-/// often can: `C:\lazymkv` is made by hand. The script says so when it has installed an app, in both forms, and
-/// `-AcceptWritableBuild`, which is about the build, does not silence it. Textual, on every system; on Windows the
-/// function is called on folders with lists of their own.
-#[test]
-fn the_task_script_says_when_the_engine_will_not_start_the_app() {
-    let (_, text) = script();
-    let code = code_lines(&text);
-    let said =
-        "\"the engine will not start the desktop app from here: an ordinary program could change $changeable\"";
-    let line = code.iter().position(|line| *line == said).unwrap_or_else(|| panic!("the script lacks {said}"));
-    let before = [
-        "if (Test-Path -LiteralPath (Join-Path $bin $desktop) -PathType Leaf) {",
-        "$changeable = Get-ChangeableAbove $run",
-        "if ($changeable) {",
-    ];
-    assert_eq!(code[line - 3..line], before);
-    // `$bin` is set at the end of the form without -Zip, so this comes after both forms.
-    let bin = code.iter().position(|line| *line == "$bin = $run").expect("the form without -Zip sets $bin");
-    let start = code.iter().position(|line| line.starts_with("Start-ScheduledTask ")).expect("the task is started");
-    assert!(bin < line - 3 && line < start, "the sentence is not between the install and the start");
-    // It stands in no other condition: only the try is open around it.
-    let main = code.iter().position(|line| *line == "$status = 'error'").expect("the script's main flow");
-    let braces = |sign: char| code[main..line - 3].iter().map(|line| line.matches(sign).count()).sum::<usize>();
-    assert_eq!(braces('{') - braces('}'), 1, "the sentence depends on something else");
-
-    #[cfg(windows)]
-    {
-        let (path, _) = script();
-        let (_scratch, root) = long_scratch("lazymkv-changeable");
-        let open = root.join("open");
-        let shut = open.join("shut");
-        fs::create_dir_all(shut.join("run")).expect("the folders are made");
-        let grants = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
-        for folder in [&open, &shut] {
-            let own = [folder.as_os_str(), "/setowner".as_ref(), "*S-1-5-32-544".as_ref()];
-            icacls(&own);
-            icacls(&[&[folder.as_os_str()][..], &grants.map(std::ffi::OsStr::new)[..]].concat());
-        }
-        icacls(&[open.as_os_str(), "/grant".as_ref(), "*S-1-5-11:(M)".as_ref()]);
-        // Of a folder directly below a drive's root nothing is above it but the root, which is left out.
-        let call = format!(
-            "'above: ' + (Get-ChangeableAbove '{}')\r\n'root: ' + (Get-ChangeableAbove 'C:\\lazymkv-run')",
-            quoted(&shut.join("run"))
-        );
-        let output = define_and_call(&path, &["Get-Writers", "Get-ChangeableAbove"], &["trusted", "writeMask"], &call);
-        let lines: Vec<&str> = output.lines().map(str::trim).collect();
-        assert_eq!(lines, [format!("above: {}", open.display()).as_str(), "root:"], "{}", redacted(&output));
-    }
-}
-
-/// The desktop app is one of the programs that the script puts into the run folder and removes from it, so that it is
-/// not taken for a planted file, its own access list is checked like the others', and none of an earlier deploy stays.
-#[test]
-fn a_copied_app_is_not_planted() {
-    let (_, text) = script();
-    let code = code_lines(&text);
-    for line in [
-        "$desktop = 'lazymkv.exe'",
-        "$loose = @($required) + $desktop",
-        "$programs = @($loose | ForEach-Object { Join-Path $release $_ } \
-         | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })",
-        "$problem = Get-PlantedProblem $run $loose",
-        "foreach ($program in $loose) {",
-        "foreach ($program in $loose) { Remove-Earlier (Join-Path $run $program) }",
-        // The build's app can be an old one, so its file's time is told.
-        "$built = (Get-Item -LiteralPath $from).LastWriteTime.ToString('s')",
-        "\"copied $from, built $built\"",
-    ] {
-        assert!(code.contains(&line), "the script lacks the line {line}");
-    }
-
-    #[cfg(windows)]
-    {
-        let (path, _) = script();
-        let (_scratch, run) = long_scratch("lazymkv-copied-app");
-        let call = format!(
-            "$run = '{}'\r\n\
-             foreach ($program in $loose) {{ Set-Content -LiteralPath (Join-Path $run $program) -Value '' }}\r\n\
-             'files: ' + @(Get-ChildItem -LiteralPath $run).Count\r\n\
-             'planted: ' + (Get-PlantedProblem $run $loose)",
-            quoted(&run)
-        );
-        let output = define_and_call(&path, &["Get-PlantedProblem"], &["required", "desktop", "loose"], &call);
-        let lines: Vec<&str> = output.lines().map(str::trim).collect();
-        assert_eq!(lines, ["files: 7", "planted:"], "{}", redacted(&output));
-    }
 }
 
 /// Pull request 5's Task 11 (design part 10.4; notes calls 7 and 24; T5-R45): the desktop-session run of the decoder
@@ -1600,7 +713,7 @@ fn the_assembly_writes_the_runtime_file_byte_for_byte() {
          if ($have -ceq $want) {{ 'equal' }} else {{ 'differ: ' + $have }}",
         fixture = quoted(&release_file("fixtures/runtime.json")),
     );
-    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &[], &call);
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &call);
     assert_eq!(output, "equal");
 }
 
@@ -1614,7 +727,7 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
                 try { Get-RuntimeText '1.5.0' @($a, $upper, $c) | Out-Null; 'upper: returned' } catch { 'upper: ' + $_.Exception.Message }\r\n\
                 try { Get-RuntimeText '1.5.0-rc1' @($a, $b, $c) | Out-Null; 'version: returned' } catch { 'version: ' + $_.Exception.Message }\r\n\
                 try { Get-RuntimeText '1.1.1.1.1.1.1.1.1' @($a, $b, $c) | Out-Null; 'long: returned' } catch { 'long: ' + $_.Exception.Message }";
-    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], &[], call);
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-RuntimeText", "Get-RuntimeNames"], call);
     assert_eq!(
         output.lines().map(str::trim).collect::<Vec<_>>(),
         [
@@ -1634,7 +747,6 @@ fn the_release_list_holds_thirty_six_files() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseFiles", "Get-RuntimeNames"],
-        &[],
         "Get-ReleaseFiles '1.5.0'",
     );
     let files = output.lines().map(str::trim).collect::<Vec<_>>();
@@ -1772,7 +884,6 @@ fn the_tree_check_finds_a_missing_and_an_extra_file() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseProblem", "Get-ReleaseFiles", "Get-RuntimeNames"],
-        &[],
         &call,
     );
     let shipped = ", which no release ships";
@@ -2042,7 +1153,7 @@ fn the_smoke_run_sees_the_engine_start_the_desktop_app() {
             quoted(&root.join(r"tree\bin\lazymkv.exe")),
             quoted(&root.join(r"other\bin\lazymkv.exe"))
         );
-        let output = define_and_call(&path, &["Get-Apps", "Wait-App"], &[], &call);
+        let output = define_and_call(&path, &["Get-Apps", "Wait-App"], &call);
         let lines: Vec<&str> = output.lines().map(str::trim).collect();
         assert_eq!(lines.len(), 2, "{}", redacted(&output));
         let seconds = lines[0].strip_prefix("there: ").and_then(|seconds| seconds.parse::<u32>().ok());
@@ -2086,7 +1197,7 @@ fn the_smoke_run_ends_the_desktop_app_of_its_tree() {
         let mut other = StandInApp::start(&root.join(r"other\bin"));
         let program = root.join(r"TREE\bin\lazymkv.exe");
         let call = format!("Stop-Apps '{}'", quoted(&program));
-        define_and_call(&path, &["Get-Apps", "Stop-Apps", "Write-Line", "Hide-Names"], &[], &call);
+        define_and_call(&path, &["Get-Apps", "Stop-Apps", "Write-Line", "Hide-Names"], &call);
         assert!(!own.runs(), "the tree's app runs on");
         assert!(other.runs(), "another lazymkv.exe was ended");
     }

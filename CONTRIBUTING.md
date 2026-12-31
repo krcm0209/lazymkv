@@ -101,9 +101,7 @@ the README's [Getting started](README.md#getting-started) from step 3.
 cargo build --manifest-path crates/ui/Cargo.toml --locked --release
 ```
 
-That gives `lazymkv.exe` in `crates\ui\target\release`, or in `release` of the folder that `CARGO_TARGET_DIR` names. The
-maintainer's `scripts/engine-task.ps1` copies the app from the folder it copies the other programs from. After the first
-command alone it installs no app, or an old one that is still there. So build the app again before each deploy.
+That gives `lazymkv.exe` in `crates\ui\target\release`, or in `release` of the folder that `CARGO_TARGET_DIR` names.
 
 **Agent mode from a source build.** Agent mode is off by default, and none of this is needed without it. A source build
 has no menu runtime, so name a runtime file in `tool_paths.menu_runtime`
@@ -129,10 +127,9 @@ command. The launcher works on Windows only; on other systems only the tests' st
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, the desktop
 app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests
 that touch the code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The
-files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build, so add a new one
-there. Two other scripts have lists of their own. A new program, tool or file of the menu runtime also goes into the
-lists of `scripts/engine-task.ps1` (`$required` for a program, `$treeFiles` for each). A new licence file also goes into
-the list in `packaging/release/assemble.ps1` that the package's `licenses` folder is compared with.
+files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build. So a new
+program, tool or file of the menu runtime goes into `tree.ps1`, and a new licence file also goes into the list in
+`packaging/release/assemble.ps1` that the package's `licenses` folder is compared with. Nothing else has a list.
 
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 
@@ -145,10 +142,8 @@ Today the first and the third hold, so no release can be published yet.
 
 ### Scripts you can ignore
 
-`scripts/box.sh`, `scripts/engine-task.ps1` and most of `scripts/phase0/` drive the maintainer's own ripping machine
-over SSH. They hard-code its host name and its `C:\lazymkv` folders, and you do not need them. `engine-task.ps1` is
-worth reading if you want to run the engine as a scheduled task: it shows the task's settings, its start at sign-in
-with the console window hidden (`lazymkv-engine --no-window`), and the access list the install folder needs.
+`scripts/box.sh` and most of `scripts/phase0/` drive the maintainer's own ripping machine over SSH. They hard-code its
+host name and its `C:\lazymkv` folders, and you do not need them.
 
 ## Tests
 
