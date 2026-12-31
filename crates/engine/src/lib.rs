@@ -13,6 +13,7 @@ mod cleanup;
 /// The `discard_preview` request's worker, which counts a job's staging folder off the owner thread (phase 3 design,
 /// part 6.8; ruling T32-R7). Def: P3-T10. Use: P3-T15, P3-T16.
 mod discard;
+mod emptying;
 mod extras;
 mod file_phase;
 /// The look at the library for a folder that the job's film or show already has (the library folders plan, LF-R1 to
@@ -159,7 +160,8 @@ pub const USAGE: &str = "usage: lazymkv-engine [--no-window] [--data DIR]";
 /// The binary's cleanup period: hourly (design part 5.9). Def: T4-11. Use: T4-17.
 pub const CLEANUP_MINUTES: u32 = 60;
 
-/// The period of the timed check of a job in AwaitingShare (design part 9.4; T35-R18). Def: T35-11. Use: T35-11.
+/// The period of the timed check of a job in AwaitingShare, and of one in AwaitingTool that waits for a `makemkvcon` to
+/// end (design part 9.4; T35-R18, T35-R32). Def: T35-11. Use: T35-11.
 pub const SHARE_CHECK_MINUTES: u32 = 1;
 
 /// The period of the timed check of a job in AwaitingSpace (design part 9.4; T35-R18). Def: T35-11. Use: T35-11.

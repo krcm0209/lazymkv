@@ -5,12 +5,12 @@ use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::job::{Failure, FailureClass, OutputCause};
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
 use lazymkv_platform::fakes::FakeHost;
-use lazymkv_engine::testkit::BusyRetry;
-use lazymkv_platform::StdProcessGuard;
-use lazymkv_core::ipc::CANCELLED;
+use lazymkv_engine::testkit::{BusyRetry, Stuck};
+use lazymkv_platform::{ProcessGuard, StdProcessGuard};
+use lazymkv_core::ipc::{CANCELLED, MAKEMKV_STAYS};
 use lazymkv_tools::makemkv::{
-    busy_with, BusyWith, Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT, READ_ERRORS_PAST_LIMIT,
-    RIP_SHARE_LOST, RIP_SILENT, SCAN_SILENT,
+    busy_with, makemkv_runs, BusyWith, Kill, COPY_SHARE_LOST, EXIT_WAIT_PASSED, LISTING_SILENT,
+    READ_ERRORS_PAST_LIMIT, RIP_SHARE_LOST, RIP_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT,
 };
 use lazymkv_tools::{
     copy, list_drives, rip, scan, CancelToken, CopyOutcome, CopyRun, Limits, MakemkvFlags, RipOutcome, RipRun,
@@ -72,7 +72,14 @@ fn stand_in(scratch: &Scratch, scenario: &str, files: &[(&str, &[u8])]) -> PathB
     program
 }
 
-struct Env { host: FakeHost, limits: Limits, cancel: CancelToken, progress: Mutex<Vec<f64>> }
+struct Env {
+    host: FakeHost,
+    limits: Limits,
+    cancel: CancelToken,
+    progress: Mutex<Vec<f64>>,
+    /// Makes every tool one that cannot be ended; None for the tools as they are.
+    stuck: Option<Stuck>,
+}
 
 impl Env {
     fn new() -> Env {
@@ -83,6 +90,7 @@ impl Env {
                 scan: Duration::from_secs(60),
                 exit_wait: Duration::from_secs(60),
                 after_kill: Duration::from_millis(10),
+                kill_wait: Duration::from_secs(60),
                 stall: Duration::from_secs(60),
                 no_line: Duration::from_secs(60),
                 read_error_rate: 20,
@@ -90,14 +98,16 @@ impl Env {
             },
             cancel: CancelToken::default(),
             progress: Mutex::new(Vec::new()),
+            stuck: None,
         }
     }
 
     fn run<R>(&self, f: impl FnOnce(&ToolCtx) -> R) -> R {
         let on_output = |_: OutputStream, _: &str| {};
         let on_progress = |fraction: f64| self.progress.lock().unwrap().push(fraction);
+        let stuck = self.stuck.as_ref().map(|stuck| stuck.guard(BusyRetry(StdProcessGuard)));
         let ctx = ToolCtx {
-            guard: &BusyRetry(StdProcessGuard),
+            guard: stuck.as_ref().map_or(&BusyRetry(StdProcessGuard) as &dyn ProcessGuard, |stuck| stuck),
             host: &self.host,
             limits: &self.limits,
             cancel: self.cancel.clone(),
@@ -566,14 +576,23 @@ fn a_rip_that_does_not_exit_within_the_exit_wait_is_killed_and_fails_saying_so()
     assert!(!ran.run.cancelled);
 }
 
+/// S55, T35-R32: a `makemkvcon` that runs already makes the job wait for its end (`ToolMissing`); MakeMKV's open window
+/// stays a failure of the step.
 #[test]
 fn another_makemkvcon_running_fails_the_step_naming_it() {
     let scratch = Scratch::new("busy");
     let env = Env::new();
     env.host.set_running(vec!["makemkvcon64.exe".to_string()]);
     let (outcome, out) = scan_once(&scratch, &env, format!("{VERSION}{COMPLETE}").as_bytes(), 0);
-    assert_eq!(scan_failure(&outcome), (UNKNOWN, "another MakeMKV process is running: makemkvcon64.exe".to_string()));
+    let refusal = (WAITS_FOR_ITS_END, "another MakeMKV process is running: makemkvcon64.exe".to_string());
+    assert_eq!(scan_failure(&outcome), refusal);
     assert!(!out.exists());
+    let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
+    assert_eq!(rip_failure(&ran.outcome), refusal);
+    let copied = format!("{VERSION}{BACKING_UP}{COPY_DONE}");
+    let (ran, _, _) = copy_watched(&scratch, &env, SILENT_COPY, &copied, &|| HEALTHY, &Marks::default());
+    assert_eq!(copy_failure(&ran.outcome), refusal);
+    assert_eq!(makemkv_runs(&env.host), Some(refusal));
     let listed = env.run(|ctx| list_drives(ctx, &scratch.0.join(format!("tools/makemkvcon64{EXE}")), false, "tok0",
         &scratch.0.join("job/drive-list.txt"), None));
     let error = listed.unwrap_err();
@@ -582,8 +601,83 @@ fn another_makemkvcon_running_fails_the_step_naming_it() {
     assert_eq!(busy_with(&error), Some(BusyWith::CommandLine));
     env.host.set_running(vec!["MakeMKV.exe".to_string()]);
     let (ran, _, _) = rip_once(&scratch, &env, ONE_MKV, &format!("{VERSION}{ADDED_0}{SAVING}{SAVED}"), HEALTHY);
-    assert_eq!(rip_failure(&ran.outcome), (UNKNOWN, "another MakeMKV process is running: MakeMKV.exe".to_string()));
+    let window = (UNKNOWN, "another MakeMKV process is running: MakeMKV.exe".to_string());
+    assert_eq!(rip_failure(&ran.outcome), window);
+    assert_eq!(makemkv_runs(&env.host), Some(window));
+    env.host.set_running(vec!["explorer.exe".to_string()]);
+    assert_eq!(makemkv_runs(&env.host), None);
 }
+
+/// The failure that makes a job wait until a `makemkvcon` that runs has ended (T35-R32).
+const WAITS_FOR_ITS_END: Failure = Failure { class: FailureClass::ToolMissing, output: None };
+
+/// T35-R31: a rip and a copy whose `makemkvcon` cannot be ended keep the class of the kill, and their message says that
+/// it still runs. A cancelled one keeps the cancel's words alone, by which the app knows a cancelled job.
+#[test]
+fn a_makemkvcon_that_cannot_be_ended_keeps_the_class_and_is_named_in_the_message() {
+    let lost_share = Failure { class: FailureClass::Output, output: Some(OutputCause::ShareUnreachable) };
+    let env = || {
+        let mut env = Env::new();
+        env.limits.stall = Duration::from_millis(100);
+        env.limits.kill_wait = Duration::from_millis(300);
+        env.stuck = Some(Stuck::default());
+        env.watchdog();
+        env
+    };
+    let ends = |env: &Env| env.stuck.as_ref().unwrap().free();
+
+    let (scratch, rip_env) = (Scratch::new("rip-stuck"), env());
+    let (ran, _, _) = rip_watched(&scratch, &rip_env, STALLED_RIP, &stalled_text(), &lost, &Marks::default());
+    assert_eq!(rip_failure(&ran.outcome), (lost_share, format!("{RIP_SHARE_LOST}; {MAKEMKV_STAYS}")));
+    assert!(ran.run.left_running);
+    ends(&rip_env);
+
+    let (scratch, copy_env) = (Scratch::new("copy-stuck"), env());
+    let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_DONE}");
+    let (ran, _, _) = copy_watched(&scratch, &copy_env, SILENT_COPY, &text, &lost, &Marks::default());
+    assert_eq!(copy_failure(&ran.outcome), (lost_share, format!("{COPY_SHARE_LOST}; {MAKEMKV_STAYS}")));
+    assert!(ran.run.left_running);
+    ends(&copy_env);
+
+    let (scratch, cancelled) = (Scratch::new("rip-stuck-cancelled"), env());
+    let (ran, _, _) = rip_watched(&scratch, &cancelled, STALLED_RIP, &stalled_text(), &|| {
+        cancelled.cancel.cancel();
+        HEALTHY
+    }, &Marks::default());
+    assert_eq!(rip_failure(&ran.outcome).1, CANCELLED);
+    assert!(ran.run.left_running && ran.run.cancelled);
+    ends(&cancelled);
+}
+
+/// T35-R32: a scan whose `makemkvcon` cannot be ended wrote nothing to staging and keeps the drive, or a file of the
+/// copy it reads, so whatever killed it the job waits for its end. A cancelled one stays cancelled.
+#[test]
+fn a_scan_that_cannot_be_ended_waits_for_its_end() {
+    let hangs = r#"{"responses":[{"args_contain":["info","disc:0"],"stdout":"scan.txt","hang_after_line":1}]}"#;
+    let ran = |name: &str, change: &dyn Fn(&mut Env)| {
+        let scratch = Scratch::new(name);
+        let mut env = Env::new();
+        env.limits.kill_wait = Duration::from_millis(300);
+        env.stuck = Some(Stuck::default());
+        change(&mut env);
+        let program = stand_in(&scratch, hangs, &[("scan.txt", VERSION.as_bytes())]);
+        let out = scratch.0.join("job/scan.txt");
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let scanned = env.run(|ctx| scan(ctx, &program, &flags(&scratch), Source::Disc(0), &out));
+        env.stuck.as_ref().unwrap().free();
+        scan_failure(&scanned.unwrap())
+    };
+    let waits = |why: &str| (WAITS_FOR_ITS_END, format!("{why}; {MAKEMKV_STAYS}"));
+    let silent = ran("scan-stuck-silent", &|env| env.limits.no_line = Duration::from_millis(500));
+    assert_eq!(silent, waits(SCAN_SILENT));
+    let slow = ran("scan-stuck-limit", &|env| env.limits.scan = Duration::from_millis(500));
+    assert_eq!(slow, waits(SCAN_PAST_LIMIT));
+    assert_eq!(ran("scan-stuck-cancelled", &|env| env.cancel.cancel()), (UNKNOWN, CANCELLED.to_string()));
+}
+
+/// The shape of a copy that prints three lines, then nothing until it is killed.
+const SILENT_COPY: &str =
+    r#"{"responses":[{"args_contain":["backup","disc:0"],"stdout":"copy.txt","hang_after_line":3}]}"#;
 
 // ---- The watchdogs of makemkvcon (T35-R5 to T35-R9) ----
 
@@ -1269,9 +1363,8 @@ fn a_silent_copy_is_killed_and_fails_as_a_read_error() {
     env.limits.exit_wait = Duration::from_millis(300);
     env.limits.stall = Duration::from_secs(10);
     env.watchdog();
-    let scenario = r#"{"responses":[{"args_contain":["backup","disc:0"],"stdout":"copy.txt","hang_after_line":3}]}"#;
     let text = format!("{VERSION}{BACKING_UP}{PROGRESS}{COPY_DONE}");
-    let (ran, _, _) = copy_watched(&scratch, &env, scenario, &text, &|| HEALTHY, &Marks::default());
+    let (ran, _, _) = copy_watched(&scratch, &env, SILENT_COPY, &text, &|| HEALTHY, &Marks::default());
     assert_eq!(copy_failure(&ran.outcome), (MEDIA_READ_ERROR, RIP_SILENT.to_string()));
     assert_ne!(ran.run.exit_code, Some(0), "the stand-in was killed");
     assert!(ran.run.timed_out);

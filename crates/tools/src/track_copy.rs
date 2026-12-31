@@ -485,7 +485,7 @@ mod tests {
         let out = temp_dir("copy-no-record").join("copy.txt");
         let run = |exit_code: i32| RunResult {
             exit_code: Some(exit_code), lines: 0, elapsed_ms: 0, started_unix: 0, timed_out: false, cancelled: false,
-            stdout: vec![],
+            left_running: false, stdout: vec![],
         };
         let args = evidence_args(Path::new("t00.mks"), &[3], Path::new("raw.mkv"));
         let failed = |code: i32| copied_whole(&run(code), &args, &out).unwrap_err();

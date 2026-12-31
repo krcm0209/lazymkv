@@ -254,6 +254,10 @@ impl ShareConnector for Bounded {
     fn before_listing(&self, dir: &Path) {
         self.inner.before_listing(dir);
     }
+
+    fn before_deleting(&self, dir: &Path) {
+        self.inner.before_deleting(dir);
+    }
 }
 
 #[cfg(test)]

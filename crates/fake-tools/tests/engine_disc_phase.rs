@@ -12,9 +12,10 @@ use common::{
     Client, PARTIAL_HEADER, RAW_HEADER,
 };
 use lazymkv_clients::record_url;
+use lazymkv_core::ipc::MAKEMKV_STAYS;
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, Tool, WaitReason};
 use lazymkv_core::record::Transition;
-use lazymkv_tools::makemkv::RIP_SILENT;
+use lazymkv_tools::makemkv::{COPY_SHARE_LOST, RIP_SILENT};
 use lazymkv_tools::Limits;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::lookup::IdentityStep;
@@ -754,6 +755,54 @@ fn a_share_lost_during_the_copy_waits_and_copies_again() {
     assert!(copy.join("BDMV").join("index.bdmv").is_file());
     let log = job_log_of(&h, &id);
     assert!(log.contains(&format!("the copy in {} was not complete and is deleted", copy.display())), "{log}");
+}
+
+/// T35-R31, T35-R32: the same with a `makemkvcon` that Windows cannot end. The job waits for the share, then for the
+/// end of that `makemkvcon`, which holds a file in the copy's folder, and then copies the disc again.
+#[test]
+fn a_copy_that_windows_cannot_end_waits_and_copies_again() {
+    let h = copy_harness(Some("movie-direct-copy-hang"));
+    h.set_limits(Limits {
+        scan: Duration::from_secs(600),
+        exit_wait: Duration::from_secs(600),
+        stall: Duration::from_millis(100),
+        kill_wait: Duration::from_millis(100),
+        no_line: Duration::from_secs(600),
+        ..patient_limits()
+    });
+    h.restart();
+    let stuck = h.cannot_end(&["backup"]);
+    h.insert("tok0", "movie-direct");
+    let id = movie_id(&h);
+    wait_taken(&h, "2");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct-copy/makemkvcon64.json");
+    fs::copy(base, h.tools().join("makemkvcon64.json")).unwrap();
+    let staging = root(h.staging());
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    h.wait("AwaitingShare", |h| h.state_of(&id) == "AwaitingShare");
+    h.settle();
+    assert!(stuck.killed());
+    assert_eq!(h.record(&id).message, Some(format!("{COPY_SHARE_LOST}; {MAKEMKV_STAYS}")));
+
+    h.host().set_running(vec!["makemkvcon64.exe".to_string()]);
+    let copy = h.staging().join(&id).join("backup");
+    fs::remove_dir_all(&copy).unwrap();
+    // A folder that cannot be emptied.
+    fs::write(&copy, b"held by the first copy").unwrap();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("AwaitingTool", |h| h.state_of(&id) == "AwaitingTool");
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Copying) });
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 1);
+
+    stuck.free();
+    h.host().set_running(Vec::new());
+    fs::remove_file(&copy).unwrap();
+    h.timers().fire_lasting(2 * SHARE_CHECK_MINUTES);
+    wait_copied(&h, &id);
+    assert_eq!(runs(&h, "makemkvcon64", "2"), 2, "two backup runs");
+    assert!(copy.join("BDMV").join("index.bdmv").is_file());
 }
 
 /// Design part 9.2, T36-R15, PU5-R9: a copy that prints no line for `exit_wait_min` is killed and, with the staging

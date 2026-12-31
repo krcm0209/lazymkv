@@ -638,7 +638,7 @@ time limit, 14400 seconds, beside a `fraction` of 0.
 | The disc is out and a job ahead waits | "No time yet: a job ahead of this one waits." |
 | The disc was copied and is out | "lazymkv needs your answers next." |
 | Nothing is known yet | "No estimate yet." |
-| The job waits | "No time while it waits for " and one of: "a share that does not answer.", "free space.", "MakeMKV: its licence or its version.", "the internet: the disc needs a key.", "an answer about its title.", "a program that is missing.", "your answers.", "the disc in the drive.", "its disc: put it in again." |
+| The job waits | "No time while it waits for " and one of: "a share that does not answer.", "free space.", "MakeMKV: its licence or its version.", "the internet: the disc needs a key.", "an answer about its title.", "a program that is missing or still busy.", "your answers.", "the disc in the drive.", "its disc: put it in again." |
 
 A time a day or more ahead has its date: "21:40 on 2026-10-24".
 
