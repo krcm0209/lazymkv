@@ -11,8 +11,10 @@ use super::{Engine, LOOK, SNAPSHOT};
 
 /// How long the engine has to answer. The start itself goes on after that.
 const START: Duration = Duration::from_secs(180);
-/// How long Windows has to start the program after it took the request.
+/// How long Windows has to start the program, from the first request or from the end of an old engine.
 const APPEAR: Duration = Duration::from_secs(30);
+/// How often the start is asked for again: Task Scheduler ignores one while it still sees the old engine (SP-R3).
+const AGAIN: Duration = Duration::from_secs(5);
 
 /// What came of `start`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,13 +27,22 @@ pub(crate) enum Started {
     Failed(String),
 }
 
-/// Starts the engine's task and looks every half second whether the engine answers with the version `this`.
+/// Starts the engine's task and looks every half second whether the engine answers with the version `this`. Windows
+/// takes the start of a task whose program still runs, also one that just ended, and does nothing. So the start is
+/// asked for again until a new engine is there. An engine that ran before the start is the old one until it is gone.
+/// While it is there a start that Windows refuses is no failure, since somebody may have started it without the task.
 pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Started {
+    // The loop reports an error of this look.
+    let mut old = pc.running().is_ok_and(|running| running.engine);
     let from = pc.unix();
-    if let Err(detail) = pc.start_engine() {
-        return Started::Failed(format!("Windows did not start its task: {detail}"));
+    let start_task = || pc.start_engine().map_err(|detail| format!("Windows did not start its task: {detail}"));
+    match start_task() {
+        Err(reason) if !old => return Started::Failed(reason),
+        _ => {}
     }
-    let began = pc.now();
+    let mut began = pc.now();
+    let mut asked = began;
+    // Whether a new engine was there.
     let mut seen = false;
     loop {
         let running = match pc.running() {
@@ -40,17 +51,28 @@ pub(crate) fn start(pc: &dyn SetupPc, engine: &dyn Engine, this: &str) -> Starte
         };
         let waited = pc.now().saturating_sub(began);
         if running.engine {
-            seen = true;
+            seen |= !old;
             match engine.version(SNAPSHOT) {
                 Some(version) if version == this => return Started::Runs,
                 Some(version) => return Started::Failed(format!("Another version of lazymkv answers, {version}.")),
+                None if waited >= START && old => {
+                    return Started::Failed("It ran before this start and does not answer.".to_string());
+                }
                 None if waited >= START => return Started::Starting,
                 None => {}
             }
         } else if let Some(reason) = refusal(pc, from) {
             return Started::Failed(reason);
-        } else if seen || waited >= APPEAR {
+        } else if !old && (seen || waited >= APPEAR) {
             return Started::Failed(no_reason(pc));
+        } else if old || pc.now().saturating_sub(asked) >= AGAIN {
+            if let Err(reason) = start_task() {
+                return Started::Failed(reason);
+            }
+            asked = pc.now();
+            if old {
+                (old, began) = (false, asked);
+            }
         }
         pc.pause(LOOK);
     }
@@ -80,7 +102,7 @@ mod tests {
     use lazymkv_platform::setup::Running;
     use serde_json::Value;
 
-    use super::super::tests::ENGINE;
+    use super::super::tests::{runs, ENGINE};
     use super::super::Answer;
     use super::*;
 
@@ -194,6 +216,7 @@ mod tests {
         let pc = idle();
         assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
         assert!(pc.now() >= secs(30) && pc.now() < secs(32));
+        assert_eq!(pc.engine_starts.get(), 6, "at 0, 5, 10, 15, 20 and 25 seconds");
         // One that takes its time is waited for.
         let start_of = Ok(vec![(secs(25), ENGINE)]);
         let pc = FakePc { start: start_of, ..idle() };
@@ -216,6 +239,78 @@ mod tests {
         let pc = FakePc { no_list: Some("no list".into()), ..idle().starts(ENGINE) };
         let said = Started::Failed("Windows did not say which programs run: no list".into());
         assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+    }
+
+    /// An engine that runs before the start, answers nobody and is gone after 1.5 seconds: one that is ending.
+    fn ending() -> FakePc {
+        idle().until(Duration::ZERO, ENGINE).until(Duration::from_millis(1500), Running::default())
+    }
+
+    /// Windows takes the start of a task whose program still runs and does nothing.
+    #[test]
+    fn an_engine_that_was_still_ending_is_followed_by_a_new_one() {
+        let pc = FakePc { ignored_starts: 1, ..ending().starts(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(3, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.engine_starts.get(), 2);
+    }
+
+    #[test]
+    fn a_new_engine_that_ends_is_not_started_again() {
+        let pc = idle().starts_and_ends_after(secs(2));
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
+        assert_eq!(pc.engine_starts.get(), 1);
+    }
+
+    /// Task Scheduler may see the end of a program a moment late, and ignores a start until then.
+    #[test]
+    fn a_start_that_windows_does_not_take_is_asked_for_again() {
+        let pc = FakePc { ignored_starts: 2, ..ending().starts(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(3, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.engine_starts.get(), 3, "at 0, at the old engine's end and 5 seconds later");
+        // The old engine left the list just before the first look.
+        let pc = FakePc { ignored_starts: 1, ..idle().starts(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(0, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.engine_starts.get(), 2);
+    }
+
+    #[test]
+    fn an_old_engine_that_nothing_follows_has_half_a_minute_from_its_end() {
+        let pc = FakePc { ignored_starts: 1, ..ending().starts(Running::default()) };
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), its_log(&pc));
+        assert!(pc.now() >= secs(31) && pc.now() < secs(33), "{:?}", pc.now());
+        assert_eq!(pc.engine_starts.get(), 7, "at 0, then at 1.5 seconds and every 5 seconds from there");
+    }
+
+    /// Somebody switched the task off, or started the engine by hand: lazymkv runs all the same.
+    #[test]
+    fn a_refused_start_is_no_failure_while_an_engine_answers() {
+        let pc = FakePc { start: Err("the task is switched off".into()), ..runs(ENGINE) };
+        assert_eq!(start(&pc, &Version::after(2, "0.2.0"), "0.2.0"), Started::Runs);
+        assert_eq!(pc.now(), secs(1), "two looks without an answer");
+    }
+
+    #[test]
+    fn a_refused_start_is_a_failure_once_the_old_engine_is_gone() {
+        let pc = FakePc { start: Err("the task is switched off".into()), ..ending() };
+        let said = Started::Failed("Windows did not start its task: the task is switched off".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+        assert_eq!(pc.now(), Duration::from_millis(1500), "the old engine's end");
+    }
+
+    #[test]
+    fn an_old_engine_that_stays_and_is_silent_is_a_failure() {
+        let pc = runs(ENGINE);
+        let said = Started::Failed("It ran before this start and does not answer.".into());
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), said);
+        assert!(pc.now() >= secs(180) && pc.now() < secs(182));
+        assert_eq!(pc.engine_starts.get(), 1, "Windows takes no start while it runs");
+    }
+
+    #[test]
+    fn an_old_engine_that_leaves_a_reason_is_not_followed() {
+        let pc = FakePc { ignored_starts: 1, ..ending().starts(ENGINE) }.refused(1_800_000_000, "The disc is gone.");
+        assert_eq!(start(&pc, &Version::never(), "0.2.0"), Started::Failed("The disc is gone.".into()));
+        assert_eq!(pc.engine_starts.get(), 1);
     }
 
     /// The app that waits for its engine is no engine.
