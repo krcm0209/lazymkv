@@ -362,13 +362,13 @@ fn passwords_that_stay_with_the_user_are_named() {
 With the owner at the PC. Each line is asked by name before it is done. The protection is on there.
 
 - [ ] **Step 1: Put it there.** The Setup file of this pull request's dry run, checked against its digest. MKVToolNix, unless the release has FFmpeg do its work by then.
-- [ ] **Step 2: Install.** Setup, started by a double click, names the user on its page, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front. A link in the app opens in the user's own browser.
+- [ ] **Step 2: Install.** Setup, started by a double click, names the user on its page, installs and starts lazymkv. Restart, sign in: the engine runs by itself, without a question, as the hidden account. The app opens from the desktop, and a second start brings its window to the front. A link in the app opens in the user's own browser. The app's text follows Windows' text size, at 150 % and back. The icon beside the clock is there.
 - [ ] **Step 3: Self-test:** MakeMKV and the drive are fine, and the key is found. Then the key is changed to a wrong one in MakeMKV and back: the next check says so without a restart, and is fine again (Review Focus 2).
-- [ ] **Step 4: The NAS:** `share-login` in an ordinary window, then the self-test, a restart, and the self-test again. Only a test folder that the owner names is written to.
-- [ ] **Step 5: One disc,** from the tray to the library folder.
-- [ ] **Step 6: The protection off, restart, on, restart:** the engine starts by itself each time (Review Focus 1).
-- [ ] **Step 7: Remove** through Windows' list of apps, with "Yes" to the user's own data. No task, no `lazymkv:` entry in the user's Credential Manager and no lazymkv folder is left but those the user chose. Entries of other programs are counted before and after.
-- [ ] **Step 8: Afterwards:** results into the notes; what failed is fixed first. The README's "You need" gets: "Windows' Administrator protection may be on. Agent mode does not work with it yet." Then ask the owner to mark the pull request ready and to merge it, and whether the spare PC is put back as it was (the protection, the SSH access, the trial's folders).
+- [ ] **Step 4: The NAS:** `share-login` in a raised window refuses first. Then `share-login` in an ordinary window, then the self-test, a restart, and the self-test again. Only a test folder that the owner names is written to.
+- [ ] **Step 5:** TMDb's key is stored first: through `store-secret`, if krcm0209/lazymkv#165 is merged by then, else by a small script that runs as the user and that the owner sees before. Then **one disc,** from the tray to the library folder.
+- [ ] **Step 6: The protection off, restart, on, restart:** the engine starts by itself each time (Review Focus 1). While it is off: a second start of the app, and a link.
+- [ ] **Step 7: Remove** through Windows' list of apps, with "Yes" to the user's own data. No task, no `lazymkv:` entry in the user's Credential Manager or in the hidden account's and no lazymkv folder is left but those the user chose. Entries of other programs are counted before and after.
+- [ ] **Step 8: Afterwards:** results into the notes; what failed is fixed first. The README's "You need" gets: "Windows' Administrator protection may be on. Agent mode does not work with it yet." It gets two more: the line about `net use` "in an elevated prompt" does not work with the protection, and `$HOME` in the README's step 3 is the hidden account's folder then. Then ask the owner to mark the pull request ready and to merge it, and whether the spare PC is put back as it was (the protection, the SSH access, the trial's folders).
 
 ## Order, and overlaps with other work
 

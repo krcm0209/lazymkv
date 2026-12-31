@@ -15,7 +15,7 @@ It builds what Setup calls. Setup itself came with pull request 5, and [its note
 | The steps for the tasks | `crates/platform/src/tasks.rs` | `--install-tasks` and `--remove-tasks` |
 | `--quiet` | `Said` in `crates/app-model/src/start.rs`, `crates/ui/src/start.rs` | Writes a refusal in place of a box |
 | The event "close" | `crates/platform/src/win/instance.rs` | Ends the desktop app, in every session |
-| `lazymkvctl setup` | `crates/ctl/src/setup/` | `check`, `stop`, `start`, `undo`; decisions over `SetupPc` (`platform/src/setup.rs`, `win/setup.rs`) |
+| `lazymkvctl setup` | `crates/ctl/src/setup/` | `check`, `stop`, `start`, `undo`, `who`, `forget`; decisions over `SetupPc` (`platform/src/setup.rs`, `win/setup.rs`) |
 | `menu-remove` | `crates/ctl/src/menu_remove.rs` | `--runs`, and a number for each step that can fail |
 | The lists | `crates/core/src/data_folder.rs` | What lazymkv writes in its two folders in `C:\ProgramData` |
 

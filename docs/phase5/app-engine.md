@@ -368,7 +368,7 @@ Windows' Task Scheduler:
 | EP-R11 | After `ui_quit` nothing is started until the engine's next start. So an update brings the icon back. The exception: an app that the user opens again is watched again. | A closed icon returns after an update. |
 | EP-R12 | The app starts outside the engine's Job Objects, at normal priority, with a clean environment, and only from a folder that no ordinary program can change. | – |
 | EP-R13 | The reason of a refused start is written only into a data folder that is known to be safe. | For the earlier refusals the app has no reason to show. Since 2026-12-30 it looks at the data folder itself and shows what it finds. |
-| EP-R14 | Each result has one word from a closed list, and `core::check_text` has the sentence for each row and word. MakeMKV's five messages about its key share the word `licence_refused` until pull request 4 has looked them up. | A word that is not known shows the engine's `detail`. |
+| EP-R14 | Each result has one word from a closed list, and `core::check_text` has the sentence for each row and word. MakeMKV's five messages about its key (six since 2026-12-31, with `5053`) share the word `licence_refused` until pull request 4 has looked them up. | A word that is not known shows the engine's `detail`. |
 | EP-R15 | A row also names its computer (`host`) and the version asked for (`minimum`), beside the `code` and `free_bytes` of the design. Else a sentence would have to be cut out of `detail`. | Two keys too many. |
 | EP-R16 | Why a share did not open is asked beside `reach`, with `ShareConnector::refusal`, since about 140 places use the answer of `reach` as it is. | Two checks of one share at the same moment may show each other's word. Both are answers of the last seconds. |
 | EP-R17 | MakeMKV's open window (`makemkv_open`) and another program at its command line (`makemkv_busy`) have words of their own and fail the row, so that the set-up can say what to close. While the engine runs MakeMKV for a disc, the last word stays. `busy` is true in all three, since a waiting job goes by it. | A row fails that passed before. |
@@ -476,7 +476,7 @@ From the plan:
 
 - Drive letters that stand for a network folder, the helper with ordinary rights that stores a secret, and Windows' own
   dialog for a folder.
-- MakeMKV's five messages about its key and the words for them. They share `licence_refused` now. "MakeMKV accepts its
+- MakeMKV's five messages about its key (six since 2026-12-31, with `5053`) and the words for them. They share `licence_refused` now. "MakeMKV accepts its
   key." becomes a line of its own.
 - Whether the wait for `check_value` is felt (EP-R20): it waits its turn behind the check that runs.
 - A test of Windows' own message, from pull request 3.

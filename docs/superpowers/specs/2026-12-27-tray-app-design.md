@@ -584,7 +584,7 @@ They change with the pull request that builds each point, not before.
 - What the checks say with a drive that MakeMKV does not list, with MakeMKV's window open, and with a Task Scheduler that does not answer.
 - Whether the app takes over the low memory and disk priority of the engine's task, and what ending that task by hand does to the app.
 - That a screen reader reads the app well (13.3). In the second sitting Narrator read Status, Help and the window's three buttons as it should. The rest of the page has not been heard, and CI only reads the roles and names that it gets.
-- The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
+- The way to MakeMKV's key ("Help", then "Register") in version 2.1.0, what each of its five messages about the key (six since 2026-12-31, with `5053`) means and which one a fresh install prints, and the form and the names on TMDb's pages. All are looked up before pull request 4 writes the words.
 - That MakeMKV's window can be started from the elevated app and read its key from the same place.
 - That Windows' folder dialog shows network computers to an elevated program.
 
