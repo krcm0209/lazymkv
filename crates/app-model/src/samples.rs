@@ -598,7 +598,7 @@ fn answered() -> Story {
 /// it is put in here as `Session` does it.
 fn thanked() -> Status {
     let text = words::filled(words::review::THANKS, &[("title", LIGHTHOUSE)]);
-    let next = Some(NextDisc { job: question().id, title: KETTLES.into() });
+    let next = Some(NextDisc { job: question().id, title: KETTLES.into(), waits: false });
     let goes_on = lighthouse(at(20, 17), State::Remuxing);
     Status { banner: Some(Banner { text, next }), ..evening().job(question()).job(goes_on).page() }
 }

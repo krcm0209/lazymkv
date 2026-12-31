@@ -570,6 +570,195 @@ fn a_page_that_opens_again_asks_again() {
     assert!(!desk.button(&Press::Next).is_off);
 }
 
+/// The text window with the questions about the disc, and the status page behind it.
+fn to_the_window() -> [Wants; 2] {
+    [Wants::OpenSheet(JOB.into()), Wants::Leave(None)]
+}
+
+/// What has the app ask for a document by itself.
+const NEWS: [(&str, fn(&mut Desk) -> Vec<Wants>); 3] = [
+    // The engine tells of the job then too, and says the same of it.
+    ("the disc was taken out", |desk| desk.told(|_| {})),
+    ("the job changed", |desk| desk.told(changes)),
+    ("a new connection", |desk| {
+        desk.lose();
+        desk.connect()
+    }),
+];
+
+/// RP-E62. Nobody knows any more that they wait for a text window which opens after hours.
+#[test]
+fn a_show_that_nobody_waits_for_opens_no_window() {
+    let show = document("a-show");
+    for (name, comes) in NEWS {
+        // The document was refused, also the second time, and "Try again" stands there.
+        let mut desk = Desk::with(std::slice::from_ref(&show));
+        desk.open(&show);
+        desk.refuses(RefusalCode::Busy, None);
+        desk.wait(3);
+        desk.refuses(RefusalCode::Busy, None);
+        assert!(desk.page().notice.is_some_and(|notice| notice.again), "{name}");
+        assert_eq!(comes(&mut desk), [], "{name}");
+        // It is asked for once more where the engine has too much to do, and nobody pressed anything for that either.
+        desk.refuses(RefusalCode::Busy, None);
+        desk.wait(3);
+        assert_eq!(desk.kinds(), ["review"; 4], "{name}");
+        assert_eq!(desk.comes(&show), [Wants::Leave(None)], "{name}");
+        assert!(desk.reviews.talks.is_empty(), "{name}");
+        // "Answer" on the status page is a press.
+        desk.open(&show);
+        assert_eq!(desk.comes(&show), to_the_window(), "{name}");
+    }
+
+    // The disc was a movie's for lazymkv, and is a show's now. No press meanwhile waits for that: Next is off until the
+    // document is there.
+    for press in [Press::Fold, Press::Back, Press::Next] {
+        let mut desk = Desk::opens("kettles");
+        desk.told(changes);
+        desk.press(press.clone());
+        assert_eq!(desk.kinds(), ["review", "review"], "{press:?}");
+        assert_eq!(desk.comes(&show), [Wants::Leave(None)], "{press:?}");
+    }
+    // Nor does one that only has an old document asked for again.
+    let mut desk = Desk::opens("versions");
+    desk.types(&row(2), "Ext");
+    desk.told(changes);
+    assert_eq!(desk.kinds(), ["review"]);
+    desk.choose(&row(3), "not_wanted");
+    assert_eq!(desk.kinds(), ["review", "review"]);
+    assert_eq!(desk.comes(&show), [Wants::Leave(None)]);
+    // The answers were made with an old document, and the app asks for the new one.
+    let mut desk = Desk::opens("nothing-asked");
+    desk.press(Press::Send);
+    desk.refuses(RefusalCode::OutOfDate, None);
+    assert_eq!(desk.comes(&show), [Wants::Leave(None)]);
+    // So does the refusal of a search, which comes after Next was pressed and had its document.
+    let mut desk = Desk::opens("guessed");
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    let search = desk.last().id;
+    desk.reviews.hide();
+    desk.told(changes);
+    assert!(desk.reviews.opens_again(JOB));
+    desk.next();
+    assert_eq!(desk.comes(&document("guessed")), []);
+    desk.answers(search, Err(refused(RefusalCode::AnsweredAlready, None)));
+    assert_eq!(desk.kinds(), ["review", "identity_search", "review", "review"]);
+    assert_eq!(desk.comes(&show), [Wants::Leave(None)]);
+}
+
+/// The other half of RP-E62: each press that a text window answers.
+#[test]
+fn a_show_opens_the_window_for_a_press_that_waits() {
+    let (doc, show) = (document("kettles"), document("a-show"));
+    // "Try again", after the app had asked by itself.
+    let mut desk = Desk::opens("kettles");
+    desk.told(changes);
+    desk.refuses(RefusalCode::NotSaved, None);
+    desk.press(Press::Again);
+    assert_eq!(desk.comes(&show), to_the_window());
+    // "Answer", while a document is on its way that the app had asked for by itself, or is asked for in a moment.
+    for is_busy in [false, true] {
+        let mut desk = Desk::opens("kettles");
+        desk.told(changes);
+        if is_busy {
+            desk.refuses(RefusalCode::Busy, None);
+        }
+        desk.press(Press::Later);
+        desk.open(&doc);
+        desk.wait(3);
+        assert_eq!(desk.kinds().len(), 3, "{is_busy}");
+        assert_eq!(desk.comes(&show), to_the_window(), "{is_busy}");
+    }
+    // Next, a later line of the list and the button that sends, while the document in hand is an old one.
+    for press in [Press::Next, Press::Open(Step::LookItOver), Press::Send] {
+        let mut desk = Desk::opens("guessed");
+        // While the page is hidden nobody asks.
+        desk.reviews.hide();
+        desk.told(changes);
+        assert!(desk.reviews.opens_again(JOB));
+        desk.press(press.clone());
+        assert_eq!(desk.kinds(), ["review", "review"], "{press:?}");
+        // Also where the engine was busy at first.
+        desk.refuses(RefusalCode::Busy, None);
+        desk.wait(3);
+        assert_eq!(desk.comes(&show), to_the_window(), "{press:?}");
+    }
+}
+
+/// RP-E62. A show that is only picked in the list stays what it is there: a pick. Next is what asks for its document.
+#[test]
+fn a_show_that_was_only_picked_is_not_asked_for() {
+    let doc = document("unknown");
+    let show = made_for(document("a-show"), TmdbKind::Tv, 900_003);
+    let pick = |desk: &mut Desk| desk.choose(IDENTITY_ID, "tv 900003");
+    let own = || Request::Review { job: JOB.into(), all: false, with: ReviewWith::default() };
+    let goes_on = |mut desk: Desk, name: &str| {
+        assert_eq!(desk.given(IDENTITY_ID), Some(("tv 900003", By::User)), "{name}");
+        assert_eq!(desk.step(), at_question(QuestionId::Identity), "{name}");
+        desk.next();
+        assert_eq!(desk.last().payload["identity"], json!({"kind": "tv", "id": 900_003}), "{name}");
+        assert_eq!(desk.comes(&show), to_the_window(), "{name}");
+    };
+    for (name, comes) in &NEWS[1..] {
+        let mut desk = Desk::opens("unknown");
+        pick(&mut desk);
+        let before = desk.page().body;
+        for _ in 0..2 {
+            assert_eq!(comes(&mut desk), [], "{name}");
+            assert_eq!(desk.last().request, own(), "{name}");
+            assert_eq!(desk.comes(&a_moment_later(&doc)), [], "{name}");
+            assert_eq!(desk.page().body, before, "{name}");
+        }
+        assert_eq!(desk.kinds(), ["review"; 3], "{name}");
+        goes_on(desk, name);
+    }
+    // The pick is a press too, and has an old document asked for again.
+    let mut desk = Desk::opens("unknown");
+    desk.reviews.hide();
+    desk.told(changes);
+    assert!(desk.reviews.opens_again(JOB));
+    pick(&mut desk);
+    assert_eq!((desk.kinds().len(), &desk.last().request), (2, &own()));
+    assert_eq!(desk.comes(&doc), []);
+    goes_on(desk, "the pick");
+    // "Answer" on the status page, where the page was left with the pick.
+    let mut desk = Desk::opens("unknown");
+    pick(&mut desk);
+    desk.press(Press::Later);
+    desk.told(changes);
+    desk.open(&doc);
+    assert_eq!((desk.kinds().len(), &desk.last().request), (2, &own()));
+    assert_eq!(desk.comes(&doc), []);
+    goes_on(desk, "Answer");
+    // The disc itself is a show's by now, whatever was picked.
+    let mut desk = Desk::opens("unknown");
+    pick(&mut desk);
+    desk.told(changes);
+    assert_eq!(desk.comes(&document("a-show")), [Wants::Leave(None)]);
+
+    // Next was pressed, and the page is left before the document is there. "Answer" asks for the same again.
+    let mut desk = Desk::opens("unknown");
+    pick(&mut desk);
+    desk.next();
+    desk.press(Press::Later);
+    desk.open(&doc);
+    assert_eq!(desk.kinds(), ["review"; 3]);
+    assert_eq!(desk.last().payload["identity"], json!({"kind": "tv", "id": 900_003}));
+    assert_eq!(desk.comes(&show), to_the_window());
+    // Next was pressed, and the page asks what is to be done with the copy. From then on it is about the show.
+    let mut desk = Desk::opens("unknown");
+    pick(&mut desk);
+    desk.next();
+    let asks = ReviewDoc { not_ripped: 2, ..show.clone() };
+    assert_eq!(desk.comes(&asks), []);
+    for (doc, wants) in [(&asks, vec![]), (&show, vec![Wants::Leave(None)])] {
+        desk.told(changes);
+        assert_eq!(desk.last().payload["identity"], json!({"kind": "tv", "id": 900_003}));
+        assert_eq!(desk.comes(doc), wants);
+    }
+}
+
 /// A search is answered when its question is not open any more.
 #[test]
 fn a_search_is_told_of_at_its_question() {

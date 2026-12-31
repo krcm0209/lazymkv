@@ -174,7 +174,7 @@ fn buttons_of(status: &Status) -> Vec<(String, PageButton)> {
     if let Some(next) = status.banner.as_ref().and_then(|banner| banner.next.as_ref()) {
         // Its label has the disc's title in it, which only its name shows here.
         let label = words::review::BUTTON_NEXT_DISC;
-        buttons.push((next.label(), PageButton { label, press: next.press(), main: false, waits: false }));
+        buttons.push((next.label(), PageButton { label, press: next.press(), main: false, waits: next.waits }));
     }
     for card in &status.cards {
         if let Body::Entries { entries, .. } = &card.body {
@@ -1699,6 +1699,36 @@ fn its_button_opens_the_next_disc(cx: &mut TestAppContext) {
     let sign = before.sign.title.clone();
     show(&mut cx, &page, before);
     assert_eq!(has_focus(&mut cx), part_of("Group", &sign, ""));
+}
+
+/// As the button in the card below does, which can be out of view.
+#[gpui_kit::test]
+fn its_button_says_that_its_press_waits(cx: &mut TestAppContext) {
+    start(cx);
+    let (_, after, _) = thanked();
+    let pressed = Rc::new(RefCell::new(0));
+    let counts = pressed.clone();
+    let (page, mut cx) = open_state(cx, (1280.0, 900.0), 100, after.clone(), move |_| *counts.borrow_mut() += 1);
+    for _ in 0..3 {
+        press(&mut cx, "tab");
+    }
+    press(&mut cx, "enter");
+    assert_eq!(pressed.take(), 1);
+    let mut waits = after.clone();
+    waits.banner.as_mut().and_then(|banner| banner.next.as_mut()).expect("another disc waits").waits = true;
+    show(&mut cx, &page, waits);
+    // It keeps the focus and takes no press.
+    let button = focused(&mut cx);
+    assert_eq!((button.label(), button.disabled()), (Some(words::BUTTON_ONE_MOMENT), Some(true)));
+    press(&mut cx, "enter");
+    press(&mut cx, "space");
+    click(&mut cx, words::BUTTON_ONE_MOMENT);
+    assert_eq!(pressed.take(), 0);
+    // The text window is there, and the button is what it was.
+    show(&mut cx, &page, after);
+    assert_ne!(focused(&mut cx).disabled(), Some(true));
+    press(&mut cx, "enter");
+    assert_eq!(pressed.take(), 1);
 }
 
 /// The window says that Help is shown now, and the session leaves the line out from then on.

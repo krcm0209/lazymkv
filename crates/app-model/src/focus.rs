@@ -265,7 +265,7 @@ mod tests {
     /// RP-R17: it comes when the page does, so it is read before the cards.
     #[test]
     fn the_banner_can_have_the_focus() {
-        let next = || NextDisc { job: "kettles".into(), title: "Seven Quiet Kettles".into() };
+        let next = || NextDisc { job: "kettles".into(), title: "Seven Quiet Kettles".into(), waits: false };
         let with = |next: Option<NextDisc>| {
             let banner = Some(Banner { text: "Thank you.".into(), next });
             Status { banner, ..sample("copying") }

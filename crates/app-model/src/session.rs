@@ -647,8 +647,9 @@ mod tests {
     };
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
     use lazymkv_core::keep::Key;
+    use lazymkv_core::refusal::RefusalCode;
     use lazymkv_core::review::ReviewReason;
-    use lazymkv_core::review_doc::{ReviewDoc, FOLDER_ID};
+    use lazymkv_core::review_doc::{ReviewDoc, ReviewWith, FOLDER_ID, IDENTITY_ID};
     use lazymkv_core::review_flow::DAMAGE_ID;
     use lazymkv_platform::{ConnectError, TaskState, TrayEvent, TrayIcon};
 
@@ -959,7 +960,7 @@ mod tests {
 
     /// The second of [`two_discs`].
     fn the_other() -> Option<NextDisc> {
-        Some(NextDisc { job: OTHER.into(), title: "the disc \"KETTLES\"".into() })
+        Some(NextDisc { job: OTHER.into(), title: "the disc \"KETTLES\"".into(), waits: false })
     }
 
     #[test]
@@ -2180,6 +2181,132 @@ mod tests {
         assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
     }
 
+    /// The page about `show` with "Try again": its document was refused, also the second time.
+    fn with_try_again(show: &ReviewDoc) -> App {
+        let refused = || Refused { message: "busy".into(), code: Some(RefusalCode::Busy), about: None };
+        let busy = |id| Incoming::Answer { id, result: Err(refused()) };
+        let mut app = App::holding(std::slice::from_ref(show));
+        let id = looks_at(&app.on(Event::Pressed(Press::Answer(show.job.clone()))));
+        assert_eq!(app.came(busy(id)), []);
+        let again: Vec<Command> = (0..3).flat_map(|_| app.on(Event::Tick)).collect();
+        assert_eq!(app.came(busy(asked_by_itself(&again))), [Command::ShowPage(Page::Review)]);
+        assert_eq!(app.on(Event::PageShown(Page::Review)), []);
+        assert!(app.review().and_then(|page| page.notice).is_some_and(|notice| notice.again));
+        app
+    }
+
+    /// The number of the one request among `commands`, which is for the job's own document, and the window shows no
+    /// other page for it.
+    fn asked_by_itself(commands: &[Command]) -> u64 {
+        assert!(!commands.iter().any(|command| matches!(command, Command::ShowPage(_))), "{commands:?}");
+        let mut requests = commands.iter().filter(|command| matches!(command, Command::Do(Do::Send { .. })));
+        let one = requests.next().filter(|_| requests.next().is_none()).expect("one request");
+        let (id, request) = sent(one);
+        assert!(matches!(request, Request::Review { with, .. } if with == ReviewWith::default()));
+        id
+    }
+
+    /// The document of `show` comes, which nobody waits for: the status page, and no text window. "Answer" stands there
+    /// and opens it.
+    fn leads_to_the_status(app: &mut App, id: u64, show: &ReviewDoc, name: &str) {
+        assert_eq!(app.came(answer(id, Ok(json!(show)))), [Command::ShowPage(Page::Status)], "{name}");
+        assert_eq!((app.review(), app.page().banner), (None, None), "{name}");
+        assert_eq!(app.on(Event::PageShown(Page::Status)), [], "{name}");
+        let press = Press::Answer(show.job.clone());
+        assert!(app.page().offers(&press), "{name}");
+        let commands = app.on(Event::Pressed(press));
+        let (id, _) = sent(commands.last().expect("a request"));
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(&show.job), Command::ShowPage(Page::Status)], "{name}");
+    }
+
+    /// RP-E62. The page stands there for hours, and the engine tells something of the disc.
+    #[test]
+    fn a_page_with_try_again_opens_no_text_window_by_itself() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        // The disc is taken out, which changes nothing that the page would show.
+        let mut app = with_try_again(&show);
+        let id = asked_by_itself(&app.job(held(&show)));
+        leads_to_the_status(&mut app, id, &show, "the disc was taken out");
+        let mut app = with_try_again(&show);
+        assert_eq!(asks_nothing(&app.lost()), []);
+        let id = asked_by_itself(&app.connects(all_well(), vec![held(&show)]));
+        leads_to_the_status(&mut app, id, &show, "a new connection");
+    }
+
+    /// RP-E62, for a disc that does not look like a show's.
+    #[test]
+    fn a_page_that_waited_for_the_engine_opens_no_text_window() {
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let nothing_known = JobSummary { review_reasons: vec![ReviewReason::IdentityUnknown], ..held(&show) };
+        let mut app = App::holding(&[]);
+        app.job(nothing_known.clone());
+        asked_of(&app.on(Event::Pressed(Press::Answer(OTHER.into()))));
+        assert_eq!(app.on(Event::PageShown(Page::Review)), []);
+        assert_eq!(app.review().expect("the page is open").body, review::Body::Wait);
+        assert_eq!(asks_nothing(&app.lost()), []);
+        let id = asked_by_itself(&app.connects(all_well(), vec![nothing_known]));
+        leads_to_the_status(&mut app, id, &show, "a new connection");
+    }
+
+    /// RP-E62. Next is what goes on with a show that is picked in the list.
+    #[test]
+    fn a_show_that_was_only_picked_stays_a_pick() {
+        let doc = two_discs()[1].clone();
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let news: [(&str, fn(&mut App, JobSummary) -> Vec<Command>); 2] = [
+            ("the job changed", |app, job| app.job(JobSummary { title: Some("Kettles".into()), ..job })),
+            ("a new connection", |app, job| {
+                assert_eq!(asks_nothing(&app.lost()), []);
+                app.connects(all_well(), vec![job])
+            }),
+        ];
+        for (name, comes) in news {
+            let mut app = App::reviewing(std::slice::from_ref(&doc));
+            let pick = review::Press::Choose { field: IDENTITY_ID.into(), word: "tv 900003".into() };
+            assert_eq!(app.does(pick), [], "{name}");
+            let before = app.review().expect("the page is open").body;
+            let id = asked_by_itself(&comes(&mut app, held(&doc)));
+            assert_eq!(app.came(answer(id, Ok(json!(doc)))), [], "{name}");
+            assert_eq!(app.review().expect("the page is open").body, before, "{name}");
+            let (id, request) = sent(&app.does(review::Press::Next)[0]);
+            let Request::Review { with, .. } = request else { panic!("{name}: {request:?}") };
+            assert_eq!(with.identity.map(|identity| identity.id), Some(900_003), "{name}");
+            let commands = app.came(answer(id, Ok(json!(show))));
+            assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)], "{name}");
+        }
+    }
+
+    /// What there is to do besides the timer and the log.
+    fn asks_nothing(commands: &[Command]) -> Vec<Command> {
+        let other = |command: &&Command| !matches!(command, Command::TickIn(_) | Command::Log(_) | Command::Link(_));
+        commands.iter().filter(other).cloned().collect()
+    }
+
+    /// RP-E58. The entry in the card below says it as well, and that can be out of view.
+    #[test]
+    fn the_way_to_the_next_disc_says_that_it_waits() {
+        let doc = document("nothing-asked");
+        let show = ReviewDoc { job: OTHER.into(), ..document("a-show") };
+        let mut app = App::reviewing(&[doc, show.clone()]);
+        assert_eq!(app.answers(), [Command::ShowPage(Page::Status)]);
+        let next = |app: &App| app.page().banner.and_then(|banner| banner.next).expect("another disc waits");
+        let before = next(&app);
+        assert!(!before.waits && before.label().starts_with("Answer the next one: "), "{before:?}");
+        let id = looks_at(&app.on(Event::Pressed(before.press())));
+        let now = next(&app);
+        assert_eq!((now.waits, now.label().as_str(), now.press()), (true, words::BUTTON_ONE_MOMENT, before.press()));
+        // The window opens, and the line stays with its button.
+        let commands = app.came(answer(id, Ok(json!(show))));
+        assert_eq!(commands, [text_window(OTHER), Command::ShowPage(Page::Status)]);
+        assert_eq!(next(&app), before);
+        // Another disc that is looked at is none of its business.
+        let third = ReviewDoc { job: "third".into(), ..show };
+        app.job(JobSummary { created_unix: at(20, 10), ..held(&third) });
+        looks_at(&app.on(Event::Pressed(Press::Answer(third.job))));
+        assert_eq!(next(&app), before);
+    }
+
     /// The window's own tests have this session, and nothing else shows them that it is right.
     #[test]
     fn the_session_of_the_samples_has_two_discs() {
@@ -2337,11 +2464,11 @@ mod tests {
         app.answers();
         assert_eq!(app.page().banner, thanks(the_other()));
         app.job(JobSummary { answered: true, ..held(&other) });
-        let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into() };
+        let the_third = NextDisc { job: THIRD.into(), title: "Seven Quiet Kettles".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(the_third)));
         // The title comes when the disc has one.
         app.job(JobSummary { title: Some("Winter at Tin Harbour".into()), review_reasons: Vec::new(), ..held(&other) });
-        let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into() };
+        let titled = NextDisc { job: OTHER.into(), title: "Winter at Tin Harbour".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(titled)));
         // Never the one that the line is about: where that asks something again, there is no line (RP-E56).
         app.job(held(&doc));
@@ -2362,7 +2489,7 @@ mod tests {
         assert_eq!(app.page().banner, thanks(None));
         // They were refused, so it waits again.
         app.came(answer(on_its_way, Err("a step is running")));
-        let next = NextDisc { job: first.job, title: "Seven Quiet Kettles".into() };
+        let next = NextDisc { job: first.job, title: "Seven Quiet Kettles".into(), waits: false };
         assert_eq!(app.page().banner, thanks(Some(next)));
     }
 

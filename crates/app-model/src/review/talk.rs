@@ -138,6 +138,8 @@ pub struct NextDisc {
     pub job: String,
     /// What the disc is called within a sentence.
     pub title: String,
+    /// Its button was pressed, and nothing has opened yet.
+    pub waits: bool,
 }
 
 impl NextDisc {
@@ -584,7 +586,7 @@ impl Reviews {
             (None, Some(plain)) => within_a_sentence(shown_text(&plain.about)),
             (None, None) => words::ASK_YOUR_DISC.to_string(),
         };
-        Some(NextDisc { job: job.id.clone(), title })
+        Some(NextDisc { job: job.id.clone(), title, waits: false })
     }
 }
 

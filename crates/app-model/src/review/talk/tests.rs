@@ -1443,7 +1443,7 @@ fn the_next_disc_is_offered() {
     // A movie that lazymkv is sure of has its title, and nobody is offered the only disc.
     desk.jobs.remove(2);
     desk.jobs.remove(0);
-    let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+    let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into(), waits: false });
     assert_eq!((desk.next_after(JOB), desk.next_after("job-2")), (next, None));
 }
 
@@ -1459,7 +1459,7 @@ fn news_that_ends_a_page_offers_the_next_disc() {
         desk.open(&doc);
         desk.comes(&doc);
         assert_eq!(desk.told(|job| job.state = change), left(text));
-        let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into() });
+        let next = Some(NextDisc { job: "job-2".into(), title: KETTLES.into(), waits: false });
         assert_eq!(desk.next_after(JOB), next);
     }
 }
