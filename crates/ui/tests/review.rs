@@ -999,6 +999,13 @@ fn in_a_narrow_window_a_new_question_begins_at_its_sign(cx: &mut TestAppContext)
     assert!(opened.is_at_the_top());
     opened.shows(Some(state("which_folder")));
     assert!(opened.is_at_the_top());
+    // Where the page is only a little longer than the window, it goes to its end. That is the carpet's, and the sign
+    // is still not at the top.
+    let content = f32::from(part(&mut opened.cx, "main").bottom());
+    let mut opened = Opened::at(cx, (640.0, content - 20.0), 100, state("which_folder"));
+    let [page, sign, carpet] = ["page", "sign", "carpet"].map(|name| part(&mut opened.cx, name));
+    assert!(f32::from(carpet.bottom() - page.bottom()).abs() <= 1.0, "{carpet:?} in {page:?}");
+    assert!(sign.top() - page.top() > px(7.0), "{sign:?} in {page:?}");
 }
 
 /// The page about a disc is a part of what waits for the user, and has no button of its own in the bar (RP-R2).

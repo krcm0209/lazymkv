@@ -820,41 +820,140 @@ fn the_windows_buttons_answer_to_the_mouse(cx: &mut TestAppContext) {
     }
 }
 
-/// The carpet gets the room that the rest of the page leaves. Where that is little it is lower, then it is gone, and
-/// the page scrolls for its content alone.
+/// The room that the window has left below what stands on the page, without the carpet, and how high the strip of
+/// carpet is then, both in pixels at 100%. Below zero the page is longer than the window.
+const CARPETS: [(f32, Option<f32>); 11] = [
+    (300.0, Some(112.0)),
+    (112.0, Some(112.0)),
+    (80.0, Some(80.0)),
+    (41.0, Some(41.0)),
+    (39.0, None),
+    (1.0, None),
+    (0.0, None),
+    (-1.0, Some(112.0)),
+    (-20.0, Some(112.0)),
+    (-100.0, Some(112.0)),
+    (-112.0, Some(112.0)),
+];
+
+/// Where what stands on the page ends, without the carpet, while the page is at its top.
+fn end_of_content(cx: &mut VisualTestContext) -> f32 {
+    f32::from(part(cx, "main").bottom())
+}
+
+/// Checks the page from its top and then at its end, in a window of this size. `content` is its
+/// [`end_of_content`], and `strip` how high its carpet has to be, in the window's pixels.
+fn has_carpet(
+    cx: &mut VisualTestContext,
+    (width, height): (f32, f32),
+    content: f32,
+    strip: Option<f32>,
+    at: &str,
+) {
+    let scrolls = content - height > 0.5;
+    let carpet = cx.debug_bounds("carpet");
+    assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
+    let check = |carpet: Option<Bounds<Pixels>>, bottom: f32| {
+        if let (Some(carpet), Some(strip)) = (carpet, strip) {
+            assert!((f32::from(carpet.size.height) - strip).abs() <= 1.0, "{at}: {carpet:?}, not {strip} px high");
+            assert!((f32::from(carpet.bottom()) - bottom).abs() <= 1.0, "{at}: {carpet:?} does not end at {bottom}");
+            assert_eq!((carpet.left(), carpet.right()), (px(0.0), px(width)), "{at}");
+        }
+    };
+    // At the bottom of the window, or right below what stands on a page that is longer than that.
+    check(carpet, if scrolls { content + strip.unwrap_or(0.0) } else { height });
+    // The carpet makes no page scroll that fits without it.
+    assert_eq!(cx.debug_bounds("thumb").is_some(), scrolls, "{at}: the scrollbar");
+    press(cx, "end");
+    // The last that is seen of a long page is the carpet's lower edge. A page that fits stays where it is.
+    check(cx.debug_bounds("carpet"), height);
+    let (end, expected) = (end_of_content(cx), if scrolls { height - strip.unwrap_or(0.0) } else { content });
+    assert!((end - expected).abs() <= 1.0, "{at}: the content ends at {end}, not {expected}");
+}
+
+/// A page that is longer than the window ends with the carpet. In a window that has room left below the page it gets
+/// that room. Where that is little it is lower, then it is gone.
 #[gpui_kit::test]
 fn the_carpet_never_makes_the_page_scroll(cx: &mut TestAppContext) {
     start(cx);
     for (width, text_percent) in [(1280.0, 100), (640.0, 200)] {
-        // How high the page is without its carpet, whatever the window's height is.
-        let mut any = open(cx, width, 700.0, text_percent, look(None));
-        let content = f32::from(any.debug_bounds("main").expect("the content").bottom());
-        // The room below that in the window and the strip's height, in pixels at 100%.
-        for (room, strip) in [
-            (300.0, Some(112.0)),
-            (112.0, Some(112.0)),
-            (80.0, Some(80.0)),
-            (41.0, Some(41.0)),
-            (39.0, None),
-            (0.0, None),
-            (-100.0, None),
-        ] {
-            let factor = text_percent as f32 / 100.0;
+        // The same whatever the window's height is.
+        let content = end_of_content(&mut open(cx, width, 700.0, text_percent, look(None)));
+        let factor = text_percent as f32 / 100.0;
+        for (room, strip) in CARPETS {
             let height = content + room * factor;
-            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
             let mut cx = open(cx, width, height, text_percent, look(None));
-            let carpet = cx.debug_bounds("carpet");
-            assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
-            if let (Some(carpet), Some(strip)) = (carpet, strip) {
-                assert!((f32::from(carpet.size.height) - strip * factor).abs() <= 1.0, "{at}: {carpet:?}");
-                assert!((f32::from(carpet.bottom()) - height).abs() <= 1.0, "{at}: {carpet:?}");
-                assert_eq!((carpet.left(), carpet.right()), (px(0.0), px(width)), "{at}");
-            }
-            // As far down as the page goes: not at all where the content fits, else to the content's end.
-            press(&mut cx, "end");
-            let end = f32::from(cx.debug_bounds("main").expect("the content").bottom());
-            assert!((end - content.min(height)).abs() <= 1.0, "{at}: {end}, not {}", content.min(height));
+            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
+            has_carpet(&mut cx, (width, height), content, strip.map(|strip| strip * factor), &at);
         }
+    }
+}
+
+/// The carpet itself makes a long page longer. If that counted, the strip could come and go with each drawing.
+#[gpui_kit::test]
+fn the_carpet_stays_as_it_is_when_the_page_is_drawn_again(cx: &mut TestAppContext) {
+    start(cx);
+    let content = end_of_content(&mut open(cx, 1280.0, 700.0, 100, look(None)));
+    // The room below the content, whether there is a strip, and whether the page scrolls. Half a pixel is one of the
+    // screen here, which is what the rounding can add.
+    for (room, strip, scrolls) in [
+        (-1.0, true, true),
+        (-0.5, false, false),
+        (0.0, false, false),
+        (0.5, false, false),
+        (39.5, false, false),
+        (40.0, true, false),
+        (111.5, true, false),
+        (112.5, true, false),
+    ] {
+        let mut cx = open(cx, 1280.0, content + room, 100, look(None));
+        let parts = |cx: &mut VisualTestContext| ["carpet", "main", "thumb"].map(|part| cx.debug_bounds(part));
+        // From its top and at its end.
+        for key in ["home", "end"] {
+            press(&mut cx, key);
+            let first = parts(&mut cx);
+            assert_eq!((first[0].is_some(), first[2].is_some()), (strip, scrolls), "{room} px of room, {key}");
+            for _ in 0..5 {
+                draw(&mut cx);
+                assert_eq!(parts(&mut cx), first, "{room} px of room, {key}");
+            }
+        }
+    }
+}
+
+/// One window that is made lower step by step, from much room below the page to a page that is longer than the window,
+/// and then higher again.
+#[gpui_kit::test]
+fn the_carpet_goes_by_the_windows_height(cx: &mut TestAppContext) {
+    start(cx);
+    let width = 1280.0;
+    let mut cx = open(cx, width, 700.0, 100, look(None));
+    let content = end_of_content(&mut cx);
+    for (step, (room, strip)) in CARPETS.into_iter().chain(CARPETS.into_iter().rev()).enumerate() {
+        let height = content + room;
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(&mut cx);
+        has_carpet(&mut cx, (width, height), content, strip, &format!("step {step}, {room} px of room"));
+        press(&mut cx, "home");
+    }
+}
+
+/// The page of Help is much shorter than that of the status.
+#[gpui_kit::test]
+fn the_page_of_help_has_the_carpet_too(cx: &mut TestAppContext) {
+    start(cx);
+    let width = 1280.0;
+    let mut cx = open(cx, width, 700.0, 100, look(None));
+    cx.update(|window, cx| window.click(words::PAGE_HELP, cx));
+    draw(&mut cx);
+    assert!(sees(&mut cx, words::HELP_TEXT));
+    let content = end_of_content(&mut cx);
+    for (room, strip) in [(200.0, Some(112.0)), (60.0, Some(60.0)), (20.0, None), (-20.0, Some(112.0))] {
+        let height = content + room;
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(&mut cx);
+        has_carpet(&mut cx, (width, height), content, strip, &format!("{room} px of room"));
+        press(&mut cx, "home");
     }
 }
 
@@ -892,8 +991,10 @@ fn the_keyboard_scrolls_the_page(cx: &mut TestAppContext) {
     assert!(sees(&mut cx, words::PAGE_HELP) && !sees(&mut cx, LAST_TEXT));
     press(&mut cx, "end");
     assert!(!sees(&mut cx, words::PAGE_HELP));
-    let main = cx.debug_bounds("main").expect("the content");
-    assert!((f32::from(main.bottom()) - 480.0).abs() < 1.0, "{main:?}");
+    // The page's end is that of the carpet, which stands right below the content.
+    let (main, carpet) = (part(&mut cx, "main"), part(&mut cx, "carpet"));
+    assert!((f32::from(carpet.bottom()) - 480.0).abs() < 1.0, "{carpet:?}");
+    assert!(f32::from(carpet.top() - main.bottom()).abs() < 1.0, "{main:?} and {carpet:?}");
     // A button that gets the focus comes back into view, all of it.
     press(&mut cx, "tab");
     let (bounds, bar) = (focused(&mut cx).bounds(), part(&mut cx, "bar"));
