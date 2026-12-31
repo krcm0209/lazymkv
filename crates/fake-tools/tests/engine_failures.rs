@@ -14,7 +14,7 @@ use common::{
     change_answer, dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point,
     limits, lose_at_spawn, Client, WAIT,
 };
-use lazymkv_core::ipc::Reply;
+use lazymkv_core::ipc::{Reply, MAKEMKV_STAYS, SHARE_HOLDS_A_FILE};
 use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
 use lazymkv_core::plan::{staging_bytes_needed, Mode};
 use lazymkv_core::record::{JobRecord, TuningCopy};
@@ -299,6 +299,31 @@ fn a_silent_scan_is_retried_once_and_the_job_goes_on() {
     h.settle();
     let retry = format!("scan.txt: {SCAN_SILENT}; the drives are listed and the disc scanned once more");
     assert_eq!(job_log(&h, &id).matches(&retry).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// T35-R31, T35-R32: a silent scan that Windows cannot end. A second scan would be refused while the old one is there,
+/// so the job waits for its end and does not fail; then the disc is scanned again and filed.
+#[test]
+fn a_scan_that_windows_cannot_end_makes_the_job_wait() {
+    let (h, mut c) = watched("movie-direct-scan-hang", limits(|limits| {
+        limits.no_line = floor();
+        limits.kill_wait = STALL;
+    }));
+    let stuck = h.cannot_end(&["info", "disc:0"]);
+    let host = h.host().clone();
+    h.on_spawn(&["info", "disc:0"], move || host.set_running(vec!["makemkvcon64.exe".to_string()]));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    assert_eq!(h.record(&id).message, Some(format!("{SCAN_SILENT}; {MAKEMKV_STAYS}")));
+    let log = job_log(&h, &id);
+    assert!(log.contains("ended scan.txt: exit none after ") && log.contains("; it could not be ended"), "{log}");
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    stuck.free();
+    h.host().set_running(Vec::new());
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
 }
 
 /// Rewrites the stand-in's scenario `name` in the tools folder with `change` made to its responses. The engine may be
@@ -1931,6 +1956,136 @@ fn a_share_dropped_mid_rip_and_back_files_with_no_command() {
     assert_eq!(events_of(&h, &id), expected);
 }
 
+/// The text of the job's last notification.
+fn last_text(h: &Harness, id: &str) -> String {
+    h.notifications().into_iter().filter(|n| n.job_id.as_deref() == Some(id)).last().expect("a notification").message
+}
+
+/// T35-R31 to T35-R34: the staging share drops mid-rip, and Windows cannot end the `makemkvcon` that writes to it. The
+/// job waits for the share all the same and says what helps. While that `makemkvcon` is still there when the share is
+/// back, the job waits for its end, looked at every minute or two, with no message repeated, over a restart of the
+/// engine too. Once the PC was restarted, the title is ripped again and the job is filed.
+#[test]
+fn a_rip_that_windows_cannot_end_waits_and_goes_on_after_the_restart_of_the_pc() {
+    let (h, mut c) = watched("movie-direct-rip-stall", limits(|limits| {
+        limits.stall = STALL;
+        limits.kill_wait = STALL;
+    }));
+    let staging = root(h.staging());
+    let stuck = h.cannot_end(&["mkv", "disc:0", KEY]);
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    assert!(stuck.killed());
+    assert_eq!(h.record(&id).state, State::AwaitingShare { return_to: Box::new(State::Ripping) });
+    assert_eq!(h.record(&id).message, Some(format!("{RIP_SHARE_LOST}; {MAKEMKV_STAYS}")));
+    let log = job_log(&h, &id);
+    let ended = log.lines().find(|line| line.contains("ended t00-00800/rip.txt: exit none after ")).expect(&log);
+    assert!(ended.ends_with(" ms; it could not be ended and still runs"), "{ended}");
+    assert!(last_text(&h, &id).contains("restart the ripping PC"), "{}", last_text(&h, &id));
+
+    // The share is back, and Windows still lists the old process, which holds a file in the title's folder: a folder
+    // that cannot be emptied, as the regular file in its place here.
+    h.host().set_running(vec!["makemkvcon64.exe".to_string()]);
+    let held = h.staging().join(&id).join("rip").join(KEY);
+    fs::remove_dir_all(&held).unwrap();
+    fs::write(&held, b"held by the first rip").unwrap();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    updates_until(&mut c, "AwaitingTool");
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Ripping) });
+    assert_eq!(h.record(&id).message.as_deref(), Some("another MakeMKV process is running: makemkvcon64.exe"));
+    assert!(last_text(&h, &id).contains("restart the ripping PC"), "{}", last_text(&h, &id));
+    let expected = [
+        NotifyEvent::Waiting { reason: WaitReason::Share },
+        NotifyEvent::Resumed,
+        NotifyEvent::Waiting { reason: WaitReason::Tool },
+    ];
+    assert_eq!(events_of(&h, &id), expected);
+
+    // It returned once already, so the next check takes twice as long (T35-R19). The checks change nothing.
+    let lines = h.transitions(&id).len();
+    assert_eq!(h.timers().pending(), vec![2 * SHARE_CHECK_MINUTES]);
+    h.timers().fire_lasting(2 * SHARE_CHECK_MINUTES);
+    armed_again(&h, &[2 * SHARE_CHECK_MINUTES]);
+    assert_eq!((h.state_of(&id).as_str(), h.transitions(&id).len()), ("AwaitingTool", lines));
+
+    // The engine alone starts again: the old process is still there.
+    h.restart();
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingTool");
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    armed_again(&h, &[SHARE_CHECK_MINUTES]);
+    assert_eq!((h.state_of(&id).as_str(), rips(&h)), ("AwaitingTool", 1));
+
+    // The PC starts again: nothing of the old process is left.
+    stuck.free();
+    h.host().set_running(Vec::new());
+    fs::remove_file(&held).unwrap();
+    h.restart();
+    h.settle();
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    h.settle();
+    assert_eq!(rips(&h), 2);
+    let expected = [
+        NotifyEvent::Waiting { reason: WaitReason::Share },
+        NotifyEvent::Resumed,
+        NotifyEvent::Waiting { reason: WaitReason::Tool },
+        NotifyEvent::Resumed,
+        NotifyEvent::DiscDone,
+        NotifyEvent::Filed,
+    ];
+    assert_eq!(events_of(&h, &id), expected);
+}
+
+/// T35-R34: a job that waits for the share after such a rip survives the restart of the PC, and rips again.
+#[test]
+fn a_job_that_waits_for_the_share_after_such_a_rip_rips_again_after_a_restart() {
+    let (h, mut c) = watched("movie-direct-rip-stall", limits(|limits| {
+        limits.stall = STALL;
+        limits.kill_wait = STALL;
+    }));
+    let staging = root(h.staging());
+    let stuck = h.cannot_end(&["mkv", "disc:0", KEY]);
+    let loss = lose_at_spawn(&h, &["mkv", "disc:0", KEY]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let id = id_of(&updates_until(&mut c, "AwaitingShare")[0]);
+    h.settle();
+    stuck.free();
+    h.shares().set_reach(&staging, Reach::Reachable);
+    h.restart();
+    h.settle();
+    assert_eq!(h.state_of(&id), "AwaitingShare");
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    h.wait("Filed", |h| h.state_of(&id) == "Filed");
+    assert_eq!(rips(&h), 2);
+}
+
+/// T35-R32: a drive listing that Windows cannot end keeps the drive as such a rip does, so the job waits for its end
+/// and does not fail. The next listing is refused while the old one is there.
+#[test]
+fn a_drive_listing_that_windows_cannot_end_makes_the_job_wait() {
+    let (h, mut c) = watched("movie-direct-listing-hang", limits(|limits| {
+        limits.no_line = floor();
+        limits.kill_wait = STALL;
+    }));
+    let _stuck = h.cannot_end(&["info", "disc:9999"]);
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    let message = h.record(&id).message.unwrap();
+    assert!(message.ends_with(&format!("; {MAKEMKV_STAYS}")), "{message}");
+    assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
+    assert!(last_text(&h, &id).contains("restart the ripping PC"), "{}", last_text(&h, &id));
+}
+
 /// Design part 9.5 (T35-R22, T35-R25): a job short of room before its rip takes the rip of the one filed job and is
 /// filed, never waiting for space. The staging root reads 1 byte free at the new job's first check and enough after
 /// the filed rip went.
@@ -2031,6 +2186,31 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
         NotifyEvent::Filed,
     ];
     assert_eq!(events_of(&h, &id), expected);
+}
+
+/// T35-R31: an `ffmpeg` that Windows cannot end is left running after the same limit, so its job waits for the share
+/// as any stalled remux does, and job.log says that it still runs.
+#[test]
+fn a_remux_that_windows_cannot_end_waits_for_the_share() {
+    let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| {
+        limits.no_line = floor();
+        limits.kill_wait = STALL;
+    }));
+    the_remux_hangs_once(&h);
+    let library = root(h.library());
+    let stuck = h.cannot_end(&common::REMUX);
+    let loss = lose_at_spawn(&h, &common::REMUX);
+    insert(&h);
+    loss.lose(&h, &library);
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
+    let failed = Event::RemuxFailed { failure: SHARE_LOST };
+    let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+    assert!(stuck.killed());
+    assert!(job_log(&h, &id).contains("; it could not be ended and still runs"), "{}", job_log(&h, &id));
+    stuck.free();
+    h.shares().set_reach(&library, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
 }
 
 /// Spec 10.2 and 10.4, design part 9.2 (T35-R8): a disc whose one title fails with read errors marks the drive, is
@@ -2167,6 +2347,69 @@ fn a_listing_that_keeps_not_answering_is_checked_half_as_often_each_time() {
     assert_eq!(fired, [m, 2 * m, 4 * m, 8 * m]);
     assert_eq!(h.timers().pending(), vec![16 * m]);
     gate.release();
+}
+
+// ---- A staging folder that the share does not let go of (T35-R36) ----
+
+/// T35-R36: the share answers everything but the deletion of the file that an earlier rip left. RipTitle gives the
+/// deletion up after the share limit, so the job waits in AwaitingShare and its message says why. No rip starts while
+/// that deletion runs, however often the job comes back: it would lose its file to it. Once the share lets go, the
+/// job rips and is filed.
+#[test]
+fn a_title_folder_that_the_share_holds_waits_and_rips_once_it_is_free() {
+    let h = harness();
+    h.set_share_limit(SHARE_LIMIT);
+    h.restart();
+    let gate = h.shares().stall_deletions(&root(h.staging()));
+    let mut c = Client::open(&h);
+    c.snapshot();
+    insert(&h);
+    let id = id_of(&updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"])[0]);
+    h.settle();
+    let folder = h.staging().join(&id).join("rip").join(KEY);
+    let message = format!("{} did not answer within 0.3 s; {SHARE_HOLDS_A_FILE}", folder.display());
+    let waits = |h: &Harness| {
+        let record = h.record(&id);
+        assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Ripping) }, "{:?}", record.message);
+        assert_eq!(record.message.as_deref(), Some(message.as_str()));
+        assert_eq!((rips(h), h.shares().deletions(&folder)), (0, 1));
+    };
+    waits(&h);
+    let text = last_text(&h, &id);
+    assert!(text.contains("the network storage holds on to an old file of this disc"), "{text}");
+    assert!(text.ends_with(&format!("Details: {message}")), "the folder to delete is not named: {text}");
+
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    c.until_state(Some(&id), "Ripping");
+    c.until_state(Some(&id), "AwaitingShare");
+    h.wait("the next timed check's timer", |h| h.timers().pending().len() == 1);
+    h.settle();
+    waits(&h);
+
+    gate.release();
+    h.timers().fire_lasting(2 * SHARE_CHECK_MINUTES);
+    updates_until(&mut c, "Filed");
+    assert_eq!(rips(&h), 1);
+}
+
+/// T35-R36: a share that does not answer at all by then is a lost share, as before.
+#[test]
+fn a_title_folder_on_a_share_that_is_gone_is_a_lost_share() {
+    let h = harness();
+    h.set_share_limit(SHARE_LIMIT);
+    h.restart();
+    let staging = root(h.staging());
+    let gate = h.shares().stall_deletions(&staging);
+    let mut c = Client::open(&h);
+    c.snapshot();
+    insert(&h);
+    assert!(gate.wait_for_caller(Duration::from_secs(20) * ci_factor()));
+    h.shares().set_reach(&staging, Reach::Unreachable("cable out".to_string()));
+    let id = id_of(&updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"])[0]);
+    h.settle();
+    assert_eq!(last_event(&h, &id), Some(Event::TitleRipFailed { failure: SHARE_LOST }));
+    let message = h.record(&id).message.unwrap();
+    assert!(message.contains(" did not answer within 0.3 s; ") && !message.contains(SHARE_HOLDS_A_FILE), "{message}");
 }
 
 /// A machine that stands still while a tool runs lets the tool's clocks run on: on 2026-12-27 a shared Windows runner

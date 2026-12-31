@@ -35,6 +35,24 @@ pub const HISTORY_PAGE: usize = 50;
 /// The message of a job the owner cancelled (design part 9.3), also the drivers' message for a run the cancel killed.
 /// Def: T7. Use: T13, T14, T22, T23, T26.
 pub const CANCELLED: &str = "cancelled by the owner";
+/// How the refusal of a MakeMKV run begins while another MakeMKV is there (S55); the name of its process follows. A
+/// job's message holds it while the job waits for that process to end, and the engine's and the app's words know the
+/// case by it (T35-R32, T35-R33).
+pub const MAKEMKV_RUNS: &str = "another MakeMKV process is running";
+/// What the message of a MakeMKV run ends in whose `makemkvcon` was killed and is still there (T35-R31): Windows cannot
+/// end a process while one of its threads is stuck in a write to a share that is gone or in a call to a drive. The
+/// engine's words know the case by it.
+pub const MAKEMKV_STAYS: &str = "makemkvcon could not be ended and still runs";
+/// What the message of a step ends in that could not empty a folder on staging, though the share answers (T35-R36): the
+/// share holds a file in it, as after a rip that was cut off. The engine's words know the case by it.
+pub const SHARE_HOLDS_A_FILE: &str = "the share answers, but holds a file in that folder";
+
+/// Whether `message`, of a job in AwaitingTool, says that the job waits for a `makemkvcon` to end, and not for a
+/// program that is missing or too old (T35-R32). Def: T35-R32. Use: the engine's words and timed checks, the app's
+/// words.
+pub fn waits_for_makemkv_to_end(message: Option<&str>) -> bool {
+    message.is_some_and(|message| message.contains(MAKEMKV_RUNS) || message.contains(MAKEMKV_STAYS))
+}
 /// The reply to a request that comes while a forced shutdown waits for its steps (design part 3.8). Def: T26. Use: T26,
 /// `lazymkvctl setup stop`, which knows the answer by these words. A new version's Setup asks the engine that is
 /// installed, so they must stay as they are.

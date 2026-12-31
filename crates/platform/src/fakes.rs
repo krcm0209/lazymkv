@@ -421,6 +421,10 @@ struct SharesState {
     stalls: BTreeMap<String, Gate>,
     /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
     listing_stalls: BTreeMap<String, Gate>,
+    /// Each root whose bounded deletions `stall_deletions` holds, with its gate. Def: T35-R36.
+    deletion_stalls: BTreeMap<String, Gate>,
+    /// The `before_deleting` calls of each folder, counted at entry, before a stall. Def: T35-R36.
+    deletions: BTreeMap<PathBuf, usize>,
     /// The `before_listing` calls of each folder, counted at entry, before a stall. Def: LF-T3.
     listings: BTreeMap<PathBuf, usize>,
     access: BTreeMap<String, &'static str>,
@@ -530,6 +534,21 @@ impl FakeShares {
         let gate = Gate::default();
         lock(&self.state).listing_stalls.insert(root.to_string(), Arc::clone(&gate));
         StallGate { gate }
+    }
+
+    /// Makes every bounded deletion of a folder under `root` (`before_deleting`) block until the returned gate is
+    /// released or dropped, while everything else of `root` still answers, as a share does that holds one file. A
+    /// later `stall_deletions` of the same root puts a new gate in place. Def: T35-R36. Use: the same.
+    pub fn stall_deletions(&self, root: &str) -> StallGate {
+        let gate = Gate::default();
+        lock(&self.state).deletion_stalls.insert(root.to_string(), Arc::clone(&gate));
+        StallGate { gate }
+    }
+
+    /// How many times `before_deleting(dir)` was called for exactly this folder, each counted as the call came in,
+    /// before a stall held it. Def: T35-R36. Use: the same.
+    pub fn deletions(&self, dir: &Path) -> usize {
+        lock(&self.state).deletions.get(dir).copied().unwrap_or(0)
     }
 
     /// Sets what `access(root)` reports (design part 7.1's job.log line); while `set_reach(root, Unreachable(..))`
@@ -765,6 +784,15 @@ impl ShareConnector for FakeShares {
         let gate = lock(&self.state).listing_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| {
             Arc::clone(gate)
         });
+        wait_open(gate);
+    }
+
+    fn before_deleting(&self, dir: &Path) {
+        let gate = {
+            let mut state = lock(&self.state);
+            *state.deletions.entry(dir.to_path_buf()).or_default() += 1;
+            state.deletion_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| Arc::clone(gate))
+        };
         wait_open(gate);
     }
 }

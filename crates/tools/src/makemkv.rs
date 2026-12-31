@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lazymkv_core::disc::TitleSource;
-use lazymkv_core::ipc::CANCELLED;
+use lazymkv_core::ipc::{CANCELLED, MAKEMKV_RUNS, MAKEMKV_STAYS};
 use lazymkv_core::job::{classify_title_failure, Failure, FailureClass, OutputCause};
 use lazymkv_core::robot::{self, lines::{Call, LineEvent, LineReader, RunSummary}};
 use lazymkv_platform::{did_not_answer, within, Host, SHARE_CALL_LIMIT};
@@ -179,8 +179,9 @@ pub enum ScanOutcome {
 /// fails as `Unknown` with `SCAN_SILENT` (T35-R9, T35-E5). Every call writes `out` from the start (S58). A message the
 /// table of message classes names gives `Failed` with its class and text (T35-R4), `MSG:1009` gives
 /// `ProfileRejected`, and a scan without `MSG:5011` and a `TCOUNT` line fails whatever its exit code; after
-/// `MSG:3032` that failure's message starts with `WRONG_REGION`. A copy is scanned by the same rules (T36-R12). Def:
-/// T13; T36-5 adds `source`. Use: T23.
+/// `MSG:3032` that failure's message starts with `WRONG_REGION`. A failed scan whose `makemkvcon` could not be ended
+/// makes the job wait for its end instead, since it keeps the drive (T35-R32). A copy is scanned by the same rules
+/// (T36-R12). Def: T13; T36-5 adds `source`. Use: T23.
 pub fn scan(
     ctx: &ToolCtx,
     program: &Path,
@@ -193,9 +194,9 @@ pub fn scan(
     let ran = run_makemkv(ctx, program, &args, out, Some(ctx.limits.scan), Call::Scan, None);
     let (run, summary, kill, _) = match ran {
         Ok(ran) => ran,
-        Err(error) => return busy_message(error).map(|message| failed(UNKNOWN, &message)),
+        Err(error) => return refused(error).map(|(failure, message)| failed(failure, &message)),
     };
-    Ok(match kill {
+    let outcome = match kill {
         Kill::Limit => failed(UNKNOWN, SCAN_PAST_LIMIT),
         Kill::NoLine => failed(UNKNOWN, SCAN_SILENT),
         // T35-R7: a scan the exit wait killed stays `Unknown`; it wrote nothing to staging.
@@ -205,6 +206,12 @@ pub fn scan(
         Kill::None | Kill::LineKill | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {
             scan_outcome(&run, summary, kill)
         }
+    };
+    Ok(match outcome {
+        ScanOutcome::Failed { message, .. } if stays(&run, kill) => {
+            failed(WAITS_FOR_THE_END, &with_the_process(message, &run, kill))
+        }
+        outcome => outcome,
     })
 }
 
@@ -327,12 +334,17 @@ pub fn rip(
     let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, call, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
-            let message = busy_message(error)?;
-            let outcome = RipOutcome::Failed { failure: UNKNOWN, message };
+            let (failure, message) = refused(error)?;
+            let outcome = RipOutcome::Failed { failure, message };
             return Ok(RipRun { outcome, run: unstarted(ctx), summary: RunSummary::default() });
         }
     };
-    let outcome = rip_outcome(&run, &summary, kill, dir, watch.staging);
+    let outcome = match rip_outcome(&run, &summary, kill, dir, watch.staging) {
+        RipOutcome::Failed { failure, message } => {
+            RipOutcome::Failed { failure, message: with_the_process(message, &run, kill) }
+        }
+        outcome => outcome,
+    };
     Ok(RipRun { outcome, run, summary })
 }
 
@@ -345,6 +357,7 @@ fn unstarted(ctx: &ToolCtx) -> RunResult {
         started_unix: ctx.host.now_unix(),
         timed_out: false,
         cancelled: ctx.cancel.is_cancelled(),
+        left_running: false,
         stdout: Vec::new(),
     }
 }
@@ -395,12 +408,17 @@ pub fn copy(
     let (run, summary, kill, _) = match run_makemkv(ctx, program, &args, out, None, Call::Backup, Some(watch)) {
         Ok(ran) => ran,
         Err(error) => {
-            let message = busy_message(error)?;
-            let outcome = CopyOutcome::Failed { failure: UNKNOWN, message };
+            let (failure, message) = refused(error)?;
+            let outcome = CopyOutcome::Failed { failure, message };
             return Ok(CopyRun { outcome, run: unstarted(ctx), summary: RunSummary::default() });
         }
     };
-    let outcome = copy_outcome(&run, &summary, kill, watch.staging);
+    let outcome = match copy_outcome(&run, &summary, kill, watch.staging) {
+        CopyOutcome::Failed { failure, message } => {
+            CopyOutcome::Failed { failure, message: with_the_process(message, &run, kill) }
+        }
+        outcome => outcome,
+    };
     Ok(CopyRun { outcome, run, summary })
 }
 
@@ -761,7 +779,7 @@ struct Busy {
 
 impl fmt::Display for Busy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "another MakeMKV process is running: {}", self.name)
+        write!(f, "{MAKEMKV_RUNS}: {}", self.name)
     }
 }
 
@@ -773,11 +791,49 @@ pub fn busy_with(error: &io::Error) -> Option<BusyWith> {
     error.get_ref()?.downcast_ref::<Busy>().map(|busy| busy.with)
 }
 
-/// S55's message when `error` is the busy refusal, else `error` itself.
-fn busy_message(error: io::Error) -> io::Result<String> {
+impl Busy {
+    /// The refusal as a failure with its message. A `makemkvcon` ends by itself, or with the restart of the PC when
+    /// Windows cannot end it, so the job waits for that as it waits for a missing one, and goes on by itself. An open
+    /// window can stay open for days, so it stays a failure that names it (T35-R32).
+    fn failure(&self) -> (Failure, String) {
+        let failure = match self.with {
+            BusyWith::Window => UNKNOWN,
+            BusyWith::CommandLine => WAITS_FOR_THE_END,
+        };
+        (failure, self.to_string())
+    }
+}
+
+/// S55's refusal as a failure with its message when `error` is that, else `error` itself. Def: T35-R32. Use: the
+/// drivers and the engine's drive listing.
+pub fn refused(error: io::Error) -> io::Result<(Failure, String)> {
     match error.get_ref().and_then(|inner| inner.downcast_ref::<Busy>()) {
-        Some(busy) => Ok(busy.to_string()),
+        Some(busy) => Ok(busy.failure()),
         None => Err(error),
+    }
+}
+
+/// The failure a call would be refused with now, None when no MakeMKV runs. A step asks before it touches a file that
+/// an old `makemkvcon` may hold; its window can be open beside that one. Def: T35-R32. Use: the engine's steps.
+pub fn makemkv_runs(host: &dyn Host) -> Option<(Failure, String)> {
+    makemkv_among(host.running_processes()).map(|busy| busy.failure())
+}
+
+/// The failure that makes a job wait until a `makemkvcon` that runs has ended (T35-R32).
+const WAITS_FOR_THE_END: Failure = Failure { class: FailureClass::ToolMissing, output: None };
+
+/// Whether the `makemkvcon` of a run that was killed for `kill` is still there. A cancelled run counts as ended: it
+/// keeps its own words, by which the app knows it.
+fn stays(run: &RunResult, kill: Kill) -> bool {
+    run.left_running && kill != Kill::Cancel
+}
+
+/// `message` of a run that failed, with `; ` and `MAKEMKV_STAYS` when its `makemkvcon` is still there (T35-R31).
+fn with_the_process(message: String, run: &RunResult, kill: Kill) -> String {
+    if stays(run, kill) {
+        format!("{message}; {MAKEMKV_STAYS}")
+    } else {
+        message
     }
 }
 
@@ -1282,6 +1338,7 @@ mod tests {
             started_unix: 0,
             timed_out: false,
             cancelled: false,
+            left_running: false,
             stdout: Vec::new(),
         };
         let text = "the drive cannot read this disc".to_string();
@@ -1306,6 +1363,7 @@ mod tests {
             started_unix: 0,
             timed_out: true,
             cancelled: false,
+            left_running: false,
             stdout: Vec::new(),
         }
     }
@@ -1393,6 +1451,7 @@ mod tests {
             started_unix: 0,
             timed_out: false,
             cancelled: false,
+            left_running: false,
             stdout: Vec::new(),
         };
         let summary = RunSummary { title_failed: true, write_error: true, ..RunSummary::default() };
@@ -1426,6 +1485,7 @@ mod tests {
             started_unix: 0,
             timed_out: false,
             cancelled: false,
+            left_running: false,
             stdout: Vec::new(),
         }
     }

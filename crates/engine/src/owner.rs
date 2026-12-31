@@ -26,9 +26,10 @@ use lazymkv_core::decision::{disposition, Disposition, FileDecision};
 use lazymkv_core::disc::{disc, Disc};
 use lazymkv_core::ipc::{
     error_line, is_checked_value, is_secret_name, job_summary, push_line, reply_error, reply_ok, share_credential,
-    ChannelResult, ClientKind, DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo, JobSummary, JobUpdate,
-    Notification, OutputStream, Overview, Plain, Progress, Push, Request, SelfTest, SelfTestCheck, Snapshot, StopReason,
-    Stopping, Tried, CANCELLED, SECRET_NAMES, STOPPING, WEBHOOK_SECRETS,
+    waits_for_makemkv_to_end, ChannelResult, ClientKind, DiscPlace, DiscWaiting, DriveState, DriveSummary, EngineInfo,
+    JobSummary, JobUpdate, Notification, OutputStream, Overview, Plain, Progress, Push, Request, SelfTest,
+    SelfTestCheck, Snapshot, StopReason, Stopping, Tried, CANCELLED, SECRET_NAMES, SHARE_HOLDS_A_FILE, STOPPING,
+    WEBHOOK_SECRETS,
 };
 use lazymkv_core::job::{
     job_id, job_lookup, new_job, reduce, Action, Event, FailureClass, Held, JobLookup, NotifyEvent, State, Tool,
@@ -2149,6 +2150,24 @@ fn wait_check_minutes(state: &State) -> Option<u32> {
         State::AwaitingSpace { .. } => Some(SPACE_CHECK_MINUTES),
         State::AwaitingTool { .. } | State::AwaitingMakeMkv { .. } => Some(TOOL_CHECK_MINUTES),
         _ => None,
+    }
+}
+
+/// Whether `record` waits because something hung, so that its sentence may say to restart the PC or the storage. Def:
+/// T35-R33.
+fn asks_for_a_restart(record: &JobRecord) -> bool {
+    let message = record.message.as_deref();
+    let held = message.is_some_and(|message| message.contains(SHARE_HOLDS_A_FILE));
+    record.state.is_waiting() && (held || waits_for_makemkv_to_end(message))
+}
+
+/// The period of `record`'s timed check: its state's, but a job that waits for a `makemkvcon` to end is looked at as
+/// often as one that waits for the share (T35-R32). It mostly ends soon after the share is back, and while it runs the
+/// check starts no MakeMKV.
+fn record_check_minutes(record: &JobRecord) -> Option<u32> {
+    match record.state {
+        State::AwaitingTool { .. } if waits_for_makemkv_to_end(record.message.as_deref()) => Some(SHARE_CHECK_MINUTES),
+        _ => wait_check_minutes(&record.state),
     }
 }
 
@@ -4314,7 +4333,7 @@ impl Owner {
     ///   job gets nothing, since it can be retried or approved again, except an AwaitingLookup job's LookupPending,
     ///   LookupAnswered or EngineRestart, whose loss would end its hourly timer chain, and an AwaitingMakeMkv job's
     ///   MakeMkvChanged, whose change MakeMKV's state has already recorded (review round 1 of pull request 3, R27):
-    ///   those are kept as well.
+    ///   those are kept as well. A job whose sentence was hidden while it waited for its turn is published (T35-R33).
     /// - A transition into Failed, the failure itself (also the guard against feeding again), follows RR1-1: no state
     ///   is changed in memory and nothing is notified or published; the job keeps its persisted state, its promises are
     ///   released, it leaves its file-phase place, which is granted again, and engine.log says `<id>: keeps its
@@ -4339,6 +4358,10 @@ impl Owner {
                 let message = format!("the {what} transition into {into} could not be persisted: {error}");
                 self.feed(id, failure, Some(message));
                 return;
+            }
+            // Its turn has passed, so its sentence is there again (T35-R33).
+            if asks_for_a_restart(&job.record) {
+                self.publish(id);
             }
             let Some(event) = transition.event.clone() else {
                 return;
@@ -5590,13 +5613,13 @@ impl Owner {
     }
 
     /// Starts the timer of `id`'s next timed check when it waits in AwaitingShare, AwaitingSpace, AwaitingTool or
-    /// AwaitingMakeMkv: the state's minutes (`wait_check_minutes`), doubled once for each time a timed check returned
+    /// AwaitingMakeMkv: its minutes (`record_check_minutes`), doubled once for each time a timed check returned
     /// the job since its count last started again, and never above `WAIT_CHECK_MOST_MINUTES` (T35-R18, T35-R19). The
     /// count starts again only when a step succeeded and the job then waits in another state than at its last timed
     /// wait (T35-E30). The timer gets a new round, so any earlier timer of the job does nothing. Def: T35-11.
     /// Use: T35-11.
     fn arm_wait_check(&mut self, id: &str) {
-        let Some(minutes) = self.jobs.get(id).and_then(|job| wait_check_minutes(&job.record.state)) else {
+        let Some(minutes) = self.jobs.get(id).and_then(|job| record_check_minutes(&job.record)) else {
             return;
         };
         let (round, returns) = self.wait_checks.arm(id);
@@ -5905,10 +5928,16 @@ impl Owner {
         };
         let (disc, drive) = self.place_of(job).unzip();
         let drive = drive.unwrap_or(summary.drive);
-        let event = words::event_of(&job.record.state, &job.record);
+        let event = words::event_of(&job.record.state, &job.record).filter(|_| !self.waits_its_turn(job));
         let (sentence, plain) = event.map(|event| self.job_message(&event, job, &drive)).unzip();
         let answered = self.waits_with_answer(&job.record.id);
         JobSummary { sentence, plain, disc, answered, drive, ..summary }
+    }
+
+    /// Whether `job` waited because something hung and now waits in the token's queue behind another job. Its sentence
+    /// would still say to restart the PC or the storage, which would end the other job's rip (T35-R33). Def: T35-R33.
+    fn waits_its_turn(&self, job: &Job) -> bool {
+        asks_for_a_restart(&job.record) && self.token.queued_job(&job.record.id)
     }
 
     /// `Msg::Struggling` (design part 9.3; T35-R12, T35-E9): the job is marked when the mark comes from its running
@@ -6556,6 +6585,9 @@ impl Owner {
                     other => Waiting::Return(id.to_string(), other),
                 };
                 self.token.wait(waiting);
+                if self.jobs.get(id).is_some_and(|job| self.waits_its_turn(job)) {
+                    self.publish(id);
+                }
             }
             return;
         }

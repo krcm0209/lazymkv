@@ -1472,14 +1472,13 @@ impl CheckEnv {
 
     /// AwaitingTool's re-check (Ruling S81): for a disc-phase return (or an extraction), `makemkvcon` and `ffprobe`
     /// found and `makemkv`'s check showing a usable `makemkvcon` (found, and a version of at least
-    /// `makemkv_min_version`, or running for a job) give ToolFound { Makemkvcon }; for a file-phase return, the tools
-    /// its steps use (`needed_tools`) found give ToolFound { Ffprobe }. A needed tool below its minimum gives None too
-    /// (T35-R20): with `job_dir`, a re-check on its own thread, its version runs again, recorded at
-    /// `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the check's cancel token ended gives
-    /// None; without, on the owner thread after a self-test, the memory alone is read, so no tool runs there and a file
-    /// not judged since it changed holds nothing. `makemkv` runs only once every needed tool is found and none is below
-    /// its minimum.
-    /// Def: T26, T35-12. Changed: FM-11. Use: T26, T35-12.
+    /// `makemkv_min_version`, or running for a job; not while another MakeMKV runs, T35-R32) give ToolFound {
+    /// Makemkvcon }; for a file-phase return, the tools its steps use (`needed_tools`) found give ToolFound { Ffprobe
+    /// }. A needed tool below its minimum gives None too (T35-R20): with `job_dir`, a re-check on its own thread, its
+    /// version runs again, recorded at `<job_dir>/<tool>-version.txt`, and replaces the memory's entry, and a run the
+    /// check's cancel token ended gives None; without, on the owner thread after a self-test, the memory alone is read,
+    /// so no tool runs there and a file not judged since it changed holds nothing. `makemkv` runs only once every
+    /// needed tool is found and none is below its minimum. Def: T26, T35-12. Changed: FM-11. Use: T26, T35-12.
     pub(crate) fn tool_found(
         &self,
         settings: &Settings,
@@ -1504,7 +1503,10 @@ impl CheckEnv {
         let check = makemkv();
         let minimum = &settings.makemkv_min_version;
         let version_ok = check.version.as_deref().is_some_and(|version| !below_minimum(version, minimum));
-        (check.found.is_some() && (check.busy || version_ok)).then_some(Event::ToolFound { tool: Tool::Makemkvcon })
+        // A MakeMKV that is not the engine's own would refuse the job's next run at once.
+        let others = matches!(check.code, CheckCode::MakemkvOpen | CheckCode::MakemkvBusy);
+        let usable = check.found.is_some() && !others && (check.busy || version_ok);
+        usable.then_some(Event::ToolFound { tool: Tool::Makemkvcon })
     }
 
     /// Whether `tool`'s file at `path` still holds the job, its version run again in a re-check, recorded at
@@ -2552,7 +2554,7 @@ pub(crate) mod tests {
         let guard = lazymkv_platform::native_guard();
         let second = Duration::from_secs(1);
         let limits = Limits { header: second * 10, scan: second, exit_wait: second, after_kill: Duration::ZERO,
-            stall: second, no_line: second, read_error_rate: 20, read_errors: second };
+            kill_wait: second, stall: second, no_line: second, read_error_rate: 20, read_errors: second };
         let on_output = |_: OutputStream, _: &str| {};
         let on_progress = |_: f64| {};
         let ctx = ToolCtx {
@@ -3253,8 +3255,8 @@ pub(crate) mod tests {
     }
 
     /// EP-R17: MakeMKV's open window and somebody else's use of its command line fail the row, each with its word; the
-    /// engine's own use leaves the last word and verdict. A job that waits for the tool goes on in all three, as it did
-    /// when all three only said busy.
+    /// engine's own use leaves the last word and verdict. A job that waits for the tool goes on only with the last: the
+    /// other two would refuse its next run (T35-R32).
     #[test]
     fn makemkvs_window_is_told_from_the_engines_own_run() {
         let s = Scratch::new("makemkv-busy");
@@ -3279,7 +3281,7 @@ pub(crate) mod tests {
                 host.set_running(vec![running.to_string()]);
                 let row = env.makemkv_check(&settings, false);
                 assert_eq!(row, SelfTestCheck { ok: false, busy: true, code, ..last.clone() }, "{running}");
-                assert_eq!(goes_on(&env, &row), Some(Event::ToolFound { tool: Tool::Makemkvcon }), "{running}");
+                assert_eq!(goes_on(&env, &row), None, "{running}");
             }
             let row = env.makemkv_check(&settings, true);
             assert_eq!(row, SelfTestCheck { busy: true, ..last }, "the engine's own run");
