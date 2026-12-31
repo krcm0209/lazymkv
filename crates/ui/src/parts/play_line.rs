@@ -1,12 +1,16 @@
 //! The button that plays a video in the user's own player, and what stands under it.
 
-use gpui_kit::{App, Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful, Styled as _, Window, div};
+use gpui_kit::base::TestTextExt as _;
+use gpui_kit::{
+    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Text, Window, div,
+};
 use lazymkv_app_model::review::{PlayLine, Press};
 use lazymkv_app_model::words::filled;
 use lazymkv_app_model::words::review as text;
 
 use super::around::{Around, control_row};
-use super::button::ButtonKind;
+use super::button::{ButtonKind, RING};
 use super::card::paragraph;
 use super::live::Live;
 use crate::skin::{color, rem};
@@ -26,9 +30,6 @@ pub fn play_line(
     let place = play.place.as_ref().map(|place| aside().child(paragraph("place", place)));
     let file = play.path.as_ref().map(|path| {
         let which_app = aside().child(paragraph("which-app", text::WHICH_APP));
-        // One word that is longer than a line, as a path can be, goes on in the next line at any letter.
-        let where_it_is = paragraph("path", filled(text::DID_NOT_OPEN, &[("path", path)]));
-        let where_it_is = aside().debug_selector(|| "path".into()).child(where_it_is);
         let button = |id: &'static str, label: &'static str, press: Press| {
             around.button(field, id, ButtonKind::Quiet, label, press, &on_press)
         };
@@ -38,10 +39,10 @@ pub fn play_line(
             button("show", text::BUTTON_SHOW_IN_FOLDER, Press::ShowFolder { field: field_of(), path: path_of() }),
         ]);
         // It is there as long as the buttons are, or a screen reader would not say it when it comes. It comes after
-        // them, so neither moves.
+        // them, so neither moves. Below them it begins where their faces do, and those stand on the lines of the text.
         let copied = Live::new("copied", if play.copied { text::COPIED } else { "" });
-        let buttons = buttons.items_center().child(copied);
-        div().flex().flex_col().gap(rem(10.0)).child(which_app).child(where_it_is).child(buttons)
+        let buttons = buttons.items_center().child(div().ml(rem(RING)).child(copied));
+        div().flex().flex_col().gap(rem(10.0)).child(which_app).child(aside().child(where_it_is(path))).child(buttons)
     });
     div()
         .id(SharedString::from(format!("play {field}")))
@@ -51,4 +52,20 @@ pub fn play_line(
         .child(control_row([start]))
         .children(place)
         .children(file)
+}
+
+/// Where the file is. The path begins on a line of its own, since a line can end between the two backslashes that the
+/// name of a share begins with. A screen reader is given all of it as one sentence.
+fn where_it_is(path: &str) -> impl IntoElement + use<> {
+    let said = |path| SharedString::from(filled(text::DID_NOT_OPEN, &[("path", path)]));
+    let before = SharedString::from(said("").trim_end());
+    // One word that is longer than a line, as a path can be, goes on in the next line at any letter.
+    let alone = div().debug_selector(|| "path".into()).child(Text::new_inaccessible(SharedString::from(path)));
+    div()
+        .id("path")
+        .role(Role::Label)
+        .aria_value(said(path))
+        .child(div().child(Text::new_inaccessible(before)))
+        .child(alone)
+        .test_text(said(path))
 }
