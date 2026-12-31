@@ -446,8 +446,9 @@ impl Session<'_> {
 
     /// `said` for the line that gives the answers again, where every word counts as typed and so holds its track
     /// (`holds`), as Enter does not. So a track's word from Enter is left out, but where the group's first title has a
-    /// typed one, which would then be repeated onto the track (`review_tv::expand_groups`). None when such a word would
-    /// be an answer on the line (`review_doc::stands_as`).
+    /// typed one, which would then be repeated onto the track (`review_tv::expand_groups`). On a sheet built with a
+    /// first episode any title of the group can be the first one of the line's sheet (`said`). None when such a word
+    /// would be an answer on the line (`review_doc::stands_as`).
     fn as_typed(&self, said: Vec<(String, Given)>) -> Option<Vec<(String, String)>> {
         let doc = self.flow.doc();
         let groups = doc.points.iter().flat_map(|point| point.group.iter().map(move |key| (point, key)));
@@ -457,7 +458,13 @@ impl Session<'_> {
             given.by == By::Proposal && self.item(id).is_some_and(|item| is_track(item) && stands(item, given))
         };
         let is_typed = |id: &str| said.iter().any(|each| each.0 == id && !by_enter(each));
-        let is_needed = |id: &str| of_groups.iter().any(|(first, own)| own == id && is_typed(first));
+        let with_a_first = doc.show.as_ref().is_some_and(|show| show.first == Some(FirstEpisode::Given));
+        let is_needed = |id: &str| {
+            let firsts: Vec<&String> = of_groups.iter().filter(|(_, own)| own == id).map(|(first, _)| first).collect();
+            of_groups.iter().any(|(first, own)| {
+                firsts.contains(&first) && (own == first || with_a_first) && is_typed(own)
+            })
+        };
         let mut words = Vec::new();
         for each in &said {
             let (id, given) = each;
