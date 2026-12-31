@@ -183,8 +183,8 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 
 **The status page and the session**
 
-- **RP-E31.** Any press on the status page takes the line of thanks away. A window that closes hides the page and that
-  line.
+- **RP-E31.** A window that closes hides the page about a disc and the line of thanks. (Up to RP-E56 any press on the
+  status page took that line away.)
 - **RP-E32.** The text window opens for a show by the function that "Answer" uses. Only what has the form of a job ID
   gets into a command line.
 
@@ -255,6 +255,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   the session is told that the status page is shown.
 - **RP-E55.** A refusal that comes while its page is hidden is said on that page when it opens again. Until then the
   disc stands under "Waiting for you" as before, and nothing else says it.
+- **RP-E56.** The line of thanks stays until another page is shown, the window is closed, or the word about another disc
+  takes its place. No press on the status page takes it away, or the cards would jump up by about 100 pixels under the
+  mouse. Its own button leads to another page, and the line goes with that. This changes RP-R17 and RP-E31.
 
 ### Sentences that differ from the plan
 

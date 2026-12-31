@@ -155,7 +155,8 @@ pub struct Session {
     reviews: Reviews,
     /// The videos and folders that they had opened.
     starts: Starts,
-    /// What the status page says at its top, until the next press on it (RP-R17).
+    /// What the status page says at its top: until another page is shown, the window is closed, or something else is to
+    /// be said there (RP-R17, RP-E56). No press on it takes it away, or all below it would jump up under the mouse.
     ended: Option<Ended>,
     /// For all requests of the app's whole life.
     ids: Ids,
@@ -384,10 +385,7 @@ impl Session {
     }
 
     fn pressed(&mut self, press: Press, now_unix: u64) -> Vec<Command> {
-        let is_offered = self.offers(&press, now_unix);
-        // Whoever presses something has seen it. That can be the button in it.
-        self.ended = None;
-        if !is_offered {
+        if !self.offers(&press, now_unix) {
             return Vec::new();
         }
         if let Press::Link(press) = press {
@@ -406,7 +404,6 @@ impl Session {
     }
 
     fn open_review(&mut self, job: &str) -> Vec<Command> {
-        self.ended = None;
         let Some(known) = self.picture.jobs().find(|known| known.summary.id == job) else {
             self.reviews.hide();
             // Without the engine the app knows of no job. What it had of this one is still there to be read.
@@ -435,12 +432,13 @@ impl Session {
 
     /// A conversation whose page is not shown goes on when its page is opened again (RP-R1), and changes no page.
     fn page_shown(&mut self, page: Page) -> Vec<Command> {
-        if page == Page::Review {
-            // The conversation can have ended before the window had its page.
-            let is_over = !self.reviews.is_shown();
-            return is_over.then_some(Command::ShowPage(Page::Status)).into_iter().collect();
+        if page == Page::Review && !self.reviews.is_shown() {
+            // The conversation ended before the window had its page.
+            return vec![Command::ShowPage(Page::Status)];
         }
-        self.reviews.hide();
+        if page != Page::Review {
+            self.reviews.hide();
+        }
         if page != Page::Status {
             self.ended = None;
         }
@@ -484,7 +482,10 @@ impl Session {
             Wants::Send { id, kind, payload } => Command::Do(Do::Send { id, kind, payload }),
             Wants::OpenSheet(job) => Command::Do(sheet_of(&job)),
             Wants::Leave(ended) => {
-                self.ended = ended;
+                // Without a word of its own it leaves the line about the disc before, if that is still there.
+                if ended.is_some() {
+                    self.ended = ended;
+                }
                 Command::ShowPage(Page::Status)
             }
             other => Command::Review(other),
