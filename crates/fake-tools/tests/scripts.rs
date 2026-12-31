@@ -2154,6 +2154,9 @@ fn the_publish_job_holds_the_draft_to_the_release_folder() {
     ];
     assert!(summed < gate && gate < steps[0], "a draft is made before the gate");
     assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    // Without it a create that went well would end the step, since bash refuses a variable that is not set.
+    let none_yet = place("created=0");
+    assert!(steps[1] < none_yet && none_yet < steps[2], "the create's status is not set before it");
     // The four refusals: each ends the step, and says what to delete by hand and that the job deletes nothing.
     let [_, there, _, _, unread, .., differ, broke] = steps;
     for refusal in [there, unread, differ, broke] {
