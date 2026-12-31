@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** written on 2026-12-30 against main `7c2b8125`; checked once by a fresh reader, whose 25 points are worked in; waits for the owner's approval.
+**Status:** written on 2026-12-30 against main `7c2b8125`; checked once by a fresh reader, whose 25 points are worked in; approved by the owner on 2026-12-30 (all four points as recommended, built by subagents).
 
 **Goal:** When lazymkv is not sure about a movie, the user answers its questions on a page of the app, with a look at the videos, and puts the movie in the library from there.
 
