@@ -608,6 +608,29 @@ fn another_makemkvcon_running_fails_the_step_naming_it() {
     assert_eq!(makemkv_runs(&env.host), None);
 }
 
+/// AP-R10, AP-R12: each run of MakeMKV gets its key first, a run that is refused gets none, and a key that can't be
+/// copied changes nothing about the run.
+#[test]
+fn makemkv_gets_its_key_before_each_run() {
+    let scratch = Scratch::new("key-brought");
+    let env = Env::new();
+    let text = format!("{VERSION}{COMPLETE}");
+    let (first, _) = scan_once(&scratch, &env, text.as_bytes(), 0);
+    assert_eq!(env.host.key_brought(), 1);
+    let program = scratch.0.join(format!("tools/makemkvcon64{EXE}"));
+    let list = scratch.0.join("job/drive-list.txt");
+    env.run(|ctx| list_drives(ctx, &program, false, "tok0", &list, None)).unwrap();
+    assert_eq!(env.host.key_brought(), 2);
+    env.host.set_running(vec!["MakeMKV.exe".to_string()]);
+    env.run(|ctx| list_drives(ctx, &program, false, "tok0", &list, None)).unwrap_err();
+    assert_eq!(env.host.key_brought(), 2);
+    env.host.set_running(Vec::new());
+    env.host.set_key_trouble("access denied");
+    let (second, _) = scan_once(&scratch, &env, text.as_bytes(), 0);
+    assert_eq!(env.host.key_brought(), 3);
+    assert_eq!(second, first);
+}
+
 /// The failure that makes a job wait until a `makemkvcon` that runs has ended (T35-R32).
 const WAITS_FOR_ITS_END: Failure = Failure { class: FailureClass::ToolMissing, output: None };
 

@@ -82,6 +82,8 @@ pub trait SetupPc {
     fn windows(&self) -> WindowsKind;
     /// The account that this program runs as.
     fn own_sid(&self) -> Result<String, String>;
+    /// The user of this program: its own account, or with Administrator protection the one behind it.
+    fn user_sid(&self) -> Result<String, String>;
     /// The account that is signed in in this program's session of Windows. None when there is none, as over SSH, and
     /// when Windows does not say (TS-R14).
     fn signed_in_sid(&self) -> Option<String>;
@@ -94,8 +96,9 @@ pub trait SetupPc {
     fn data_folder(&self) -> Option<PathBuf>;
     /// The desktop app's folder, beside the engine's. None when Windows does not name the place.
     fn app_folder(&self) -> Option<PathBuf>;
-    /// lazymkv's folder in the user's own local application data, `%LOCALAPPDATA%\lazymkv`. This program's own
-    /// environment names it, so it is only looked at and named, and nothing is deleted there. None when it does not.
+    /// lazymkv's folder in the user's own local application data, `%LOCALAPPDATA%\lazymkv`. A variable of this program,
+    /// or of the user under Administrator protection, names it, so it is only looked at and named, and nothing is
+    /// deleted there. None when it does not, and when the user's does not begin with a drive letter.
     fn user_folder(&self) -> Option<PathBuf>;
     /// The program that runs.
     fn own_program(&self) -> Result<PathBuf, String>;
@@ -123,7 +126,8 @@ pub trait SetupPc {
     /// Runs `program` with the ordinary rights of the user at the desktop: its exit code, or None when it did not end
     /// within `most` and was ended. Err when it did not start or its end is not known.
     fn as_user(&self, program: &Path, args: &[&str], most: Duration) -> Result<Option<i32>, String>;
-    /// Deletes every password that lazymkv stored for the user of this program.
+    /// Deletes every password that lazymkv stored in the store of the account that this program runs as. With
+    /// Administrator protection that is not the user's store.
     fn forget_passwords(&self) -> Result<(), String>;
     /// Calls `then`, on a thread of its own, once the program with the number `pid` has ended. False when there is no
     /// such program, and Err when it can't be watched; `then` is not called for either.

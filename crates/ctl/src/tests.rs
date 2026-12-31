@@ -408,7 +408,7 @@ fn help_lists_licenses_and_export_models_among_the_commands_run_here() {
     let help = String::from_utf8(out).unwrap();
     assert_eq!(code, 0);
     assert!(help.contains("\ncommands run here (design parts 9.5, 9.6):\n  plan "), "{help}");
-    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)\n  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report\n  setup check|stop|start|undo      for the installer\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
+    assert!(help.contains("\n  licenses [--models]\n  export-models DIR\n  share-login SHARE\n  menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)\n  report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report\n  setup check|who|stop|start|undo|forget  for the installer\n\ncommands sent to the engine (design part 9.6):\n"), "{help}");
 }
 
 #[test]
@@ -1011,12 +1011,15 @@ fn what_is_private_about_this_pc_is_what_the_environment_and_the_data_folder_say
     ];
     let env = env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
     let data = Path::new("zqdata");
-    let pc = crate::report::this_pc(&env, data);
-    assert_eq!(pc.user_names, ["Zqperson", "zqunix", "Zqprofile", "zqhome"]);
+    let pc = crate::report::this_pc(&env, data, &["Zqhidden".to_string(), "Zqperson".to_string()]);
+    assert_eq!(pc.user_names, ["Zqperson", "zqunix", "Zqprofile", "zqhome", "Zqhidden"]);
     assert_eq!(pc.computer_names, ["ZQPC-7", "ZQDOMAIN"]);
     assert_eq!(pc.folders, [r"C:\Users\Zqprofile\", "/home/zqhome", "zqdata"]);
+    // A name that is there already in other letters' case is not added either.
+    let shouted = crate::report::this_pc(&env, data, &["ZQPERSON".to_string()]);
+    assert_eq!(shouted.user_names, ["Zqperson", "zqunix", "Zqprofile", "zqhome"]);
     let root = [("HOME".to_string(), "/".to_string())].into_iter().collect();
-    assert_eq!(crate::report::this_pc(&root, data).user_names, Vec::<String>::new());
+    assert_eq!(crate::report::this_pc(&root, data, &[]).user_names, Vec::<String>::new());
 }
 
 /// The screen is a terminal: what a disc says must not move its cursor, colour it or turn a line around.

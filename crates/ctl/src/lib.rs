@@ -88,7 +88,7 @@ commands run here (design parts 9.5, 9.6):
   share-login SHARE
   menu-remove [--runs]  remove agent mode's set-up, or with --runs its runs' folders (run without administrator rights)
   report JOB [--small] [--to FILE] [--data DIR]      write a file about one job, to attach to a bug report
-  setup check|stop|start|undo      for the installer
+  setup check|who|stop|start|undo|forget  for the installer
 ";
 
 /// Writes `lazymkvctl --help`'s words: USAGE, then one indented line per `ENGINE_COMMANDS` synopsis (PF-33).

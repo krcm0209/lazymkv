@@ -263,7 +263,7 @@ impl KillHandle {
 }
 
 /// One start with the logged-on user's own rights (SC-2): the program, its arguments, the variables added to what the
-/// start keeps of the engine's own (`security::child_environment`), and the folder it starts in. No stream of the new
+/// start keeps of the user's (`security::child_environment`), and the folder it starts in. No stream of the new
 /// process is given back. Def: the engine step's task 3. Use: the engine's menu map step.
 #[derive(Clone, Debug)]
 pub struct UserSpawn {
@@ -283,8 +283,8 @@ pub struct UserSpawn {
 pub enum UserStartError {
     /// No desktop shell runs, so there is no logged-on user to start the program as.
     NoDesktop,
-    /// The desktop shell's process is of another user or another session than the engine's, or the engine may not open
-    /// it.
+    /// The desktop shell's process is of another user than the one behind the engine, or of another session than the
+    /// engine's, or the engine may not open it.
     NotTheUser,
     /// The desktop shell's process has raised rights.
     Raised,
@@ -401,6 +401,21 @@ pub fn process_session() -> Option<u32> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// The names, without the domain, of this process's account and of the account of its linked token, each once. Under
+/// Windows' Administrator protection a raised program's two are the hidden account and the user. A name that Windows
+/// does not give is left out, and elsewhere than Windows there is none. Def: Administrator protection, task 6. Use:
+/// `lazymkvctl report`.
+pub fn account_names() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::account_names()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -716,6 +731,15 @@ pub trait Host: Send + Sync {
     fn local_time(&self, unix_ms: u64) -> String;
     /// MakeMKV's registration key, or None when none is set.
     fn makemkv_app_key(&self) -> Option<String>;
+    /// Copies MakeMKV's key to where MakeMKV looks when lazymkv runs it, if that is not where the user's own MakeMKV
+    /// keeps it: with Windows' Administrator protection on, lazymkv runs as a hidden account. It is called before each
+    /// run of MakeMKV, since the user may have typed a new key. Ok also when there is nothing to copy. An error is the
+    /// bare reason, without the key. Only the self-test shows it; the call before a run ignores it, since MakeMKV's own
+    /// message says what is missing. Ok here, for a host that has one account.
+    /// Def: Administrator protection, task 5. Use: `lazymkv_tools::makemkv`, the self-test's MakeMKV check.
+    fn bring_makemkv_key(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// MakeMKV's debug log, or None when the machine has none.
     fn makemkv_debug_log(&self) -> Option<PathBuf>;
     /// The image names of the programs running now, such as `makemkvcon64.exe`.

@@ -92,8 +92,12 @@ fn runtime_check(found: &FoundRuntime) -> SelfTestCheck {
     }
 }
 
-/// The launcher beside the engine, held to the gate's rule, and the menu work folder it is given.
+/// The launcher beside the engine, held to the gate's rule, and the menu work folder it is given. What refuses agent
+/// mode on this PC comes first, since then no launcher helps, and neither does a runtime file of the first form.
 fn launcher_check(seam: &AgentSeam, host: &dyn Host, found: &FoundRuntime) -> SelfTestCheck {
+    if let Some(reason) = seam.refused {
+        return check(LAUNCHER, CheckCode::Failed, reason.to_string());
+    }
     if found.parsed.layout == Layout::V1 {
         return check(LAUNCHER, CheckCode::Ok, FIRST_FORM.to_string());
     }
@@ -173,7 +177,8 @@ mod tests {
     use lazymkv_tools::CancelToken;
     use serde_json::json;
 
-    use crate::menu_runtime::testparts::{bare_seam, java, registry_of, release, Access, X64};
+    use crate::menu_map::PROTECTED;
+    use crate::menu_runtime::testparts::{bare_seam, java, registry_of, release, v1_file, Access, X64};
     use crate::selftest::tests::fake_env;
     use crate::selftest::{check, CheckEnv};
 
@@ -466,6 +471,18 @@ mod tests {
         // The launcher is looked at first.
         fs::remove_file(&release.launcher).unwrap();
         assert_eq!(release.rows(&mode_on())[1].detail, "lazymkv-menu-launch is not beside the engine");
+    }
+
+    /// AP-R7. A runtime file of the first form changes nothing about it.
+    #[test]
+    fn the_launchers_row_says_that_agent_mode_waits() {
+        let mut release = Release::new("selftest-menu-protected");
+        release.seam.refused = Some(PROTECTED);
+        let waits = "agent mode does not work yet while Windows' Administrator protection is on";
+        refused_row(&release, 1, waits);
+        let first_form = naming(mode_on(), &v1_file(&release.scratch, "runtime.json"));
+        let row = &release.rows(&first_form)[1];
+        assert_eq!((row.ok, row.detail.as_str()), (false, waits));
     }
 
     #[test]

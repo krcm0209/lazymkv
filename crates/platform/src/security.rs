@@ -162,16 +162,30 @@ pub fn token_verdict(peer: &TokenFacts, own_user_sid: &str) -> Result<(), &'stat
     }
 }
 
+/// The SID of the user behind a process (AP-R1), from the facts of its token and of its linked token. With Windows'
+/// Administrator protection on, a raised program runs as a hidden account of its own, and only its linked token names
+/// the user. So for the raised half of a split token it is the linked token's account, if that token is not raised
+/// itself, and in every other case the process's own. Only `user_sid`, `elevated` and `elevation_type` are read.
+/// Def: Administrator protection, task 1. Use: `win::real_user_sid`.
+pub fn user_behind<'a>(own: &'a TokenFacts, linked: Option<&'a TokenFacts>) -> &'a str {
+    let raised_half = own.elevated && own.elevation_type == ElevationType::Full;
+    match linked {
+        Some(linked) if raised_half && !linked.elevated => &linked.user_sid,
+        _ => &own.user_sid,
+    }
+}
+
 /// The verdict on a process the start of SC-2 relies on, the desktop shell's or the new one: `NotTheUser` when its
-/// token's user is not `own_user_sid` or its session is not `own_session`, then `Raised` when its token is elevated.
+/// token's user is not `user_sid`, the SID of the user behind this process (`win::real_user_sid`), or its session is
+/// not `own_session`, then `Raised` when its token is elevated.
 /// Only `user_sid` and `elevated` are read of the facts. Def: the engine step's task 3. Use: `win::user_start`.
 pub fn lowered_verdict(
     peer: &TokenFacts,
     peer_session: u32,
-    own_user_sid: &str,
+    user_sid: &str,
     own_session: u32,
 ) -> Result<(), UserStartError> {
-    if peer.user_sid != own_user_sid || peer_session != own_session {
+    if peer.user_sid != user_sid || peer_session != own_session {
         Err(UserStartError::NotTheUser)
     } else if peer.elevated {
         Err(UserStartError::Raised)
@@ -309,6 +323,13 @@ static NEXT_TEST_NAME: AtomicU32 = AtomicU32::new(0);
 pub fn test_name(tag: &str) -> String {
     let n = NEXT_TEST_NAME.fetch_add(1, Ordering::Relaxed);
     format!("lazymkv-test-{tag}-{}-{n}", std::process::id())
+}
+
+/// Whether `text` can be MakeMKV's key: 1 to 128 printable ASCII characters without a space. Only such a text is
+/// copied from the user's part of the registry (AP-R10).
+/// Def: Administrator protection, task 5. Use: `win::WinHost`.
+pub fn is_key_text(text: &str) -> bool {
+    (1..=128).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 #[cfg(test)]
@@ -459,6 +480,22 @@ mod tests {
         assert_eq!(token_verdict(&peer(OWN, true, ElevationType::Default), OWN), Ok(()));
     }
 
+    /// AP-R1.
+    #[test]
+    fn the_user_behind_a_raised_process_is_the_one_of_its_ordinary_half() {
+        use ElevationType::{Default, Full, Limited};
+        let ordinary = peer(OTHER, false, Limited);
+        let raised = peer(OTHER, true, Full);
+        // The hidden account of Administrator protection, and a raised program as it always was.
+        assert_eq!(user_behind(&peer(OWN, true, Full), Some(&ordinary)), OTHER);
+        assert_eq!(user_behind(&peer(OWN, true, Full), Some(&peer(OWN, false, Limited))), OWN);
+        // An ordinary program is the user, though its linked token names the hidden account.
+        assert_eq!(user_behind(&peer(OWN, false, Limited), Some(&raised)), OWN);
+        // Over SSH, and a linked token that is raised itself.
+        assert_eq!(user_behind(&peer(OWN, true, Default), None), OWN);
+        assert_eq!(user_behind(&peer(OWN, true, Full), Some(&raised)), OWN);
+    }
+
     /// SC-2: a process of another user or session is refused before its elevation is read; a raised one of the same
     /// user and session is refused as raised; an ordinary one passes.
     #[test]
@@ -588,6 +625,17 @@ mod tests {
     fn only_windows_own_variables_stay() {
         let names = ["Path", "GPUI_DISABLE_DIRECT_COMPOSITION", "SystemRoot", "RUST_LOG"].map(OsString::from);
         assert_eq!(names_to_drop(names), ["GPUI_DISABLE_DIRECT_COMPOSITION", "RUST_LOG"].map(OsString::from));
+    }
+
+    /// MakeMKV's key is one word of printable ASCII, and nothing else is copied as one (AP-R10). All made up.
+    #[test]
+    fn only_a_plain_text_counts_as_a_key() {
+        for text in ["T-abc_123@XYZ".to_string(), "a".repeat(128)] {
+            assert!(is_key_text(&text), "{text:?}");
+        }
+        for text in ["".to_string(), "a".repeat(129), "T abc".to_string(), "T-ü".to_string(), "T-a\n".to_string()] {
+            assert!(!is_key_text(&text), "{text:?}");
+        }
     }
 
     /// Windows keeps the current folder of each drive, and more, in entries whose name starts with `=`.

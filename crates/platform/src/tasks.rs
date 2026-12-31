@@ -206,7 +206,7 @@ impl TaskSet {
 
     /// The set's tasks that are there, the earlier one last. `sid_of` gives the SID of the account of a name, None when
     /// there is no such account, and Err with Windows' code when that is not known. Then the name can still be that of
-    /// this program's own account, whose SID and full name `own` gives. Err when Windows does not give one of the
+    /// this program's user, whose SID and full name `own` gives. Err when Windows does not give one of the
     /// tasks, or its XML is not read to its end: `setup check` must not take such a task for one that is not there.
     /// Def: the installer's tasks, task 5. Use: `win::ThisPc`.
     pub(crate) fn there(

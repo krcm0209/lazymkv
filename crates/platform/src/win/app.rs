@@ -69,7 +69,7 @@ impl AppProgram for DesktopApp {
 /// this process's, nor a console window. Err is the reason alone, without the program's name.
 fn create(program: &Path, arguments: &[String]) -> Result<(), String> {
     let mut line = wide(windows_command_line(&program.to_string_lossy(), arguments)?);
-    let block = environment_block(&[])?;
+    let block = environment_block(std::env::vars_os(), &[])?;
     let (file, folder) = (wide(program), wide(program.parent().unwrap_or(program)));
     let flags = NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
     let info = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };

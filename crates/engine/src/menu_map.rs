@@ -95,6 +95,9 @@ const CHANGEABLE: &str = "can be changed without administrator rights";
 const REFUSED: &str = "the agent command is refused: ";
 /// HOME is not known (SC-4).
 pub(crate) const NO_HOME: &str = "the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)";
+/// The engine runs as the hidden account of Windows' Administrator protection, so HOME is in that account's folder,
+/// where the user's programs can't read (AP-R7).
+pub(crate) const PROTECTED: &str = "agent mode does not work yet while Windows' Administrator protection is on";
 /// The mark, the plan file or the map cannot be written into the job folder.
 const UNWRITABLE: &str = "the job folder cannot be written";
 /// The runner did not end within its time (SC-15).
@@ -142,6 +145,8 @@ const NOT_TEXT: &str = "the file is not UTF-8 text";
 /// the engine `AgentSeam::native`'s. A clone shares the starter, the lock and the environment.
 #[derive(Clone)]
 pub struct AgentSeam {
+    /// Why agent mode does not work on this PC at all; None when nothing is known against it (AP-R7).
+    pub refused: Option<&'static str>,
     /// Starts the runner with the logged-on user's own rights (SC-2).
     pub starter: Arc<dyn UserStarter>,
     /// HOME, the runner's work folder (SC-4); None when it is not known.
@@ -172,14 +177,15 @@ pub struct AgentSeam {
 }
 
 impl AgentSeam {
-    /// The engine's seam (SC-2, SC-4, SC-14; MR3-R4, MR3-R7, MR3-R10): `native_user_starter()`, HOME by `agent_home`
-    /// from the engine's own `LOCALAPPDATA` and the data folder, the menu work folder beside it, the programs and the
-    /// runtime file of the configuration, a lock of its own, the process's environment, the machine's registry and the
-    /// real access entry.
+    /// The engine's seam (SC-2, SC-4, SC-14; MR3-R4, MR3-R7, MR3-R10; AP-R7): `PROTECTED` unless the engine
+    /// `runs_as_the_user`, `native_user_starter()`, HOME by `agent_home` from the engine's own `LOCALAPPDATA` and the
+    /// data folder, the menu work folder beside it, the programs and the runtime file of the configuration, a lock of
+    /// its own, the process's environment, the machine's registry and the real access entry.
     pub(crate) fn native(config: &EngineConfig) -> AgentSeam {
         let local = std::env::var_os("LOCALAPPDATA");
         let home = agent_home(cfg!(windows), local.as_deref(), &config.data);
         AgentSeam {
+            refused: (!runs_as_the_user()).then_some(PROTECTED),
             starter: native_user_starter(),
             menu_work: home.as_deref().map(menu_work_of),
             home,
@@ -194,6 +200,19 @@ impl AgentSeam {
             lock: Arc::default(),
             env: Arc::new(|name: &str| std::env::var(name).ok()),
         }
+    }
+}
+
+/// Whether this process has the account of the user behind it. On Windows false for a raised program under
+/// Administrator protection, and also when one of the two accounts can't be read; elsewhere true.
+fn runs_as_the_user() -> bool {
+    #[cfg(windows)]
+    {
+        lazymkv_platform::win::runs_as_the_user()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 
@@ -482,6 +501,10 @@ pub(crate) fn ready<'a>(
     let runner = beside(host, RUNNER_NAME, seam.runner.as_deref())?;
     let menu = beside(host, MENU_NAME, seam.menu.as_deref())?;
     let worker = beside(host, WORKER_NAME, seam.worker.as_deref())?;
+    // Before HOME and the menu work folder beside it, which are then in another account's folder (AP-R7).
+    if let Some(reason) = seam.refused {
+        return Err(reason.to_string());
+    }
     let places = match found.parsed.layout {
         Layout::V1 => None,
         Layout::V2 => {
@@ -989,6 +1012,7 @@ mod tests {
         let access = Arc::new(Access::default());
         let home = scratch.0.join("home");
         let seam = AgentSeam {
+            refused: None,
             starter: Arc::clone(&starter) as _,
             home: Some(home.clone()),
             runner: Some(runner),
@@ -1287,6 +1311,8 @@ mod tests {
             ("command", Box::new(|case: &mut Case| {
                 case.settings.menu_agent_command = AgentCommandSetting::One(vec!["agent".to_string()]);
             }), not_made(&format!("the agent command is refused: {}", refused_sentence())), true),
+            ("protected", Box::new(|case: &mut Case| case.seam.refused = Some(PROTECTED)),
+                not_made("agent mode does not work yet while Windows' Administrator protection is on"), true),
             ("home", Box::new(|case: &mut Case| case.seam.home = None),
                 not_made("the user's own folder is not known (LOCALAPPDATA is not set where the engine runs)"), true),
             ("home-taken", Box::new(|case: &mut Case| {
@@ -1344,6 +1370,11 @@ mod tests {
             ("work-path", Box::new(|case: &mut Case| {
                 case.seam.menu_work = Some(PathBuf::from(format!("{MENU_WORK}{}", "k".repeat(100))));
             }), "the menu work folder cannot be used: its path is too long"),
+            // Before the menu work folder, which is in the hidden account's folder and has its name.
+            ("protected", Box::new(|case: &mut Case| {
+                case.seam.refused = Some(PROTECTED);
+                case.seam.menu_work = Some(PathBuf::from(format!("{MENU_WORK}-J\u{fc}rgen")));
+            }), "agent mode does not work yet while Windows' Administrator protection is on"),
             ("entry", Box::new(|case: &mut Case| {
                 *case.access.add_fault.lock().unwrap() = Some(io::Error::from_raw_os_error(5));
             }), "the menu runtime's folder could not be opened to the container (Windows error 5)"),

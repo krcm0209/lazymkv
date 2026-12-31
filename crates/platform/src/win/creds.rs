@@ -15,7 +15,7 @@ use windows_sys::Win32::Security::Credentials::{
 };
 
 use super::wide;
-use crate::shares::{credential_target, name_after, removal_result, CREDENTIAL_PREFIX};
+use crate::shares::{credential_target, name_after, removal_result, stored_result, CREDENTIAL_PREFIX};
 use crate::SecretStore;
 
 /// The user name every lazymkv entry carries (Ruling W13).
@@ -164,7 +164,7 @@ impl SecretStore for CredentialStore {
         if unsafe { CredWriteW(&credential, 0) } == 0 {
             return Err(format!("Credential Manager refused the entry: {}", io::Error::last_os_error()));
         }
-        Ok(())
+        stored_result(value, self.get(name).as_deref())
     }
 
     /// Removes the entry of `name`, Ok also when nothing is stored under it (`ERROR_NOT_FOUND`, 1168), so a test's

@@ -20,8 +20,8 @@ use windows_sys::Win32::Security::{
     GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenElevation,
     TokenElevationType, TokenIntegrityLevel, TokenLinkedToken, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE,
     ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_LINKED_TOKEN,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 #[cfg(test)]
 use windows_sys::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
@@ -29,8 +29,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use super::mutex::look_up_account;
 use super::{wide, LocalMemory};
-use crate::security::{AclEntry, ElevationType, TokenFacts, PLAIN_ALLOW, PLAIN_DENY};
+use crate::security::{user_behind, AclEntry, ElevationType, TokenFacts, PLAIN_ALLOW, PLAIN_DENY};
 
 /// The facts of this process's token (design part 3.2): the engine's start check, and the confirmation that the mini
 /// PC's SSH session is elevated. Def: T3-2. Use: T3-3, T3-11, T3-12, T3-23.
@@ -39,11 +40,62 @@ pub fn own_token() -> io::Result<TokenFacts> {
     facts_of_process(unsafe { GetCurrentProcess() })
 }
 
+/// The SID of the user behind this process, by `user_behind`: this process's own, unless it is a raised program under
+/// Windows' Administrator protection. Err also when Windows does not give the linked token of a raised half: a task
+/// made for this process's own account could then belong to the wrong one and never start (AP-R2).
+/// Def: Administrator protection, task 1. Use: `SchTasks`, `AppInstance`, the engine's start and the app's.
+pub fn real_user_sid() -> io::Result<String> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let token = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
+    let own = token_facts(token.as_raw_handle())?;
+    let linked = if own.elevated && own.elevation_type == ElevationType::Full {
+        let linked = linked_token(token.as_raw_handle())?;
+        Some(token_facts(linked.as_raw_handle())?)
+    } else {
+        None
+    };
+    Ok(user_behind(&own, linked.as_ref()).to_string())
+}
+
+/// Whether this process has the account of the user behind it: false for a raised program under Windows' Administrator
+/// protection, and also when Windows does not give one of the two accounts.
+/// Def: Administrator protection, task 7. Use: `lazymkvctl share-login`, the engine's agent step.
+pub fn runs_as_the_user() -> bool {
+    matches!((own_token(), real_user_sid()), (Ok(own), Ok(user)) if own.user_sid == user)
+}
+
+/// The names behind `account_names`: of the own token's user and of the linked token's, where there is one. Each is
+/// read by itself, so a failure with one does not hide the other. Def: Administrator protection, task 6. Use:
+/// `account_names`.
+pub(crate) fn account_names() -> Vec<String> {
+    // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
+    let Ok(token) = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY) else {
+        return Vec::new();
+    };
+    let linked = linked_token(token.as_raw_handle()).ok();
+    let mut names: Vec<String> = Vec::new();
+    for token in std::iter::once(token).chain(linked) {
+        let Some(name) = user_name(token.as_raw_handle()) else { continue };
+        if !names.iter().any(|there| there.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The name, without the domain, of the user of `token`, opened with `TOKEN_QUERY`; None when Windows gives none.
+fn user_name(token: HANDLE) -> Option<String> {
+    let user = variable(token, TokenUser).ok()?;
+    // SAFETY: a TokenUser read starts with a TOKEN_USER, whose SID points into the same buffer, alive here.
+    let (_, name) = look_up_account(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid }).ok()?;
+    Some(name).filter(|name| !name.is_empty())
+}
+
 /// This process's session (`TokenSessionId`), from its token, opened with `TOKEN_QUERY` and closed on every path.
 /// Def: the engine step's task 6. Use: `process_session`.
 pub(crate) fn own_session() -> io::Result<u32> {
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
-    let token = open_token(unsafe { GetCurrentProcess() })?;
+    let token = open_token(unsafe { GetCurrentProcess() }, TOKEN_QUERY)?;
     fixed(token.as_raw_handle(), TokenSessionId)
 }
 
@@ -110,7 +162,7 @@ pub(crate) fn token_of_process(pid: u32) -> io::Result<TokenFacts> {
 /// The facts of the token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`; the token is
 /// opened with `TOKEN_QUERY` and closed on every path.
 fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
-    let token = open_token(process)?;
+    let token = open_token(process, TOKEN_QUERY)?;
     token_facts(token.as_raw_handle())
 }
 
@@ -118,18 +170,18 @@ fn facts_of_process(process: HANDLE) -> io::Result<TokenFacts> {
 /// token's session (`TokenSessionId`), from one open of the token, closed on every path (SC-2). Def: the engine step's
 /// task 3. Use: `win::user_start`.
 pub(crate) fn facts_and_session(process: HANDLE) -> io::Result<(TokenFacts, u32)> {
-    let token = open_token(process)?;
+    let token = open_token(process, TOKEN_QUERY)?;
     let facts = token_facts(token.as_raw_handle())?;
     let session: u32 = fixed(token.as_raw_handle(), TokenSessionId)?;
     Ok((facts, session))
 }
 
-/// The token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, opened with `TOKEN_QUERY`
-/// and owned, so that it closes on drop.
-fn open_token(process: HANDLE) -> io::Result<OwnedHandle> {
+/// The token of `process`, a handle open with at least `PROCESS_QUERY_LIMITED_INFORMATION`, opened with `rights` and
+/// owned, so that it closes on drop.
+pub(super) fn open_token(process: HANDLE, rights: TOKEN_ACCESS_MASK) -> io::Result<OwnedHandle> {
     let mut token: HANDLE = null_mut();
     // SAFETY: `process` is an open process handle, and the call writes the token's handle to `token`.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, rights, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // The handle in a binding whose address is never taken, checked before it is owned.
@@ -431,6 +483,8 @@ mod tests {
     use std::os::windows::io::AsRawHandle;
 
     use super::*;
+    use crate::setup::{AccountName, SetupPc};
+    use crate::win::ThisPc;
 
     #[test]
     fn the_process_token_is_read_and_printed() {
@@ -450,6 +504,31 @@ mod tests {
     #[test]
     fn the_token_of_this_process_read_by_its_id_equals_the_process_token() {
         assert!(token_of_process(std::process::id()).unwrap() == own_token().unwrap());
+    }
+
+    /// Held against the name that Setup's check gives for the own SID. A failure prints no name.
+    #[test]
+    fn the_names_of_the_accounts_hold_the_own_one() {
+        let AccountName::Named(own) = ThisPc::new().account(&own_token().unwrap().user_sid) else {
+            panic!("Windows gave no name for the own SID");
+        };
+        let own = own.rsplit('\\').next().unwrap();
+        let names = account_names();
+        assert!(names.iter().any(|name| name == own), "the own account's name is not among them");
+        assert_eq!(names.len(), 1, "without the protection there is one name");
+    }
+
+    /// AP-R1, where Administrator protection is off, as in CI. A failure does not print the SIDs. GitHub's PCs have a
+    /// token that is not split (docs/phase2/engine.md), so the test takes the short way there. The way over the linked
+    /// token, which an ordinary PC with UAC takes, is tried only at a real PC.
+    #[test]
+    fn the_user_of_a_process_without_the_protection_is_its_own() {
+        assert!(real_user_sid().unwrap() == own_token().unwrap().user_sid, "another account than the process's own");
+    }
+
+    #[test]
+    fn a_process_without_the_protection_runs_as_the_user() {
+        assert!(runs_as_the_user());
     }
 
     /// Review round 1 of pull request 3 (R48): `linked_token` opens a token exactly when the token is one half of a

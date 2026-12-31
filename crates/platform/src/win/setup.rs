@@ -1,9 +1,9 @@
 //! This PC, as `lazymkvctl setup` sees it (the installer's design, part 5.6): `ThisPc` reads which Windows it is, whose
-//! account this program and the desktop have, lazymkv's tasks, its folders and which of its programs run. It tells the
-//! app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits for the
-//! end of a program. What decides something is read from Windows or the machine's part of the registry, never from the
-//! environment, which a program without raised rights can set for a raised one. The user's own folder alone comes from
-//! there, and nothing is done in it.
+//! account this program, its user and the desktop have, lazymkv's tasks, its folders and which of its programs run. It
+//! tells the app to end, starts the engine's task, runs a program as the user, deletes the stored passwords, and waits
+//! for the end of a program. What decides something is read from Windows or the machine's part of the registry, never
+//! from the environment, which a program without raised rights can set for a raised one. The user's own folder alone
+//! comes from there, or under Administrator protection from the user's variables, and nothing is done in it.
 
 use std::fs;
 use std::io;
@@ -32,11 +32,14 @@ use super::host::{WinHost, CURRENT_VERSION_KEY};
 use super::mutex::look_up_account;
 use super::task_service::Service;
 use super::tasks::{schtasks, system_folder};
+use super::user_start::user_variables;
 use super::{
-    close_app, last_error, machine_registry_text, own_session, own_token, sid_string, until_nul, wide, LocalMemory,
+    close_app, last_error, machine_registry_text, own_session, own_token, real_user_sid, sid_string, until_nul, wide,
+    LocalMemory,
 };
 use crate::security::AppNames;
 use crate::setup::{running_among, AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
+use crate::shares::drive_letter;
 use crate::tasks::{run_as_user, TaskSet};
 use crate::{native_user_starter, Host, RunError, TaskKind, UserSpawn};
 
@@ -78,6 +81,10 @@ impl SetupPc for ThisPc {
         own_token().map(|token| token.user_sid).map_err(|error| error.to_string())
     }
 
+    fn user_sid(&self) -> Result<String, String> {
+        real_user_sid().map_err(|error| error.to_string())
+    }
+
     /// The desktop's own program is not asked, since Windows may not let another account look at it (TS-R14).
     fn signed_in_sid(&self) -> Option<String> {
         let session = own_session().ok()?;
@@ -102,9 +109,9 @@ impl SetupPc for ThisPc {
 
     fn tasks(&self) -> Result<Vec<TaskThere>, String> {
         self.tasks.there(&Service, &account_sid, &|| {
-            let own = own_token().ok()?.user_sid;
-            let name = full_name(&own)?;
-            Some((own, name))
+            let user = real_user_sid().ok()?;
+            let name = full_name(&user)?;
+            Some((user, name))
         })
     }
 
@@ -120,9 +127,18 @@ impl SetupPc for ThisPc {
         program_data().map(|data| data.with_file_name("lazymkv-app"))
     }
 
-    /// `menu-remove` finds the folder by the same variable, which it gets from this program.
+    /// `menu-remove` finds the folder by the same variable: it gets this program's own, or under Administrator
+    /// protection the user's (`user_start::start_lowered`). The user's counts only when it begins with a drive letter,
+    /// since a raised program looks there, and that is never to be a network path.
     fn user_folder(&self) -> Option<PathBuf> {
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        const LOCAL: &str = "LOCALAPPDATA";
+        let local = if real_user_sid().ok()? == own_token().ok()?.user_sid {
+            PathBuf::from(std::env::var_os(LOCAL)?)
+        } else {
+            let (_, value) = user_variables()?.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(LOCAL))?;
+            drive_letter(&value)?;
+            value.into()
+        };
         local.is_absolute().then(|| local.join("lazymkv"))
     }
 
@@ -350,6 +366,13 @@ mod tests {
         assert_ne!(data, app);
     }
 
+    /// With Administrator protection off, as in CI, this process's own variable names the folder.
+    #[test]
+    fn the_users_folder_is_in_their_local_application_data() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows sets it"));
+        assert!(ThisPc::new().user_folder() == Some(local.join("lazymkv")), "the folder is another one");
+    }
+
     /// CI's runner has no desktop of a user, so it sees a reason; a PC with one runs the program.
     #[test]
     fn a_program_runs_as_the_user_or_the_reason_is_told() {
@@ -366,6 +389,8 @@ mod tests {
         let pc = ThisPc::new();
         let own = own();
         assert!(pc.own_sid().is_ok_and(|sid| sid == own) && pc.raised());
+        // AP-R1, where Administrator protection is off, as in CI.
+        assert!(pc.user_sid().is_ok_and(|sid| sid == own), "the user is another account than the process's own");
         let AccountName::Named(name) = pc.account(&own) else { panic!("this process's account has no name") };
         assert!(!name.is_empty() && !name.contains('\\'), "it is no account of this PC, or its name has the PC's");
         let AccountName::Named(system) = pc.account(SYSTEM_SID) else { panic!("Windows' own account has no name") };

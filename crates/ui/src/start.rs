@@ -33,7 +33,10 @@ pub fn start(arguments: impl IntoIterator<Item = String>) -> ExitCode {
         Err(error) => return cannot_start(said, &error.to_string()),
     };
     match decide(&args, &token) {
-        Decision::RunApp { quiet } => app::run(quiet, &token.user_sid, probe),
+        Decision::RunApp { quiet } => match win::real_user_sid() {
+            Ok(user_sid) => app::run(quiet, &user_sid, probe),
+            Err(error) => cannot_start(said, &error.to_string()),
+        },
         Decision::HandOver => ask_for_rights(said),
         Decision::NeedsRights => refuse(said, words::NEEDS_RIGHTS),
         Decision::NotAdministrator => refuse(said, words::NOT_ADMINISTRATOR),

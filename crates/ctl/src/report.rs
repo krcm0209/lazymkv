@@ -14,7 +14,7 @@ use lazymkv_core::record::job_id_shaped;
 use lazymkv_core::report::{full_report, small_report, write, JobFiles, Made, ThisPc};
 use lazymkv_dev::evidence::Ctx;
 use lazymkv_dev::Args;
-use lazymkv_platform::read_plain;
+use lazymkv_platform::{account_names, read_plain};
 
 use crate::{argument_error, Env};
 
@@ -113,7 +113,7 @@ fn made(ctx: &Ctx, request: &Request, data: &Path) -> Result<String, String> {
     let folder = job_folder(data, &request.job)?;
     let files = job_files(&folder, &|path| read_plain(path, FILE_MAX), &|| std::thread::sleep(PAUSE))
         .map_err(|error| fault(format_args!("could not read {}: {error}", folder.display())))?;
-    let pc = this_pc(&ctx.env, data);
+    let pc = this_pc(&ctx.env, data, &account_names());
     let version = lazymkv_core::VERSION;
     let made = if request.small {
         small_report(&files, &pc, version)
@@ -210,9 +210,11 @@ fn walk(
     Ok(())
 }
 
-/// What is private about this PC: the names that the environment gives, and the folders of the user and of the engine.
-/// The names of the variables are read without regard to case, since Windows does not mind it.
-pub(crate) fn this_pc(env: &BTreeMap<String, String>, data: &Path) -> ThisPc {
+/// What is private about this PC: the names that the environment gives, those of `accounts`, and the folders of the
+/// user and of the engine. The names of the variables are read without regard to case, since Windows does not mind it.
+/// `accounts` is there for Windows' Administrator protection, where a raised program's environment names a hidden
+/// account and not the user.
+pub(crate) fn this_pc(env: &BTreeMap<String, String>, data: &Path, accounts: &[String]) -> ThisPc {
     let values = |wanted: &'static str| {
         let found = env.iter().filter(move |(name, value)| name.eq_ignore_ascii_case(wanted) && !value.is_empty());
         found.map(|(_, value)| value.clone())
@@ -229,6 +231,11 @@ pub(crate) fn this_pc(env: &BTreeMap<String, String>, data: &Path) -> ThisPc {
             pc.user_names.push(last.to_string());
         }
         pc.folders.push(home);
+    }
+    for account in accounts {
+        if !pc.user_names.iter().any(|name| name.eq_ignore_ascii_case(account)) {
+            pc.user_names.push(account.clone());
+        }
     }
     pc.folders.push(data.display().to_string());
     pc

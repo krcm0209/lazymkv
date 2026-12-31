@@ -498,6 +498,25 @@ begin
     Result := Said;
 end;
 
+// Who lazymkv is installed for, as the page before the installation says it: ' for ' and the name of the user.
+// lazymkvctl is asked for the name, since with Windows' "Administrator protection" Setup runs as a hidden account.
+// '' when there is no answer, and then the page names nobody: that is no reason to stop (AP-R15).
+function ForTheUser: String;
+var
+  Said: String;
+  Code: Integer;
+begin
+  Result := '';
+  try
+    ExtractTemporaryFile('lazymkvctl.exe');
+    RunOurs(Ctl, 'setup who', Code, Said);
+    if (Code = 0) and (Said <> '') then
+      Result := ' for ' + Said;
+  except
+    Log('Setup could not ask who the user is: ' + GetExceptionMessage);
+  end;
+end;
+
 // Looks whether lazymkv can be installed here, and changes nothing. '' when it can, else the sentence to end with.
 function LookAtPC: String;
 var
@@ -607,9 +626,8 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpReady then begin
-    WizardForm.ReadyLabel.Caption := 'lazymkv will be installed for ' + GetUserNameString +
-      ' on this PC. It starts by itself when you sign in. It also needs MakeMKV, a program of another maker. ' +
-      'lazymkv shows you how to get it.';
+    WizardForm.ReadyLabel.Caption := 'lazymkv will be installed' + ForTheUser + ' on this PC. It starts by itself ' +
+      'when you sign in. It also needs MakeMKV, a program of another maker. lazymkv shows you how to get it.';
     WizardForm.AdjustLabelHeight(WizardForm.ReadyLabel);
   end else if CurPageID = wpPreparing then begin
     // Inno Setup shows its error sign on this page before it calls this, and hides it again before the next look at the

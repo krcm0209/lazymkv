@@ -84,6 +84,20 @@ pub fn removal_result(target: &str, error: &io::Error, still_stored: impl FnOnce
     ))
 }
 
+/// What `CredentialStore::set` answers when Windows took the entry: `value` was stored, `read` is what reads back.
+/// In the trial with Administrator protection, a password that an ordinary program stored and the start task read first
+/// was gone. One that the storing program had read once itself stayed, 7 of 7. One that another ordinary program had
+/// read once stayed too, 2 of 2, but one of these two was gone later that day. So each password is read back at once
+/// (AP-R8). That is no promise that it stays. Err never holds a value.
+/// Def: Administrator protection, task 4. Use: `win::CredentialStore`.
+pub fn stored_result(value: &str, read: Option<&str>) -> Result<(), String> {
+    if read == Some(value) {
+        Ok(())
+    } else {
+        Err("Credential Manager took the entry but does not give it back; try once more".to_string())
+    }
+}
+
 /// The secret name of a share's credential: "share:" and the share (design parts 6.1, 9.4; Ruling T7-f).
 /// Def: T3-14. Use: T3-14.
 pub fn share_secret_name(share: &str) -> String {
@@ -311,7 +325,8 @@ fn target(root: &str) -> Option<Target> {
 }
 
 /// The upper-case letter of a drive-letter root, one ASCII letter, a colon and '\' or '/'; None for any other root.
-fn drive_letter(root: &str) -> Option<char> {
+/// Use: `volume_key`, `target`, `win::setup`.
+pub(crate) fn drive_letter(root: &str) -> Option<char> {
     match root.as_bytes() {
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic() => {
             Some(char::from(letter.to_ascii_uppercase()))
@@ -398,6 +413,15 @@ mod tests {
 
     const TARGET: &str = r"lazymkv:share:\\nas\media";
 
+    /// What `win::setup` also asks of the user's `LOCALAPPDATA`: a network path has no drive letter.
+    #[test]
+    fn only_a_path_that_begins_with_a_drive_letter_has_one() {
+        assert_eq!(drive_letter(r"c:\Users\Ada\AppData\Local"), Some('C'));
+        for other in [r"\\server\profiles\Ada", "//server/profiles/Ada", r"\\?\C:\Users\Ada", r"AppData\Local", ""] {
+            assert_eq!(drive_letter(other), None, "{other}");
+        }
+    }
+
     /// ES-E17 (trial part 2): after a restart or a sign-out, an elevated program's CredDeleteW answers 1168 for an
     /// entry the same program still reads by name, and the entry stays.
     #[test]
@@ -424,6 +448,15 @@ mod tests {
     fn another_refused_delete_keeps_its_text_and_reads_nothing() {
         let refused = removal_result(TARGET, &io::Error::from_raw_os_error(5), || panic!("the entry was read")).unwrap_err();
         assert_eq!(refused, format!("Credential Manager could not remove the entry: {}", e(5)));
+    }
+
+    /// AP-R8.
+    #[test]
+    fn a_password_counts_as_stored_only_when_it_reads_back() {
+        let refused = Err("Credential Manager took the entry but does not give it back; try once more".to_string());
+        assert_eq!(stored_result("a sentinel", Some("a sentinel")), Ok(()));
+        assert_eq!(stored_result("a sentinel", None), refused);
+        assert_eq!(stored_result("a sentinel", Some("another")), refused);
     }
 
     /// A scripted ShareApi: `probe` answers from `answers` in order and repeats the last one, `connect` and `free` give

@@ -1,5 +1,6 @@
 //! `lazymkvctl setup check` (the installer's design, part 5.6): why lazymkv can't be installed or removed here, asked
-//! before anything is changed. Pure over `SetupPc`, but for the file with the last version in the data folder.
+//! before anything is changed, and `setup who`: the name of the user that it asks about. Pure over `SetupPc`, but for
+//! the file with the last version in the data folder.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -28,17 +29,17 @@ const TRY_AGAIN: Duration = Duration::from_millis(50);
 pub(crate) fn check(pc: &dyn SetupPc, this: &str, installed: Option<&str>) -> Result<(), String> {
     has_rights(pc)?;
     right_windows(&pc.windows())?;
-    let own = own_account(pc)?;
-    if let Some(other) = pc.signed_in_sid().filter(|sid| *sid != own) {
+    let user = user_account(pc)?;
+    if let Some(other) = pc.signed_in_sid().filter(|sid| *sid != user) {
         return Err(format!(
             "lazymkv has to be installed by the account that uses it, and that account has to be an administrator. \
              You are signed in as {} and gave the password of {}.",
             shown(pc, &other),
-            shown(pc, &own)
+            shown(pc, &user)
         ));
     }
     let tasks = tasks(pc)?;
-    if let Some(owner) = other_owner(pc, &own, &tasks) {
+    if let Some(owner) = other_owner(pc, &user, &tasks) {
         return Err(format!("lazymkv is installed for {owner}. Sign in as {owner} and remove it there first."));
     }
     if tasks.iter().any(|task| task.other_data_folder) {
@@ -65,10 +66,19 @@ pub(crate) fn check(pc: &dyn SetupPc, this: &str, installed: Option<&str>) -> Re
 /// to keep it (TS-R16).
 pub(crate) fn check_removal(pc: &dyn SetupPc) -> Result<(), String> {
     has_rights(pc)?;
-    let own = own_account(pc)?;
-    match other_owner(pc, &own, &tasks(pc)?) {
+    let user = user_account(pc)?;
+    match other_owner(pc, &user, &tasks(pc)?) {
         Some(owner) => Err(format!("lazymkv is installed for {owner}. Sign in as {owner} and remove it there.")),
         None => Ok(()),
+    }
+}
+
+/// The name of the user of this program, which is never that of the hidden account of Administrator protection
+/// (AP-R15). Err is the sentence that says why there is none.
+pub(crate) fn who(pc: &dyn SetupPc) -> Result<String, String> {
+    match pc.account(&user_account(pc)?) {
+        AccountName::Named(name) => Ok(name),
+        AccountName::Gone | AccountName::Unknown => Err(no_account("it has no name")),
     }
 }
 
@@ -90,8 +100,13 @@ fn right_windows(windows: &WindowsKind) -> Result<(), String> {
     Ok(())
 }
 
-fn own_account(pc: &dyn SetupPc) -> Result<String, String> {
-    pc.own_sid().map_err(|detail| format!("Windows did not say which account this is: {detail}"))
+/// The user of this program, who with Administrator protection is not the account that it runs as.
+fn user_account(pc: &dyn SetupPc) -> Result<String, String> {
+    pc.user_sid().map_err(|detail| no_account(&detail))
+}
+
+fn no_account(detail: &str) -> String {
+    format!("Windows did not say which account this is: {detail}")
 }
 
 fn tasks(pc: &dyn SetupPc) -> Result<Vec<TaskThere>, String> {
@@ -106,10 +121,10 @@ fn shown(pc: &dyn SetupPc, sid: &str) -> String {
     }
 }
 
-/// The account that one of `tasks` belongs to, when it is not `own` and Windows does not say that it is gone (TS-R15).
-fn other_owner(pc: &dyn SetupPc, own: &str, tasks: &[TaskThere]) -> Option<String> {
+/// The account that one of `tasks` belongs to, when it is not `user` and Windows does not say that it is gone (TS-R15).
+fn other_owner(pc: &dyn SetupPc, user: &str, tasks: &[TaskThere]) -> Option<String> {
     let mut users = tasks.iter().filter_map(|task| task.user_sid.as_deref());
-    users.find(|sid| *sid != own && pc.account(sid) != AccountName::Gone).map(|sid| shown(pc, sid))
+    users.find(|sid| *sid != user && pc.account(sid) != AccountName::Gone).map(|sid| shown(pc, sid))
 }
 
 /// lazymkv's programs run with raised rights, so nobody without them may change `folder` or what Setup puts there.
@@ -269,8 +284,27 @@ mod tests {
     }
 
     #[test]
+    fn administrator_protection_is_no_reason_to_refuse() {
+        assert_eq!(check(&fresh().protected(), "0.2.0", None), Ok(()));
+        // Review Focus 1: installed before the protection was switched on.
+        let pc = FakePc { tasks: Ok(vec![task("engine", ADA), task("app", ADA)]), ..with_folders("0.1.0\n") };
+        let pc = pc.protected();
+        assert_eq!(check(&pc, "0.2.0", Some("0.1.0")), Ok(()));
+        assert_eq!(check_removal(&pc), Ok(()));
+    }
+
+    /// Review Focus 3.
+    #[test]
+    fn no_sentence_names_the_hidden_account() {
+        let pc = FakePc { signed_in: Some(JUERGEN.into()), ..fresh() }.protected();
+        let expected = "lazymkv has to be installed by the account that uses it, and that account has to be an \
+                        administrator. You are signed in as Jürgen and gave the password of Ada.";
+        assert_eq!(check(&pc, "0.2.0", None), refused(expected));
+    }
+
+    #[test]
     fn an_account_that_is_not_known_passes_no_check() {
-        let pc = FakePc { own: Err("no token".into()), ..fresh() };
+        let pc = FakePc { user: Err("no token".into()), ..fresh() };
         let sentence = refused("Windows did not say which account this is: no token");
         assert_eq!(check(&pc, "0.2.0", None), sentence);
         assert_eq!(check_removal(&pc), sentence);

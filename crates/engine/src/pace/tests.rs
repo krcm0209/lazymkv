@@ -103,6 +103,7 @@ pub(crate) fn record_of(plan: Plan) -> JobRecord {
 /// A watch of an engine that has no menu program.
 fn watch() -> Watch {
     let agent = AgentSeam {
+        refused: None,
         starter: lazymkv_platform::native_user_starter(),
         home: None,
         runner: None,

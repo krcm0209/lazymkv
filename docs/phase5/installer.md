@@ -259,8 +259,8 @@ What comes from reading source and was not tried is marked so.
 - In a silent run the sentence about a disc in work says "the update follows by itself". That is true for "Wait" only.
   The run ends with 7.
 - Setup that a deployment tool runs as SYSTEM would make the tasks for SYSTEM.
-- With "Administrator protection" on, a Windows 11 setting that is off by default, Setup refuses. The account on the
-  page comes from `GetUserNameString` and would be Windows' hidden one (source). Not built.
+- The limit that Setup refused with "Administrator protection" on is gone ([notes](administrator-protection.md); not
+  tried yet on a PC with it). Agent mode does not work with it yet.
 - An engine that would refuse its data folder is refused by `setup check`, with what to do. The sentence still quotes
   the engine's own words, such as `(design part 3.5)`, and can name an account by its number.
 

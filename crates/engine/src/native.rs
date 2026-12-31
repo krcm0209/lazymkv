@@ -35,8 +35,8 @@ use lazymkv_core::VERSION;
 use lazymkv_platform::security::{AppNames, TokenFacts};
 use lazymkv_platform::win::{
     fail_critical_errors, hide_console_window, hide_crash_window, on_console_stop, own_token, program_data,
-    protect_data_folder, set_windows_folder_variables, share_connector, CredentialStore, DesktopApp, EngineMutex,
-    MutexRefusal, PipeServer, SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
+    protect_data_folder, real_user_sid, set_windows_folder_variables, share_connector, CredentialStore, DesktopApp,
+    EngineMutex, MutexRefusal, PipeServer, SchTasks, WinDrives, WinEjector, WinHost, WinKeepAwake,
 };
 use lazymkv_platform::{
     native_guard, write_atomic, AppProgram, Bounded, DriveWatcher, Ejector, Host, Platform, ProcessGuard, SecretStore,
@@ -93,7 +93,8 @@ pub struct NativeOptions {
     pub console: Option<Box<dyn Write + Send>>,
     /// None: `win::on_console_stop`.
     pub console_stop: Option<Box<dyn FnOnce(Box<dyn Fn() + Send + Sync>) -> io::Result<()> + Send>>,
-    /// None: `win::own_token()` (design part 3.2).
+    /// None: `win::own_token()` (design part 3.2), and `win::real_user_sid()` names who may read the data folder. With
+    /// a token given here, that is the token's own user.
     pub token: Option<TokenFacts>,
     /// The `ProgramData` variable compared with the registry's folder when no `--data` is given (design part 3.5;
     /// whole-branch review F2). None: the process's own variable.
@@ -190,8 +191,8 @@ pub(crate) fn run_watched(args: &[String], parsed: &StartArgs, err: &mut dyn Wri
     match watched {
         Ok(Watched::Ended(code)) => code,
         Ok(Watched::GaveUp(code)) => {
-            if let (Ok(data), Ok(token)) = (data_folder(parsed.data.as_deref(), None), own_token()) {
-                leave_given_up(&data, &token.user_sid);
+            if let (Ok(data), Ok(user)) = (data_folder(parsed.data.as_deref(), None), real_user_sid()) {
+                leave_given_up(&data, &user);
             }
             code
         }
@@ -232,11 +233,14 @@ fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
     let StartArgs { data, no_window, watched, restarted_after } = args;
     // Design part 3.2; Ruling W3: the check only reads the token, so it comes before the mutex, the first step with an
     // effect.
-    let token = match options.token.take() {
-        Some(token) => token,
-        None => own_token().map_err(|error| could_not_start(&error))?,
+    let (elevated, user_sid) = match options.token.take() {
+        Some(token) => (token.elevated, token.user_sid),
+        None => {
+            let token = own_token().map_err(|error| could_not_start(&error))?;
+            (token.elevated, real_user_sid().map_err(|error| could_not_start(&error))?)
+        }
     };
-    if !token.elevated {
+    if !elevated {
         return Err(NOT_ELEVATED.to_string().into());
     }
     // Whole-branch review F2: the default folder's check, like the elevation check, only reads the process's own
@@ -244,7 +248,7 @@ fn run(args: StartArgs, mut options: NativeOptions) -> Result<(), Failed> {
     let data = data_folder(data.as_deref(), options.program_data_var.take())?;
     let _mutex =
         EngineMutex::take(&options.mutex).map_err(|refusal| mutex_refusal_text(&options.mutex, &refusal))?;
-    protect_data_folder(&data, &token.user_sid).map_err(|text| format!("lazymkv-engine: {text}"))?;
+    protect_data_folder(&data, &user_sid).map_err(|text| format!("lazymkv-engine: {text}"))?;
     let mut not_hidden = None;
     if watched {
         log_failed_parts(&data);

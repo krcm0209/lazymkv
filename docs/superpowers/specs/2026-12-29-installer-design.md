@@ -198,6 +198,8 @@ New calls into Windows for these commands: the list of stored passwords (`creds.
 
 **As built** (2026-12-30; notes in `docs/phase5/tasks-and-setup.md`). The commands exit 0, 1 (with the sentence), 2 (wrong arguments), 3 (`stop` alone: working on a disc) or 4 (not on Windows); Setup's codes 7, 100 and 101 are the script's. "Signed in" is the user of Setup's own Windows session, not the desktop's process, which Windows may not let another account look at (TS-R14). The installed version comes from Setup as `--installed`, and the last one from `last-version.txt` (TS-R18). `stop` also takes `--wait`, `--remove` and `--watch`. The app's event is `Global\lazymkv-app-close`, since a `Local\` name is one session's (TS-R11).
 
+**As built** (2026-12-31; Administrator protection; notes in `docs/phase5/administrator-protection.md`). With Windows' Administrator protection Setup runs as a hidden account. `setup check` and the removal's check ask for the user behind it, so the protection is no reason to refuse. There are two more commands: `setup who` prints the name that Setup's first page shows, and `setup forget` deletes the stored passwords of the account that runs it.
+
 ### 5.7 Removal
 
 Windows' list of apps starts the uninstaller. Inno Setup's uninstaller has no pages, only boxes and a bar. First comes its own question whether to remove lazymkv, then ours:
@@ -228,6 +230,8 @@ The uninstaller has no line that deletes with a wildcard, and CI looks for one i
 **As built** (2026-12-30; notes in `docs/phase5/installer.md`). When a task can't be removed, the script also makes the tasks again before it starts lazymkv (IN-E6). A silent removal of a busy lazymkv changes nothing and ends with 1 (IN-R22). The uninstaller has only the exit codes 0 and 1 (IN-R3).
 
 **As built** (2026-12-30; `setup undo` and the tasks; notes in `docs/phase5/tasks-and-setup.md`). `setup undo` does nothing while the engine or the app runs. `menu-remove` and `menu-remove --runs` are two starts, so that one failure does not hide the other (TS-R25). A folder that the user chose for movies, shows, staging or tuning, and that lies in the data folder, stays, and `settings.json` with it. A removal takes the app's task, the earlier one, the engine's and then the folder, which stays if it holds something of somebody else. `setup undo` deletes in a folder in `C:\ProgramData` only while it holds it open, so that no other program can put a link in its place meanwhile (TS-E14).
+
+**As built** (2026-12-31; Administrator protection; notes in `docs/phase5/administrator-protection.md`). With the protection on, the passwords lie in the user's store, and the removal runs as a hidden account with a store of its own. After "Yes", `setup undo --all` empties its own and starts `setup forget` as the user.
 
 ## 6. The protections of PU-10
 
