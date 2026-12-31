@@ -7281,7 +7281,8 @@ impl Owner {
         let (answers, labels) = read_answers(given.overrides, given.labels)?;
         let job_dir = self.store.job_dir(job_id);
         let facts = self.doc_facts(job_id, answered_with(&answers), None).ok_or_else(|| no_job(job_id))?;
-        if answers.is_empty() && labels.is_empty() {
+        // Tracks that are left as they stand are no reason to file again (RP-E82).
+        if answers.ask_nothing_new() && labels.is_empty() {
             // `check`'s refusal of no answer, which refuses nothing on a filed job's document now.
             kept_or_discarded(&self.store, &job.record, &job_dir, &facts)?;
             return Err(nothing_to_refile(job_id));

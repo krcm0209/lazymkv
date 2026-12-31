@@ -749,7 +749,8 @@ impl Overrides {
     }
 
     /// Whether the answers ask for nothing new: what the user leaves as it stands changes nothing alone. A filed job is
-    /// not filed again for that (RP-E82). Use: `review_doc::answers_given`.
+    /// not filed again for that (RP-E82). Use: `review_doc::answers_given`, the
+    /// engine's `refinalise` and `remember_answers`.
     pub fn ask_nothing_new(&self) -> bool {
         Overrides { stays: Stays::default(), ..self.clone() }.is_empty()
     }

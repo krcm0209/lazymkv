@@ -1272,10 +1272,11 @@ pub fn group_items(doc: &ReviewDoc, point: &Point, key: &str) -> Vec<(String, St
 /// T43-R19 for the one-line form: an answer to an item of a group's first title, repeated for every other title of
 /// the group that has no answer of its own at that position. An answer to an item of the group's first title is the
 /// group's. A pair for another title of the group is that title's own, wherever it stands in `words`, and blocks the
-/// repeat for that position, also when its word is what stands (which `answers_of` then turns into no override). So a
-/// caller that asks each title by itself must give each title its pair, its standing word included (T43-E27). Each
-/// repeat follows the answer it repeats, so a later answer to the same item still wins. Every other pair is kept as it
-/// is, in its order. Def: phase 4 pull request 3, Task 6. Use: `review_doc::answers_of`, Task 10.
+/// repeat for that position, also when its word is what stands (which `answers_of` then turns into an answer that
+/// changes nothing). So a caller that asks each title by itself must give each title its pair, its standing word
+/// included (T43-E27). Each repeat follows the answer it repeats, so a later answer to the same item still wins. Every
+/// other pair is kept as it is, in its order. Def: phase 4 pull request 3, Task 6. Use: `review_doc::answers_of`,
+/// Task 10.
 pub fn expand_groups(doc: &ReviewDoc, words: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (id, word) in words {

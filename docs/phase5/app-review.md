@@ -422,7 +422,10 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   takes a place among the others, and it settles what the menu left open, so that other tracks go. So the decision is
   made without these words first, and one counts only where its track became something else. That is so for every word
   for a sound or subtitle track, "Leave it out." among them. A press of Next without a word holds nothing. Alone, such a
-  word is no change: a filed job is not filed again for it. A later answer for the same track ends it.
+  word is no change: a filed job is not filed again for it, and for a job from before the questions on what to keep
+  nothing is remembered. A later answer for the same track ends it. In `lazymkvctl` the line that gives the answers
+  again has such a word where it was typed. A track that was passed with Enter is on it only where the answer of the
+  group's first episode would else reach it, and there the line holds the track, though Enter did not.
 - **RP-E83.** The answer "replace" carries the size and the time of the file that was shown (`CollisionAnswer.file`).
   The engine compares both right before it moves that file aside. With another file at the path nothing is moved: the
   job is held again, the answer is forgotten, and the sheet shows the file that is there now. An answer without them,

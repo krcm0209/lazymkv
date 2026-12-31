@@ -3120,11 +3120,13 @@ pub(crate) fn standing_role(item: &Item) -> Result<TitleRole, Refusal> {
 /// `IDENTITY_ID` takes `movie <id>`, `tv <id>` or a number of `DocIdentity.candidates` counted from 1 (T34-R11,
 /// T43-R7). On a show's sheet `SEASON_ID` takes `review_tv::season_answer`'s season into `Overrides.season`, and a
 /// title's episode item `review_tv::episode_answer`'s role, read with the answered season, else the sheet's; the
-/// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
-/// episode answer whose role is the one its line stands as, but beside a season answer of another season, where it
-/// is kept so that `review_tv::check_episodes` does not take the title as left out (T43-E62); a later pair for the
-/// same item replaces an earlier one. On a sheet with folders `FOLDER_ID` takes a number of `DocFolder.found`, counted
-/// from 1, or `new` into `Overrides.folder` (`folder_answer`).
+/// other titles are named by `naming_every_title`. A word equal to the item's `stands` changes nothing: a
+/// track is held by it as it stands (`Overrides.stays`, RP-E82; left out for a filed job without another answer), and
+/// for any other item it gives nothing. Nor does an episode answer whose role is the one its line stands as, but
+/// beside a season answer of another season, where it is kept so that `review_tv::check_episodes` does not take the
+/// title as left out (T43-E62); a later pair for the same item replaces an earlier one. On a sheet with folders
+/// `FOLDER_ID` takes a number of `DocFolder.found`, counted from 1, or `new` into `Overrides.folder`
+/// (`folder_answer`).
 /// Err `no item "<id>" on this sheet` (for an extra that the sheet only counts `title <n> is an extra and takes no
 /// answer here`), `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or season answer's refusal.
 /// An answer to an item of a grouped track point's first title is first repeated for the group's other titles
@@ -3139,8 +3141,8 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
 
 /// `answers_of` for `words` of which Enter gave the ones for the IDs in `by_enter`: they are answers as the others are,
 /// but the user named nothing by them (KP3-E1). `Answers.named` leaves out these IDs and the ones that a group's answer
-/// from Enter is repeated for. The overrides, the labels and the refusals are the same. Use: `answers_of`,
-/// `review_flow`.
+/// from Enter is repeated for, and no track is held by them (`Overrides.stays`). The other overrides, the labels and
+/// the refusals are the same. Use: `answers_of`, `review_flow`.
 pub(crate) fn answers_given(
     doc: &ReviewDoc,
     words: &[(String, String)],

@@ -6248,12 +6248,12 @@ impl Step<'_> {
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
     /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
-    /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
-    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). For a job with a group
-    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). The library folder is
-    /// no decision about the disc: neither its answer nor its ID counts, or is remembered (LF-R12). An Err of either is
-    /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
-    /// and no event or record edit follows from it.
+    /// No answer writes nothing, nor do tracks that are left as they stand (RP-E82), unless a review of the job asked
+    /// something or the user named something in it: what was asked and left as it stood is decided too (the
+    /// what-to-keep design, plan 3, KP3-R9). For a job with a group of answers a question about tracks counts also when
+    /// it named none (`ask_about_tracks`). The library folder is no decision about the disc: neither its answer nor its
+    /// ID counts, or is remembered (LF-R12). An Err of either is the one job.log line `remember: <error>` and nothing
+    /// else: the job is filed whether or not the file is written, and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
         let has_group = self.job.settings.keep.is_some();
         let about_tracks = |each: &Reviewed| has_group && review_store::ask_about_tracks(&each.reasons);
@@ -6262,7 +6262,7 @@ impl Step<'_> {
             each.asked.iter().any(about_the_disc) || each.named.keys().any(about_the_disc) || about_tracks(each)
         };
         let decided = review.reviews.iter().any(is_decided);
-        if review.overrides.about_the_disc().is_empty() && !decided {
+        if review.overrides.about_the_disc().ask_nothing_new() && !decided {
             return;
         }
         let built = self.remembered_decision(plan, review);
