@@ -2,7 +2,7 @@
 //! that sends. The gate stops at the first of these that applies:
 //!
 //! 1. a name of a version that is not taken, or an address in the search that is none of a movie, or that takes another
-//!    answer away;
+//!    answer of the open question away;
 //! 2. a field of the open question without an answer: what is shown as chosen is taken, but nothing that may be bad is;
 //! 3. what `core` misses of the open question;
 //! 4. the second question, for a copy that the answers delete or a file that they replace, without the user's yes;
@@ -39,10 +39,13 @@ impl Talk {
         }
         self.problems.clear();
         let to_the_end = goal == Goal::Send || goal == Goal::To(Step::LookItOver);
-        let answered = self.changed.clone();
+        let mut here: Vec<String> =
+            self.question().into_iter().flat_map(|question| question.fields).map(|field| field.id).collect();
+        here.retain(|field| self.changed.contains(field));
         let is_taken = self.takes_address();
-        // An address can take another answer away, as a click on a movie does. Nobody has seen yet what is there now.
-        if !is_taken || answered.iter().any(|field| !self.changed.contains(field)) || !self.takes_names(to_the_end) {
+        // An address can take another answer away, as a click on a movie does. Where that stood on this page, nobody
+        // has seen yet what is there now. One at another question is asked for there.
+        if !is_taken || here.iter().any(|field| !self.changed.contains(field)) || !self.takes_names(to_the_end) {
             return None;
         }
         if is_pressed && !out.away && self.is_old() {

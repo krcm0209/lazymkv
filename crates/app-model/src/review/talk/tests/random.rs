@@ -176,7 +176,7 @@ impl Watcher {
         self.flow.as_ref().expect("a document came")
     }
 
-    /// Whether `press`, made on the page `number`, counts (P28).
+    /// Whether `press`, made on the page `number`, counts (P28, P30).
     fn counts(&self, before: &Before, number: u64, press: &Press) -> bool {
         let Some(page) = &before.page else { return false };
         let (Some(now), Some(then)) = (self.pages.get(&page.number), self.pages.get(&number)) else { return false };
@@ -190,7 +190,7 @@ impl Watcher {
             Press::Sure(false) => {
                 is_shown && matches!(page.body, Body::Sure(_)) && (page.offers(press) || !before.is_live)
             }
-            Press::Next | Press::Sure(true) => is_shown && page.offers(press),
+            Press::Next | Press::Sure(true) | Press::Choose { .. } => is_shown && page.offers(press),
             Press::Open(step) if is_later(page, step) => is_shown && page.offers(press),
             _ => then.talk == now.talk && then.step == now.step && page.offers(press),
         }
@@ -208,7 +208,7 @@ impl Watcher {
             Happened::Pressed { page, press } => {
                 if self.counts(before, *page, press) {
                     counted = Some(press);
-                    self.pressed(desk, before, press);
+                    self.pressed(desk, before, *page, press);
                 } else {
                     let commits = matches!(press, Press::Next | Press::Send | Press::Delete | Press::Sure(_));
                     let is_old = before.page.as_ref().is_some_and(|before| before.number != *page);
@@ -241,10 +241,11 @@ impl Watcher {
         self.sees(desk);
     }
 
-    fn pressed(&mut self, desk: &Desk, before: &Before, press: &Press) {
+    fn pressed(&mut self, desk: &Desk, before: &Before, number: u64, press: &Press) {
         let page = before.page.as_ref().expect("somebody pressed a button on it");
         let looks = matches!(press, Press::Fold | Press::Play { .. } | Press::CopyPath(_) | Press::ShowFolder(_));
-        if !looks && !matches!(press, Press::LookUp(_) | Press::ToFolders) {
+        // Who pressed it on an older page did not read what this one says.
+        if number == page.number && !looks && !matches!(press, Press::LookUp(_) | Press::ToFolders) {
             (self.is_owed, self.is_different) = (false, false);
         }
         match press {
@@ -355,8 +356,10 @@ impl Watcher {
         self.documents += usize::from(!is_the_same);
         self.is_different |= !is_the_same;
         let before = users(flow);
+        // What goes with a movie that the user picked themself is not told of (P29).
+        let is_of_another = matches!(&sent.request, Request::Review { with, .. } if with != flow.asked());
         let dropped = flow.renew(doc).dropped;
-        if dropped.iter().any(|field| before.contains(field)) {
+        if dropped.iter().any(|field| before.contains(field)) && !is_of_another {
             self.is_owed = true;
             self.tally.lost += 1;
         }

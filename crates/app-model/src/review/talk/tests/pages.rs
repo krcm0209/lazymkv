@@ -131,8 +131,8 @@ fn each_page_has_its_own_number() {
     assert!(is_new(&desk), "another document");
 }
 
-/// What goes on counts only on the page that is shown. The rest counts at its place, also when a document has come
-/// since then.
+/// What goes on and what answers counts only on the page that is shown. The rest counts at its place, also when a
+/// document has come since then.
 #[test]
 fn an_old_page_goes_nowhere() {
     let mut desk = Desk::opens("versions");
@@ -152,11 +152,10 @@ fn an_old_page_goes_nowhere() {
     assert_eq!(desk.press_on(page, Press::Next), []);
     assert_eq!(desk.page(), now);
     let answer = Press::Choose { field: row(3), word: "cut".into() };
-    desk.press_on(page, answer.clone());
-    assert_eq!(chosen(&desk.group(&row(3))), ["cut"]);
+    assert_eq!(desk.press_on(page, answer.clone()), []);
+    assert_eq!(desk.page(), now);
 
     // The page is at another question. What was pressed at the one before is no answer to it.
-    desk.types(&row(3), "Extended Cut");
     let page = desk.number();
     desk.next();
     assert_eq!(desk.step(), Step::LookItOver);
@@ -167,6 +166,28 @@ fn an_old_page_goes_nowhere() {
     }
     // Whoever leaves, leaves the disc, wherever its page was.
     assert_eq!(desk.press_on(page, Press::Later), [Wants::Leave(None)]);
+}
+
+/// The word of a folder is its place in the document's list, and another document can have another folder there (P30).
+#[test]
+fn an_answer_is_to_the_list_that_was_shown() {
+    let mut desk = Desk::opens("folders");
+    let page = desk.number();
+    let names = |desk: &Desk| -> Vec<String> {
+        desk.group(FOLDER_ID).answers.into_iter().map(|answer| answer.head).collect()
+    };
+    let before = names(&desk);
+    let mut doc = document("folders");
+    doc.folder.as_mut().unwrap().found.reverse();
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    desk.comes(&doc);
+    assert_eq!(desk.step(), at_question(QuestionId::Folder));
+    assert_ne!(names(&desk), before);
+    let first = Press::Choose { field: FOLDER_ID.into(), word: "1".into() };
+    desk.press_on(page, first.clone());
+    assert_eq!(desk.given(FOLDER_ID), None);
+    desk.press(first);
+    assert_eq!(desk.given(FOLDER_ID), Some(("1", By::User)));
 }
 
 #[test]

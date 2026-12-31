@@ -17,7 +17,8 @@ use crate::words::review as text;
 impl Talk {
     // ---- A press ----
 
-    pub(super) fn pressed(&mut self, press: Press, out: &mut Out) -> Option<End> {
+    /// `press` counts. `is_shown`: it was made on the page that is shown now, and not on one before it.
+    pub(super) fn pressed(&mut self, press: Press, is_shown: bool, out: &mut Out) -> Option<End> {
         self.by_itself = 0;
         let looks_only = matches!(
             press,
@@ -33,8 +34,9 @@ impl Talk {
                 // The answers are on their way. Nothing can be changed any more.
                 return None;
             }
-            self.has_told();
-            self.one_more = None;
+            if is_shown {
+                self.has_told();
+            }
         }
         let end = match press {
             Press::Open(step) => self.opens_line(step, out),
@@ -109,10 +111,11 @@ impl Talk {
         end
     }
 
-    /// The user saw what the page said of the disc.
+    /// The user saw what the page says of the disc: they pressed something on it.
     pub(super) fn has_told(&mut self) {
         self.news = None;
         self.notice = None;
+        self.one_more = None;
     }
 
     /// Whether a button that goes on can be pressed.

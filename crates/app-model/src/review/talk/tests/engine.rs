@@ -162,6 +162,26 @@ fn another_movie_is_no_news_of_the_disc() {
     assert_eq!(desk.given(WHOLE_ID), None);
 }
 
+/// The same where the answer about the folder goes with the movie (P29): its question opens again, and says what it
+/// asks.
+#[test]
+fn a_folder_that_goes_with_the_movie_is_no_news() {
+    let mut doc = asks_which_movie("everything");
+    let mut desk = Desk::of(doc.clone());
+    desk.choose(IDENTITY_ID, "movie 900001");
+    desk.next();
+    desk.choose(FOLDER_ID, "new");
+    desk.next();
+    desk.press(Press::Open(at_question(QuestionId::Identity)));
+    desk.choose(IDENTITY_ID, "movie 900005");
+    desk.next();
+    assert_eq!(desk.last().payload["identity"]["id"], json!(900_005));
+    doc.folder.as_mut().unwrap().new = "Kettles, Again (1994)".to_string();
+    desk.comes(&made_for(doc, TmdbKind::Movie, 900_005));
+    assert_eq!((desk.given(FOLDER_ID), desk.step()), (None, at_question(QuestionId::Folder)));
+    assert_eq!(desk.notice(), None);
+}
+
 /// Two documents come without a press between them. The page says what is new since the last press, not since the last
 /// document.
 #[test]
@@ -213,6 +233,43 @@ fn news_stays_until_the_next_press() {
     other.titles[0].items.retain(|item| item.id != file(1));
     desk.comes(&other);
     assert_eq!(desk.notice().as_deref(), Some("Something changed on this disc."));
+}
+
+/// Whoever pressed something on the page before it did not see what the new one says.
+#[test]
+fn news_stays_until_a_press_on_its_page() {
+    let still_fits = Some("Something changed on this disc. Your answers still fit.");
+    let mut other = document("everything");
+    other.titles[0].seconds = Some(7_921);
+    for press in [Press::Back, Press::Later, Press::ToStatus] {
+        let mut desk = answered_two();
+        let page = desk.number();
+        desk.told(changes);
+        desk.comes(&other);
+        assert_eq!((desk.notice().as_deref(), desk.step()), (still_fits, at_question(QuestionId::Sound(key(1)))));
+        desk.press_on(page, press.clone());
+        if press != Press::Back {
+            desk.open(&document("everything"));
+        }
+        assert_eq!(desk.notice().as_deref(), still_fits, "{press:?}");
+        // Here it was read.
+        desk.press(press.clone());
+        if press != Press::Back {
+            desk.open(&document("everything"));
+        }
+        assert_eq!(desk.notice(), None, "{press:?}");
+    }
+
+    // The engine says that the disc changed, and the document is the same. The page that says so is another one too.
+    let mut desk = Desk::opens("everything");
+    desk.to_the_end(&[(FOLDER_ID, "new"), (&file(1), "keep_both"), (DAMAGE_ID, "use")]);
+    desk.press(Press::Send);
+    desk.refuses(RefusalCode::OutOfDate, None);
+    let page = desk.number();
+    desk.comes(&a_moment_later(&document("everything")));
+    assert_eq!((desk.notice().as_deref(), desk.step()), (still_fits, Step::LookItOver));
+    desk.press_on(page, Press::Back);
+    assert_eq!((desk.notice().as_deref(), desk.step()), (still_fits, at_question(QuestionId::Damage)));
 }
 
 /// Next was pressed at a question that the new document does not have. Another one opens, and nobody has seen it yet:

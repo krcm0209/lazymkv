@@ -340,6 +340,15 @@ fn two_files() -> ReviewDoc {
     doc
 }
 
+/// The sample `name`, on which it is asked too which movie the disc is.
+fn asks_which_movie(name: &str) -> ReviewDoc {
+    let mut doc = document(name);
+    let ReviewDoc { mut points, identity, .. } = document("guessed");
+    doc.points.insert(0, points.remove(0));
+    doc.identity.candidates = identity.candidates;
+    doc
+}
+
 /// The same document, asked for some seconds later.
 fn a_moment_later(doc: &ReviewDoc) -> ReviewDoc {
     let aside_until_unix = doc.aside_until_unix.map(|until| until + 7);
@@ -980,6 +989,26 @@ fn an_address_that_takes_an_answer_away_stays() {
     assert_eq!(desk.kinds(), ["review"]);
     desk.next();
     assert_eq!(desk.last().payload["identity"]["id"], json!(900_011));
+}
+
+/// Another movie has its videos elsewhere, so the question about a file in the way goes, and its answer with it.
+/// Nothing on the page of the movie changes by that.
+#[test]
+fn an_address_goes_on_when_an_answer_elsewhere_went() {
+    let doc = asks_which_movie("file-there");
+    let mut desk = Desk::of(doc.clone());
+    desk.choose(IDENTITY_ID, "movie 900001");
+    desk.next();
+    assert_eq!(desk.step(), at_question(QuestionId::Collision(key(1))));
+    desk.choose(&file(1), "keep_both");
+    desk.press(Press::Back);
+    desk.types(SEARCH, "https://www.themoviedb.org/movie/900011");
+    desk.next();
+    assert_eq!((desk.given(IDENTITY_ID), desk.given(&file(1))), (Some(("movie 900011", By::User)), None));
+    assert_eq!(desk.kinds(), ["review", "review"], "the page goes on");
+    assert_eq!(desk.last().payload["identity"]["id"], json!(900_011));
+    desk.comes(&made_for(doc, TmdbKind::Movie, 900_011));
+    assert_eq!(desk.step(), Step::LookItOver);
 }
 
 /// Next waits for a document. Whoever presses "Search" does not want to go on.

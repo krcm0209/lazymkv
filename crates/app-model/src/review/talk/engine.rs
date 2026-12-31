@@ -150,7 +150,8 @@ impl Talk {
         None
     }
 
-    /// A later document (RP-R3). An answer that does not fit any more goes, and the page says so.
+    /// A later document (RP-R3). An answer that does not fit any more goes, and the page says so, but not where the
+    /// document was asked for because of the user's own answer, such as another movie (P29).
     fn goes_on_with(&mut self, doc: ReviewDoc, asked: Document, out: &mut Out) -> Option<End> {
         let flow = self.flow.as_mut()?;
         // The engine counts the days that a file is kept from the moment in which it is asked, to the second.
@@ -173,10 +174,12 @@ impl Talk {
         let is_told = match asked.why {
             Why::OutOfDate => true,
             Why::Changed => !is_the_same || lost,
-            Why::Wish => lost,
+            Why::Wish => false,
         };
         if is_told {
             self.news.get_or_insert_default();
+            // It is another page also if only this sentence is new: a press on the one before did not see it.
+            self.is_another = true;
         }
         if let Some(news) = &mut self.news {
             news.new.extend(new.iter().cloned());
@@ -246,8 +249,8 @@ impl Talk {
             (Some(code), Some(flow)) => {
                 review_words::refusal(flow.doc(), code, about).unwrap_or_else(|| refused.message.clone())
             }
-            // `core` has its sentences for the document's movie or show, and there is none yet. What the engine says to
-            // a first `review` is dealt with before.
+            // `core` has its sentences for the document's movie or show, and there is none yet. So whatever a first
+            // `review` is refused with, as with `answered_already`, is told of as if the engine were busy.
             (Some(code), None) if code != RefusalCode::Other => text::BUSY.to_string(),
             _ => refused.message.clone(),
         }

@@ -74,9 +74,10 @@ const BY_ITSELF: u8 = 3;
 ///
 /// What leads on, sends or deletes counts only on the page that is shown: Next, a later line of the list, the button
 /// that sends, "Delete this copy", and both buttons of a second question. Else a second press would say yes to a
-/// question that came in between, which can look the same. The rest counts at the same place of the same disc. So a
-/// text stays that was typed while a new document came, and none goes to another question or another disc. Leaving
-/// the page costs nothing, and counts wherever on that disc it was pressed.
+/// question that came in between, which can look the same. So does an answer, since the word of a folder is its place
+/// in the document's list (P30). The rest counts at the same place of the same disc. So a text stays that was typed
+/// while a new document came, and none goes to another question or another disc. Leaving the page costs nothing, and
+/// counts wherever on that disc it was pressed. What the page says of the disc stays until a press on that very page.
 ///
 /// That the second click of a double click does not count is the window's part. The page can be drawn anew between the
 /// two, and then that click is on the new page, and has its number.
@@ -176,7 +177,7 @@ struct Talk {
     played: BTreeSet<String>,
     copied: Option<String>,
     unfolded: bool,
-    /// What a new document brought. It is said until the next press, whatever comes after it.
+    /// What a new document brought. It is said until the next press on a page that says it, whatever comes after it.
     news: Option<News>,
     /// What went wrong. It stands after the news.
     notice: Option<Notice>,
@@ -376,12 +377,15 @@ impl Reviews {
         };
         let Some(job) = self.shown.clone() else { return Vec::new() };
         let Some(talk) = self.talks.get_mut(&job).filter(|talk| talk.takes(page, &press)) else { return Vec::new() };
+        let is_shown = page == talk.number();
         if matches!(press, Press::Later | Press::ToStatus) {
-            talk.has_told();
+            if is_shown {
+                talk.has_told();
+            }
             self.hide();
             return vec![Wants::Leave(None)];
         }
-        self.run(&job, jobs, ids, |talk, out| talk.pressed(press, out))
+        self.run(&job, jobs, ids, |talk, out| talk.pressed(press, is_shown, out))
     }
 
     /// The engine's answer to the request `id`, which came at `now_unix`. None for a request that is none of these.
