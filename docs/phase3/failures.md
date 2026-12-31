@@ -12,7 +12,7 @@ design"), parts 9, 11, 12, 13 item 5, 14.1, 16 and 17, and the plan is
 below means a decision with its reason and its cost if it is wrong. The plan's own rulings are named T35-R1 to T35-R30,
 and the rulings made while the work ran are named T35-E0 to T35-E34. The owner's rulings of 2026-12-08 are named OR-1
 to OR-5. The work was recorded in a build ledger in a git-ignored working folder; these notes carry everything of it
-that matters.
+that matters. A later fix, a tool that Windows cannot end, has its own part at the end, with T35-R31 to T35-R36.
 
 The owner approved the plan on 2026-12-06 with the recommended answer to each of its two questions, said "Yes, build it"
 the same day, and said "Yes, push it" on 2026-12-08. Four rulings were open questions put to the owner: T35-E25 (with
@@ -1221,3 +1221,117 @@ owner's yes for a download on the Mac (answer 2) did not cover this one; nothing
 CI on `20b801a` (run 48110981631): macos-latest 4159 passed, 0 failed, 5 ignored; ubuntu-24.04 4198 passed, 0 failed,
 5 ignored; windows-latest 4276 passed, 0 failed, 13 ignored; the layer-2 smoke job on Windows and every other check
 passed. CI on the later commits is shown on the pull request.
+
+## A tool that cannot be ended (2026-12-31)
+
+A later fix, on a branch of its own. The rulings below (T35-R31 to T35-R36) were made while it was built. **The owner
+has not ruled on them yet**, nor on the new sentences.
+
+### What went wrong
+
+In a test the network share stopped answering in the middle of a rip. After five minutes without progress the engine
+killed `makemkvcon64.exe`, as T35-R6 says. The kill succeeded, but Windows could not finish it: one thread of the
+process was stuck in a write to the dead share, and Windows ends a process only after its last thread. More than an hour
+later the job still stood in `Ripping` at 1 %. No message, no notification and no line in `job.log` said why.
+
+The recorder (`run_kept`) had no limit on what follows a kill:
+
+- Such a process keeps its output pipes open, so the read of its standard output never ended. The recorder hung there.
+- The wait for the process came after that read and had no limit either. Nor had the join of the thread that reads
+  standard error, nor `reap`, the way out after an error or a panic.
+
+So the reason for the kill was known (`Kill::ShareLost`), and the step never got to say it. The unlimited wait dates
+from phase 2, pull request 2. The test that shows it, a stand-in whose kill succeeds and whose `wait` and pipes do not
+end (`Stuck` in `testkit.rs`), failed with "the run did not return" before the fix. That the stall check was what killed
+the rip in the real case is inferred from the times: a kill wrote no line of its own then.
+
+A second hang of the same kind showed after the restart of the PC. The job went on by itself, and RipTitle began to
+empty the title's folder, where the first try had left a half-written file. The network storage answered everything
+else, but not the calls for that one file: even another computer could not read it. The deletion never returned, and the
+job stood in `Ripping` again without a word. The held file may also be what stopped the first rip; that is inferred.
+
+### What happens now
+
+1. The rip is killed as before. 90 seconds later the engine stops waiting for the process.
+2. The job goes where the kill's reason leads: for a lost share, to `AwaitingShare`. Its message ends in
+   `; makemkvcon could not be ended and still runs`, and `job.log` has
+   `ended <name>: exit none after <n> ms; it could not be ended and still runs`.
+3. The user reads that MakeMKV hangs and that the ripping PC has to be restarted.
+4. The share comes back while the old `makemkvcon` is still there: the job waits in `AwaitingTool` for its end. The
+   engine looks every minute.
+5. The old process ends, or the PC was restarted: the job goes on by itself and rips the title again.
+
+### The rulings
+
+- **T35-R31 (a limit on what follows a kill).** After the first kill a run waits at most `Limits::kill_wait`, 90
+  seconds, for the tool's pipes and its end. Then it returns with `left_running` true and no exit code, and the threads
+  that still wait are left behind; each ends with the tool. `.exit.json` gets `"left_running":true` in this case only. A
+  run that nobody kills has no such limit. The failure keeps the class that the kill's reason gives. Why 90 seconds:
+  Windows gives up on an SMB request after about 60 seconds, so a process that ends by itself then raises no false
+  alarm. If wrong: a job tells of its failure up to 90 seconds later than it could, or a slow end is called a hang and
+  the job waits a minute longer.
+- **T35-R32 (another `makemkvcon` runs: the job waits).** The engine starts no MakeMKV while another one runs (S55), and
+  the job failed for good then. Now a running `makemkvcon` makes the job wait in `AwaitingTool`, the state for a program
+  that cannot be used yet. No state is new. MakeMKV's open window still fails the job, as it can stay open for days. A
+  drive listing or a scan that was killed and still runs makes the job wait too. A rip or a copy killed for read errors
+  keeps its class (PU5-R1, T36-R15): counted as such, it ends one day, where a wait could begin again and again on a
+  bad disc. A rip, an extraction and a copy ask before they empty their folder, since the old process holds a file in
+  it. The self-test's check no longer sends such a job on while the other MakeMKV is there: the job would go to and
+  fro. This wait is checked every minute, like the share's, and not every hour; the doubling of T35-R19 holds. If wrong:
+  a job waits quietly while somebody uses MakeMKV's command line by hand for hours, where it failed at once before.
+- **T35-R33 (the words).** Three sentences are new, and stand below. The desktop app says "Waiting for MakeMKV" for this
+  wait and not "Waiting for a missing program". A job that has its turn next, behind another job's rip, no longer shows
+  a sentence that asks for a restart, of the PC or of the storage: it would end that rip. The line on the expected time
+  says "a program that is missing or still busy." If wrong: only words change.
+- **T35-R34 (a restart).** Nothing is added for it: both waiting states are in `state.json`, and a restart starts their
+  timed checks again. After a restart of the engine alone the old process is still listed, and the job waits on. After
+  a restart of the PC it is gone, and the title is ripped again from its start. If wrong: nothing is lost, the job
+  waits and `retry` starts it.
+- **T35-R35 (which tools have the limit).** Every tool that runs through the recorder: `makemkvcon` (listing, scan, rip,
+  copy, extraction), `ffmpeg`, `ffprobe`, the subtitle reader and the self-test's calls. Three places have a wait of
+  their own and stay as they are: the capture program (a developer's tool), a command that `lazymkvctl` runs through
+  the engine (`relay.rs`), and the menu runtime (`menu_run/launch.rs`). None of them takes part in ripping or
+  filing a disc. If wrong: one of them can hang as the rip did.
+- **T35-R36 (a staging folder that the share does not let go of).** A deletion of a folder on staging runs on a thread
+  of its own (`emptying.rs`). When nothing in the folder was deleted for the share limit of T35-R16, 30 seconds, the
+  step gives up and the job waits in `AwaitingShare`, like after a listing that does not answer (T35-E28). A folder of
+  many files may take longer in all, since each deleted file starts the 30 seconds again. If the share answers `reach`,
+  the message ends in `; the share answers, but holds a file in that folder`, and the user reads that and not that the
+  share is gone. The deletion that was given up goes on and can end much later. So there is one deletion per folder at a
+  time: the next step that wants the folder empty waits for the old one, 30 seconds at most, and writes nothing before
+  it ended. The rule holds for an extra too: the job waits, and no extra is left out for lack of room or as not written,
+  since the held file may be what takes the room. If wrong: a job waits one check longer than it must, or the user is
+  told to restart a storage that is only slow.
+
+### The new sentences
+
+For the user:
+
+- `I cannot reach the network share, and MakeMKV hangs because of it and does not end. Check that the storage is on,
+  then restart the ripping PC. I go on by myself after that.`
+- `MakeMKV is still running from before, so I cannot start it again. If it does not end within a few minutes, restart
+  the ripping PC. I go on by myself after that.`
+- `The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does
+  not help within a few minutes, restart the storage.` That a restart of the storage helps is an assumption.
+
+They are on the owner's page too (`docs/phase5/app-status-words.md`).
+
+### Known limits
+
+- **No test has a process that Windows really cannot end.** The stand-in only acts like one. The proof on a real PC, a
+  share that hangs in the middle of a rip, is still to be made.
+- **A stuck `ffmpeg` is not looked for.** Its job waits for the share and starts again when the share is back. If the
+  old `ffmpeg` still holds the partial file then, the new run fails and the job fails with it. The rip is kept, and
+  `retry` after a restart of the PC files it.
+- **Other calls for a held file have no limit.** The engine also deletes, renames and looks at single files on the
+  shares: the partial file in the library, the cleanup's deletion of a whole job folder, and the like. A share that
+  holds such a file stops that step, or the cleanup, without a word.
+- **A disc on which every scan hangs is scanned again and again** when Windows needs more than 90 seconds to end each of
+  them: the job waits, goes on when the old process is gone, and meets the same hang. The doubling of T35-R19 keeps
+  that to one try an hour in the end, and the message names the scan.
+- **With two drives a job can say twice that MakeMKV still runs.** A check that finds another job at work does not look
+  at the list of processes, so the job can get its turn while the old process is still there, and waits again.
+- **The self-test calls the old process another program.** Its row reads "Another program is using MakeMKV. Wait until
+  it is done, then choose Check again."
+- **After a restart of the engine nobody can tell** a `makemkvcon` that hangs from one that somebody started by hand.
+  The second sentence fits both.

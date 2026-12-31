@@ -51,7 +51,7 @@ impl ProcessGuard for Recording {
 /// Limits that no healthy run comes near; a kill pauses 300 ms (S56).
 fn limits() -> Limits {
     Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
-        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(300),
+        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(300), kill_wait: Duration::from_secs(60),
         stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20,
         read_errors: Duration::from_secs(60) }
 }

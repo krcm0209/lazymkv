@@ -87,7 +87,7 @@ What a disc waits for:
 |---|---|
 | free space | Waiting for free space |
 | the network folder | Waiting for the network folder |
-| MakeMKV | Waiting for MakeMKV (it needs a new key or a new version) |
+| MakeMKV | Waiting for MakeMKV (it needs a new key or a new version, or it hangs and does not end) |
 | the internet | Waiting for the internet |
 | its name | Waiting for its name (the movie databases do not answer) |
 | a missing program | Waiting for a missing program |
@@ -339,11 +339,14 @@ Where the old text says "film", the phone says "movie" now too. All other texts 
 | Text | When | Before, where the words differ |
 |---|---|---|
 | I cannot reach the network share or write to it. Check that the storage is on. I try again by myself. | the network folder does not answer | |
+| I cannot reach the network share, and MakeMKV hangs because of it and does not end. Check that the storage is on, then restart the ripping PC. I go on by myself after that. | **new**: the network folder went away during a copy, and Windows cannot end MakeMKV | |
+| The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does not help within a few minutes, restart the storage. | **new**: the network folder answers, but does not let lazymkv delete what an earlier copy left there | |
 | There is not enough free space. Free some, and I go on by myself. | a folder is full | |
 | MakeMKV's key has run out, or this MakeMKV is too old. On the ripping PC, open MakeMKV, choose Help, then Register, and type a current key, or install the newest MakeMKV. I go on by myself after that. | MakeMKV refuses to work | |
 | MakeMKV needs the internet for this disc and cannot reach it. Check the connection. I try again by myself. | MakeMKV has no key for this disc yet | |
 | TheDiscDB or TMDb gave no usable answer. I try again by myself. | the movie databases do not answer | |
 | I need a working TMDb key. I go on by myself within an hour after it is there. | **changed**: there is no key for TMDb, or TMDb refuses it | I need a working TMDb token. On the ripping PC: lazymkvctl secret set tmdb_token. I go on by myself within an hour after that. |
+| MakeMKV is still running from before, so I cannot start it again. If it does not end within a few minutes, restart the ripping PC. I go on by myself after that. | **new**: Windows could not end the MakeMKV of an earlier step, or another program uses MakeMKV | |
 | A program I need is missing or too old. I go on by myself once it is there. | **changed**: MakeMKV or a program that comes with lazymkv | a program I need is missing or too old. To see which one: lazymkvctl selftest --plain. I go on by myself once it is there. |
 
 ### It failed
