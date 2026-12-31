@@ -667,7 +667,7 @@ const LIKE_NO_RIP: [(&str, &str); 4] = [
 /// which tracks are kept is the decision's, so the tests of the engine hold these two.
 #[test]
 fn a_finished_files_header_has_the_facts_of_a_rip() {
-    let mut held = 0;
+    let (mut held, mut unlike) = (0, BTreeSet::new());
     for (name, _scratch, tools) in laid("copy-headers") {
         let headers = |of_a_rip: bool| {
             let mut found = Vec::new();
@@ -690,11 +690,14 @@ fn a_finished_files_header_has_the_facts_of_a_rip() {
         let rips = headers(true);
         for (file, facts, codecs) in headers(false) {
             let of = |(_, rips, all): &(String, _, BTreeSet<String>)| *rips == facts && codecs.is_subset(all);
-            let known = LIKE_NO_RIP.contains(&(name.rsplit(" + ").next().unwrap(), file.as_str()));
-            assert_eq!(rips.iter().any(of), !known, "{name}: {file}: {facts:?}, {codecs:?}: {rips:?}");
+            let top = name.rsplit(" + ").next().unwrap();
+            let known = LIKE_NO_RIP.into_iter().find(|exception| *exception == (top, file.as_str()));
+            unlike.extend(known);
+            assert_eq!(rips.iter().any(of), known.is_none(), "{name}: {file}: {facts:?}, {codecs:?}: {rips:?}");
             held += 1;
         }
     }
+    assert_eq!(unlike.len(), LIKE_NO_RIP.len(), "{unlike:?}");
     assert!(held > 100, "{held} headers of finished files");
 }
 
