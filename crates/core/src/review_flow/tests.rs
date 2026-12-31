@@ -1326,6 +1326,101 @@ fn a_copy_is_deleted_and_the_show_remembered() {
     assert_eq!((flow.deletes(), flow.approval().unwrap()), (false, json!({"job": "job-1", "action": "approve"})));
 }
 
+/// The sheet of a movie that was picked for a show's disc, with a longer video that was not copied. `asks`: the job
+/// also asks which movie or show it is, and its list proposes a show.
+fn a_movie_not_copied(asks: bool) -> ReviewDoc {
+    let found = documents().into_iter().find(|(name, _)| *name == "a movie of a show's plan, which was not copied");
+    let doc = found.unwrap().1;
+    if !asks {
+        return doc;
+    }
+    let mut doc = with_a_list(doc);
+    doc.points.push(movie::identity_sheet(&movie::film_disc()).points.remove(0));
+    doc
+}
+
+/// "Delete this copy and remember the movie" or "… the show": the one that is remembered is the one that is shown as
+/// chosen, whatever the answer to that question is.
+#[test]
+fn the_copy_is_remembered_as_what_the_words_name() {
+    let holds = |flow: &Flow, wanted: TmdbIdentity, case: &str| {
+        assert_eq!((flow.remembers(), flow.shown_identity()), (Some(wanted), Some(wanted)), "{case}");
+        let copied = field(flow, COPIED_ID);
+        let choice = copied.choices.iter().find(|choice| choice.does == Does::DeleteAndRemember).unwrap();
+        let what = if wanted.kind == TmdbKind::Tv { "show" } else { "movie" };
+        let said = crate::review_words::choice(flow, &copied, choice).head;
+        assert_eq!(said, format!("Delete this copy and remember the {what}."), "{case}");
+        let kind = if wanted.kind == TmdbKind::Tv { "tv" } else { "movie" };
+        assert_eq!(flow.discard()["remember"], json!({"kind": kind, "id": wanted.id}), "{case}");
+    };
+    let listed = TmdbIdentity { kind: TmdbKind::Tv, id: LAST_FILED };
+    let picked = TmdbIdentity { kind: TmdbKind::Tv, id: 7 };
+
+    // The job's own, which nobody is asked about.
+    let mut flow = Flow::new(a_movie_not_copied(false));
+    let own = flow.shown_identity().unwrap();
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    holds(&flow, own, "the job's own");
+
+    // The list's proposal: passed with the deletion, and also once that answer is taken back, since it is shown as
+    // chosen still.
+    let mut flow = Flow::new(a_movie_not_copied(true));
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    holds(&flow, listed, "the list's");
+    flow.take_back(IDENTITY_ID);
+    assert_eq!(flow.given(IDENTITY_ID), None);
+    holds(&flow, listed, "the list's, without an answer");
+
+    // An answer.
+    for asks in [false, true] {
+        let mut flow = Flow::new(a_movie_not_copied(asks));
+        click(&mut flow, IDENTITY_ID, &identity_word(picked));
+        click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+        holds(&flow, picked, "an answer");
+    }
+}
+
+/// The deletion was said for the movie or show that its words named. It goes with that one, by whichever way another
+/// one comes to be shown as chosen, and it stays while the same one is shown.
+#[test]
+fn delete_and_remember_goes_with_the_movie_it_named() {
+    let own = |doc: &ReviewDoc| identity_word(doc.identity.tmdb.unwrap());
+    let listed = format!("tv {LAST_FILED}");
+    let deletes = |flow: &Flow| flow.given(COPIED_ID).map(|given| given.word.as_str()) == Some(DELETE_AND_REMEMBER);
+
+    // Another one is answered; the same one again is no other one.
+    let mut flow = Flow::new(a_movie_not_copied(true));
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    click(&mut flow, IDENTITY_ID, &listed);
+    assert!(deletes(&flow), "the one that the list proposed");
+    click(&mut flow, IDENTITY_ID, "tv 7");
+    assert_eq!((flow.given(COPIED_ID), flow.deletes()), (None, false));
+
+    // It is taken back: the list's proposal is shown again, and where the job does not ask, the job's own.
+    let doc = a_movie_not_copied(true);
+    let mut flow = Flow::new(doc.clone());
+    click(&mut flow, IDENTITY_ID, &own(&doc));
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    flow.take_back(IDENTITY_ID);
+    assert_eq!((flow.given(COPIED_ID), flow.deletes()), (None, false), "the list's is shown now");
+    let doc = a_movie_not_copied(false);
+    let mut flow = Flow::new(doc.clone());
+    click(&mut flow, IDENTITY_ID, &own(&doc));
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    flow.take_back(IDENTITY_ID);
+    assert!(deletes(&flow), "the job's own is still shown");
+
+    // Another sheet: the same one changes nothing, and neither does one that says more of the same movie. One that asks
+    // which movie or show it is, and proposes another, does.
+    let mut flow = Flow::new(doc.clone());
+    click(&mut flow, COPIED_ID, DELETE_AND_REMEMBER);
+    assert_eq!(flow.renew(doc).dropped, Vec::<String>::new());
+    assert!(deletes(&flow), "the same sheet");
+    let renewed = flow.renew(a_movie_not_copied(true));
+    assert!(renewed.dropped.iter().any(|field| field == COPIED_ID), "{:?}", renewed.dropped);
+    assert_eq!((flow.given(COPIED_ID), flow.deletes()), (None, false), "the list's is shown now");
+}
+
 /// lazymkv would take the same short title again (`review_cuts::remembering_helps`), so the copy is not deleted for it
 /// (RF-E27). That a longer one was not copied is said all the same, and the short one has to be chosen.
 #[test]
@@ -2251,8 +2346,9 @@ fn what_has_to_be_chosen_is_missing() {
     let row = format!("{first} episode");
     let mut flow = Flow::new(three);
     assert!(matches!(&flow.missing()[..], [Missing::Episodes(titles)] if titles.contains(&first)));
+    // The episodes are numbered by what was passed. The number that may be wrong is still to be chosen.
     next(&mut flow);
-    assert_eq!(flow.missing(), []);
+    assert_eq!(flow.missing(), [choice(&row)]);
     flow.take_back(&row);
     assert!(!flow.missing().contains(&choice(&row)), "{:?}", flow.missing());
     // A video that gives way to the file that is there has its answer.
@@ -2292,6 +2388,26 @@ fn what_has_to_be_chosen_is_missing() {
             });
             assert!(named, "{name}: {} in {:?}", field.id, flow.missing());
         }
+    }
+}
+
+/// Next or Enter takes what is proposed also where it may be bad, as `lazymkvctl` does. It is sent, but it does not
+/// count as chosen (RF-R15): only the user's own word does, the same one too.
+#[test]
+fn what_was_only_passed_does_not_count_where_it_may_be_bad() {
+    let all: BTreeMap<&str, ReviewDoc> = documents().into_iter().collect();
+    for (name, id, word) in [
+        ("too short beside another", FIRST_TITLE, "feature"),
+        ("an unlisted episode", "t02-00803 episode", "4"),
+    ] {
+        let lacks = Missing::Choice(id.to_string());
+        let mut flow = Flow::new(all[name].clone());
+        assert!(field(&flow, id).must_choose, "{name}");
+        flow.accept(id).unwrap();
+        assert_eq!(flow.given(id), Some(&Given { word: word.to_string(), by: By::Proposal }), "{name}");
+        assert!(flow.missing().contains(&lacks), "{name}: {:?}", flow.missing());
+        flow.answer(id, word, By::User).unwrap();
+        assert!(!flow.missing().contains(&lacks), "{name}: {:?}", flow.missing());
     }
 }
 

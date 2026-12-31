@@ -1,0 +1,243 @@
+{
+  "format": "lazymkv review document v3",
+  "job": "job-1",
+  "held": "gate",
+  "since_unix": 1799150400,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "tmdb": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "candidates": [
+      {
+        "kind": "movie",
+        "id": 900001,
+        "title": "Seven Quiet Kettles",
+        "year": 1994
+      }
+    ],
+    "searched": true
+  },
+  "reasons": [
+    "subtitle_ambiguous"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "subtitles",
+      "reasons": [
+        "subtitle_ambiguous"
+      ],
+      "title_key": "t01-00801",
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 sub 9",
+        "t01-00801 sub 10"
+      ],
+      "facts": [
+        {
+          "what": "reason",
+          "reason": "subtitle_ambiguous",
+          "title": "t01-00801"
+        }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t01-00801",
+      "scan_title": 1,
+      "seconds": 7920,
+      "chapters": 12,
+      "bytes": 65835000000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+      "final_path": "\\\\homeserver\\media\\Movies\\Seven Quiet Kettles (1994)\\Seven Quiet Kettles (1994) - 2160p.mkv",
+      "role": "feature",
+      "items": [
+        {
+          "id": "t01-00801 title",
+          "kind": "title",
+          "title": 1,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+          "describe": "",
+          "stands": "feature",
+          "order_if_kept": null,
+          "answers": [
+            "feature",
+            "cut",
+            "not_wanted"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 audio 1",
+          "kind": "audio",
+          "title": 1,
+          "stream": 1,
+          "path": null,
+          "describe": "",
+          "stands": "default",
+          "order_if_kept": 0,
+          "answers": [
+            "keep",
+            "default",
+            "commentary",
+            "drop"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "t01-00801 sub 9",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 9,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "Where are you going?"
+            },
+            {
+              "kind": "lines",
+              "text": "Put the kettle on."
+            },
+            {
+              "kind": "lines",
+              "text": "She never came back."
+            }
+          ],
+          "in_doubt": true
+        },
+        {
+          "id": "t01-00801 sub 10",
+          "kind": "subtitle",
+          "title": 1,
+          "stream": 10,
+          "path": null,
+          "describe": "",
+          "stands": "regular",
+          "order_if_kept": null,
+          "answers": [
+            "regular",
+            "sdh",
+            "forced",
+            "commentary",
+            "drop"
+          ],
+          "evidence": [
+            {
+              "kind": "lines",
+              "text": "Hi, I'm the director."
+            },
+            {
+              "kind": "lines",
+              "text": "We shot this scene in March."
+            },
+            {
+              "kind": "lines",
+              "text": "That was his own hat."
+            }
+          ],
+          "in_doubt": true
+        }
+      ],
+      "tracks": [
+        {
+          "stream": 1,
+          "kind": "audio",
+          "language": "eng",
+          "codec": "TrueHD",
+          "channels": 8,
+          "became": {
+            "as": "kept_sound"
+          },
+          "first": true,
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 9,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1224,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "alignment",
+            "by_rules": true
+          },
+          "order": 1,
+          "place": 1
+        },
+        {
+          "stream": 10,
+          "kind": "subtitles",
+          "language": "eng",
+          "codec": "PGS",
+          "lines": 1410,
+          "became": {
+            "as": "kept_subtitles",
+            "role": "regular",
+            "how": "alignment",
+            "by_rules": true
+          },
+          "order": 2,
+          "place": 2
+        },
+        {
+          "stream": 11,
+          "kind": "subtitles",
+          "language": "fra",
+          "codec": "PGS",
+          "became": {
+            "as": "left_out_subtitles",
+            "why": {
+              "why": "other_language"
+            },
+            "by_rules": true
+          },
+          "place": 3
+        }
+      ]
+    }
+  ],
+  "with_choices": true,
+  "folder": {
+    "found": [
+      {
+        "name": "Seven Quiet Kettles (1994)"
+      }
+    ],
+    "using": "Seven Quiet Kettles (1994)",
+    "new": "Seven Quiet Kettles (1994) {tmdb-900001}"
+  },
+  "stamp": "5e7e000000000001-1994000000000001",
+  "built_for": {
+    "identity": {
+      "kind": "movie",
+      "id": 900001
+    },
+    "title": "Seven Quiet Kettles",
+    "year": 1994,
+    "another": false,
+    "all": false
+  },
+  "disc_name": "SEVEN_QUIET_KETTLES"
+}

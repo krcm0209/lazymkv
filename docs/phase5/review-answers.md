@@ -159,11 +159,13 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
   Its `confirm` is false, so before it sends anything the page asks by `deletes()`.
 - `deletes()` comes before `wants()`. The sheet that `wants()` asks for can drop the click on "Delete this copy and
   remember".
-- To be built with the page: `missing` counts an answer that was only passed with Next. For a movie that is too short
-  and for a doubtful number that is not enough, so there `By::Proposal` counts as no answer.
-- To be built with the page: "Delete this copy and remember" goes when the movie or show that its words name changes
-  (`shown_identity`), not only when the answer does (`identity`). Today, after a new sheet or a step back, the words can
-  name the list's one while `remembers()` and `discard()` have the job's own. The dialog names what `remembers()` has.
+- Where the user has to choose (`must_choose`), an answer that was only passed with Next counts as none: a movie that is
+  too short, a doubtful number, a damaged copy. `missing` still names it (`choices_missing` in
+  `review_flow/request.rs`), and the page shows it as not chosen (`given` in `app-model`'s `review/mod.rs`).
+- "Delete this copy and remember" goes when the movie or show that its words name changes (`shown_identity`), not only
+  when the answer does (`identity`). `forget_what_was_of_another` in `review_flow.rs` sees to it after an answer and a
+  step back, `review_flow/renew.rs` after a new sheet. `remembers()`, `discard()` and the page's question before the
+  deletion all have the one that the words name.
 - After a copy of the whole disc the movie or show has to be in the answers, also where the sheet does not ask for it.
   The page then calls `accept("identity")` itself.
 - `Renewed.new` can name a question that has an answer: something new is said there.

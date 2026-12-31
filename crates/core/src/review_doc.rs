@@ -1024,8 +1024,8 @@ pub(crate) fn not_copied_for(title: &DocTitle, word: &str) -> Option<Refusal> {
 
 /// How many extras are filed that have no row of their own on the sheet, and whether another extra has one. Those are
 /// the ones that the document only counts and each title that stands as an extra while no point shows it, but for one
-/// that was left out. Use: `extras_line`, `review_words::says`.
-pub(crate) fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
+/// that was left out. Use: `extras_line`, `review_words::says`, the desktop app.
+pub fn extras_without_a_row(doc: &ReviewDoc) -> (usize, bool) {
     let rows: BTreeSet<&String> = doc.points.iter().flat_map(|point| &point.items).collect();
     let filed = doc.titles.iter().filter(|title| title.left_out.is_none()).flat_map(|title| &title.items);
     let (shown, not_shown): (Vec<&Item>, Vec<&Item>) =
@@ -4333,7 +4333,7 @@ pub(crate) mod tests {
 
     pub(crate) const KEY: &str = "t00-00801";
     /// The scan title the fixture's planned title is (not 0, so a test cannot mistake the plan position for it).
-    const SCAN_TITLE: u32 = 2;
+    pub(crate) const SCAN_TITLE: u32 = 2;
     pub(crate) const FINAL: &str = "M:/Movies/F (2000)/F (2000) - 2160p.mkv";
 
     const UHD_VIDEO: &[(u32, &str)] =
@@ -4344,7 +4344,8 @@ pub(crate) mod tests {
         &[(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "2")];
     pub(crate) const ENG_PGS: &[(u32, &str)] =
         &[(1, "Subtitles"), (3, "eng"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
-    const FRA_PGS: &[(u32, &str)] = &[(1, "Subtitles"), (3, "fra"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
+    pub(crate) const FRA_PGS: &[(u32, &str)] =
+        &[(1, "Subtitles"), (3, "fra"), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles")];
 
     /// A synthetic UHD Blu-ray whose scan title 2 (playlist 00801) has video 0, English TrueHD Atmos 7.1 at 1, English
     /// stereo Dolby Digital at 8, English PGS at 9, 10 and 33, and French PGS at 11.

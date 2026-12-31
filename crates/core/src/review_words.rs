@@ -5,16 +5,20 @@
 //! a show's sheet says "the show" where a movie's says "the movie".
 //!
 //! `reasons` has the words of the facts, and `says` is the one way to those of a question. `choices` has the words of
-//! the answers, `tracks` those of the tracks and `problems` what is missing or refused. The page that shows all of them
+//! the answers, `tracks` those of the tracks and `problems` what is missing or refused. `filed` says what a video gets
+//! with the answers so far, and `samples` has the documents that the app is tested with. The page that shows the words
 //! to the owner, `docs/phase5/review-words.md`, is made from this code (`page`, in the tests alone). Every name from
 //! outside is cleaned here (`shown_text`). Pure.
 //! Def: the review page's answers, task 9. Use: the desktop app.
 
 mod choices;
+mod filed;
 #[cfg(test)]
 mod page;
 mod problems;
 mod reasons;
+#[cfg(test)]
+mod samples;
 #[cfg(test)]
 mod tests;
 mod tracks;
@@ -24,9 +28,10 @@ use crate::review_cuts::hours_and_minutes;
 use crate::review_doc::{shown_text, DocTitle, Item, ReviewDoc};
 use crate::review_flow::{Flow, Question, QuestionId, WHOLE_ID};
 
-pub use choices::{choice, ChoiceText};
+pub use choices::{choice, file_name, found, ChoiceText};
+pub use filed::{filed, Filed, FiledTrack};
 pub use problems::{missing, not_changeable, refusal};
-pub use reasons::{notes, says, Said};
+pub use reasons::{note_of_a_file, notes, says, Said};
 pub use tracks::{track, TrackText};
 
 /// What `question` asks, the large line of the sign. Two are no question but say what was found, and have no full stop.
@@ -107,8 +112,9 @@ fn listed(words: &[String]) -> String {
     }
 }
 
-/// A day inside a sentence: "5 January". The terminal has it short (`review_doc::day_month`).
-fn day(unix_secs: u64) -> String {
+/// A day inside a sentence: "5 January". The terminal has it short (`review_doc::day_month`). Def: the review page's
+/// answers, task 9. Use: here, and the desktop app for the days it says itself.
+pub fn day(unix_secs: u64) -> String {
     const MONTHS: [&str; 12] = [
         "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
         "December",
@@ -122,8 +128,9 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", shown_text(name))
 }
 
-/// A length in seconds, rounded to the minute: "1 h 46 min".
-fn length(seconds: u32) -> String {
+/// A length in seconds, rounded to the minute: "1 h 46 min". Def: the review page's answers, task 9. Use: here, and the
+/// desktop app for the videos it names itself.
+pub fn length(seconds: u32) -> String {
     match seconds.saturating_add(30) / 60 {
         0 => "less than 1 min".to_string(),
         minutes => hours_and_minutes(minutes),

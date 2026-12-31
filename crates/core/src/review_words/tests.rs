@@ -1,20 +1,29 @@
 //! Tests of the words: that none is missing, that none names the inside of the program, and that the page the owner
 //! read is what the code says.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::page::{self, movie, picked, point, show, sound, video as title, MOVIE};
+use super::samples::{self, sample, samples};
 use super::*;
-use crate::lang::language_name;
+use crate::disc::StreamKind;
+use crate::keep::{asked_about, passes, FileTracks, Key, Pass, TitleFacts};
+use crate::lang::{language_name, wanted_languages};
+use crate::lookup::Kind;
+use crate::menu::AudioRole;
 use crate::refusal::RefusalCode;
+use crate::remembered::{overrides_from_value, AudioOverride, AudioTrackOverride, Overrides};
 use crate::review::ReviewReason;
-use crate::review_doc::HeldAs;
+use crate::review_doc::tests::{self as real, choices};
+use crate::review_doc::{FileThere, HeldAs, ItemKind, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::{Became, DocTrack, Fact};
-use crate::review_flow::{By, Does, Missing};
+use crate::review_flow::{By, Does, Field, Missing, COPIED_ID, DAMAGE_ID};
+use crate::tracks::audio::{AudioDrop, AudioFacts};
 use crate::tracks::subtitle::SubtitleDrop;
-use crate::tracks::SubtitleRole;
+use crate::tracks::{Counts, SoundKind, SubtitleRole};
 
 /// What a sentence must not have: a title's key, a word that only the program uses, or a sign that nobody types.
 fn inside_word(text: &str) -> Option<String> {
@@ -854,6 +863,24 @@ fn a_file_that_is_gone_is_tried_again_once_the_folder_is_known() {
     assert_eq!(notes(&Flow::new(asked)), [at(GONE, None)]);
 }
 
+/// Whoever shows the file of a video finds the note about it, with the same words as among the others.
+#[test]
+fn the_note_about_a_file_is_found_by_its_video() {
+    let of = |flow: &Flow, number: u32| note_of_a_file(flow, &page::key(number));
+    let alone = page::read(movie(json!([a_file_that_is_gone()]), json!([title(1, 6360, "feature", json!([]))])));
+    let alone = Flow::new(alone);
+    assert_eq!((of(&alone, 1).as_deref(), of(&alone, 2)), (Some(AGAIN), None));
+    let mut two = a_movie_whose_way_is_free();
+    assert_eq!((of(&two, 1).as_deref(), of(&two, 2)), (Some(AGAIN), None));
+    two.answer(FOLDER_ID, "new", By::User).unwrap();
+    assert_eq!(notes(&two), [at(&of(&two, 1).unwrap(), Some(1))]);
+    // While the file is there it is a question, and other notes are not about a file.
+    assert_eq!(of(&Flow::new(sample("file-there")), 1), None);
+    let not_listed = page::unasked("folder", json!(["folder_found", {"what": "folders_not_listed"}]));
+    let other = Flow::new(page::read(movie(json!([not_listed]), json!([]))));
+    assert_eq!((notes(&other).len(), of(&other, 1)), (1, None));
+}
+
 /// The movie on a disc with two videos, whose folder can be changed; the file in its way is gone.
 fn a_movie_whose_way_is_free() -> Flow {
     let mut doc = page::cards(&[7140, 7200], json!([]));
@@ -1108,8 +1135,13 @@ fn what_has_to_be_chosen_is_said_at_its_place() {
     assert_eq!(missing(&several, &row(2, "episode")), "Say what video 2 is.");
     let one = Flow::new(page::cards(&[7140], json!(["film_too_short"])));
     assert_eq!(missing(&one, &row(1, "title")), "Say what this video is.");
-    for field in [crate::review_flow::WHOLE_ID, crate::review_flow::DAMAGE_ID] {
-        assert_eq!(missing(&several, &choice(field.to_string())), "Choose one of the answers.");
+    for (field, expected) in [
+        (WHOLE_ID, "Say whether this is the whole movie."),
+        (DAMAGE_ID, "Say whether you want to use the copy."),
+        // No question like that is on the sheet of this lazymkv.
+        ("another", "Choose one of the answers."),
+    ] {
+        assert_eq!(missing(&several, &choice(field.to_string())), expected);
     }
 }
 
@@ -1127,7 +1159,8 @@ fn an_answer_that_lacks_is_told_by_its_place() {
         (Some(row.as_str()), video),
         // The engine names the title itself where nothing says what it is.
         (Some(page::key(2).as_str()), video),
-        (Some("damage"), any),
+        (Some(DAMAGE_ID), "Say whether you want to use the copy."),
+        (Some(WHOLE_ID), "Say whether this is the whole movie."),
         (Some("title 7 sub 3"), any),
         (None, any),
     ] {
@@ -1147,7 +1180,7 @@ fn what_is_remembered_is_the_kind_that_was_picked() {
     let heads = |doc: ReviewDoc| {
         let flow = Flow::new(doc);
         let question = flow.questions().remove(0);
-        let field = question.fields.iter().find(|field| field.id == crate::review_flow::COPIED_ID).unwrap().clone();
+        let field = question.fields.iter().find(|field| field.id == COPIED_ID).unwrap().clone();
         field.choices.iter().map(|each| choice(&flow, &field, each).head).collect::<Vec<String>>()
     };
     assert_eq!(heads(picked("tv", 5))[1], "Delete this copy and remember the show.");
@@ -1157,6 +1190,935 @@ fn what_is_remembered_is_the_kind_that_was_picked() {
     (listed.identity.candidates, listed.identity.default) = (serde_json::from_value(show).unwrap(), Some(0));
     listed.points[0].reasons = vec![ReviewReason::IdentityAmbiguous];
     assert_eq!(heads(listed)[1], "Delete this copy and remember the show.");
+}
+
+/// A movie that a search found stands in the list like one that was there before.
+#[test]
+fn a_found_movie_has_the_same_words_as_one_of_the_list() {
+    let mut doc = sample("unknown");
+    doc.identity.candidates[2].last_filed = true;
+    let flow = Flow::new(doc);
+    let field = flow.questions().remove(0).fields.remove(0);
+    let listed = &flow.doc().identity.candidates;
+    assert_eq!(listed.len(), 4);
+    for (candidate, each) in listed.iter().zip(&field.choices) {
+        assert_eq!(found(candidate), choice(&flow, &field, each));
+    }
+    let said: Vec<Option<String>> = listed.iter().map(|each| found(each).more).collect();
+    let wanted = [
+        "1994, movie.",
+        "2011, TV show.",
+        "2008, TV show. You added a disc of this show last.",
+        "Movie. Found by the disc's label.",
+    ];
+    assert_eq!(said, wanted.map(|text| Some(text.to_string())));
+    assert_eq!(found(&listed[0]).head, MOVIE);
+}
+
+// ---- What a video gets ----
+
+/// A flow over the sample `name` with these answers of the user's to tracks of its first video.
+fn with_answers(doc: ReviewDoc, answers: &[(&str, &str)]) -> Flow {
+    let mut flow = Flow::new(doc);
+    for (track, word) in answers {
+        let field = format!("{} {track}", page::key(1));
+        flow.answer(&field, word, By::User).unwrap_or_else(|refused| panic!("{field}={word}: {refused:?}"));
+    }
+    flow
+}
+
+/// The kept tracks as (speakers or lines, plays first, what it is), after a look at the counts.
+fn kept(flow: &Flow, title: &str) -> [Vec<(String, bool, Option<String>)>; 2] {
+    let all = &title_of(flow.doc(), title).unwrap().tracks;
+    let filed = filed(flow, title).expect("the tracks were judged");
+    let count = |kind: StreamKind| all.iter().filter(|track| track.kind == kind).count();
+    assert_eq!(filed.sound.len() + filed.left_out_sound, count(StreamKind::Audio));
+    assert_eq!(filed.subtitles.len() + filed.left_out_subtitles, count(StreamKind::Subtitles));
+    for tracks in [&filed.sound, &filed.subtitles] {
+        assert!(tracks.iter().filter(|track| track.plays_first).count() <= 1, "{tracks:?}");
+    }
+    [filed.sound, filed.subtitles].map(|tracks| {
+        let short = |track: FiledTrack| (track.name, track.plays_first, track.what);
+        tracks.into_iter().map(short).collect()
+    })
+}
+
+/// `tracks` with a number of speakers for each sound track that tells which one it is: track 2 has 2, and so on.
+fn numbered() -> ReviewDoc {
+    let mut doc = sample("tracks");
+    let sound = doc.titles[0].tracks.iter_mut().filter(|track| track.kind == StreamKind::Audio);
+    sound.for_each(|track| track.channels = Some(track.stream));
+    doc
+}
+
+/// The sound of `numbered` with these answers: the number of each kept track, in order.
+fn sound_with(answers: &[(&str, &str)]) -> Vec<u32> {
+    let [sound, _] = kept(&with_answers(numbered(), answers), &page::key(1));
+    let number = |name: &str| name.split(' ').filter_map(|word| word.parse().ok()).next().unwrap();
+    sound.iter().map(|(name, ..)| number(name)).collect()
+}
+
+/// The kept track that plays first, with these answers.
+fn first_with(answers: &[(&str, &str)]) -> Option<String> {
+    let [sound, _] = kept(&with_answers(numbered(), answers), &page::key(1));
+    sound.into_iter().find(|(_, first, _)| *first).map(|(name, ..)| name)
+}
+
+const COMMENTARY: &str = "It is kept as a commentary.";
+const MUSIC: &str = "It is kept. It has only the music.";
+const DEAF: &str = "It is kept as subtitles for the deaf and hard of hearing.";
+const PARTS: &str = "It is kept only for the parts where people speak another language.";
+
+#[test]
+fn filed_lists_the_tracks_as_a_player_does() {
+    let first = page::key(1);
+    let flow = Flow::new(sample("tracks"));
+    let [sound, subtitles] = kept(&flow, &first);
+    let line = |name: &str, first: bool, what: Option<&str>| (name.to_string(), first, what.map(str::to_string));
+    let wanted = [
+        line("English, for 8 speakers", true, None),
+        line("English, for 2 speakers", false, None),
+        line("English, for 2 speakers", false, None),
+        line("English, for 2 speakers", false, Some(COMMENTARY)),
+        line("English, for 2 speakers", false, Some(MUSIC)),
+    ];
+    assert_eq!(sound, wanted);
+    // The two usual ones of a language stand before the one for the deaf, though the disc has it between them.
+    let wanted = [
+        line("English, 1,207 lines", false, None),
+        line("English, 1,209 lines", false, None),
+        line("English, 1,208 lines", false, Some(DEAF)),
+        line("Arabic, 1,210 lines", false, None),
+        line("Japanese, 1,211 lines", false, None),
+    ];
+    assert_eq!((&subtitles[..5], subtitles.len()), (&wanted[..], 24));
+
+    // The places are the document's.
+    let mut turned = numbered();
+    let places = [(1, 3), (2, 1), (3, 2)];
+    for (stream, order) in places {
+        turned.titles[0].tracks.iter_mut().find(|track| track.stream == stream).unwrap().order = Some(order);
+    }
+    let [sound, _] = kept(&Flow::new(turned), &first);
+    let names: Vec<&str> = sound.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(names[..3], ["English, for 2 speakers", "English, for 3 speakers", "English, for 1 speaker"]);
+
+    // The track that is left out has the same number as the commentary. Kept, it is the movie's own sound.
+    let order = |stream: u32| numbered().titles[0].tracks[stream as usize - 1].order;
+    assert_eq!((order(4), order(5)), (Some(4), Some(4)));
+    assert_eq!(sound_with(&[("audio 5", "keep")]), [1, 2, 3, 5, 4, 6]);
+    let [sound, _] = kept(&with_answers(numbered(), &[("audio 5", "keep")]), &first);
+    assert_eq!(sound[3], line("German, for 5 speakers", false, None));
+    assert_eq!(sound[4], line("English, for 4 speakers", false, Some(COMMENTARY)));
+}
+
+#[test]
+fn filed_follows_the_answers() {
+    let first = page::key(1);
+    let what = |answers: &[(&str, &str)], at: usize| {
+        let [sound, _] = kept(&with_answers(numbered(), answers), &page::key(1));
+        sound[at].2.clone()
+    };
+    assert_eq!(sound_with(&[]), [1, 2, 3, 4, 6]);
+    assert_eq!(sound_with(&[("audio 2", "drop")]), [1, 3, 4, 6]);
+    assert_eq!(sound_with(&[("audio 2", "drop"), ("audio 5", "keep"), ("audio 6", "drop")]), [1, 3, 5, 4]);
+    // A commentary that stays goes to the others of its language, in the disc's order.
+    assert_eq!(sound_with(&[("audio 3", "commentary")]), [1, 2, 3, 4, 6]);
+    assert_eq!(what(&[("audio 3", "commentary")], 2).as_deref(), Some(COMMENTARY));
+    assert_eq!(what(&[], 2), None);
+    // One in a language that the user does not keep stays out as a commentary too.
+    assert_eq!(sound_with(&[("audio 5", "commentary")]), [1, 2, 3, 4, 6]);
+    // A special track that is kept as the movie's own sound, and the one that is only kept as it is.
+    assert_eq!(sound_with(&[("audio 6", "keep")]), [1, 2, 3, 6, 4]);
+    assert_eq!(what(&[("audio 6", "keep")], 3), None);
+    assert_eq!((sound_with(&[("audio 6", "as_it_is")]), what(&[("audio 6", "as_it_is")], 4).as_deref()), {
+        (vec![1, 2, 3, 4, 6], Some(MUSIC))
+    });
+    // Another one plays first. It keeps its place in the list.
+    assert_eq!(first_with(&[]).as_deref(), Some("English, for 1 speaker"));
+    assert_eq!(first_with(&[("audio 2", "default")]).as_deref(), Some("English, for 2 speakers"));
+    assert_eq!(sound_with(&[("audio 2", "default")]), [1, 2, 3, 4, 6]);
+    let twice = [("audio 2", "default"), ("audio 5", "default")];
+    assert_eq!(first_with(&twice).as_deref(), Some("German, for 5 speakers"));
+    // The place that an answer gives is counted among all tracks (`tracks::audio::keep_orders`), so with the first one
+    // left out the second one stays second.
+    assert_eq!(sound_with(&[("audio 1", "drop"), ("audio 2", "default")]), [3, 2, 4, 6]);
+
+    // What was only passed changes nothing, and an answer that is taken back is gone.
+    let mut flow = Flow::new(sample("tracks"));
+    let before = filed(&flow, &first);
+    let ids: Vec<String> = flow.questions().into_iter().flat_map(|each| each.fields).map(|field| field.id).collect();
+    ids.iter().for_each(|id| flow.accept(id).unwrap());
+    assert_eq!(filed(&flow, &first), before);
+    let mut flow = with_answers(sample("tracks"), &[("audio 2", "drop"), ("sub 7", "sdh")]);
+    assert_ne!(filed(&flow, &first), before);
+    ["audio 2", "sub 7"].iter().for_each(|track| flow.take_back(&format!("{first} {track}")));
+    assert_eq!(filed(&flow, &first), before);
+
+    // The subtitles, where a commentary does not stay.
+    let subtitles = |answers: &[(&str, &str)]| {
+        let [_, subtitles] = kept(&with_answers(sample("kettles"), answers), &page::key(1));
+        subtitles.into_iter().map(|(name, _, what)| (name, what)).collect::<Vec<(String, Option<String>)>>()
+    };
+    let line = |lines: &str, what: Option<&str>| (format!("English, {lines} lines"), what.map(str::to_string));
+    assert_eq!(subtitles(&[]), [line("1,224", None), line("1,410", None)]);
+    assert_eq!(subtitles(&[("sub 9", "drop")]), [line("1,410", None)]);
+    assert_eq!(subtitles(&[("sub 10", "commentary")]), [line("1,224", None)]);
+    assert_eq!(subtitles(&[("sub 9", "sdh")]), [line("1,410", None), line("1,224", Some(DEAF))]);
+    assert_eq!(subtitles(&[("sub 10", "forced")]), [line("1,410", Some(PARTS)), line("1,224", None)]);
+    let mut stays = sample("kettles");
+    stays.titles[0].items.iter_mut().for_each(|item| item.commentary_stays = true);
+    let [_, subtitles] = kept(&with_answers(stays, &[("sub 9", "commentary")]), &first);
+    let whats: Vec<Option<&str>> = subtitles.iter().map(|(_, _, what)| what.as_deref()).collect();
+    assert_eq!(whats, [None, Some(COMMENTARY)]);
+}
+
+/// The kept tracks of each kind, sound first, as `kept` has them.
+type Lists = [Vec<(String, bool, Option<String>)>; 2];
+
+/// What the user says of one or two tracks: the number of each with the word, the same twice where there is only one.
+type Answered = [(u32, String); 2];
+
+/// What `filed` foresees and what the decision makes of it.
+struct Compared {
+    said: Answered,
+    foreseen: Option<Lists>,
+    made: Lists,
+    /// Whether one of the answers is to the sound track that played first.
+    to_the_first: bool,
+    /// Whether a track without an answer came or went.
+    moves: bool,
+}
+
+/// `filed` beside the decision, for a user with today's answers on what to keep but for `changes`, who said `earlier`
+/// at the question before: each answer to a track of `film` alone, and each two together. The size of a track ends in
+/// its number, so that the words tell which one it is: 8001 speakers has track 1 with 8. Before any answer the marks of
+/// `filed` are the decision's.
+fn compared(film: &choices::Movie, changes: &[(Key, &str)], earlier: &Overrides) -> Vec<Compared> {
+    let keep = choices::group(changes);
+    let sheet = |answers: &Overrides| {
+        let mut doc = choices::sheet_of(&film.held(&keep, None, answers), &film.disc, Some(&keep));
+        for track in &mut doc.titles[0].tracks {
+            track.channels = track.channels.map(|count| count * 1000 + track.stream);
+            track.lines = Some(track.stream as usize);
+        }
+        Flow::new(doc)
+    };
+    let before = sheet(earlier);
+    let title = &before.doc().titles[0];
+    let first = title.tracks.iter().find(|track| track.kind == StreamKind::Audio && track.first);
+    let first = first.map(|track| track.stream);
+    let was_kept = kept(&before, &title.key);
+    let untouched = filed(&before, &title.key).unwrap();
+    let marked = untouched.sound.iter().chain(&untouched.subtitles).filter(|track| track.plays_first);
+    let marked: BTreeSet<u32> = marked.map(|track| track.stream).collect();
+    let decided = title.tracks.iter().filter(|track| track.first).map(|track| track.stream);
+    assert_eq!(marked, decided.collect(), "{:?}", title.tracks);
+    let tracks = || title.items.iter().filter(|item| item.stream.is_some());
+    let words: Vec<(&Item, &str)> =
+        tracks().flat_map(|item| item.answers.iter().map(move |word| (item, word.as_str()))).collect();
+    let mut all = Vec::new();
+    for (at, one) in words.iter().enumerate() {
+        for other in words[at..].iter().filter(|other| other.0.id != one.0.id || *other == one) {
+            let mut flow = before.clone();
+            [one, other].iter().for_each(|(item, word)| flow.answer(&item.id, word, By::User).unwrap());
+            // Next takes the rest as it stands, and that says nothing new.
+            let rest = tracks().filter(|item| ![&one.0.id, &other.0.id].contains(&&item.id));
+            rest.filter(|_| !changes.is_empty()).for_each(|item| flow.accept(&item.id).unwrap());
+            // A movie without sound of its own is refused.
+            let Ok(payload) = flow.approval() else { continue };
+            let answers = payload.get("overrides").map(|given| overrides_from_value(given).unwrap());
+            let decided = sheet(&earlier.merged(&answers.unwrap_or_default()));
+            let said = [one, other].map(|(item, word)| (item.stream.unwrap(), word.to_string()));
+            let made = kept(&decided, &title.key);
+            let is_in = |lists: &Lists, name: &str| lists.iter().flatten().any(|(each, ..)| each == name);
+            let open = title.tracks.iter().filter(|each| said.iter().all(|(stream, _)| *stream != each.stream));
+            all.push(Compared {
+                foreseen: filed(&flow, &title.key).map(|_| kept(&flow, &title.key)),
+                to_the_first: said.iter().any(|(stream, _)| Some(*stream) == first),
+                moves: open.map(|each| track(each).name).any(|name| is_in(&was_kept, &name) != is_in(&made, &name)),
+                said,
+                made,
+            });
+        }
+    }
+    all
+}
+
+/// A disc with its user, for `filed_is_what_the_decision_makes_of_the_answers`.
+struct SetUp {
+    what: &'static str,
+    film: choices::Movie,
+    changes: Vec<(Key, &'static str)>,
+    earlier: Overrides,
+    /// Whether another track, which has no answer, hangs on these by what the sheet shows. There `filed` says nothing.
+    hangs: fn(&Answered) -> bool,
+}
+
+/// The user's word for the track, "" where they say nothing of it.
+fn word_for(said: &Answered, stream: u32) -> &str {
+    said.iter().find(|(of, _)| *of == stream).map_or("", |(_, word)| word)
+}
+
+const STAYS: &[&str] = &["keep", "default"];
+const GOES: &[&str] = &["drop", "commentary"];
+
+fn set_ups() -> Vec<SetUp> {
+    let of = |stream, flags| choices::flagged(stream, flags);
+    let copy = of(real::ENG_AC3_2CH, choices::SIMPLER_COPY);
+    let commentary = of(real::ENG_AC3_2CH, choices::COMMENTARY);
+    let for_the_blind = of(real::ENG_AC3_2CH, choices::DESCRIPTION);
+    let with_a_copy = of(real::ENG_TRUEHD_ATMOS, choices::COMMENTARY);
+    let set_up = |what, film, changes: &[(Key, &'static str)], hangs| {
+        let (changes, earlier) = (changes.to_vec(), Overrides::default());
+        SetUp { what, film, changes, earlier, hangs }
+    };
+    let (full, plain) = (real::ENG_TRUEHD_ATMOS, real::ENG_AC3_2CH);
+
+    let of_most_kinds = || {
+        let sound = [full, &copy, &commentary, choices::FRA_AC3_6CH, &for_the_blind, plain];
+        let subtitles = [real::ENG_PGS, real::FRA_PGS, real::ENG_PGS, real::ENG_PGS, real::FRA_PGS, real::ENG_PGS];
+        let mut film = choices::Movie::of("en", &[sound, subtitles].concat());
+        let (dialogue, other) = (choices::dialogue, choices::other_lines);
+        let lines = [dialogue(), dialogue(), choices::for_the_deaf(), other(), other(), dialogue()];
+        film.events = (7..).zip(lines).collect();
+        film
+    };
+    let every_kind = [
+        (Key::Commentaries, "keep"), (Key::SoundForBlind, "keep"), (Key::SimplerCopy, "keep"),
+        (Key::SpecialSubtitles, "keep"), (Key::SoundLanguages, "every"), (Key::SubtitleLanguages, "every"),
+    ];
+    // Track 3 has the packets of track 2, which sounds like people talking over the movie.
+    let twins = || {
+        let mut film = choices::Movie::of("en", &[full, plain, plain, plain]).talks_over(1, 2);
+        film.md5 = [(1, "a"), (2, "b"), (3, "b"), (4, "c")].map(|(stream, sum)| (stream, sum.to_string())).into();
+        film
+    };
+    let twin_hangs = |said: &Answered| {
+        GOES.contains(&word_for(said, 2)) && ["", "commentary"].contains(&word_for(said, 3))
+    };
+    let one_for_each = [(Key::SoundTracks, "first"), (Key::SoundLanguages, "eng,fra")];
+    let copies = || choices::Movie::of("en", &[full, &copy, &with_a_copy, &copy]);
+    let in_two_kinds = || {
+        let mut film = choices::Movie::of("en", &[full, real::ENG_PGS, real::ENG_PGS, real::FRA_PGS]);
+        film.events = (2..).zip([choices::dialogue(), choices::for_the_deaf(), choices::dialogue()]).collect();
+        film
+    };
+    let named = |stream, role| choices::Movie::of("en", &[full, plain, plain]).calls(stream, role);
+    // It counts as English, and none of its lines is one of the dialogue. The player turns track 3 on.
+    let with_a_nameless_one = || {
+        let nameless: Vec<(u32, &str)> = real::ENG_PGS.iter().filter(|(at, _)| *at != 3).copied().collect();
+        let streams = [choices::FRA_AC3_6CH, &nameless, real::ENG_PGS, real::ENG_PGS];
+        let mut film = choices::Movie::of("fr", &streams);
+        film.events = (2..).zip([choices::other_lines(), choices::dialogue(), choices::for_the_deaf()]).collect();
+        film
+    };
+    let mut corrected = set_up(
+        "one track for each language, and an earlier answer left out the first one",
+        choices::Movie::of("en", &[full, plain]),
+        &one_for_each,
+        |said| STAYS.contains(&word_for(said, 1)) && ["", "default"].contains(&word_for(said, 2)),
+    );
+    let action = AudioOverride::Drop;
+    corrected.earlier.audio = vec![AudioTrackOverride { title: real::SCAN_TITLE, stream: 1, action }];
+    vec![
+        set_up("most kinds of tracks, only the movie's own are kept", of_most_kinds(), &[], |_| false),
+        set_up("most kinds of tracks, all are kept", of_most_kinds(), &every_kind, |_| false),
+        set_up("the same track twice", twins(), &[], twin_hangs),
+        set_up("the same track twice, and commentaries are kept", twins(), &[(Key::Commentaries, "keep")], twin_hangs),
+        set_up(
+            "one track for each language, and one more in English",
+            choices::Movie::of("en", &[full, plain, choices::FRA_AC3_6CH]),
+            &one_for_each,
+            |said| GOES.contains(&word_for(said, 1)) && word_for(said, 2).is_empty(),
+        ),
+        set_up(
+            "one track for each language, and two more in English",
+            choices::Movie::of("en", &[full, plain, plain, choices::FRA_AC3_6CH]),
+            &one_for_each,
+            |said| GOES.contains(&word_for(said, 1)),
+        ),
+        corrected,
+        set_up(
+            "simpler copies are kept, commentaries are not",
+            copies(),
+            &[(Key::SimplerCopy, "keep")],
+            |said| STAYS.contains(&word_for(said, 3)),
+        ),
+        set_up(
+            "simpler copies and commentaries are kept",
+            copies(),
+            &[(Key::SimplerCopy, "keep"), (Key::Commentaries, "keep")],
+            |said| {
+                !["", "commentary"].contains(&word_for(said, 3)) && ["", "commentary"].contains(&word_for(said, 4))
+            },
+        ),
+        set_up(
+            "the menu calls the second track a commentary",
+            named(2, AudioRole::Commentary),
+            &[],
+            |said| GOES.contains(&word_for(said, 1)) && word_for(said, 2).is_empty(),
+        ),
+        // Which track beside the main one it names is not on the sheet.
+        set_up(
+            "the menu calls the main track a commentary, and the second one too",
+            named(1, AudioRole::Commentary).calls(2, AudioRole::Commentary),
+            &[],
+            |said| match word_for(said, 1) {
+                "" => false,
+                // One track plays first, so the same word for another one makes this one a "keep".
+                "default" => said.iter().any(|(stream, word)| *stream != 1 && word == "default"),
+                _ => true,
+            },
+        ),
+        set_up(
+            "the menu calls all sound in the user's language a commentary",
+            choices::Movie::of("fr", &[choices::FRA_AC3_6CH, plain, plain])
+                .calls(2, AudioRole::Commentary)
+                .calls(3, AudioRole::Commentary),
+            &[(Key::SoundLanguages, "eng")],
+            // Track 2 stands as "default" and track 3 as "keep", which says nothing new.
+            |said| {
+                STAYS.contains(&word_for(said, 1))
+                    || matches!((word_for(said, 2), word_for(said, 3)), ("keep", "" | "keep") | ("", "default"))
+            },
+        ),
+        set_up(
+            "the menu calls all sound a commentary, and none is kept in the movie's own language",
+            choices::Movie::of("fr", &[choices::FRA_AC3_6CH, plain, plain])
+                .calls(1, AudioRole::Commentary)
+                .calls(2, AudioRole::Commentary)
+                .calls(3, AudioRole::Commentary),
+            &[(Key::SoundLanguages, "eng")],
+            // An answer that moves the first English one counts too, while none of the other one says anything new.
+            |said| {
+                STAYS.contains(&word_for(said, 1))
+                    || (!["", "default"].contains(&word_for(said, 2)) && ["", "keep"].contains(&word_for(said, 3)))
+            },
+        ),
+        set_up(
+            "a commentary plays first for want of the movie's own sound",
+            choices::Movie::of("en", &[&commentary, choices::GER_AC3_2CH, real::ENG_PGS]),
+            &[(Key::Commentaries, "keep")],
+            |_| false,
+        ),
+        set_up(
+            "only ordinary subtitles are kept",
+            in_two_kinds(),
+            &[(Key::SubtitlesForDeaf, "ordinary"), (Key::SubtitleLanguages, "every")],
+            |said| !["", "regular"].contains(&word_for(said, 2)) && word_for(said, 3).is_empty(),
+        ),
+        set_up(
+            "only subtitles for the deaf are kept",
+            in_two_kinds(),
+            &[(Key::SubtitlesForDeaf, "for_deaf"), (Key::SubtitleLanguages, "every")],
+            |said| !["", "sdh"].contains(&word_for(said, 3)) && word_for(said, 2).is_empty(),
+        ),
+        set_up(
+            "French sound, and one of the subtitle tracks has no language",
+            with_a_nameless_one(),
+            &[],
+            |_| false,
+        ),
+    ]
+}
+
+/// `filed` foresees what the decision makes of the answers, each one alone and each two together, or says nothing: only
+/// where a track without an answer hangs on them, and everywhere else there is a list. Which track plays first may stay
+/// open for the subtitles, and for sound after an answer about the one that did. For sound it stays open too where a
+/// special track had the place and answers put others before it: two that are newly kept as the movie's own, or one
+/// that is special as well. No set-up here has that. Nor can one have answers that keep none of the movie's own sound,
+/// since those are refused and nothing is decided. `a_special_track_that_plays_first_is_marked` has both.
+#[test]
+fn filed_is_what_the_decision_makes_of_the_answers() {
+    // Subtitles without a language keep the name of their question here. The next sheet calls them English.
+    let name = |name: &str| name.replace("No language given", "English");
+    let words = |tracks: &[(String, bool, Option<String>)]| -> Vec<(String, Option<String>)> {
+        tracks.iter().map(|(each, _, what)| (name(each), what.clone())).collect()
+    };
+    let first = |tracks: &[(String, bool, Option<String>)]| tracks.iter().position(|track| track.1);
+    for SetUp { what, film, changes, earlier, hangs } in set_ups() {
+        let all = compared(&film, &changes, &earlier);
+        let (without, with): (Vec<&Compared>, Vec<&Compared>) = all.iter().partition(|each| hangs(&each.said));
+        assert!(!with.is_empty() && (without.is_empty() || without.iter().any(|each| each.moves)), "{what}");
+        for each in without {
+            assert_eq!(each.foreseen, None, "{what}: {:?} makes {:?}", each.said, each.made);
+        }
+        for Compared { said, foreseen, made, to_the_first, .. } in with {
+            let foreseen = foreseen.as_ref().unwrap_or_else(|| panic!("{what}: nothing hangs on {said:?}"));
+            for (is_sound, (foreseen, made)) in [true, false].into_iter().zip(foreseen.iter().zip(made)) {
+                assert_eq!(words(foreseen), words(made), "{what}: {said:?}");
+                match first(foreseen) {
+                    None if *to_the_first || !is_sound => {}
+                    foreseen => assert_eq!(foreseen, first(made), "{what}: {said:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// A simpler copy of a track goes where that one goes (`tracks::audio::add_special`).
+#[test]
+fn a_simpler_copy_goes_with_its_track() {
+    let copy_of_the_first = || {
+        let mut doc = numbered();
+        doc.titles[0].tracks[1].became = Became::KeptSound { kind: Some(SoundKind::SimplerCopy) };
+        doc
+    };
+    let with = |answers: &[(&str, &str)]| {
+        let [sound, _] = kept(&with_answers(copy_of_the_first(), answers), &page::key(1));
+        sound.into_iter().map(|(name, _, what)| (name, what)).collect::<Vec<(String, Option<String>)>>()
+    };
+    let line = |name: &str, what: Option<&str>| (format!("English, for {name}"), what.map(str::to_string));
+    let copy = || line("2 speakers", Some("It is kept. It is a simpler copy of another sound track."));
+    assert_eq!(with(&[])[..3], [line("1 speaker", None), copy(), line("3 speakers", None)]);
+    assert_eq!(with(&[("audio 1", "drop")])[..2], [line("3 speakers", None), line("4 speakers", Some(COMMENTARY))]);
+    let both = [line("1 speaker", Some(COMMENTARY)), line("2 speakers", Some(COMMENTARY))];
+    assert_eq!(with(&[("audio 1", "commentary")])[1..3], both);
+}
+
+/// A special track plays first where none of the movie's own sound is kept, and only there.
+#[test]
+fn a_special_track_that_plays_first_is_marked() {
+    let alone = || {
+        let mut doc = numbered();
+        let video = &mut doc.titles[0];
+        for stream in [1, 2, 3] {
+            let track = video.tracks.iter_mut().find(|track| track.stream == stream).unwrap();
+            let why = AudioDrop::UnwantedLanguage;
+            (track.became, track.first) = (Became::LeftOutSound { why, by_rules: true }, false);
+            let id = format!("{} audio {stream}", video.key);
+            video.items.iter_mut().find(|item| item.id == id).unwrap().stands = "drop".to_string();
+        }
+        video.tracks.iter_mut().find(|track| track.stream == 4).unwrap().first = true;
+        doc
+    };
+    let first = |answers: &[(&str, &str)]| {
+        let flow = with_answers(alone(), answers);
+        let sound = filed(&flow, &page::key(1)).unwrap().sound;
+        sound.into_iter().find(|track| track.plays_first).map(|track| track.stream)
+    };
+    assert_eq!(first(&[]), Some(4));
+    // An answer that says the same again changes nothing.
+    assert_eq!(first(&[("audio 4", "commentary"), ("audio 6", "as_it_is")]), Some(4));
+    // Nor does one that moves no track: a commentary in German is left out as before.
+    assert_eq!(first(&[("audio 5", "commentary")]), Some(4));
+    // Another special track goes, and the one that has the place is still the first.
+    assert_eq!(first(&[("audio 6", "drop")]), Some(4));
+    // A track that is a commentary too now stands before it.
+    assert_eq!(first(&[("audio 2", "commentary")]), None);
+    // The movie's own sound goes before it. Of two such tracks only lazymkv can tell which one plays first.
+    assert_eq!(first(&[("audio 2", "default")]), Some(2));
+    assert_eq!(first(&[("audio 2", "keep")]), Some(2));
+    assert_eq!(first(&[("audio 4", "keep")]), Some(4));
+    assert_eq!(first(&[("audio 2", "keep"), ("audio 3", "keep")]), None);
+    // Without an answer that gives the place to another one, one that goes leaves it open.
+    assert_eq!(first(&[("audio 4", "drop")]), None);
+}
+
+/// Which track takes the first place of one that is left out is decided when the video is made again (RP-R13).
+#[test]
+fn no_track_is_said_to_play_first_when_nobody_knows() {
+    for word in ["drop", "commentary"] {
+        assert_eq!(first_with(&[("audio 1", word)]), None, "{word}");
+        let other = [("audio 1", word), ("audio 3", "default")];
+        assert_eq!(first_with(&other).as_deref(), Some("English, for 3 speakers"), "{word}");
+    }
+    assert_eq!(first_with(&[("audio 1", "keep")]).as_deref(), Some("English, for 1 speaker"));
+    assert_eq!(first_with(&[("audio 2", "drop"), ("audio 5", "keep")]).as_deref(), Some("English, for 1 speaker"));
+
+    // Which subtitles a player turns on by itself depends on the sound that plays first and on the others in their
+    // language.
+    let on = |answers: &[(&str, &str)]| {
+        let mut doc = numbered();
+        let tracks = &mut doc.titles[0].tracks;
+        tracks.iter_mut().find(|track| track.stream == 7).unwrap().first = true;
+        tracks.iter_mut().find(|track| track.stream == 3).unwrap().language = Some("fra".to_string());
+        let [_, subtitles] = kept(&with_answers(doc, answers), &page::key(1));
+        subtitles.into_iter().find(|(_, first, _)| *first).map(|(name, ..)| name)
+    };
+    for answers in [&[][..], &[("audio 2", "default")], &[("sub 10", "drop")]] {
+        assert_eq!(on(answers).as_deref(), Some("English, 1,207 lines"), "{answers:?}");
+    }
+    let unknown = [
+        ("audio 1", "drop"), ("audio 3", "default"), ("sub 7", "drop"), ("sub 7", "sdh"), ("sub 9", "forced"),
+    ];
+    for answer in unknown {
+        assert_eq!(on(&[answer]), None, "{answer:?}");
+    }
+
+    // A track without a language is one of the English ones.
+    let mut nameless = numbered();
+    let tracks = &mut nameless.titles[0].tracks;
+    tracks.iter_mut().find(|track| track.stream == 7).unwrap().first = true;
+    tracks.iter_mut().find(|track| track.stream == 9).unwrap().language = None;
+    let [_, subtitles] = kept(&with_answers(nameless, &[("sub 9", "drop")]), &page::key(1));
+    assert!(subtitles.iter().all(|(_, first, _)| !first), "{subtitles:?}");
+}
+
+#[test]
+fn filed_says_nothing_where_nothing_was_judged() {
+    let (one, two) = (page::key(1), page::key(2));
+    let mut flow = Flow::new(sample("unjudged"));
+    flow.answer(&format!("{two} title"), "cut Extended Cut", By::User).unwrap();
+    assert!(filed(&flow, &one).is_some());
+    assert_eq!(filed(&flow, &two), None);
+    assert_eq!(filed(&flow, "no such video"), None);
+    for name in ["whole-copy", "dvd-copy"] {
+        let mut flow = Flow::new(sample(name));
+        flow.answer(&format!("{one} title"), "feature", By::User).unwrap();
+        assert_eq!(filed(&flow, &one), None, "{name}");
+    }
+    // The tracks were judged for the job's own movie: its language and its length count.
+    let mut flow = Flow::new(sample("guessed"));
+    assert!(filed(&flow, &one).is_some());
+    flow.answer(IDENTITY_ID, "movie 900001", By::User).unwrap();
+    assert!(filed(&flow, &one).is_some(), "the job's own");
+    flow.answer(IDENTITY_ID, "movie 900005", By::User).unwrap();
+    assert_eq!(filed(&flow, &one), None);
+    assert_eq!(filed(&Flow::new(sample("too-long")), &one), None);
+    // A track that a newer lazymkv says something of that this one cannot read, until the user says what it is.
+    let mut doc = numbered();
+    doc.titles[0].tracks[2].became = Became::Other;
+    assert_eq!(filed(&Flow::new(doc.clone()), &one), None);
+    assert!(filed(&with_answers(doc, &[("audio 3", "drop")]), &one).is_some());
+}
+
+// ---- The samples of the desktop app ----
+
+/// After a change of a sheet: write the files again with `write_the_samples`.
+#[test]
+fn every_sample_has_its_file() {
+    let mut names = BTreeSet::new();
+    for (name, doc) in samples() {
+        let file = samples::file_of(name);
+        let read = std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{name}.json cannot be read: {error}"));
+        let (read, made) = (read.replace("\r\n", "\n"), samples::written(&doc));
+        let differs = read.lines().zip(made.lines()).find(|(one, other)| one != other);
+        assert!(read == made, "{name}.json is not what the sheet says. First difference: {differs:?}");
+        names.insert(file.file_name().unwrap().to_owned());
+    }
+    // And no file is left of a sample that is gone.
+    let folder = samples::file_of("kettles");
+    let there = std::fs::read_dir(folder.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name());
+    assert_eq!(there.collect::<BTreeSet<_>>(), names);
+}
+
+/// Writes them. Run it by name: `cargo test -p lazymkv-core review_words::tests::write_the_samples -- --ignored`.
+#[test]
+#[ignore = "it writes crates/app-model/src/review/samples/"]
+fn write_the_samples() {
+    std::fs::create_dir_all(samples::file_of("kettles").parent().unwrap()).unwrap();
+    for (name, doc) in samples() {
+        std::fs::write(samples::file_of(name), samples::written(&doc)).unwrap();
+    }
+}
+
+/// The place of each key in `value`: "titles[].items[].stands".
+fn key_places(value: &Value, at: &str, places: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(all) => {
+            for (key, value) in all {
+                let at = format!("{at}.{key}");
+                key_places(value, &at, places);
+                places.insert(at);
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|value| key_places(value, &format!("{at}[]"), places)),
+        _ => {}
+    }
+}
+
+/// The keys that a document of an engine can have: those of `documents`, with what the engine puts in after them
+/// (`review_build`), of two jobs with the answers on what to keep that leave out sound for its kind, and of one whose
+/// tracks could not be compared.
+fn keys_of_an_engine() -> BTreeSet<String> {
+    let commentary = choices::flagged(real::ENG_AC3_2CH, choices::COMMENTARY);
+    let sound = [real::ENG_TRUEHD_ATMOS, &commentary, &commentary, choices::FRA_AC3_6CH];
+    let mut film = choices::Movie::of("en", &sound);
+    film.md5 = [(2, "same".to_string()), (3, "same".to_string())].into();
+    let jobs = [vec![], vec![(Key::Commentaries, "keep")]].map(|changes| {
+        let keep = choices::group(&changes);
+        choices::short_sheet_of(&film.first(&keep), &film.disc, Some(&keep))
+    });
+    let documents = crate::review_flow::tests::documents().into_iter().map(|(_, doc)| doc);
+    let mut places = BTreeSet::new();
+    for mut doc in documents.chain(jobs).chain([made_of_thirty_tracks()]) {
+        doc.stamp = Some("a stamp".to_string());
+        // These discs have no label.
+        doc.disc_name = Some("A_DISC".to_string());
+        doc.identity.candidates.iter_mut().for_each(|each| each.by_label = !each.last_filed);
+        // Nor is a folder of theirs one that another movie has (`FoundFolder.used_for`, from the engine's look).
+        let folders = doc.folder.iter_mut().flat_map(|folder| &mut folder.found);
+        folders.for_each(|found| found.used_for = Some("Another".to_string()));
+        for title in &mut doc.titles {
+            title.tracks.iter_mut().for_each(|track| track.place = Some(1));
+            for item in title.items.iter_mut().filter(|item| item.kind == ItemKind::Collision) {
+                item.file = Some(FileThere { bytes: 1, modified_unix: 1 });
+                item.second_path = item.path.clone();
+                doc.aside_until_unix = Some(1);
+            }
+        }
+        key_places(&serde_json::to_value(&doc).unwrap(), "", &mut places);
+    }
+    places
+}
+
+/// Answers what is missing, each with one click, until nothing is.
+fn click_what_is_missing(name: &str, flow: &mut Flow) {
+    for _ in 0..12 {
+        let Some(lacks) = flow.missing().into_iter().next() else { return };
+        // The first one is the movie, and each other row that nothing stands in needs an answer too.
+        let only_the_first = |keys: Vec<&String>| -> Vec<(String, String)> {
+            let words = std::iter::once("feature").chain(std::iter::repeat("not_wanted"));
+            keys.into_iter().zip(words).map(|(key, word)| (format!("{key} title"), word.to_string())).collect()
+        };
+        let clicks = match &lacks {
+            Missing::Identity => vec![(IDENTITY_ID.to_string(), "movie 900001".to_string())],
+            Missing::Folder => vec![(FOLDER_ID.to_string(), "1".to_string())],
+            Missing::Video => only_the_first(flow.doc().titles.iter().map(|title| &title.key).collect()),
+            Missing::SameName(keys) => only_the_first(keys.iter().collect()),
+            Missing::FileInTheWay(key) => vec![(format!("{key} collision"), "keep_both".to_string())],
+            Missing::Episodes(keys) => {
+                (1..).zip(keys).map(|(number, key)| (format!("{key} episode"), number.to_string())).collect()
+            }
+            Missing::Choice(id) => {
+                let fields = flow.questions().into_iter().flat_map(|question| question.fields);
+                let field = fields.into_iter().find(|field| field.id == *id).unwrap();
+                vec![(id.clone(), field.proposed.unwrap_or_else(|| field.choices[0].word.clone()))]
+            }
+            other => panic!("{name}: no click answers {other:?}"),
+        };
+        for (field, word) in clicks {
+            let answered = flow.answer(&field, &word, By::User);
+            answered.unwrap_or_else(|refused| panic!("{name}: {field}={word}: {refused:?}"));
+        }
+    }
+    panic!("{name}: there is always something missing: {:?}", flow.missing());
+}
+
+#[test]
+fn a_sample_is_what_an_engine_could_send() {
+    let known = keys_of_an_engine();
+    let mut stamps = BTreeSet::new();
+    for (name, doc) in samples() {
+        let value: Value = serde_json::from_str(&samples::written(&doc)).unwrap();
+        let read: ReviewDoc = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), value, "{name}");
+        assert_eq!(read, doc, "{name}");
+        let mut keys = BTreeSet::new();
+        key_places(&value, "", &mut keys);
+        let unknown: Vec<&String> = keys.difference(&known).collect();
+        assert_eq!(unknown, Vec::<&String>::new(), "{name}: no engine writes these");
+        assert!(stamps.insert(doc.stamp.clone().expect("a stamp")), "{name} has the stamp of another one");
+        let stamp = doc.stamp.as_deref().unwrap();
+        assert_eq!(crate::review_stamp::refused(&doc.job, Some(stamp), stamp), None, "{name}");
+
+        // Only a disc that was ripped title by title says where a track is in its file (the engine's `give_places`).
+        let paths = doc.titles.iter().filter_map(|title| title.staged_path.as_deref());
+        let is_from_a_copy = paths.into_iter().any(|path| path.contains(r"\extract\") || path.contains(r"\backup\"));
+        for track in doc.titles.iter().flat_map(|title| &title.tracks) {
+            assert_eq!(track.place.is_none(), is_from_a_copy, "{name}: the place of track {}", track.stream);
+        }
+
+        let mut flow = Flow::new(doc.clone());
+        // The sheet was made for the movie that the user picked, and the answers to a whole copy name it (RF-R16).
+        if doc.built_for.as_ref().unwrap().another {
+            flow.answer(IDENTITY_ID, "movie 900001", By::User).unwrap();
+        }
+        if doc.held == HeldAs::AfterCopy {
+            flow.accept(IDENTITY_ID).unwrap();
+        }
+        assert_eq!(flow.wants(), None, "{name}");
+        if name == "no-library-folder" {
+            // No answer on the page gives this. The approval is not refused for it all the same, since it takes a
+            // folder that was set after the sheet was made (the engine's `take_missing_folder`): the app asks
+            // `missing` first.
+            assert_eq!(flow.missing(), [Missing::NoLibraryFolder(Kind::Movie)]);
+        } else {
+            click_what_is_missing(name, &mut flow);
+        }
+        assert!(flow.approval().is_ok(), "{name}: {:?}", flow.approval());
+    }
+}
+
+/// The sheet that the rules and `review_doc` make of a disc with thirty tracks: six of sound and 24 of subtitles, for a
+/// user who keeps commentaries, tracks with only the music, and subtitles in every language. The passes say themselves
+/// which tracks nobody could compare.
+fn made_of_thirty_tracks() -> ReviewDoc {
+    let subtitles = [
+        "eng", "eng", "eng", "ara", "jpn", "fra", "deu", "spa", "ita", "por", "nld", "swe", "nor", "dan", "fin", "pol",
+        "ces", "hun", "ell", "tur", "kor", "zho", "tha", "heb",
+    ];
+    let in_language = |code: &'static str| -> Vec<(u32, &'static str)> {
+        real::ENG_PGS.iter().map(|(attribute, text)| (*attribute, if *attribute == 3 { code } else { *text })).collect()
+    };
+    let without_atmos: Vec<(u32, &str)> =
+        real::ENG_TRUEHD_ATMOS.iter().map(|(at, text)| (*at, if *at == 7 { "Dolby TrueHD" } else { *text })).collect();
+    let commentary = choices::flagged(real::ENG_AC3_2CH, choices::COMMENTARY);
+    let for_the_blind = choices::flagged(choices::GER_AC3_2CH, choices::DESCRIPTION);
+    let stereo = || real::ENG_AC3_2CH.to_vec();
+    let sound = [without_atmos, stereo(), stereo(), commentary, for_the_blind, stereo()];
+    let streams: Vec<Vec<(u32, &str)>> = sound.into_iter().chain(subtitles.map(in_language)).collect();
+    let mut film = choices::Movie::of("en", &streams.iter().map(Vec::as_slice).collect::<Vec<_>>());
+
+    // TheDiscDB describes the last sound track.
+    let title = film.disc.title(real::SCAN_TITLE).unwrap();
+    let listed = title.streams.iter().map(|stream| {
+        let layout = stream.channels.map(|channels| if channels == 8 { "Surround 7.1" } else { "Stereo" });
+        let description = if stream.number == 6 { "Isolated score" } else { "" };
+        let kind = match stream.kind {
+            StreamKind::Video => "Video",
+            StreamKind::Audio => "Audio",
+            StreamKind::Subtitles => "Subtitles",
+        };
+        json!({
+            "index": stream.number, "type": kind, "name": stream.codec_long, "audio_type": layout,
+            "language_code": stream.language, "description": description,
+        })
+    });
+    let listed: Vec<Value> = listed.collect();
+    film.discdb = Some(serde_json::from_value(json!({"index": 0, "tracks": listed})).unwrap());
+
+    // The third subtitle track has half of its lines where the first one has some, so it may be of the same kind.
+    let lines = |count: u32, first: f64| (0..count).map(move |line| first + 5.5 * f64::from(line));
+    film.events = [
+        (7, lines(1207, 10.0).collect()),
+        (8, lines(1207, 10.0).chain([7000.0]).collect()),
+        (9, lines(605, 10.0).chain(lines(604, 12.5)).collect()),
+    ]
+    .into();
+    film.counts = (10..=30).map(|stream| (stream, Some(1200 + stream as usize))).collect();
+
+    // By its size in the file only the third sound track can be the second one again.
+    let kept = [(Key::Commentaries, "keep"), (Key::MusicOnly, "keep"), (Key::SubtitleLanguages, "every")];
+    let keep = choices::group(&kept);
+    let answers = keep.answers().unwrap();
+    let file: FileTracks = (1..=6)
+        .map(|stream| {
+            let size = if stream == 3 { 2 } else { u64::from(stream) };
+            (stream, ("AC-3".to_string(), Counts { frames: Some(size), bytes: Some(size) }))
+        })
+        .collect();
+    let known = AudioFacts { discdb: film.discdb.as_ref(), ..AudioFacts::default() };
+    let title = film.disc.title(real::SCAN_TITLE).unwrap();
+    let facts = TitleFacts::read(title, &wanted_languages(Some("en")), &known, &BTreeSet::new(), &file, &answers);
+    let due = |pass: Pass| passes(&answers, &facts).iter().any(|(each, due)| *each == pass && due.due);
+    // The levels are not measured for this user, and the subtitles were.
+    assert_eq!([Pass::Levels, Pass::Checksums, Pass::Subtitles].map(due), [false, true, true]);
+    film.missing = vec![asked_about(Pass::Checksums, &answers, &facts, None)];
+    choices::short_sheet_of(&film.first(&keep), &film.disc, Some(&keep))
+}
+
+/// What the sheet says of the tracks of its first video, and the points about them, with the key and the number that
+/// the samples have. Left out is what the samples leave out, the words that only `lazymkvctl` prints, and what comes
+/// from the files of the job: a track's place in the copy, some of its lines, and why it was not read.
+fn said_of_the_tracks(doc: &ReviewDoc) -> Value {
+    let title = &doc.titles[0];
+    let mut points = doc.points.clone();
+    points.iter_mut().for_each(|point| point.sentence.clear());
+    let mut items = title.items.clone();
+    items.retain(|item| matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle));
+    for item in &mut items {
+        item.title = 1;
+        item.describe.clear();
+        item.evidence.clear();
+    }
+    let mut tracks = title.tracks.clone();
+    tracks.iter_mut().for_each(|track| track.place = None);
+    let all = json!({
+        "reasons": doc.reasons, "points": points, "items": items, "tracks": tracks,
+        "sound_not_listed": title.sound_not_listed,
+    });
+    serde_json::from_str(&all.to_string().replace(&title.key, &page::key(1))).unwrap()
+}
+
+/// Not only its keys: each word on the thirty tracks is what the rules make of such a disc.
+#[test]
+fn the_sample_of_thirty_tracks_is_what_the_rules_make_of_such_a_disc() {
+    let [made, sample] = [made_of_thirty_tracks(), sample("tracks")].map(|doc| said_of_the_tracks(&doc));
+    for part in ["reasons", "points", "sound_not_listed"] {
+        assert_eq!(sample[part], made[part], "{part}");
+    }
+    for part in ["items", "tracks"] {
+        let [made, sample] = [&made, &sample].map(|doc| doc[part].as_array().unwrap());
+        assert_eq!(sample.len(), 30, "{part}");
+        for (sample, made) in sample.iter().zip(made) {
+            assert_eq!(sample, made, "{part}");
+        }
+        assert_eq!(sample.len(), made.len(), "{part}");
+    }
+}
+
+/// What the app's tests take each sample for (the plan for the review page of a movie, task 2).
+#[test]
+fn each_sample_asks_what_it_is_for() {
+    let key = page::key;
+    let asked = |name: &str| -> Vec<(QuestionId, Vec<Option<String>>)> {
+        let questions = Flow::new(sample(name)).questions().into_iter().filter(|question| question.open);
+        let proposed = |fields: Vec<Field>| fields.into_iter().map(|field| field.proposed).collect();
+        questions.map(|question| (question.id, proposed(question.fields))).collect()
+    };
+    let is = |word: &str| Some(word.to_string());
+    let one = |name: &str, id: QuestionId, proposed: &[Option<&str>]| {
+        let proposed: Vec<Option<String>> = proposed.iter().map(|word| word.and_then(is)).collect();
+        assert_eq!(asked(name), [(id, proposed)], "{name}");
+    };
+    let (usual, out) = (Some("regular"), Some("not_wanted"));
+    one("kettles", QuestionId::Subtitles(key(1)), &[usual, usual]);
+    one("unknown", QuestionId::Identity, &[None]);
+    one("no-name", QuestionId::Identity, &[None]);
+    one("guessed", QuestionId::Identity, &[Some("movie 900001")]);
+    one("one-folder", QuestionId::Folder, &[Some("1")]);
+    one("folders", QuestionId::Folder, &[None]);
+    one("folder-gone", QuestionId::Folder, &[None]);
+    one("versions", QuestionId::Titles, &[Some("feature"), Some("cut"), Some("cut"), out]);
+    one("whole-copy", QuestionId::Titles, &[Some("feature"), out, out, out, out]);
+    one("file-there", QuestionId::Collision(key(1)), &[None]);
+    one("damaged", QuestionId::Damage, &[None]);
+    assert_eq!(asked("dvd-copy"), asked("whole-copy"));
+    for name in ["nothing-asked", "no-library-folder"] {
+        assert_eq!(asked(name), [], "{name}");
+    }
+    let ids = |name: &str| asked(name).into_iter().map(|(id, _)| id).collect::<Vec<QuestionId>>();
+    assert_eq!(ids("tracks"), [QuestionId::Sound(key(1)), QuestionId::Subtitles(key(1))]);
+    let every = [
+        QuestionId::Folder,
+        QuestionId::Titles,
+        QuestionId::Sound(key(1)),
+        QuestionId::Sound(key(2)),
+        QuestionId::Subtitles(key(1)),
+        QuestionId::Subtitles(key(2)),
+        QuestionId::Collision(key(1)),
+        QuestionId::Damage,
+    ];
+    assert_eq!(ids("everything"), every);
+    let short = Flow::new(sample("too-short")).questions().remove(0);
+    assert!(short.fields.iter().any(|field| field.id == WHOLE_ID && field.must_choose), "{short:?}");
+    let beside = Flow::new(sample("too-short-beside")).questions().remove(0);
+    assert_eq!(beside.fields.iter().map(|field| field.must_choose).collect::<Vec<bool>>(), [true, false]);
+    let copied = Flow::new(sample("copied-as-a-show"));
+    let mut picked = copied.clone();
+    picked.answer(IDENTITY_ID, "movie 900001", By::User).unwrap();
+    let field = picked.questions().remove(0).fields.into_iter().find(|field| field.id == COPIED_ID).unwrap();
+    assert_eq!(choice(&picked, &field, &field.choices[1]).head, "Delete this copy and remember the movie.");
+    let damage = Flow::new(sample("damaged")).questions().remove(0).fields.remove(0);
+    assert_eq!((damage.id.as_str(), damage.must_choose, damage.choices.len()), (DAMAGE_ID, true, 2));
+
+    // What can be played, and what is said of the tracks.
+    let files = |name: &str| {
+        let of = |title: DocTitle| title.staged_path.map(|path| path.rsplit('.').next().unwrap().to_string());
+        sample(name).titles.into_iter().map(of).collect::<Vec<Option<String>>>()
+    };
+    let (mkv, m2ts) = (is("mkv"), is("m2ts"));
+    assert_eq!(files("kettles"), [mkv.clone()]);
+    assert_eq!(files("versions"), [mkv.clone(), mkv.clone(), mkv, None]);
+    assert_eq!(files("whole-copy"), [m2ts.clone(), m2ts.clone(), m2ts.clone(), m2ts, None]);
+    assert_eq!(files("dvd-copy"), [None, None, None, None, None]);
+    let tracks = sample("tracks").titles.remove(0);
+    let doubted = tracks.items.iter().filter(|item| item.in_doubt && item.kind == ItemKind::Audio).count();
+    let stays = |stands: &str| tracks.items.iter().find(|item| item.stands == stands).unwrap().commentary_stays;
+    assert_eq!((tracks.tracks.len(), doubted, stays("commentary"), stays("drop")), (30, 2, true, false));
 }
 
 // ---- The page for the owner ----

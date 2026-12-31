@@ -111,7 +111,7 @@ The page asks for the plain document, which has the open questions only. "Change
 
 ## 6. The questions
 
-*Added 2026-12-30:* every sentence of the page as it is now is in [the page's words](../../phase5/review-words.md), which is made from the program. A sentence there that differs from one here takes its place; the pull request that changed it showed the owner both.
+*Added 2026-12-30:* every sentence of the page as it is now is in [the page's words](../../phase5/review-words.md), which is made from the program, and in [the app's words around the questions](../../phase5/app-review-words.md), which a test compares with the program. A sentence there that differs from one here takes its place; the pull request that changed it showed the owner both.
 
 The order is the document's: which movie or show, which folder, which episodes or versions, sound, subtitles, a file in the way, a damaged copy. A disc gets only the questions that are open. A disc can wait without any: lazymkv is then only less sure than it wants to be. The page opens "Look it over" at once and says "lazymkv was not sure enough to do this by itself. Please look it over." "Video" is the page's word for what the disc and today's sheet call a title, since a title is a name to most people. The videos are numbered from 1 in the document's order, and the length stands with each (RC-6).
 

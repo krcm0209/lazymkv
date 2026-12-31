@@ -5,7 +5,7 @@ use crate::refusal::RefusalCode;
 use crate::remembered::TitleRole;
 use crate::review_doc::{DocTitle, Item, ItemKind, ReviewDoc, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::NotChangeable;
-use crate::review_flow::{Flow, Missing};
+use crate::review_flow::{Flow, Missing, DAMAGE_ID, WHOLE_ID};
 
 use super::reasons::no_library_folder;
 use super::{day, item_of, kind_word, number, quoted, title_of, videos};
@@ -16,6 +16,8 @@ const PICK_A_NAME: &str = "Pick a movie or show from the list, or search for it.
 const CHOOSE_THE_MOVIE: &str = "Choose the video that is the movie.";
 const SAY_WHAT_EACH_IS: &str = "Say what each video is, or leave it out.";
 const SAY_WHAT_IT_IS: &str = "Say what this video is.";
+const SAY_WHETHER_TO_USE_IT: &str = "Say whether you want to use the copy.";
+const SAY_WHETHER_IT_IS_WHOLE: &str = "Say whether this is the whole movie.";
 const CHOOSE_AN_ANSWER: &str = "Choose one of the answers.";
 const CHOOSE_A_FILE: &str = "Choose which one you want.";
 const KEEP_AN_EPISODE: &str = "Keep at least one video as an episode.";
@@ -54,6 +56,8 @@ pub fn missing(flow: &Flow, missing: &Missing) -> String {
             }
             None => own_sound(doc),
         },
+        Missing::Choice(field) if field == DAMAGE_ID => SAY_WHETHER_TO_USE_IT.to_string(),
+        Missing::Choice(field) if field == WHOLE_ID => SAY_WHETHER_IT_IS_WHOLE.to_string(),
         Missing::Choice(field) => match item_of(doc, field).filter(|(_, item)| is_row(item)) {
             Some((title, _)) => match which(doc, &title.key) {
                 Some(video) => format!("Say what {video} is."),
@@ -137,7 +141,7 @@ fn own_sound(doc: &ReviewDoc) -> String {
 pub fn refusal(doc: &ReviewDoc, code: RefusalCode, about: Option<&str>) -> Option<String> {
     let said = match code {
         RefusalCode::AnsweredAlready => "This disc was answered already.",
-        RefusalCode::OutOfDate => "This disc changed. Here are its questions as they are now.",
+        RefusalCode::OutOfDate => "Something changed on this disc.",
         RefusalCode::Busy => "One moment",
         RefusalCode::NoJob => "lazymkv does not know this disc any more.",
         RefusalCode::NotWaiting => "There is nothing to answer for this disc now.",
@@ -188,6 +192,8 @@ fn needs_an_answer(doc: &ReviewDoc, about: Option<&str>) -> &'static str {
     match about {
         Some(IDENTITY_ID) => PICK_A_NAME,
         Some(FOLDER_ID) => PICK_A_FOLDER,
+        Some(DAMAGE_ID) => SAY_WHETHER_TO_USE_IT,
+        Some(WHOLE_ID) => SAY_WHETHER_IT_IS_WHOLE,
         Some(place) if title_of(doc, place).is_some() => SAY_WHAT_IT_IS,
         Some(place) => match item_of(doc, place).map(|(_, item)| item.kind) {
             Some(ItemKind::Title | ItemKind::Episode) => SAY_WHAT_IT_IS,

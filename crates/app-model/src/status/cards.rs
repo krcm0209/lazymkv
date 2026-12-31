@@ -152,7 +152,7 @@ fn only_episodes(episodes: &str, title: &str) -> String {
     with_a_large_letter(rest.strip_prefix(", ").unwrap_or(rest))
 }
 
-pub(super) fn with_a_large_letter(text: &str) -> String {
+pub(crate) fn with_a_large_letter(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }

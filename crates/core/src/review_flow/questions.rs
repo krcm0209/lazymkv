@@ -216,8 +216,9 @@ impl Flow {
         if self.is_open_kind(PointKind::Identity) { listed.or(own) } else { own.or(listed) }
     }
 
-    /// The movie or show that is shown as chosen: the one answered, else the one proposed, else the job's own. Use:
-    /// `review_words`.
+    /// The movie or show that is shown as chosen: the one answered, else the one proposed, else the job's own. Use: the
+    /// words of "Delete this copy and remember it" (`review_words::choices`), what is remembered (`remembers`), and
+    /// whether the answers still fit once another one is shown (`answered_for`, `renew`).
     pub(crate) fn shown_identity(&self) -> Option<TmdbIdentity> {
         self.answered_identity().or_else(|| self.proposed_work()).or(self.doc.identity.tmdb)
     }

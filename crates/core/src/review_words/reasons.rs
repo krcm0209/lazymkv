@@ -78,6 +78,14 @@ pub fn notes(flow: &Flow) -> Vec<Said> {
     once(said)
 }
 
+/// What `notes` says of the file that was in the way of the video `title`, for whoever shows it beside that video's
+/// file. None where no such file is gone. Def: the desktop app's review page, task 7. Use: the desktop app.
+pub fn note_of_a_file(flow: &Flow, title: &str) -> Option<String> {
+    let mut facts = flow.doc().points.iter().filter(|point| !point.answerable).flat_map(|point| &point.facts);
+    let is_gone = facts.any(|fact| matches!(fact, Fact::NothingThere { title: of } if of == title));
+    is_gone.then(|| nothing_there(flow, title))
+}
+
 /// Where facts stand together: at a question, or at a point that takes no answer.
 struct Place<'a> {
     titles: &'a [String],

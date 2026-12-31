@@ -28,7 +28,7 @@ pub fn track(track: &DocTrack) -> TrackText {
 }
 
 /// The language and the size. Nothing is said of the lines of subtitles that are left out: nobody counted them.
-fn name(track: &DocTrack) -> String {
+pub(super) fn name(track: &DocTrack) -> String {
     let language = match track.language.as_deref().filter(|code| !is_no_language(Some(code))) {
         Some(code) => language_name(code).unwrap_or("A language lazymkv does not know"),
         None => "No language given",
@@ -67,7 +67,7 @@ fn became(track: &DocTrack) -> String {
     }
 }
 
-fn kept_sound(kind: Option<SoundKind>) -> &'static str {
+pub(super) fn kept_sound(kind: Option<SoundKind>) -> &'static str {
     match kind {
         None => "It is kept.",
         Some(SoundKind::Commentary) => "It is kept as a commentary.",
@@ -81,7 +81,7 @@ fn kept_sound(kind: Option<SoundKind>) -> &'static str {
     }
 }
 
-fn kept_subtitles(role: SubtitleRole, commentary: bool) -> &'static str {
+pub(super) fn kept_subtitles(role: SubtitleRole, commentary: bool) -> &'static str {
     match role {
         SubtitleRole::Regular => "It is kept as the usual subtitles.",
         SubtitleRole::Sdh => "It is kept as subtitles for the deaf and hard of hearing.",

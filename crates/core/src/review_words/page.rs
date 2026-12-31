@@ -21,7 +21,7 @@ use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
 
 pub(super) const MOVIE: &str = "Seven Quiet Kettles";
-const SHOW: &str = "Marmalade Station";
+pub(super) const SHOW: &str = "Marmalade Station";
 /// 5 January of a made-up year.
 pub(super) const DAY: u64 = 1_799_150_400;
 
@@ -63,7 +63,7 @@ pub(super) fn show(points: Value, titles: Value) -> Value {
 }
 
 /// `doc` with each key of `changes` in place of its own.
-fn with(mut doc: Value, changes: Value) -> Value {
+pub(super) fn with(mut doc: Value, changes: Value) -> Value {
     let (Some(all), Value::Object(changes)) = (doc.as_object_mut(), changes) else { panic!("not an object") };
     all.extend(changes);
     doc
@@ -172,7 +172,7 @@ pub(super) fn with_sound(tracks: Vec<(Value, Value)>, facts: Value) -> ReviewDoc
 }
 
 /// Two subtitle tracks that were compared and do not match.
-fn two_that_differ(facts: Value) -> ReviewDoc {
+pub(super) fn two_that_differ(facts: Value) -> ReviewDoc {
     let two = [(9, 1224), (10, 1410)].map(|(place, lines)| subtitles(1, place, "regular", lines, "alignment"));
     with_tracks("subtitles", two.to_vec(), facts)
 }
@@ -239,7 +239,7 @@ fn with_extras(mut doc: ReviewDoc, sure: u32, asked: bool) -> ReviewDoc {
 }
 
 /// A sheet whose only point takes no answer, so that what it says stands on the last page.
-fn unasked(kind: &str, facts: Value) -> Value {
+pub(super) fn unasked(kind: &str, facts: Value) -> Value {
     with(point(kind, None, &[], facts), json!({"answerable": false}))
 }
 
@@ -265,7 +265,7 @@ pub(super) fn picked(kind: &str, count: u32) -> ReviewDoc {
     read(with(doc, json!({"not_ripped": count})))
 }
 
-fn unknown_disc() -> ReviewDoc {
+pub(super) fn unknown_disc() -> ReviewDoc {
     let mut doc = movie(json!([point("identity", None, &["identity"], json!(["identity_unknown"]))]), json!([]));
     doc["identity"]["tmdb"] = json!(null);
     doc["identity"]["candidates"] = json!([
@@ -278,7 +278,7 @@ fn unknown_disc() -> ReviewDoc {
 }
 
 /// A movie that is longer than what the disc holds, picked in place of the job's own.
-fn too_long_for_the_disc() -> ReviewDoc {
+pub(super) fn too_long_for_the_disc() -> ReviewDoc {
     let held = json!({"seconds": 6360, "runtime_min": 179});
     let short = json!([{"what": "short_movie", "held": held}]);
     let mut doc = movie(json!([point("identity", None, &["identity"], short)]), json!([]));
@@ -286,7 +286,7 @@ fn too_long_for_the_disc() -> ReviewDoc {
     read(doc)
 }
 
-fn folders(changes: Value, facts: Value) -> ReviewDoc {
+pub(super) fn folders(changes: Value, facts: Value) -> ReviewDoc {
     let folder = with(json!({"new": format!("{MOVIE} (1994)")}), changes);
     read(with(movie(json!([point("folder", None, &["folder"], facts)]), json!([])), json!({"folder": folder})))
 }
@@ -303,7 +303,7 @@ pub(super) fn file_there(others: u32, second: Option<&str>, until: Option<u64>) 
     read(with(movie(points, json!(titles)), json!({"aside_until_unix": until})))
 }
 
-fn damaged(videos: u32, facts: Value) -> ReviewDoc {
+pub(super) fn damaged(videos: u32, facts: Value) -> ReviewDoc {
     let titles: Vec<Value> = (1..=videos).map(|number| video(number, 6360, "feature", json!([]))).collect();
     read(movie(json!([point("rip", Some(videos), &[], facts)]), json!(titles)))
 }
@@ -473,7 +473,8 @@ pub(super) fn every_missing() -> Vec<Missing> {
         Missing::SameName(_) => Some(Missing::FileInTheWay(key(1))),
         Missing::FileInTheWay(_) => Some(Missing::OwnSound(key(1))),
         Missing::OwnSound(_) => Some(Missing::Choice(DAMAGE_ID.to_string())),
-        Missing::Choice(field) if field == DAMAGE_ID => Some(Missing::Choice(format!("{} title", key(1)))),
+        Missing::Choice(field) if field == DAMAGE_ID => Some(Missing::Choice(WHOLE_ID.to_string())),
+        Missing::Choice(field) if field == WHOLE_ID => Some(Missing::Choice(format!("{} title", key(1)))),
         Missing::Choice(_) => None,
     };
     std::iter::successors(Some(Missing::Identity), next).collect()
@@ -500,7 +501,12 @@ pub(super) fn places() -> Vec<(ReviewDoc, String, &'static str)> {
         let id = doc.titles[0].items[0].id.clone();
         (doc, id, when)
     };
-    let of_the_job = [(IDENTITY_ID, "no movie or show is picked"), (FOLDER_ID, "no folder is picked")];
+    let of_the_job = [
+        (IDENTITY_ID, "no movie or show is picked"),
+        (FOLDER_ID, "no folder is picked"),
+        (DAMAGE_ID, "nothing is chosen for a copy that may be damaged"),
+        (WHOLE_ID, "nothing is chosen for a movie that is too short"),
+    ];
     let of_the_job = of_the_job.map(|(id, when)| (cards(&[7140], json!([])), id.to_string(), when));
     of_the_job.into_iter().chain(std::iter::successors(Some(ItemKind::Title), next).map(of_an_item)).collect()
 }
@@ -857,12 +863,12 @@ impl Made {
         self.table(["Answer", "Under it", "When"], cells);
     }
 
-    /// The first answer of the list, with a word that the list has not any more.
-    fn an_old_answer(&mut self, doc: ReviewDoc) {
+    /// The first answer of the list, with a word that the list does not have. `when` that is.
+    fn an_old_answer(&mut self, doc: ReviewDoc, when: &str) {
         let flow = Flow::new(doc);
         let field = flow.questions().remove(0).fields.remove(0);
         let gone = Choice { word: "99".to_string(), ..field.choices[0].clone() };
-        self.other_answers(vec![("the list changed after you chose", flow, field, gone)]);
+        self.other_answers(vec![(when, flow, field, gone)]);
     }
 
     /// Each sentence once: two causes can have the same one.
@@ -944,7 +950,7 @@ fn identity(page: &mut Made) {
         ("you pick a show, and one video was not copied", picked("tv", 1)),
         ("you pick a movie, and several videos were not copied", picked("movie", 2)),
     ]);
-    page.an_old_answer(unknown_disc());
+    page.an_old_answer(unknown_disc(), "the list changed after you chose, or you typed only the address of a movie");
 }
 
 fn folder(page: &mut Made) {
@@ -972,7 +978,7 @@ fn folder(page: &mut Made) {
         ("you have not set a folder for movies yet; this stands on the last page too", last_page(no_folder("movie"))),
         ("the same, for shows", last_page(no_folder("tv"))),
     ]);
-    page.an_old_answer(one());
+    page.an_old_answer(one(), "the list changed after you chose");
 }
 
 fn episodes(page: &mut Made) {
@@ -1320,11 +1326,8 @@ fn lacks(page: &mut Made) {
             Missing::Choice(format!("{} title", key(1))),
         ),
         ("the same, on a disc with several videos", three(), Missing::Choice(format!("{} episode", key(2)))),
-        (
-            "nothing is chosen for a copy that may be damaged, or for a movie that is too short",
-            one_video(),
-            Missing::Choice(DAMAGE_ID.to_string()),
-        ),
+        ("nothing is chosen for a copy that may be damaged", one_video(), Missing::Choice(DAMAGE_ID.to_string())),
+        ("nothing is chosen for a movie that is too short", one_video(), Missing::Choice(WHOLE_ID.to_string())),
     ];
     let mut cells = Vec::new();
     for (when, flow, lacks) in rows {

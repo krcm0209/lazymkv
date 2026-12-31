@@ -19,7 +19,7 @@ macos='{"os":"macos-latest"}'
 
 # The documents a test reads as text. The answer does not depend on the system, so Linux alone is enough.
 text_documents=(docs/superpowers/specs/2026-10-04-lazymkv-design.md docs/phase1/rust-port-tests.md
-  docs/phase5/app-status-words.md docs/phase5/review-words.md)
+  docs/phase5/app-status-words.md docs/phase5/app-review-words.md docs/phase5/review-words.md)
 
 # Sets kind to what the tests of ci.yml need after a change of the path $1: unread, text or code.
 set_kind() {
@@ -153,6 +153,7 @@ selftest() {
   expect "$text" docs/superpowers/specs/2026-10-04-lazymkv-design.md
   expect "$text" docs/ci.md docs/phase1/rust-port-tests.md README.md
   expect "$text" docs/phase5/app-status-words.md
+  expect "$text" docs/phase5/app-review-words.md
   expect "$text" docs/phase5/review-words.md
   expect "$none" experiments/ocrs-trial/Cargo.toml
   expect "$none" CONTRIBUTING.md corpus/README.md .github/dependabot.yml

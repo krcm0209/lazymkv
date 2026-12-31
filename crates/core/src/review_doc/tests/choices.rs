@@ -30,9 +30,9 @@ const USE_ALL: &str = " To see its sound tracks in other languages too: lazymkvc
 
 pub(super) const SPA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "spa"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
-pub(super) const GER_AC3_2CH: &[(u32, &str)] =
+pub(crate) const GER_AC3_2CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "deu"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "192 Kb/s"), (14, "2")];
-pub(super) const FRA_AC3_6CH: &[(u32, &str)] =
+pub(crate) const FRA_AC3_6CH: &[(u32, &str)] =
     &[(1, "Audio"), (3, "fra"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (13, "640 Kb/s"), (14, "6")];
 /// A sound track without a language.
 pub(super) const NAMELESS_AC3_2CH: &[(u32, &str)] =
@@ -40,7 +40,7 @@ pub(super) const NAMELESS_AC3_2CH: &[(u32, &str)] =
 /// The disc's flags of a commentary and of a description for blind viewers, and MakeMKV's of a simpler copy.
 pub(crate) const COMMENTARY: &str = "1";
 pub(crate) const DESCRIPTION: &str = "4";
-pub(super) const SIMPLER_COPY: &str = "2048";
+pub(crate) const SIMPLER_COPY: &str = "2048";
 
 /// `stream` with these flags.
 pub(crate) fn flagged(stream: &[(u32, &'static str)], flags: &'static str) -> Vec<(u32, &'static str)> {
@@ -70,12 +70,12 @@ fn times(count: u32, first: f64) -> Vec<f64> {
 }
 
 /// 1,000 lines of dialogue.
-pub(super) fn dialogue() -> Vec<f64> {
+pub(crate) fn dialogue() -> Vec<f64> {
     times(1000, 10.0)
 }
 
 /// The same dialogue with 200 sounds between its lines.
-pub(super) fn for_the_deaf() -> Vec<f64> {
+pub(crate) fn for_the_deaf() -> Vec<f64> {
     let mut all = dialogue();
     all.extend(times(200, 13.0));
     all.sort_by(f64::total_cmp);
@@ -83,7 +83,7 @@ pub(super) fn for_the_deaf() -> Vec<f64> {
 }
 
 /// 800 lines, none of which starts with one of the dialogue.
-pub(super) fn other_lines() -> Vec<f64> {
+pub(crate) fn other_lines() -> Vec<f64> {
     times(800, 12.5)
 }
 
@@ -92,19 +92,19 @@ pub(crate) struct Movie {
     pub(crate) disc: Disc,
     plan: Plan,
     /// The event times of its subtitle streams.
-    pub(super) events: BTreeMap<u32, Vec<f64>>,
+    pub(crate) events: BTreeMap<u32, Vec<f64>>,
     /// What the disc's menu calls its sound tracks.
     menu: BTreeMap<u32, MenuConfirmation>,
     /// What the content rule heard on its sound tracks, against the track of the second value.
     heard: (BTreeMap<u32, Verdict>, Option<u32>),
     /// The packet MD5 of its sound tracks.
-    md5: BTreeMap<u32, String>,
-    discdb: Option<DiscDbTitle>,
+    pub(crate) md5: BTreeMap<u32, String>,
+    pub(crate) discdb: Option<DiscDbTitle>,
     text: Option<BTreeMap<u32, Decision>>,
     /// The lines that the file counts of its subtitle streams.
-    counts: BTreeMap<u32, Option<usize>>,
+    pub(crate) counts: BTreeMap<u32, Option<usize>>,
     /// The passes that were due and have no result, with the tracks they leave to the user.
-    pub(super) missing: Vec<MissingPass>,
+    pub(crate) missing: Vec<MissingPass>,
 }
 
 impl Movie {
@@ -140,20 +140,20 @@ impl Movie {
         movie
     }
 
-    pub(super) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
+    pub(crate) fn calls(mut self, stream: u32, role: AudioRole) -> Movie {
         let (choices, labels) = (vec!["c010".to_string()], vec!["Made-up label".to_string()]);
         self.menu.insert(stream, MenuConfirmation { role, choices, labels });
         self
     }
 
     /// The movie with a sound track that sounds like people talking over the one of `reference`.
-    pub(super) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
+    pub(crate) fn talks_over(mut self, reference: u32, stream: u32) -> Movie {
         self.heard = (BTreeMap::from([(stream, Verdict::Commentary)]), Some(reference));
         self
     }
 
     /// The held job of a rip under `keep`, with what `earlier` gives under these answers, and with this job's answers.
-    pub(super) fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
+    pub(crate) fn held(&self, keep: &Keep, earlier: Option<&Remembered>, answers: &Overrides) -> JobRecord {
         self.held_under(Some(keep), earlier, answers)
     }
 
@@ -174,6 +174,7 @@ impl Movie {
                 verdicts: self.heard.0.clone(),
                 verdict_reference: self.heard.1,
                 md5: self.md5.clone(),
+                discdb: self.discdb.as_ref(),
                 remembered: remembered.map(|title| title.audio.as_slice()),
                 ..AudioFacts::default()
             },
@@ -279,7 +280,7 @@ pub(crate) fn sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> 
 }
 
 /// Its sheet without `--all`.
-pub(super) fn short_sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
+pub(crate) fn short_sheet_of(record: &JobRecord, disc: &Disc, keep: Option<&Keep>) -> ReviewDoc {
     made(build, false, record, disc, keep)
 }
 

@@ -1,0 +1,210 @@
+{
+  "format": "lazymkv review document v3",
+  "job": "job-1",
+  "held": "gate",
+  "since_unix": 1799150400,
+  "identity": {
+    "step": "tmdb_one",
+    "confidence": 0.9,
+    "title": "Marmalade Station",
+    "year": 2008,
+    "tmdb": {
+      "kind": "tv",
+      "id": 900001
+    },
+    "candidates": [
+      {
+        "kind": "tv",
+        "id": 900001,
+        "title": "Marmalade Station",
+        "year": 2008
+      }
+    ],
+    "searched": true
+  },
+  "reasons": [
+    "tv_unmapped"
+  ],
+  "notes": [],
+  "points": [
+    {
+      "kind": "titles",
+      "reasons": [
+        "tv_unmapped"
+      ],
+      "title_key": null,
+      "sentence": "",
+      "answerable": true,
+      "items": [
+        "t01-00801 episode",
+        "t02-00802 episode",
+        "t03-00803 episode"
+      ],
+      "facts": [
+        {
+          "what": "reason",
+          "reason": "tv_unmapped"
+        }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "key": "t01-00801",
+      "scan_title": 1,
+      "seconds": 2820,
+      "chapters": 12,
+      "bytes": 23441250000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+      "final_path": null,
+      "role": "episode",
+      "items": [
+        {
+          "id": "t01-00801 episode",
+          "kind": "episode",
+          "title": 1,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t01-00801\\title_t01.mkv",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "episode",
+            "extra",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "in_doubt": true
+        }
+      ],
+      "episode": {
+        "season": 1,
+        "episodes": [
+          1
+        ],
+        "suggested": true,
+        "fits": true,
+        "file": null
+      }
+    },
+    {
+      "key": "t02-00802",
+      "scan_title": 2,
+      "seconds": 2820,
+      "chapters": 12,
+      "bytes": 23441250000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t02-00802\\title_t02.mkv",
+      "final_path": null,
+      "role": "episode",
+      "items": [
+        {
+          "id": "t02-00802 episode",
+          "kind": "episode",
+          "title": 2,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t02-00802\\title_t02.mkv",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "episode",
+            "extra",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "in_doubt": true
+        }
+      ],
+      "episode": {
+        "season": 1,
+        "episodes": [
+          2
+        ],
+        "suggested": true,
+        "fits": true,
+        "file": null
+      }
+    },
+    {
+      "key": "t03-00803",
+      "scan_title": 3,
+      "seconds": 2820,
+      "chapters": 12,
+      "bytes": 23441250000,
+      "staged_path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t03-00803\\title_t03.mkv",
+      "final_path": null,
+      "role": "episode",
+      "items": [
+        {
+          "id": "t03-00803 episode",
+          "kind": "episode",
+          "title": 3,
+          "stream": null,
+          "path": "\\\\homeserver\\media\\lazymkv-staging\\job-1\\rip\\t03-00803\\title_t03.mkv",
+          "describe": "",
+          "stands": "",
+          "order_if_kept": null,
+          "answers": [
+            "episode",
+            "extra",
+            "not_wanted"
+          ],
+          "evidence": [],
+          "in_doubt": true
+        }
+      ],
+      "episode": {
+        "season": 1,
+        "episodes": [
+          3
+        ],
+        "suggested": true,
+        "fits": true,
+        "file": null
+      }
+    }
+  ],
+  "tv": true,
+  "show": {
+    "season": 1,
+    "season_from": "name",
+    "listed": [
+      {
+        "number": 1,
+        "name": "The Copper Lid",
+        "minutes": 47
+      },
+      {
+        "number": 2,
+        "name": "The Long Way Home",
+        "minutes": 47
+      },
+      {
+        "number": 3,
+        "name": "Steam",
+        "minutes": 47
+      }
+    ],
+    "order": "source",
+    "start": 1,
+    "after": null,
+    "play_from": null,
+    "naming": null
+  },
+  "with_choices": true,
+  "extras_kept": true,
+  "stamp": "5e7e000000000007-1994000000000007",
+  "built_for": {
+    "identity": {
+      "kind": "tv",
+      "id": 900001
+    },
+    "title": "Marmalade Station",
+    "year": 2008,
+    "season": 1,
+    "first": 1,
+    "another": false,
+    "all": false
+  },
+  "disc_name": "MARMALADE_STATION_S1_D1"
+}

@@ -74,31 +74,34 @@ impl Front {
     }
 }
 
+/// The title and the line of the sign while the app is not connected. The review page says the same.
+pub(crate) fn away_says(link: &Link) -> (&'static str, &'static str) {
+    match link {
+        Link::NotRunning { .. } => (words::TITLE_NOT_RUNNING, words::LINE_NOT_RUNNING),
+        Link::DidNotStart { .. } => (words::TITLE_DID_NOT_START, words::LINE_NOT_RUNNING),
+        Link::Unreachable => (words::TITLE_UNREACHABLE, words::LINE_UNREACHABLE),
+        Link::Starting => (words::TITLE_STARTING, words::LINE_STARTING),
+        Link::Looking | Link::Live => (words::NAME, words::LINE_LOOKING),
+        Link::Updating => (words::TITLE_UPDATING, words::LINE_UPDATING),
+        // As the card below it says (SP-E77).
+        Link::OtherVersion { hopeless: true, .. } => (words::TITLE_UPDATED, words::UPDATE_RESTART_PC),
+        Link::OtherVersion { asked: true, .. } => (words::TITLE_UPDATED, words::LINE_NO_DISC),
+        Link::OtherVersion { .. } => (words::TITLE_UPDATED, words::LINE_UPDATED),
+    }
+}
+
 /// The sign while the app is not connected. Its lights are off.
 pub(super) fn away(link: &Link, now: Now) -> Front {
-    let closed = |title, line| (Running::No, [words::SMALL_CLOSED, title, line], words::DIGITS_OFF);
-    let moment = |running, title, line| (running, [words::SMALL_MOMENT, title, line], words::DIGITS_SOON);
-    let (running, lines, digits) = match link {
-        Link::NotRunning { .. } => closed(words::TITLE_NOT_RUNNING, words::LINE_NOT_RUNNING),
-        Link::DidNotStart { .. } => closed(words::TITLE_DID_NOT_START, words::LINE_NOT_RUNNING),
-        Link::Unreachable => {
-            let (_, lines, digits) = closed(words::TITLE_UNREACHABLE, words::LINE_UNREACHABLE);
-            (Running::NotConnected, lines, digits)
-        }
-        Link::Starting => moment(Running::Starting, words::TITLE_STARTING, words::LINE_STARTING),
-        Link::Looking | Link::Live => moment(Running::NotConnected, words::NAME, words::LINE_LOOKING),
-        Link::Updating => moment(Running::NotConnected, words::TITLE_UPDATING, words::LINE_UPDATING),
-        Link::OtherVersion { asked, hopeless, .. } => {
-            // As the card below it says (SP-E77).
-            let line = match (hopeless, asked) {
-                (true, _) => words::UPDATE_RESTART_PC,
-                (false, true) => words::LINE_NO_DISC,
-                (false, false) => words::LINE_UPDATED,
-            };
-            moment(Running::NotConnected, words::TITLE_UPDATED, line)
-        }
+    let closed = |running| (running, words::SMALL_CLOSED, words::DIGITS_OFF);
+    let moment = |running| (running, words::SMALL_MOMENT, words::DIGITS_SOON);
+    let (running, small, digits) = match link {
+        Link::NotRunning { .. } | Link::DidNotStart { .. } => closed(Running::No),
+        Link::Unreachable => closed(Running::NotConnected),
+        Link::Starting => moment(Running::Starting),
+        Link::Looking | Link::Live | Link::Updating | Link::OtherVersion { .. } => moment(Running::NotConnected),
     };
-    let mut front = Front::of(lines, digits);
+    let (title, line) = away_says(link);
+    let mut front = Front::of([small, title, line], digits);
     if let Link::NotRunning { stopped: Some(stopped), .. } = link {
         front = front.row(words::ROW_STOPPED, now.past(*stopped));
     }
