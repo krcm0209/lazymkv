@@ -55,6 +55,9 @@ these:
 - **Nothing but the token,** when the self-test checks that the token works, or when you try one with
   `lazymkvctl check-value`.
 
+"Look it up" on the desktop app's review page opens TMDb's page of that film or show in your browser. Your browser makes
+that visit, not lazymkv: the address holds the film's or show's number, and your token does not go with it.
+
 **Why:** the title and year are what the file is named after, the running time shows whether lazymkv picked the right
 title, and the original language decides which audio is kept.
 
