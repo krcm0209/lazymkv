@@ -5,7 +5,7 @@ movie. This half is the page without a window: what it shows, what a press does,
 [design](../superpowers/specs/2026-12-29-app-review-page-design.md) is "the design", the
 [plan](../superpowers/plans/2026-12-30-app-review-page-movies.md) is "the plan". The owner approved the plan on
 2026-12-30. The questions themselves and their sentences came before; [their notes](review-answers.md) are the ones to
-read first.
+read first. What the page starts, as Play does, came with the second half, and is here too.
 
 The sentences that the app puts around the questions are in [one list](app-review-words.md), what a question asks is in
 [another](review-words.md).
@@ -24,6 +24,9 @@ The sentences that the app puts around the questions are in [one list](app-revie
 | The session and the line of thanks | `crates/app-model/src/`: `session.rs`, `pages.rs`, `focus.rs`, `status/` |
 | Which path may be played | `crates/platform/src/videos.rs` |
 | The command lines for Play and "Show it in its folder" | `crates/platform/src/cmdline.rs` |
+| What starts Explorer with them | `crates/platform/src/win/videos.rs` |
+| Which press starts something again | `crates/app-model/src/starts.rs` |
+| What the window does for the page | `crates/ui/src/app.rs`, `threads.rs` |
 | The made-up documents | `crates/app-model/src/review/samples/`, written by `core`'s tests |
 
 **The facts in `core`.** `filed` gives the sound tracks and subtitles that a video will have in the library, in the
@@ -43,13 +46,19 @@ lists which event leads to which request, the top of `talk/gate.rs` what stands 
 **The session.** `Session` passes events to the conversation and its wishes on: requests go to the pipe, the text window
 opens for a show, and the rest are commands for the window.
 
-**The two functions for Windows.** `video_path` says whether a path may be opened and writes it with backslashes.
+**Play and "Show it in its folder".** `video_path` says whether a path may be opened and writes it with backslashes.
 `explorer_line` writes Explorer's whole command line for "open" and for "show in its folder". Both only make text.
-Nothing starts Explorer yet.
+`win::open_video` and `win::show_in_folder` go through both, look whether the file is there, and start Explorer with
+the user's ordinary rights. The app itself has raised rights, and nothing that it starts here gets them. Each has a
+thread of its own, since a share that sleeps can take half a minute to answer, and each thread tells the page whether
+it went, also one that never began.
 
-**What nobody sees yet.** "Answer" on the status page still opens the text window (`lazymkvctl review`). The window
-takes the page's commands and does nothing with them, and nothing in it opens the page. All of this stays so until the
-second half.
+**What the window does for the page.** It plays, shows a folder, copies the path, and opens the browser for "Look it
+up". The status page has the line of thanks above its cards, with the button for the next disc. The button "Choose a
+folder for movies" does nothing yet: the set-up has no page to open.
+
+**What nobody sees yet.** "Answer" on the status page still opens the text window (`lazymkvctl review`), and nothing
+else opens the page.
 
 **What a user sees already.** One sentence of the status page: before a copy is deleted it says "1 older file that
 lazymkv moved aside is deleted too." where replaced files are kept for 0 days. Before, it said that the file stays for
@@ -224,6 +233,28 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   after that press, the yes leads to the last page, and the answers go out with the next press. Without this rule they
   would go out though no page had shown them with that document.
 
+**What the page starts**
+
+- **RP-E49.** Before Explorer starts, the app looks whether the file is there. Without its file Explorer opens some
+  other folder and says nothing. Only the answer "not found" stops it, and the page then says "lazymkv could not open
+  the file." Any other error lets Explorer try, since the user can have a login to the share that the app lacks. This
+  changes RP-R21, and it holds for the folder too. A server that is off counts as "not found".
+- **RP-E50.** A second press of the same button starts nothing while the first is on its way, nor in the two seconds
+  after Windows took it. Else a slow share would bring two players. What did not go can be tried again at once, and Play
+  at another track is another press. The line with the path stays through all of it.
+- **RP-E51.** Under a pressed Play the page always says "If Windows asks which app to use, choose your video player."
+  Windows asks where no program is set for `.mkv`, and the app does not look whether one is.
+- **RP-E52.** "Show it in its folder" stays as it is, though Explorer does not mark the file in a folder that it shows
+  for the first time. lazymkv puts nothing into the user's folders for that, and opens no second window. The button
+  promises the folder, and the right one opens. What was tried is below.
+- **RP-E53.** While the engine is away, a disc's page that the app had opens as it was left. Any other disc leads to
+  the status page.
+- **RP-E54.** The word that a page is shown counts only while the window still shows that page. Else the late word of
+  the status page would close a page that a message has just opened. Where there is no window for the page about a disc,
+  the session is told that the status page is shown.
+- **RP-E55.** A refusal that comes while its page is hidden is said on that page when it opens again. Until then the
+  disc stands under "Waiting for you" as before, and nothing else says it.
+
 ### Sentences that differ from the plan
 
 Where a sentence of the plan is not true in some case, the page has a true one. The plan still has the old ones, and the
@@ -271,17 +302,48 @@ tests on Ubuntu, 9,809 on Windows and 199 of the app. A pull request has no macO
 
 **By reading only.** That `lazymkvctl` does what it did before with the two rules for answers. Its tests run in CI.
 
-**Not checked.** No page was drawn, and no screen reader has read one. No real disc was answered this way. Nothing here
-was tried on a Windows PC.
+**Not checked.** No page was drawn, and no screen reader has read one. No real disc was answered this way. Only the
+command lines of Play and "Show it in its folder" were tried on a Windows PC.
 
-The trial of Play: not run yet.
+### The trial of Play
 
-It is to show whether Windows opens a video on the share and in a folder with a difficult name, what happens where only
-lazymkv has the share's login, which program takes a file of a whole copy (`.m2ts`), whether "Show it in its folder"
-marks the file, and whether Explorer replaces a `%NAME%` in its command line by what that variable holds. The test file
-with that ending is a short 1080p picture with one sound track, so it shows only which program opens such a file.
-Explorer can leave a hidden `Thumbs.db` in a folder that it shows; the trial counts the folder's entries before and
-after.
+It ran on a real PC on 2026-12-31, with ordinary rights and with the same command lines, before the app could start
+them. The owner watched and answered.
+
+| What was tried | What happened |
+|---|---|
+| A movie of 84 GB on a share, by the server's name | it played |
+| The same by the server's number | it played |
+| A `.mkv` on the PC's own disk, with a comma, "&", an accent and `%TEMP%` in its path | it played, so Explorer does not replace a `%NAME%` |
+| A `.m2ts`, as in a copy of a whole disc | it played |
+| The folder on the share | it opened, and the file was marked |
+| The folder on the PC's own disk | it opened, and nothing was marked |
+| A file that is gone | Explorer opened some folder and said nothing (RP-E49) |
+
+No program was set for these files, so Windows asked which app to use (RP-E51). The owner chose Windows Media Player
+Legacy, the only one there that fits. The folder on the share had as many entries after it was shown as before, so
+Explorer left no `Thumbs.db` in it.
+
+Not tried: any other player, and a PC where only lazymkv has the login to the share.
+
+### Which files Explorer marks
+
+The comma and the other signs in the path looked like the reason why the file on the PC's own disk was not marked. They
+are not. Two runs on GitHub's Windows Server 2025 looked into it.
+
+- **The name does not matter.** In a folder that was shown before, Explorer marked the file with each of 10 kinds of
+  names, among them a comma, "&", an accent, `%TEMP%`, percent signs and 200 letters.
+- **The first visit does.** In a folder that Explorer shows for the first time it marked nothing, whatever the names,
+  though the second run waited up to 10 seconds. lazymkv makes a new folder for each disc, so this is the usual case.
+- **What did not help, in three tries each:** a space after the comma, the long form of the path, its short name, `/n`,
+  `/e`, `/root` (which also opened another folder), the shell's own call for it, and showing the folder above first.
+  Text files were not marked either.
+- **What helped each time:** the same line twice, which leaves two windows open. Showing the folder and closing it
+  first. A `desktop.ini` in the folder that names its view.
+
+The last one points at the cause: it seems that Explorer chooses a view for a folder that it does not know, shows it
+anew, and loses the mark. That is a reading of these results, not a proof. None of the three was taken (RP-E52). The
+second would show and close a window that nobody asked for, and the third would write into the user's library.
 
 ## What is known and left as it is
 
@@ -295,7 +357,9 @@ after.
 - A folder for unfinished copies that is typed as `\\?\D:\x`, `D:\a\\x` or `D:\a\..\x` passes the settings' own check
   (`is_absolute_root`), and no video in it has Play then. The same is so for a part that Windows does not take as it
   stands, as in `D:\a.\x`, and for the name of a device, as in `D:\con\x`.
-- The app can't see whether a player opened. It will hear only whether Windows started Explorer.
+- The app can't see whether a player opened. It hears only whether the file was there and Windows started Explorer.
+- "Copied" stands there also where Windows did not take the text, because another program held the clipboard in that
+  moment. The toolkit tries once and tells the app nothing.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
 - Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
@@ -332,22 +396,14 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 
 - "Answer", and a click on a message about a disc that asks, lead to `Event::OpenReview`.
 - The page, the last page, the second question and the line at the top of the status page are drawn. The sample
-  `thanks_for_the_answers` has that line with a next disc, and it is not drawn yet.
+  `thanks_for_the_answers` has that line with a next disc.
 - A button of this page takes only the first click of a series and no held key, as SP-E70 has it for "Answer". The page
   can be drawn anew between two clicks, and then the second one has the new page's number.
 - The focus and the scrolling follow RP-R14 and RP-R15. For both the window compares the place, not the page's number:
   the number is a new one also where only a sentence of the page is new.
-- What a refusal does while its page is hidden is not settled. Nothing outside the page says today that answers were
-  refused.
-- The functions that open a video and show it in its folder pass on what `video_path` gave, not what came in. A test
-  with forward slashes holds that. They start Explorer with the user's ordinary rights.
 - `review::samples` is there for tests of `app-model` only. The pictures need it too.
-- `Event::PageShown` for the status page that comes late can hide a page that was just opened. The window can also fail
-  to open after `Event::OpenReview`. Both need an answer.
-- `Event::OpenReview` while the engine is not connected shows a conversation that is there already.
 - The text window for a show opens once, also after a double click.
 - A field, a list of answers and a list of steps are shared with the set-up. Whichever comes first builds them.
 - The button "Choose a folder for movies" leads to the set-up's folder step once that page is there.
-- The trial of Play comes before the page in the window is finished. After it comes one real disc, answered with
-  Narrator on. Both are asked for by name.
+- One real disc is answered with Narrator on. It is asked for by name.
 - A show keeps the text window until the page for shows is built.
