@@ -12,8 +12,9 @@
 ;
 ; The code is at the end. It looks at the PC, stops lazymkv, and after the files makes the tasks and starts lazymkv
 ; again (the design, 5.3). The decisions are not here but in lazymkvctl setup and lazymkv.exe: the code runs them, goes
-; by their exit codes and shows what they write (docs/phase5/tasks-and-setup.md). Setup's own exit codes are 0, 7 for a
-; refusal, with nothing changed, 5 for files that could not be replaced, and 100 and 101 (NoTasks and NotStarted).
+; by their exit codes and shows what they write (docs/phase5/tasks-and-setup.md). Setup ends with 0; 7 for a refusal,
+; with nothing changed; 5 for files that could not be replaced; or 100 and 101 (NoTasks and NotStarted). Inno Setup's
+; other codes stay possible, such as 1 for a wrong Windows, 2 for Cancel, and 3 and 4 for a fatal error.
 
 #ifndef Version
   #error Version is not given: this script is compiled by build.ps1
@@ -280,15 +281,26 @@ begin
 #endif
 end;
 
+// The sentence for files that have begun to change and steps that are not through.
+function DidNotFinish: String;
+begin
+  if WasInstalled then
+    Result := 'The update did not finish. Run this file again.'
+  else
+    Result := 'The installation did not finish. Run this file again.';
+end;
+
 // The steps after the files. A failure takes nothing back: the last page has the reason (IN-R13), and running Setup
-// again goes on from there. EndCode is set before each step, so it also holds when the step raises an exception.
+// again goes on from there. EndCode is set before each step and LastPage before the first, so both also hold when a
+// step raises an exception.
 procedure SetUpAndStart;
 var
   Code: Integer;
   Said: String;
 begin
-  LookAfterAllRetired;
   EndCode := NoTasks;
+  LastPage := DidNotFinish;
+  LookAfterAllRetired;
   ShowLine('Setting up the start at sign-in');
   RunOurs(ExpandConstant('{app}\bin\lazymkv.exe'), '--install-tasks --quiet', Code, Said);
   if Code <> 0 then begin
@@ -376,11 +388,9 @@ end;
 // Always runs, also after a refusal and after a file that could not be replaced.
 procedure DeinitializeSetup;
 begin
-  if FilesBegun and not Finished then begin
-    if WasInstalled then
-      Say('The update did not finish. Run this file again.')
-    else
-      Say('The installation did not finish. Run this file again.');
-  end;
+  // The start comes first. The box waits for a click, and lazymkv would stay stopped until then; and somebody who runs
+  // the file again, as it says, would find this Setup still open for as long as the start takes.
   StartAgain;
+  if FilesBegun and not Finished then
+    Say(DidNotFinish);
 end;

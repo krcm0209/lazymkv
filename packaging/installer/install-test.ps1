@@ -82,8 +82,7 @@ function Invoke-Program([string]$File, [string]$Arguments, [int]$Seconds) {
         $process.Kill($true)
         throw "$File $Arguments did not end within $Seconds s"
     }
-    # The wait without a limit lets the two streams finish.
-    $process.WaitForExit()
+    # Result waits until the stream was read to its end.
     return [pscustomobject]@{ Code = $process.ExitCode; Out = $stdout.Result; Err = $stderr.Result }
 }
 

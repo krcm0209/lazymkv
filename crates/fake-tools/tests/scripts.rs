@@ -1337,6 +1337,25 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
     assert!(stops > 0 && stops == code.matches("setup stop --watch ").count(), "a stop without --watch");
 }
 
+/// After an installation that was broken off, lazymkv is started before the box that says so, which waits for a click.
+/// A silent run shows no box, so the install test can't see the order. Textual, on every system.
+#[test]
+fn setup_starts_lazymkv_before_it_says_that_it_did_not_finish() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code");
+    let head = "procedure DeinitializeSetup;";
+    let from = code.iter().position(|line| *line == head).unwrap_or_else(|| panic!("the script has no {head}"));
+    let body: Vec<&str> = code[from + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| !line.starts_with("procedure ") && !line.starts_with("function "))
+        .collect();
+    let places = |start: &str| -> Vec<usize> { (0..body.len()).filter(|at| body[*at].starts_with(start)).collect() };
+    let (starts, says) = (places("StartAgain;"), places("Say("));
+    assert!(starts.len() == 1 && !says.is_empty(), "{body:?}");
+    assert!(says.iter().all(|say| starts[0] < *say), "the box comes before the start: {body:?}");
+}
+
 /// The assembly builds the Setup file from the tree it has checked, after the signing step, since the programs in the
 /// tree are signed before Setup takes them in; the file is one of the wanted assets and so in `SHA256SUMS`. Textual, on
 /// every system.
