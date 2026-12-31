@@ -337,21 +337,22 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     };
     // Windows tells a new window its size and scale in messages, which come in between.
     cx.background_executor().timer(Duration::from_millis(300)).await;
+    // By keyboard, so that the picture has the focus ring as well.
+    let keys: &[&str] = match shows {
+        Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines => &[],
+        Shows::End => &["end"],
+        Shows::Review(_, keys) => keys,
+        Shows::Help => &["tab", "tab", "enter"],
+        // To the card's first button, which brings the title above it into view too.
+        #[cfg(feature = "demo")]
+        Shows::Trial => &["tab", "tab", "tab"],
+    };
+    for key in keys {
+        // Each in an update of its own, as in the app. The kit scrolls to what got the focus right after the update
+        // that has the key, and only for the last key in it. So there is nothing to wait for.
+        window.update(cx, |_, window, cx| window.press(key, cx))?;
+    }
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
-        // By keyboard, so that the picture has the focus ring as well.
-        let keys: &[&str] = match shows {
-            Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines => &[],
-            Shows::End => &["end"],
-            Shows::Review(_, keys) => keys,
-            Shows::Help => &["tab", "tab", "enter"],
-            // To the card's first button, which brings the title above it into view too.
-            #[cfg(feature = "demo")]
-            Shows::Trial => &["tab", "tab", "tab"],
-        };
-        for key in keys {
-            window.press(key, cx);
-            window.render_frame(cx);
-        }
         window.render_frame(cx);
         if let Some(id) = under_the_mouse {
             window.hover(id, cx);
