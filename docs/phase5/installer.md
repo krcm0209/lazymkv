@@ -147,7 +147,7 @@ The logs, and pictures of the screen, are the artifacts `lazymkv-install-<part>`
 |---|---|---|
 | `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal without `/ALL` beside a stranger's password, and with `/ALL` beside a stranger's files and password | 12 steps, 64 s |
 | `refused` | Another folder, an earlier task with a data folder of its own, a disc in work, a missing program, each time with nothing changed | 9 steps, 25 s |
-| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work, and Setup started while one of the two is open | 16 steps, 137 s |
+| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work; "Cancel" and then "No" on Setup's first page; Setup started while one of the two is open | 16 steps, 137 s |
 
 The part `window` reads each window through Windows' UI Automation and presses keys as a keyboard does. No screen
 reader ran. One of its waits lasts 35 s, since only a wait over 30 s shows that the script knows a file that
@@ -222,7 +222,7 @@ The plan has them in full. Where the code differs, the line says how.
 | IN-E8 | After "Not now", when lazymkv could not be started again, its sentence is shown and not "lazymkv goes on with the disc". | None seen. |
 | IN-E9 | The uninstaller's box after "Not now" has the information sign, since the person chose it. Refusals keep the error sign. | One constant. |
 | IN-E10 | Setup's page after "Not now" has no error sign, for the same reason. A refusal keeps it, and so does a lazymkv that could not be started again. | One line. |
-| IN-E11 | The owner changed texts of Setup (2026-12-31): the last page, the window after "Wait", the line under "Stop now", and Setup's sentence while one of the two is open already, which now ends with "then click OK". The uninstaller's box has only OK and ends it, so it keeps "Finish that first." | A few words. |
+| IN-E11 | The owner changed five texts of Setup (2026-12-31): the last page; the window after "Wait"; the line under "Stop now"; Setup's sentence while one of the two is open already, which now ends with "then click OK"; and the box before Setup closes, "Nothing has been changed. You can run Setup again at any time." The uninstaller keeps its own sentence, "Finish that first.", since its box has only OK and ends it. | A few words. |
 
 One sentence is in no plan and not in the design. When the deletion after "Yes" could not run at all, the last box
 adds: "Your settings, lazymkv's list of discs and the stored passwords are still there."
@@ -252,6 +252,9 @@ What comes from reading source and was not tried is marked so.
 - A caller can give Inno Setup switches such as `/DIR`, `/LOADINF` and `/CLOSEAPPLICATIONS` (source). Another folder
   is refused. `/CLOSEAPPLICATIONS` turns on again Inno Setup's own closing of programs that hold a file.
 - Under each refusal Inno Setup writes its own "Setup cannot continue. Please click Cancel to exit."
+- "Nothing has been changed", in the box before Setup closes, is untrue in one case: Setup stopped lazymkv and could not
+  start it again, and somebody then presses "Back" and closes Setup. No file or setting is changed, and lazymkv starts
+  at the next sign-in (source).
 - Setup's windows grow with the display's scaling, but not with Windows' own setting for larger text (source).
 - In a silent run the sentence about a disc in work says "the update follows by itself". That is true for "Wait" only.
   The run ends with 7.
