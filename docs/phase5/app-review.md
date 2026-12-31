@@ -1,11 +1,14 @@
 # Phase 5a: the app's review page for a movie
 
-These are the notes of the first half of the review page, the page on which the user answers lazymkv's questions about a
-movie. This half is the page without a window: what it shows, what a press does, and what is asked of the engine. The
-[design](../superpowers/specs/2026-12-29-app-review-page-design.md) is "the design", the
+These are the notes of the review page, the page on which the user answers lazymkv's questions about a movie. It was
+built in two halves. The first, krcm0209/lazymkv#168, is the page without a window: what it shows, what a press does,
+and what is asked of the engine. The second, krcm0209/lazymkv#169, draws it, starts what it starts, as Play does, and
+leads to it from the status page and from a message.
+
+The [design](../superpowers/specs/2026-12-29-app-review-page-design.md) is "the design", the
 [plan](../superpowers/plans/2026-12-30-app-review-page-movies.md) is "the plan". The owner approved the plan on
-2026-12-30. The questions themselves and their sentences came before; [their notes](review-answers.md) are the ones to
-read first. What the page starts, as Play does, came with the second half, and is here too.
+2026-12-30, and it stays as it was approved. Where the page went another way, a ruling below says so. The questions
+themselves and their sentences came before; [their notes](review-answers.md) are the ones to read first.
 
 The sentences that the app puts around the questions are in [one list](app-review-words.md), what a question asks is in
 [another](review-words.md).
@@ -26,8 +29,14 @@ The sentences that the app puts around the questions are in [one list](app-revie
 | The command lines for Play and "Show it in its folder" | `crates/platform/src/cmdline.rs` |
 | What starts Explorer with them | `crates/platform/src/win/videos.rs` |
 | Which press starts something again | `crates/app-model/src/starts.rs` |
+| Where the focus goes, and which text a field takes | `crates/app-model/src/review/focus.rs` |
+| What stands beside what, and how far the page scrolls | `crates/app-model/src/layout.rs` |
+| Lines that are read from the right | `crates/app-model/src/direction.rs` |
+| The page in the window | `crates/ui/src/review.rs`, `page.rs`, `in_view.rs` |
+| Its parts | `crates/ui/src/parts/`: `around`, `group`, `play_line`, `blocks`, `step_list`, `answers`, `field` |
 | What the window does for the page | `crates/ui/src/app.rs`, `threads.rs` |
 | The made-up documents | `crates/app-model/src/review/samples/`, written by `core`'s tests |
+| A made-up engine that plays a whole review | `crates/app-model/src/review/rehearsal.rs` |
 
 **The facts in `core`.** `filed` gives the sound tracks and subtitles that a video will have in the library, in the
 order of a player's list, with the answers so far. It starts from what the engine decided and moves only what an answer
@@ -62,9 +71,43 @@ message about a disc all lead the same way, that of `Event::OpenReview`. The pag
 at that moment. A show keeps the text window (`lazymkvctl review`), and a disc that asks nothing leads to the status
 page. For a message the window comes first, and only then the page.
 
-**What a user sees already.** One sentence of the status page: before a copy is deleted it says "1 older file that
-lazymkv moved aside is deleted too." where replaced files are kept for 0 days. Before, it said that the file stays for
-now. The engine's and `lazymkvctl`'s own code is not changed.
+**What else a user sees.** One sentence of the status page: before a copy is deleted it says "1 older file that lazymkv
+moved aside is deleted too." where replaced files are kept for 0 days. Before, it said that the file stays for now. The
+engine's and `lazymkvctl`'s own code is not changed.
+
+### How the window's half works
+
+**One drawing for all questions.** `Review` in `ui` draws the `ReviewPage` that it was given last. A question is a list
+of groups there, so a movie list, a track and a file in the way go through the same few parts. It decides nothing: which
+sentence, which button and what is off all stand in the value.
+
+**What it keeps from one drawing to the next.** The text fields of each disc, for as long as the window is there. A
+focus handle for each control, by the part that the control stands in and what it does (`Places`). And what a screen
+reader was told last (`Said`).
+
+**A new page.** `show_review` takes each new value, and an equal one draws nothing. `Lead` in `app-model` compares it
+with the one before and says where the focus goes. `FieldText` says whether a field takes the page's text. Before the
+next drawing `settle` puts both into effect.
+
+| What came | The focus | The scrolling |
+|---|---|---|
+| a new question, or the last page | the sign | the top; in a narrow window the sign (RP-E64) |
+| a second question | "Keep it" or "Go back" | the top, then to that button if it is out of view |
+| Next, and an answer is missing or not taken | an answer or the field of the first group with a problem | to that |
+| a control that had the focus is gone | the sign | to the sign, if that control was seen |
+| anything else | stays | only so far that what has the focus stays in view, if it was seen |
+
+The sign is a new part for each question, so a screen reader reads it also when it had the focus already.
+
+**What a screen reader hears by itself** is one text outside of what scrolls: a new notice, a new problem at an answer,
+or that a search found nothing. It is said once. While it is said, the group itself does not have the problem as its
+description too.
+
+**Wide and narrow.** The list of the questions stands at the left from 980 px on, and two tracks stand beside each other
+from 1150 px on. Both are widths at 100%, so larger letters count as a narrower window.
+
+**What the page wants done** goes through `fulfill` in `app.rs`. What it reaches of Windows is in `Outside`: Explorer,
+the browser and the clipboard. A test has stand-ins there, which start nothing.
 
 ## Rules that a later change must keep
 
@@ -81,7 +124,8 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    the movie is added to what is sent, after a copy of the whole disc. A deletion goes out by the yes to its own
    question.
 4. **An answer is never dropped without a word.** Where a new document takes an answer of the user away, the page says
-   that something changed until a press on that very page. RP-E19 is the one exception.
+   that something changed until a press on that very page. There are two exceptions: RP-E19, and an answer that goes
+   when the page gives way to the status page, since the disc is a show now (RP-E62).
 5. **The page ends only by what the engine says of the job, or by its own request.** That is the job's line, a list
    without the job after a new connection, or the answer to a request of the page. A page about a show gives way to the
    text window where a press waits for that, and else to the status page (RP-E62). "Answer later" and "Back to the
@@ -92,9 +136,21 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    names no job at `OpenReview`. `ReviewPage`, `Banner`, `NextDisc`, `Ended`, both kinds of `Press` and the session's
    `Command` have the usual one, which can name them. So these are never written to a log, and neither is an `Event`,
    which can hold a press.
-8. **`v` of the pipe stays 1.** This half adds no field and no request.
+8. **`v` of the pipe stays 1.** The page adds no field and no request.
 9. **What may be bad is never chosen already, and no press takes it along.** That is a damaged copy, a movie that is too
    short, and a file that is replaced.
+10. **The window passes on every page that it gets,** also one that is equal to the last and one that is never drawn.
+    `FieldText` would else take a text that was typed and then taken away for one that never came, and `Lead` would miss
+    that Next was pressed again and the same answer is still missing.
+11. **What is new is told by the place, not by the page's number.** `is_same_place` compares the disc and the question.
+    The number is a new one also where only a sentence changed, and the focus and the scrolling would jump then.
+12. **What somebody types is never touched.** The app's text goes into a field only where the app changed it by itself.
+13. **No answer moves under the mouse.** The page never goes back by itself to something that the user scrolled away
+    from, and what goes from a track's head leaves its room (RP-E72).
+14. **The focus is never lost.** Each control has its handle from the page (`Around`). One that stops being a button, as
+    the step that is pressed, leaves the focus to the sign.
+15. **Every button takes only the first click of a series, and a held key once** (RP-E67). The page can be drawn anew
+    between two clicks, and the second one would then have the new page's number.
 
 ## Rulings made while building
 
@@ -270,7 +326,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   its button opens the text window, and the line stays.
 - **RP-E57.** "Copied" is said only after the app has read the same text back from the clipboard. Otherwise nothing is
   said, and there is no sentence for it. A second press takes the old "Copied" away first. The word has the number of
-  its page, so a late one never lands on another page.
+  its page, so a late one never lands on another page. The app reads back only if Windows' own count of the clipboard's
+  changes (`GetClipboardSequenceNumber`) went up. Else the text there is another program's, and the app does not read
+  it.
 - **RP-E58.** A disc that looks like a show's is looked at first: the status page stays, its button says "One moment…",
   also the one beside the line of thanks, and the page or the text window opens once the document is there. What the
   engine tells of a job does not say for sure what the disc is, and only the document does. A disc looks like a show's
@@ -295,10 +353,46 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   Next is pressed. A movie that is picked still goes along with a document that the app asks for by itself: nothing
   opens for it.
 
+**The page in the window**
+
+- **RP-E63.** The page, and not its parts, owns the focus of each answer, step and button, and the parts get it with
+  `Around`. Only so can the focus go to the group with the problem, stay with an answer when the text grows, and go to
+  the sign when an answer is gone.
+- **RP-E64.** In a narrow window, where the list stands above the question, a new question begins at its sign, at the
+  top of what is seen. So does a notice that answers a press, since it stands below the sign. RP-R15 has the page's
+  top there, and the user would see the list again each time and scroll past it.
+- **RP-E65.** The step that is shown now is never a button, whatever the model says of it. A screen reader is told that
+  it is the selected one, and that has to stand on the part that has the name. When a step is pressed it so stops being
+  a button, and the focus goes to the sign with the new question.
+- **RP-E66.** Space presses the button that has the focus and does not scroll the page. The other keys that scroll in a
+  browser do.
+- **RP-E67.** Every button of the app takes only the first click of a series, and a key that is held down once. SP-E70
+  had that for "Answer" alone. Two quick presses of "Next" would else answer a question that nobody has seen.
+- **RP-E68.** A problem with a text, such as a name that can't be used, is read out as the description of the group
+  around the field. The toolkit's field takes no description of its own.
+- **RP-E69.** A screen reader hears "Look it up: Seven Quiet Kettles, 1994, in your browser", and without the year
+  where none is known. The plan's words did not have "Look it up" in them, and then nobody who presses buttons by voice
+  can press this one with the words that they see (WCAG 2.5.3).
+- **RP-E70.** "Copied" stands at the group where "Copy" was pressed. Two groups can have the same video, and both said
+  it, though only one was pressed.
+- **RP-E71.** While a search waits, one for the same text or for none does nothing. One for another text takes its
+  place. An Enter that is held down searches once.
+- **RP-E72.** What becomes of a track goes from its head once "Your answer" says it, but its room stays. Else the
+  answers would jump up under the mouse with the first click on one.
+- **RP-E73.** "Play" has the triangle of the approved pictures. The other small buttons have only their label.
+- **RP-E74.** Thin lines stand only between answers that have something beside them, as the movies with "Look it up".
+  The approved pictures have it so.
+- **RP-E75.** A line that is read from the right, as Hebrew and Arabic are, is put on the page word by word from the
+  right (`direction.rs`). The toolkit begins each text at the left and breaks a long one where its letters stand, so the
+  end of the line came above its beginning. The plan would have left that with a note.
+- **RP-E76.** In a contrast theme selected letters in a field stand on Windows' highlight at 40%, since the toolkit
+  can't give them a color of their own. They stay readable. All other colors of the page are Windows' own there, as they
+  are.
+
 ### Sentences that differ from the plan
 
-Where a sentence of the plan is not true in some case, the page has a true one. The plan still has the old ones, and the
-design (8.2) the one about a DVD.
+Where a sentence of the plan is not true in some case, the page has a true one. The plan still has the old ones. What a
+screen reader hears for "Look it up" is in RP-E69, and the sentence about Windows' question in RP-E51.
 
 - "lazymkv did not take this video from the copy." for "lazymkv did not copy this video." It shows only after a copy of
   the whole disc.
@@ -315,6 +409,8 @@ design (8.2) the one about a DVD.
 - "lazymkv chooses which sound track plays first." is left out where only one is kept.
 
 ## What was checked
+
+### The first half
 
 **On a Mac.** The tests of the changed crates that a Mac can build ran while this was built, and all passed:
 
@@ -342,8 +438,49 @@ tests on Ubuntu, 9,809 on Windows and 199 of the app. A pull request has no macO
 
 **By reading only.** That `lazymkvctl` does what it did before with the two rules for answers. Its tests run in CI.
 
-**Not checked.** No page was drawn, and no screen reader has read one. No real disc was answered this way. Only the
-command lines of Play and "Show it in its folder" were tried on a Windows PC.
+### The second half
+
+**On a Mac.** `app-model` at 15a1553c: 600 tests in the library, 1 for the lock file, 15 for the pipe. All passed. The
+half of `platform` for Windows and all of `ui` were type-checked only, `ui` against stand-ins for its toolkit.
+
+**By CI.** `ui` is built, tested and drawn on Windows. The tests of a change mostly went there before the change, to see
+them fail.
+
+| Commit | What passed |
+|---|---|
+| 21c8f622 | all checks of the pull request, with the tests of the trial program and the start of both programs |
+| 5ec9f8f9, with Play and the way out | the same |
+| 800bb051, with the tests of a change before it | in `ui` all but the one test that was to fail |
+| the head | **TO FILL IN: the run and its numbers** |
+
+At 800bb051 `ui` had 59 tests in its library, 50 for the window's pages, 28 for the parts and 28 for this page.
+
+**Of the pictures that CI draws** these were looked at: the questions about the movie, the subtitles, a file in the way,
+a version and a missing folder, the question before a deletion, a wait, Play with its path and "Copied", the line of
+thanks, the lines that are read from the right, and the carpet below a long page. Among them were some at 320 px and
+some in a contrast theme. The other states were drawn and not looked at.
+
+**What the tests of the window do.** One goes through a whole movie with the keyboard alone, from the sign to "Put it in
+my library". Others hold the order in which a screen reader meets the parts with their names, and where the focus goes.
+Others hold that nothing is cut off or lies over something else at each width and at 200%, and that a long page ends
+with its content in a contrast theme.
+
+**Not checked.** No screen reader has read a page, and no real disc was answered this way. Only the command lines of
+Play and "Show it in its folder" were tried on a PC, before the app could start them.
+
+### For the real disc
+
+What only a real PC can show. It is asked for by name, with Narrator on.
+
+- **Play and "Show it in its folder" from the app itself,** which has raised rights: do the player and the folder open,
+  and do they come to the front?
+- **Explorer's processes:** do they stay after the windows are closed? Task Manager shows them.
+- **"Copy"** with Windows' clipboard history on, and over Remote Desktop: is "Copied" said, and is the path there?
+- **A click on a message** about a disc that asks something, with the window closed, minimized, and behind others: does
+  the page come to the front with its first question?
+- **A show:** does its text window come to the front, from "Answer" and from a message?
+- **Narrator:** what does it say at a new question, at a chosen answer, at a problem, at a notice, at the second
+  question, and when the thanks come? Is something said twice, or not at all?
 
 ### The trial of Play
 
@@ -354,7 +491,7 @@ them. The owner watched and answered.
 |---|---|
 | A movie of 84 GB on a share, by the server's name | it played |
 | The same by the server's number | it played |
-| A `.mkv` on the PC's own disk, with a comma, "&", an accent and `%TEMP%` in its path | it played, so Explorer does not replace a `%NAME%` |
+| A `.mkv` on the PC's own disk, with a comma, "&", an accent and `%TEMP%` in its path | it played: a `%NAME%` stays |
 | A `.m2ts`, as in a copy of a whole disc | it played |
 | The folder on the share | it opened, and the file was marked |
 | The folder on the PC's own disk | it opened, and nothing was marked |
@@ -405,7 +542,14 @@ the real disc.
   stands, as in `D:\a.\x`, and for the name of a device, as in `D:\con\x`.
 - The app can't see whether a player opened. It hears only whether the file was there and Windows started Explorer.
 - Now and then a copy that worked is not confirmed: another program can hold the clipboard in the moment in which the
-  app reads it back, and the toolkit tries only once. Then "Copied" is not said, though the path is there (RP-E57).
+  app reads it back, and the toolkit tries only once. Then "Copied" is not said, though the path is there (RP-E57). If
+  another program changes the clipboard just while the app's own copy fails, the app reads that program's text once, and
+  forgets it.
+- A search whose answer never comes, on a connection that stays, keeps the same text from being searched for again
+  (RP-E71). Any other text can be.
+- A search that found something is not said to a screen reader by itself. The movies stand above the field, and there is
+  no sentence for it.
+- In a line that is read from the right, a word that is wider than the line is still broken by the toolkit.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
 - Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
@@ -417,7 +561,7 @@ the real disc.
 - Where the app does not know the document that came, it still asks for it again at news of the job, at most three times
   without a press. The page says the same after each of them.
 
-## What the second half takes over
+## What a later pull request needs to know
 
 **What the window calls and gets**
 
@@ -438,17 +582,21 @@ the real disc.
 Two buttons of the last page are not among `buttons`. "Go to the question" is `Press::Open` with the place in
 `Last.missing`, "Choose a folder for movies" is `Press::ToFolders`.
 
-**What is to be done**
+**What pull request 3 takes**
 
-- The page, the last page, the second question and the line at the top of the status page are drawn. The sample
-  `thanks_for_the_answers` has that line with a next disc.
-- A button of this page takes only the first click of a series and no held key, as SP-E70 has it for "Answer". The page
-  can be drawn anew between two clicks, and then the second one has the new page's number.
-- The focus and the scrolling follow RP-R14 and RP-R15. For both the window compares the place, not the page's number:
-  the number is a new one also where only a sentence of the page is new.
-- `review::samples` is there for tests of `app-model` only. The pictures need it too.
-- A field, a list of answers and a list of steps are shared with the set-up. Whichever comes first builds them.
-- The button "Choose a folder for movies" leads to the set-up's folder step once that page is there.
-- One real disc is answered with Narrator on. It is asked for by name. With it comes a look at whether Explorer's
-  processes stay after "Play" and "Show it in its folder".
-- A show keeps the text window until the page for shows is built.
+- The questions about a show: its episodes, and groups of them. Until then a show keeps the text window, whose end comes
+  with it.
+- "Change something" at a movie or show under "Done today", and "Change something else" on a disc that waits.
+- "Copy it again", the way out where the copy that an answer needs is gone.
+- A sentence for the status page where a page went there by itself because its disc is a show now. Nothing says why
+  today (RP-E62).
+
+**What waits for the set-up's page.** "Choose a folder for movies" does nothing until there is a folder step to lead to
+(RP-R23). The parts `answers`, `step_list` and `field` know nothing of a review, so that page can have them too.
+
+**For the messages that stay in Windows' list.** A click on one goes through the shell as `Event::OpenAt(job)`, with the
+job's ID and nothing else, and not straight into the session as `Event::OpenReview`. The shell opens the window or
+brings it to the front first, and `Command::LeadTo` does the rest. An old message does no harm: if its disc was
+answered, filed or is gone, the click leads to the status page. A click that starts the app comes before the engine is
+connected. The app knows of no disc then, shows the status page, and does not go on to the questions once the connection
+is there. If it is to do that, the job has to be kept until the first snapshot, and nothing keeps it today.

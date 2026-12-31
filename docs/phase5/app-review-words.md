@@ -237,7 +237,7 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 | If Windows asks which app to use, choose your video player. | under the button, once you pressed it |
 | Did the video not open? The file is here: {path} | below that |
 | Copy | copies the place of the file |
-| Copied | in its place after that |
+| Copied | after the two buttons, once the path was copied |
 | Show it in its folder | opens the folder with the file |
 | lazymkv could not open the file. | the file is gone, or Windows did not open it or its folder |
 | These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |
