@@ -15,10 +15,11 @@ use crate::lang::{language_name, wanted_languages};
 use crate::lookup::Kind;
 use crate::menu::AudioRole;
 use crate::refusal::RefusalCode;
-use crate::remembered::{overrides_from_value, AudioOverride, AudioTrackOverride, Overrides};
+use crate::record::JobRecord;
+use crate::remembered::{overrides_from_value, AudioOverride, AudioTrackOverride, Overrides, Stays};
 use crate::review::ReviewReason;
 use crate::review_doc::tests::{self as real, choices};
-use crate::review_doc::{FileThere, HeldAs, ItemKind, FOLDER_ID, IDENTITY_ID};
+use crate::review_doc::{stands_as, FileThere, HeldAs, ItemKind, FOLDER_ID, IDENTITY_ID};
 use crate::review_facts::{Became, DocTrack, Fact};
 use crate::review_flow::{By, Does, Field, Missing, COPIED_ID, DAMAGE_ID};
 use crate::tracks::audio::{AudioDrop, AudioFacts};
@@ -1517,7 +1518,7 @@ fn set_ups() -> Vec<SetUp> {
         "one track for each language, and an earlier answer left out the first one",
         choices::Movie::of("en", &[full, plain]),
         &one_for_each,
-        |said| STAYS.contains(&word_for(said, 1)) && ["", "default"].contains(&word_for(said, 2)),
+        |said| STAYS.contains(&word_for(said, 1)) && word_for(said, 2).is_empty(),
     );
     let action = AudioOverride::Drop;
     corrected.earlier.audio = vec![AudioTrackOverride { title: real::SCAN_TITLE, stream: 1, action }];
@@ -1549,9 +1550,7 @@ fn set_ups() -> Vec<SetUp> {
             "simpler copies and commentaries are kept",
             copies(),
             &[(Key::SimplerCopy, "keep"), (Key::Commentaries, "keep")],
-            |said| {
-                !["", "commentary"].contains(&word_for(said, 3)) && ["", "commentary"].contains(&word_for(said, 4))
-            },
+            |said| !["", "commentary"].contains(&word_for(said, 3)) && word_for(said, 4).is_empty(),
         ),
         set_up(
             "the menu calls the second track a commentary",
@@ -1566,7 +1565,7 @@ fn set_ups() -> Vec<SetUp> {
             &[],
             |said| match word_for(said, 1) {
                 "" => false,
-                // One track plays first, so the same word for another one makes this one a "keep".
+                // One track plays first, so the same word for another one makes this one a "keep", which is new.
                 "default" => said.iter().any(|(stream, word)| *stream != 1 && word == "default"),
                 _ => true,
             },
@@ -1577,10 +1576,10 @@ fn set_ups() -> Vec<SetUp> {
                 .calls(2, AudioRole::Commentary)
                 .calls(3, AudioRole::Commentary),
             &[(Key::SoundLanguages, "eng")],
-            // Track 2 stands as "default" and track 3 as "keep", which says nothing new.
+            // Track 2 stands as "default" and track 3 as "keep", and a track with its own word is held.
             |said| {
                 STAYS.contains(&word_for(said, 1))
-                    || matches!((word_for(said, 2), word_for(said, 3)), ("keep", "" | "keep") | ("", "default"))
+                    || matches!((word_for(said, 2), word_for(said, 3)), ("keep", "") | ("", "default"))
             },
         ),
         set_up(
@@ -1590,10 +1589,10 @@ fn set_ups() -> Vec<SetUp> {
                 .calls(2, AudioRole::Commentary)
                 .calls(3, AudioRole::Commentary),
             &[(Key::SoundLanguages, "eng")],
-            // An answer that moves the first English one counts too, while none of the other one says anything new.
+            // An answer that moves the first English one counts too, while nobody said anything of the other one.
             |said| {
                 STAYS.contains(&word_for(said, 1))
-                    || (!["", "default"].contains(&word_for(said, 2)) && ["", "keep"].contains(&word_for(said, 3)))
+                    || (!["", "default"].contains(&word_for(said, 2)) && word_for(said, 3).is_empty())
             },
         ),
         set_up(
@@ -1654,6 +1653,64 @@ fn filed_is_what_the_decision_makes_of_the_answers() {
                 }
             }
         }
+    }
+}
+
+/// "Keep it." holds (RP-E82): a track whose answer says what it stands as is still that, whatever the user answers
+/// about another one. All other tracks have such an answer here. Not looked at are the words that say something new
+/// where they stand already (`stands_as`).
+#[test]
+fn a_track_that_the_user_keeps_as_it_stands_stays_so() {
+    for SetUp { what, film, changes, earlier, .. } in set_ups() {
+        let keep = choices::group(&changes);
+        let sheet = |answers: &Overrides| {
+            Flow::new(choices::sheet_of(&film.held(&keep, None, answers), &film.disc, Some(&keep)))
+        };
+        let before = sheet(&earlier);
+        let title = &before.doc().titles[0];
+        let tracks = || title.items.iter().filter(|item| item.stream.is_some());
+        let mut judged = 0;
+        for item in tracks() {
+            for word in item.answers.iter().filter(|word| !stands_as(item, word)) {
+                let mut flow = before.clone();
+                let others: Vec<&Item> =
+                    tracks().filter(|other| other.id != item.id && stands_as(other, &other.stands)).collect();
+                others.iter().for_each(|other| flow.answer(&other.id, &other.stands, By::User).unwrap());
+                flow.answer(&item.id, word, By::User).unwrap();
+                // A movie without sound of its own is refused.
+                let Ok(payload) = flow.approval() else { continue };
+                let answers = overrides_from_value(&payload["overrides"]).unwrap();
+                let alone = Overrides { stays: Stays::default(), ..answers.clone() };
+                let [with, without] = [&answers, &alone].map(|given| film.held(&keep, None, &earlier.merged(given)));
+                let after = choices::sheet_of(&with, &film.disc, Some(&keep));
+                let is_there = |held: &JobRecord| {
+                    let doc = choices::sheet_of(held, &film.disc, Some(&keep));
+                    let is_as_before = |other: &&Item| {
+                        let mut now = doc.titles[0].items.iter();
+                        now.any(|now| now.id == other.id && now.stands == other.stands)
+                    };
+                    others.iter().all(is_as_before)
+                };
+                // The words move nothing by themselves.
+                if is_there(&without) {
+                    assert_eq!(with.titles, without.titles, "{what}: {} {word}", item.id);
+                }
+                for other in others {
+                    let now = after.titles[0].items.iter().find(|each| each.id == other.id);
+                    // One track plays first, and that is the one that the user chose for it.
+                    let is_second = other.stands == "default" && word == "default";
+                    let expected = if is_second { "keep" } else { &other.stands };
+                    // Once the first one is something else, another one plays first.
+                    let is_next = item.stands == "default" && other.stands == "keep";
+                    let as_said = |now: &str| if is_next && now == "default" { "keep" } else { now }.to_string();
+                    let now = now.map(|now| (as_said(&now.stands), now.special));
+                    let said = format!("{what}: {} {word}, and {} {}", item.id, other.id, other.stands);
+                    assert_eq!(now, Some((expected.to_string(), other.special)), "{said}");
+                    judged += 1;
+                }
+            }
+        }
+        assert!(judged > 0, "{what}");
     }
 }
 

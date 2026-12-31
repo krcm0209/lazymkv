@@ -385,6 +385,24 @@ fn the_word_commentary_says_whether_the_track_stays() {
     }
 }
 
+/// A job can be approved again on the sheet from before its first approval. Then "Keep it." is the later word for a
+/// track that the first answers left out, though the sheet still has it as kept (RP-E82).
+#[test]
+fn keep_it_counts_after_an_answer_that_left_the_track_out() {
+    let movie = Movie::with_subtitles(&[dialogue()]);
+    let keep = group(&[]);
+    let doc = movie.sheet(&movie.first(&keep), &keep);
+    let action = AudioOverride::Drop;
+    let sound = AudioTrackOverride { title: SCAN_TITLE, stream: 1, action };
+    let subtitles = SubtitleTrackOverride { title: SCAN_TITLE, stream: 2, action: SubtitleOverride::Drop };
+    let earlier = Overrides { audio: vec![sound], subtitles: vec![subtitles], ..Overrides::default() };
+    let later = answered(&doc, &[(sound_id(1), "default"), (sub_id(2), "regular")]).overrides;
+    assert_eq!(check_after(&doc, &earlier, &later), Ok(()));
+    let now = movie.held(&keep, None, &earlier.merged(&later));
+    let decision = now.titles[0].decision.as_ref().unwrap();
+    assert_eq!((decision.audio.kept.len(), decision.audio.kept[0].default, kept_subtitles(&now)), (1, true, vec![2]));
+}
+
 #[test]
 fn a_kept_commentary_stands_as_one() {
     let (commentary, described) = (flagged(ENG_AC3_2CH, COMMENTARY), flagged(ENG_AC3_2CH, DESCRIPTION));
@@ -415,7 +433,9 @@ fn a_kept_commentary_stands_as_one() {
     }
     // "Commentary" is what the one stands as, and an answer on the other.
     assert!(stands_as(item(&doc, &sound_id(2)), "commentary"));
-    assert!(answered(&doc, &[(sound_id(2), "commentary")]).overrides.is_empty());
+    let said = answered(&doc, &[(sound_id(2), "commentary")]).overrides;
+    assert!(said.ask_nothing_new());
+    assert_eq!(said.stays.audio[0].action, AudioOverride::Commentary);
     assert_eq!(answered(&doc, &[(sound_id(3), "commentary")]).overrides.audio[0].action, AudioOverride::Commentary);
     // The movie's own sound stands as it did.
     assert!(stands_as(item(&doc, &sound_id(1)), "default") && !stands_as(item(&doc, &sound_id(1)), "keep"));
@@ -1171,7 +1191,7 @@ fn drop_on_a_track_that_is_out_already_counts() {
     }
     let next = movie.sheet(&movie.held(&ordinary, Some(&file), &Overrides::default()), &ordinary);
     assert_eq!([&plain, &deaf].map(|id| item(&next, id).out_by_rules), [false, false]);
-    assert!(answered(&next, &[(deaf.clone(), "drop")]).overrides.is_empty());
+    assert!(answered(&next, &[(deaf.clone(), "drop")]).overrides.ask_nothing_new());
 
     // The same for sound: a track left out as a commentary is dropped by the word.
     let keep = todays_answers();

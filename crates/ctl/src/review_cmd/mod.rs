@@ -406,6 +406,7 @@ impl Session<'_> {
     ///
     /// - a show's line, always, since one that is named names them all (T43-R11);
     /// - a title with a proposal, whose word is an answer also when it equals what stands (T44-R7);
+    /// - a word that was typed for a track, which holds it as it stands (RP-E82): it is in the line, but not listed;
     /// - each track of a group that was asked title by title, or the line would repeat the first one's (T43-E27).
     ///
     /// The answer of a group that was asked as one is said for its first title alone, which `review_tv::expand_groups`
@@ -432,7 +433,7 @@ impl Session<'_> {
             let of_a_group = groups.iter().find(|(_, _, own)| own == id);
             match (item.kind, of_a_group) {
                 (ItemKind::Episode, _) | (_, Some((false, _, _))) => true,
-                (_, _) if stands(item, given) => is_proposal(item),
+                (_, _) if stands(item, given) && !holds(item, given) => is_proposal(item),
                 (_, Some((true, first, _))) => first == id || with_a_first || !is_sent(first),
                 (_, None) => true,
             }
@@ -545,6 +546,11 @@ fn stands(item: &Item, given: &Given) -> bool {
         By::Proposal => given.word == item.stands,
         By::User => review_doc::stands_as(item, &given.word),
     }
+}
+
+/// Whether `given` was typed for a track, which it then holds also where that stands so already (RP-E82).
+fn holds(item: &Item, given: &Given) -> bool {
+    given.by == By::User && matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle)
 }
 
 /// Whether `item` is a title item with a proposal this lazymkvctl knows (T44-R6): `feature` or `cut`. Any other

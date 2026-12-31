@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{without_the_questions, Client};
 use lazymkv_core::ipc::Reply;
@@ -2002,6 +2003,60 @@ fn replace_moves_the_existing_file_into_the_jobs_staging_folder_and_files() {
     let name = target.file_name().unwrap().to_str().unwrap().to_string();
     assert_eq!(files_under(&replaced_of(&h, &id)), set(&[&name]));
     assert_eq!(fs::read(replaced_of(&h, &id).join(&name)).unwrap(), b"already here");
+}
+
+/// The "replace" answer for the file at `path` that the job's sheet shows, as `answers_of` makes it.
+fn replace_as_shown(c: &mut Client, id: &str, path: &str) -> Value {
+    let doc = c.ok("review", json!({"job": id}));
+    let items = doc["titles"][0]["items"].as_array().unwrap();
+    let item = items.iter().find(|item| item["kind"] == json!("collision")).unwrap_or_else(|| panic!("{doc}"));
+    assert!(item["file"]["bytes"].is_u64() && item["file"]["modified_unix"].is_u64(), "{doc}");
+    json!({"collision": [{"path": path, "action": "replace", "file": item["file"]}]})
+}
+
+/// RP-E83: "replace" is for the file that was shown. Another one that has its place by then, told by its size or by the
+/// moment it was written, is not moved: the job is held again, the answer is forgotten, and the sheet shows the file
+/// that is there now, which the next "replace" moves.
+#[test]
+fn replace_moves_only_the_file_that_was_shown() {
+    let h = harness(&[], json!({}));
+    let id = held(&h);
+    let (target, path) = (final_path(&h), decided_path(&h, &id));
+    let another = || fs::write(&target, b"another movie").unwrap();
+    let written_again = || {
+        let file = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        let at = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(at + Duration::from_secs(10)).unwrap();
+    };
+    let changes: [&dyn Fn(); 2] = [&another, &written_again];
+    let mut c = Client::open(&h);
+    c.snapshot();
+    for (round, change) in (1..).zip(changes) {
+        let answer = replace_as_shown(&mut c, &id, &path);
+        change();
+        let before = events(&h, &id).len();
+        c.ok("review_action", json!({"job": id, "action": "approve", "overrides": answer}));
+        h.wait("held again or filed", |h| {
+            events(h, &id).len() > before && ["NeedsReview", "Filed", "Failed"].contains(&h.state_of(&id).as_str())
+        });
+        h.settle();
+        assert_eq!(h.record(&id).state, State::NeedsReview { held: Held::DispositionGate }, "round {round}");
+        assert_eq!(fs::read(&target).unwrap(), b"another movie");
+        assert!(!replaced_of(&h, &id).exists());
+        assert_eq!(collision_answers(&h, &id), vec![]);
+        let line = format!(
+            "{KEY}: {path} holds another file than the one that was to be replaced; the job is held for review with \
+             path_collision and its partial file is deleted"
+        );
+        let log = job_log(&h, &id);
+        assert_eq!(log.lines().filter(|l| *l == line).count(), round, "{log}");
+    }
+    let answer = replace_as_shown(&mut c, &id, &path);
+    approve_and_finish(&h, &id, answer);
+    assert_eq!(h.state_of(&id), "Filed", "{:?}", h.record(&id).message);
+    assert_eq!(fs::read(&target).unwrap(), b"lazymkv-test-mkv");
+    let name = target.file_name().unwrap();
+    assert_eq!(fs::read(replaced_of(&h, &id).join(name)).unwrap(), b"another movie");
 }
 
 /// Phase 3 design, part 6.7: a "replace" answer with nothing at the final path any more files the job and makes no

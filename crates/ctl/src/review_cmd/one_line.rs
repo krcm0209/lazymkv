@@ -10,7 +10,7 @@ use crate::argument_error;
 use crate::engine_cmds::print_refusal;
 
 use super::identity::kind_word;
-use super::{is_out_of_date, Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE, RUN_IT_AGAIN};
+use super::{holds, is_out_of_date, stands, Options, Session, NO_CHANGE, NO_CHANGE_FILED, NO_PLAIN_LINE, RUN_IT_AGAIN};
 
 impl Session<'_> {
     /// `--answer` words, or `--yes`: no questions. When an identity or a season among them needs another sheet,
@@ -174,7 +174,10 @@ impl Session<'_> {
         let changed: Vec<(&String, &Item, &str)> = items
             .iter()
             .filter_map(|(key, item)| {
-                said.iter().find(|(id, _)| *id == item.id).map(|(_, given)| (key, item, given.word.as_str()))
+                let (_, given) = said.iter().find(|(id, _)| *id == item.id)?;
+                // A word that only holds the track as it stands changes nothing (RP-E82).
+                let only_holds = stands(item, given) && holds(item, given);
+                (!only_holds).then_some((key, item, given.word.as_str()))
             })
             .collect();
         let folder = self.folder_line();

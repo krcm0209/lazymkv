@@ -6,9 +6,10 @@ use crate::folders::FolderAnswer;
 use crate::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use crate::record::Transition;
 use crate::remembered::{
-    AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, SubtitleOverride, SubtitleTrackOverride, TitleOverrideEntry,
-    TitleRole,
+    AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Stays, SubtitleOverride, SubtitleTrackOverride,
+    TitleOverrideEntry, TitleRole,
 };
+use crate::review_doc::FileThere;
 use crate::tracks::SubtitleRole;
 
 use super::*;
@@ -116,11 +117,31 @@ fn full_overrides() -> Overrides {
             SubtitleTrackOverride { title: 3, stream: 6, action: SubtitleOverride::Drop },
         ],
         collision: vec![
-            CollisionAnswer { path: r"\\nas\media\Movies\Film\Film - 2.mkv".to_string(), action: Collision::Replace },
-            CollisionAnswer { path: r"\\nas\media\Movies\Film\Film.mkv".to_string(), action: Collision::KeepBoth },
-            CollisionAnswer { path: r"\\nas\media\Movies\Other\Other.mkv".to_string(), action: Collision::Discard },
+            CollisionAnswer {
+                path: r"\\nas\media\Movies\Film\Film - 2.mkv".to_string(),
+                action: Collision::Replace,
+                file: Some(FileThere { bytes: 5, modified_unix: 6 }),
+            },
+            CollisionAnswer {
+                path: r"\\nas\media\Movies\Film\Film.mkv".to_string(),
+                action: Collision::KeepBoth,
+                file: None,
+            },
+            CollisionAnswer {
+                path: r"\\nas\media\Movies\Other\Other.mkv".to_string(),
+                action: Collision::Discard,
+                file: None,
+            },
         ],
         folder: Some(FolderAnswer::Use("Example Show (2005)".to_string())),
+        stays: Stays {
+            audio: vec![AudioTrackOverride {
+                title: 3,
+                stream: 2,
+                action: AudioOverride::Keep { order: Some(1), default: false },
+            }],
+            subtitles: vec![SubtitleTrackOverride { title: 3, stream: 7, action: SubtitleOverride::Commentary }],
+        },
     }
 }
 
@@ -544,8 +565,9 @@ fn an_event_is_written_with_its_name_under_event_and_its_fields_beside_it() {
                 stream: 5,
                 action: SubtitleOverride::Keep { role: SubtitleRole::Forced },
             }],
-            collision: vec![CollisionAnswer { path: "Film.mkv".to_string(), action: Collision::KeepBoth }],
+            collision: vec![CollisionAnswer { path: "Film.mkv".to_string(), action: Collision::KeepBoth, file: None }],
             folder: None,
+            stays: Stays::default(),
         },
         approved_reasons: vec![ReviewReason::TvUnmapped],
     };
@@ -1690,7 +1712,11 @@ fn a_re_finalised_job_whose_recorded_file_no_longer_matches_is_held_until_the_ow
             Event::DecisionDone { disposition: Disposition::NeedsReview, reasons: reasons.clone(), has_path: true },
             Event::ReviewApproved {
                 overrides: Overrides {
-                    collision: vec![CollisionAnswer { path: "/srv/media/Movies/Film.mkv".to_string(), action: Collision::KeepBoth }],
+                    collision: vec![CollisionAnswer {
+                        path: "/srv/media/Movies/Film.mkv".to_string(),
+                        action: Collision::KeepBoth,
+                        file: None,
+                    }],
                     ..Overrides::default()
                 },
                 approved_reasons: reasons.clone(),

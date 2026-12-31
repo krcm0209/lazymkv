@@ -99,8 +99,9 @@ macro_rules! session {
     };
 }
 
-/// `remembered::Overrides`, the answers of a review. A collision's path is in the library, and so is the folder that
-/// the user picked: that answer stays out with all it holds, also when it is `new` (LF-R22).
+/// `remembered::Overrides`, the answers of a review. A collision's path is in the library, and so is the file that was
+/// shown there, whose size and day stay out. So is the folder that the user picked: that answer stays out with all it
+/// holds, also when it is `new` (LF-R22).
 macro_rules! overrides {
     ($at:expr) => {
         under!($at;
@@ -123,7 +124,17 @@ macro_rules! overrides {
             "/subtitles/*/role" => Word,
             "/collision/*/path" => Blank,
             "/collision/*/action" => Word,
+            "/collision/*/file" => Out,
             "/folder" => Out,
+            "/stays/audio/*/title" => Number,
+            "/stays/audio/*/stream" => Number,
+            "/stays/audio/*/action" => Word,
+            "/stays/audio/*/order" => Number,
+            "/stays/audio/*/default" => Word,
+            "/stays/subtitles/*/title" => Number,
+            "/stays/subtitles/*/stream" => Number,
+            "/stays/subtitles/*/action" => Word,
+            "/stays/subtitles/*/role" => Word,
         )
     };
 }

@@ -1287,8 +1287,15 @@ pub(super) mod tests {
             ],
             "audio": [{ "title": 0, "stream": 1, "action": "keep", "order": 0, "default": true }],
             "subtitles": [{ "title": 0, "stream": 7, "action": "keep", "role": "forced" }],
-            "collision": [{ "path": "\\\\zqnas\\Zq\\Zqtmdb Title (1913)\\x.mkv", "action": "keep_both" }],
+            "collision": [{
+                "path": "\\\\zqnas\\Zq\\Zqtmdb Title (1913)\\x.mkv", "action": "keep_both",
+                "file": { "bytes": 18, "modified_unix": BEGAN - 700 },
+            }],
             "folder": { "use": "Zq Folder (2001)" },
+            "stays": {
+                "audio": [{ "title": 0, "stream": 2, "action": "keep", "order": 1, "default": false }],
+                "subtitles": [{ "title": 0, "stream": 8, "action": "keep", "role": "sdh" }],
+            },
         })
     }
 
