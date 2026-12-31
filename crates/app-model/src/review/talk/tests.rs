@@ -344,6 +344,16 @@ fn two_files() -> ReviewDoc {
     doc
 }
 
+/// `file-there`, on which it is asked first which video is the movie.
+fn movie_and_file() -> ReviewDoc {
+    let mut doc = document("file-there");
+    let mut titles = document("versions").points.remove(0);
+    titles.items.truncate(1);
+    titles.facts.truncate(1);
+    doc.points.insert(0, titles);
+    doc
+}
+
 /// The sample `name`, on which it is asked too which movie the disc is.
 fn asks_which_movie(name: &str) -> ReviewDoc {
     let mut doc = document(name);

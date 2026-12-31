@@ -205,6 +205,12 @@ impl Talk {
         if !is_the_same || asked.why == Why::OutOfDate {
             self.closes_second(out);
         }
+        // The last page has not shown what goes out with another document, so a press before it sends nothing, and
+        // neither does the yes that it still needs (RP-E48).
+        let goal = match asked.goal {
+            Goal::Send if !is_the_same => Goal::To(Step::LookItOver),
+            goal => goal,
+        };
         let first = new.first().cloned().map(Step::Question);
         let is_new_here = new.iter().any(|id| self.at == Step::Question(id.clone()));
         match (asked.why, first) {
@@ -216,8 +222,8 @@ impl Talk {
             (Why::Wish, _) if is_new_here => self.goes_to(self.at.clone()),
             // The press was not about the question that opened in place of the one that is gone.
             _ if is_gone || self.sure.is_some() => {}
-            (Why::LastLook, None) if !is_told => return self.passes(asked.goal, Comes::Looked, out),
-            _ => return self.passes(asked.goal, Comes::Waited, out),
+            (Why::LastLook, None) if !is_told => return self.passes(goal, Comes::Looked, out),
+            _ => return self.passes(goal, Comes::Waited, out),
         }
         None
     }

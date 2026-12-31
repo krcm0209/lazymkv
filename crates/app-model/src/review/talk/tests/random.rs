@@ -18,8 +18,9 @@ use crate::review::{ListLine, View};
 const RUNS: u64 = 8;
 const STEPS: usize = 90;
 
-/// The sample that is made here from another one.
+/// The samples that are made here from others.
 const TWO_FILES: &str = "two files";
+const LATE_YES: &str = "a yes that comes late";
 
 /// Numbers that look like chance and are the same in each run of the tests (SplitMix64).
 struct Dice(u64);
@@ -431,6 +432,10 @@ impl Watcher {
         let (stamp, aside_until_unix) = (doc.stamp.clone(), doc.aside_until_unix);
         let is_the_same = ReviewDoc { stamp, aside_until_unix, ..flow.doc().clone() } == doc;
         self.is_the_same = is_the_same;
+        if !is_the_same {
+            // The last page has not shown the answers with this one (RP-E48).
+            self.last = None;
+        }
         self.documents += usize::from(!is_the_same);
         self.is_different |= !is_the_same || std::mem::take(&mut self.is_out_of_date);
         let before = users(flow);
@@ -752,12 +757,17 @@ fn does(desk: &mut Desk, watcher: &mut Watcher, press: Press) {
     watcher.look(desk, &before, &Happened::Pressed { page, press }, &wants);
 }
 
+/// The engine answers the last request, which is one for the document.
+fn hears(desk: &mut Desk, watcher: &mut Watcher, answer: Result<Value, Refused>) {
+    let (before, sent) = (Before::of(desk), desk.last().clone());
+    watcher.steps.push(format!("{} is answered", sent.kind));
+    let wants = desk.answers(sent.id, answer.clone()).expect("it is a request of the page");
+    watcher.look(desk, &before, &Happened::Answered { sent, answer, is_awaited: true }, &wants);
+}
+
 /// Both files are to be replaced, and nobody was asked yet whether they are sure. That comes seldom by chance.
 fn replaces_both(desk: &mut Desk, watcher: &mut Watcher, doc: &ReviewDoc) {
-    let (before, sent) = (Before::of(desk), desk.last().clone());
-    let wants = desk.comes(doc);
-    let answer = Ok(json!(doc));
-    watcher.look(desk, &before, &Happened::Answered { sent, answer, is_awaited: true }, &wants);
+    hears(desk, watcher, Ok(json!(doc)));
     let choose = |field: &str, word: &str| Press::Choose { field: field.to_string(), word: word.to_string() };
     let (one, two) = (file(1), file(2));
     while desk.step() != Step::LookItOver {
@@ -783,6 +793,35 @@ fn sends_both(desk: &mut Desk, watcher: &mut Watcher) {
     does(desk, watcher, Press::Send);
 }
 
+/// The last page opens before "The new one" has its yes, and another document comes before the press on it gets there
+/// (RP-E48). That did not come once by chance. Gives the document that is there at last.
+fn agrees_late(desk: &mut Desk, watcher: &mut Watcher, doc: &ReviewDoc) -> ReviewDoc {
+    fn news(desk: &mut Desk, watcher: &mut Watcher, title: &str) {
+        let before = Before::of(desk);
+        watcher.steps.push(format!("news {title}"));
+        let wants = desk.told(|job| job.title = Some(title.to_string()));
+        watcher.look(desk, &before, &Happened::Other, &wants);
+    }
+    let choose = |field: String, word: &str| Press::Choose { field, word: word.to_string() };
+    hears(desk, watcher, Ok(json!(doc)));
+    for press in [choose(row(1), "feature"), Press::Next, choose(file(1), "replace"), Press::Back] {
+        does(desk, watcher, press);
+    }
+    let mut doc = document("file-there");
+    news(desk, watcher, "Kettles 1");
+    hears(desk, watcher, Ok(json!(doc)));
+    news(desk, watcher, "Kettles 2");
+    hears(desk, watcher, Err(refused(RefusalCode::NotSaved, None)));
+    does(desk, watcher, Press::Send);
+    doc.titles[0].seconds = Some(7_921);
+    hears(desk, watcher, Ok(json!(doc)));
+    for press in [Press::Sure(true), Press::Send] {
+        does(desk, watcher, press);
+    }
+    hears(desk, watcher, Ok(json!(doc)));
+    doc
+}
+
 fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
     // A test that fails shows it, so that this conversation can be gone through again.
     println!("{name}, seed {seed}");
@@ -799,6 +838,11 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
             sends_both(&mut desk, &mut watcher);
             open.push(desk.last().id);
         }
+    }
+    if name == LATE_YES {
+        doc = agrees_late(&mut desk, &mut watcher, &doc);
+        // The answers are on their way.
+        open = vec![desk.last().id];
     }
     let (right, wrong) = ("https://www.themoviedb.org/movie/900005", "https://example.org/movie/1");
     let texts = ["", " ", "Extended Cut", "Final", right, right, wrong, "Kettles"];
@@ -969,7 +1013,7 @@ fn nothing_goes_wrong_by_chance() {
     // lose.
     let often = ["everything", "file-there", "copied-as-a-show"];
     let samples = FILES.iter().map(|(name, _)| (*name, document(name)));
-    for (name, doc) in samples.chain([(TWO_FILES, two_files())]) {
+    for (name, doc) in samples.chain([(TWO_FILES, two_files()), (LATE_YES, movie_and_file())]) {
         // Two yeses in a row, and a document after them that is the same one, come seldom.
         let runs = match name {
             TWO_FILES => 8 * RUNS,

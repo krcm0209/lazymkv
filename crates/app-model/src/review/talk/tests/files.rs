@@ -144,6 +144,47 @@ fn a_yes_is_none_for_another_file() {
     assert_eq!(desk.kinds(), ["review", "review", "review", "review_action"]);
 }
 
+/// The last page can open before "The new one" has its yes, which the button that sends then asks for. If that press
+/// waited for a document and another one came, the last page has not shown what would go out (RP-E48).
+#[test]
+fn a_yes_after_another_document_leads_to_the_last_page() {
+    let doc = document("file-there");
+    let mut longer = doc.clone();
+    longer.titles[0].seconds = Some(7_921);
+    for (came, is_another) in [(&longer, true), (&doc, false)] {
+        let mut desk = Desk::of(movie_and_file());
+        assert_eq!(desk.step(), at_question(QuestionId::Titles));
+        desk.choose(&row(1), "feature");
+        desk.next();
+        assert_eq!(desk.step(), collision());
+        desk.choose(&file(1), "replace");
+        desk.press(Press::Back);
+        // The question that is open is gone.
+        desk.told(|job| job.review_reasons.push(ReviewReason::ReadErrors));
+        desk.comes(&doc);
+        assert_eq!((desk.step(), desk.given(&file(1)).unwrap().0), (Step::LookItOver, "replace"));
+        assert!(desk.talk().agreed.is_empty());
+        // The document in hand is an old one, so the press asks for one.
+        desk.told(|job| job.title = Some("Kettles".to_string()));
+        desk.refuses(RefusalCode::NotSaved, None);
+        desk.press(Press::Send);
+        assert_eq!(desk.kinds(), ["review"; 4]);
+        desk.comes(came);
+        assert_eq!(desk.sure().question, "Replace the file that is there?");
+
+        desk.press(Press::Sure(true));
+        assert_eq!((desk.step(), desk.is_sure()), (Step::LookItOver, false));
+        if is_another {
+            assert_eq!(desk.kinds(), ["review"; 4], "nobody saw what goes out");
+            desk.press(Press::Send);
+        }
+        // Then the last look, which sends them.
+        desk.comes(came);
+        assert_eq!(desk.last().kind, "review_action");
+        assert_eq!(desk.last().payload["overrides"]["collision"][0]["action"], json!("replace"));
+    }
+}
+
 /// Two discs hold the same movie, and one old file is in the way of both. After the first was filed its file is there.
 #[test]
 fn the_file_of_another_disc_is_not_replaced() {

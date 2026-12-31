@@ -64,7 +64,8 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    Another document closes the second question. What was agreed to for one file is never used for another.
 3. **What is sent is what the last page showed.** Answers go out only by a press on the last page, or by the yes to the
    second question that this press opened. A document that such a press waited for sends nothing: the last page opens
-   again, or a question that is new. There is one exception: answers that replace a file. The press asks for the
+   again, or a question that is new. If it opens the second question, the yes to that leads to the last page too, where
+   the document is another one (RP-E48). There is one exception: answers that replace a file. The press asks for the
    document first, and they go out when it comes, if it is the same one that the last page was made with (RP-E47). Only
    the movie is added to what is sent, after a copy of the whole disc. A deletion goes out by the yes to its own
    question.
@@ -218,6 +219,10 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   answers go out. Any other one sends nothing. With another file the yes is gone and the question opens again, else the
   last page says that something changed. Where that document does not come, "Try again" goes on with sending, until the
   user does something else.
+- **RP-E48.** The last page can open before "The new one" has its yes: the user chose it and went back, and then a new
+  document took away the question that was open. The button that sends asks for the yes then. If another document came
+  after that press, the yes leads to the last page, and the answers go out with the next press. Without this rule they
+  would go out though no page had shown them with that document.
 
 ### Sentences that differ from the plan
 
@@ -245,13 +250,13 @@ design (8.2) the one about a DVD.
 | Crate | Tests |
 |---|---|
 | `core` | 3,782 in the library, 7 beside it; 2 that only write files were left out |
-| `app-model` | 545 in the library, 1 for the lock file, 15 for the pipe |
+| `app-model` | 547 in the library, 1 for the lock file, 15 for the pipe |
 | `platform` | 252; 3 were left out. Its half for Windows was type-checked only |
 
 - The 22 made-up documents are written by a test of `core`. One test holds the files and that code together, another
   checks that each is what an engine could send.
 - `nothing_goes_wrong_by_chance` goes through random conversations: presses, texts, a slow, busy or newer engine, news,
-  lost connections. It keeps a record of its own and compares what is sent with that. The code was broken in 24 ways to
+  lost connections. It keeps a record of its own and compares what is sent with that. The code was broken in 25 ways to
   try it, and it failed each time. It prints the name and the seed of each conversation, so that one that fails can be
   gone through again. Once it went through 25 times as many conversations. Three checks of the test itself turned out
   to be too strict, and "Change" on the last page led nowhere in one case, which is fixed (RP-E10). The case of
@@ -286,12 +291,10 @@ after.
   track.
 - A question that is gone together with the user's answer is not named. The page says only "Something changed on this
   disc."
-- "These lines are from the same moments of the movie." is not exact for a track with few lines.
-- A copy that goes with its track can have "Keep it as it is." chosen beside "It is left out. It is a simpler copy of
-  another sound track."
 - The path under Play is the one in the folder for unfinished copies, so a job ID can be read in it on the page.
-- A folder for unfinished copies that is typed as `\\?\D:\x`, `D:\a\\x` or `D:\a\..\x` passes the check of the settings,
-  and no video in it has Play then.
+- A folder for unfinished copies that is typed as `\\?\D:\x`, `D:\a\\x` or `D:\a\..\x` passes the settings' own check
+  (`is_absolute_root`), and no video in it has Play then. The same is so for a part that Windows does not take as it
+  stands, as in `D:\a.\x`, and for the name of a device, as in `D:\con\x`.
 - The app can't see whether a player opened. It will hear only whether Windows started Explorer.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
@@ -301,10 +304,8 @@ after.
 - `filed_is_what_the_decision_makes_of_the_answers`, which holds `filed` against the engine's decision, has no two
   tracks for equally many speakers.
 - `has_a_row` in `last.rs` repeats a rule of `core`'s `extras_without_a_row`.
-- "Change" on the last page can lead nowhere: where a question is gone and the one behind it was never open and has no
-  answer to choose, as for videos that the copy lacks. The button that sends opens that question.
 - Where the app does not know the document that came, it still asks for it again at news of the job, at most three times
-  without a press. What the page says stays.
+  without a press. The page says the same after each of them.
 
 ## What the second half takes over
 
