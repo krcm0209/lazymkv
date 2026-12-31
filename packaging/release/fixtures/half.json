@@ -28,17 +28,6 @@
       }
     }
   },
-  "mkvtoolnix": {
-    "version": "100.0",
-    "portable": {
-      "url": "https://mkvtoolnix.download/windows/releases/100.0/mkvtoolnix-64-bit-100.0.7z",
-      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
-    },
-    "source": {
-      "url": "https://mkvtoolnix.download/sources/mkvtoolnix-100.0.tar.xz",
-      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
-    }
-  },
   "models": {
     "text-detection.onnx": {
       "url": "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",

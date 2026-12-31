@@ -358,27 +358,17 @@ function Assert-Installed([string[]]$Strange = @()) {
     $missed = @()
     $tools = @(Get-ReleaseFiles $libbluray | Where-Object { $_ -like 'resources\*.exe' } |
         ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-    $judged = 0
     foreach ($name in $tools + @('start_at_sign_in', 'makemkvcon')) {
         $rows = @($checks | Where-Object { $_.name -eq $name })
-        # The release can still hold a tool that the engine does not ask for any more.
-        if ($rows.Count -eq 0 -and $tools -contains $name) {
-            Write-Host "  ${name}: the self-test has no row for it"
-            continue
-        }
         if ($rows.Count -ne 1) { throw "the self-test has $($rows.Count) rows of the name $name, not one" }
         $row = $rows[0]
         Write-Host "  ${name}: ok=$($row.ok) found=$($row.found) version=$($row.version) detail=$($row.detail)"
         # A runner has no MakeMKV.
         $good = $row.ok -eq ($name -ne 'makemkvcon')
-        if ($tools -contains $name) {
-            $judged++
-            $good = $good -and $row.found -ceq 'resources'
-        }
+        if ($tools -contains $name) { $good = $good -and $row.found -ceq 'resources' }
         if (-not $good) { $missed += $name }
     }
     if ($missed.Count -ne 0) { throw "the self-test's rows are not as after an installation: $($missed -join ', ')" }
-    if ($judged -eq 0) { throw "the self-test has a row for none of the release's tools" }
 }
 
 # Each file of the program's folder, one line each, with its time and its content.

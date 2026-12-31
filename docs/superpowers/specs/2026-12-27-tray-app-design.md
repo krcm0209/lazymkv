@@ -255,7 +255,7 @@ Each step is judged by its checks, not by a record. One thing is recorded: that 
 
 ### 9.2 Before the first step
 
-The app first looks whether the Windows account is an administrator (7.3). The installer has put everything of lazymkv in place and started the engine. The window opens at step 1. MKVToolNix, FFmpeg and the text reader come with lazymkv, so no step names them. If one is missing or changed, the last check says: "A part of lazymkv is missing. Install lazymkv again. Your settings stay."
+The app first looks whether the Windows account is an administrator (7.3). The installer has put everything of lazymkv in place and started the engine. The window opens at step 1. FFmpeg and the text reader come with lazymkv, so no step names them (amended 2026-12-30, krcm0209/lazymkv#166: MKVToolNix left the release). If one is missing or changed, the last check says: "A part of lazymkv is missing. Install lazymkv again. Your settings stay."
 
 A disc put in during the set-up is not copied. The engine has to learn this. Today it holds a disc back only while `staging_root` is unset or a setting is wrong, and with the keep design also while a question is open. A disc could so start after step 4 with settings that are not all there, and a job keeps the settings it began with. With `setup_done` it starts no new job before "Finish". The app says: "Your disc waits. lazymkv starts with it when the set-up is done."
 

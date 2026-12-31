@@ -119,9 +119,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
 
 ## When a download server is down
 
-`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256: MKVToolNix, the source
-archives and Inno Setup, about 75 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes
-to the address only when it has no good copy.
+`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256, but for the models: the
+source archives of FFmpeg, zlib, libbluray and FreeType, and Inno Setup. The action `.github/actions/kept-downloads`
+restores them, and a job goes to the address only when it has no good copy.
 
 - **A copy is checked like a download.** Every use compares the file with its SHA-256 in the manifest, wherever it came
   from. A copy with other bytes is not used.
@@ -141,9 +141,9 @@ These still come from outside on every run that needs them:
 |---|---|---|
 | The Rust toolchain and the crates | static.rust-lang.org, crates.io | Nearly every job |
 | Actions, and the tests' FFmpeg | GitHub | Nearly every job; the tests |
-| MKVToolNix for the tests, the cross-compilers | Ubuntu's package servers | The Linux tests; the builds of FFmpeg and the menu runtime |
+| The cross-compilers | Ubuntu's package servers | The builds of FFmpeg and the menu runtime |
 | The FFmpeg that makes layer 2's input files | Chocolatey | `ffmpeg.yml`, which the Release dry run and a release call |
-| FFmpeg and MKVToolNix | Homebrew | The macOS tests |
+| FFmpeg | Homebrew | The macOS tests |
 
 ## What was tried or looked at and left out
 

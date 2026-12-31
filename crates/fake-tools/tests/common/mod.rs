@@ -483,6 +483,28 @@ fn write_header_in(tools: &Path, header: &str, ident: &Value) {
     fs::write(tools.join(header), lazymkv_core::testsupport::header_json(&ident.to_string())).unwrap();
 }
 
+/// Adds PGS subtitle streams to the film's title in the stand-ins' scan, from stream `first` on: each its language and
+/// its attribute 22, "6144" for a forced-only stream MakeMKV made from the one before it.
+pub fn more_subtitles(h: &Harness, first: usize, streams: &[(&str, &str)]) {
+    let path = h.tools().join("scan.txt");
+    let mut scan = fs::read_to_string(&path).unwrap();
+    for (number, (language, flags)) in (first..).zip(streams) {
+        assert!(!scan.contains(&format!("SINFO:0,{number},")), "stream {number} is there");
+        let attributes = [
+            (1, 6203, "Subtitles"),
+            (3, 0, *language),
+            (5, 0, "S_HDMV/PGS"),
+            (6, 0, "PGS"),
+            (7, 0, "HDMV PGS Subtitles"),
+            (22, 0, *flags),
+        ];
+        for (id, code, value) in attributes {
+            scan.push_str(&format!("SINFO:0,{number},{id},{code},\"{value}\"\n"));
+        }
+    }
+    fs::write(path, scan).unwrap();
+}
+
 /// Gives every track of the rip whose header is `header` MakeMKV's numbers, `packets` and `bytes`.
 pub fn with_makemkvs_numbers(h: &Harness, header: &str, packets: u64, bytes: u64) {
     let mut rip = ident_of(&h.tools().join(header));

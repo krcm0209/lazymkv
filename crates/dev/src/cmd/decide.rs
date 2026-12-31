@@ -93,8 +93,8 @@ use lazymkv_core::subtitle::text::{subs_json, subs_run, Decision as TextDecision
 use lazymkv_core::tracks::audio::{AudioFacts, MenuConfirmation};
 use lazymkv_core::tracks::subtitle::{step10_runs, SubtitleFacts};
 use lazymkv_core::verify::{
-    by_scan_stream, failure_reviews, read_packets_file, rip_title, selected_streams, stream_of_track, subs_index,
-    subs_streams, subtitle_events_of, verify_rip, PacketsFile, VerifyReport,
+    by_scan_stream, failure_reviews, read_packets_file, removed_scan_streams, rip_title, selected_streams,
+    stream_of_track, subs_index, subs_streams, subtitle_events_of, verify_rip, PacketsFile, VerifyReport,
 };
 
 use crate::cmd::menu::{disc_id_of, read_map, read_off, read_playlists};
@@ -313,7 +313,7 @@ pub struct FactsSummary {
     /// the file), since `decide_subtitles` then leaves the text out, and empty when the title has a stream step 10 did not
     /// read (design part 10.8).
     pub text_streams: Vec<u32>,
-    /// Selected streams MakeMKV removed from the file (`MSG:4047`, 6.2 step 7).
+    /// Selected streams MakeMKV removed from the file (`verify::removed_scan_streams`, 6.2 step 7).
     pub removed: Vec<u32>,
     /// Streams a menu map confirms as a commentary or an audio description, the ones `AudioFacts.menu` holds (design
     /// 5.4a, MR-5): empty, and not written, without a map or when the map's roles may not act.
@@ -1063,8 +1063,8 @@ struct ContentVerdicts {
 /// shares), so a rip with the eng selection is decided over the streams it holds. The facts of `inputs.file`, each
 /// read error surfaced here in this order: the level folders' packet MD5s (6.4 step 10a, D13, `md5_by_stream`), the
 /// audio profiles of ffprobe-streams.json (6.4 step 9, `profiles_by_stream`), and the event start times of subs/ at
-/// `plan.settings.sub_clear_max_bytes` (`verify::subtitle_events_of`, 8.7; none without subs/index.json). Then decide's
-/// reconcile section gives the streams MakeMKV removed (its `dropped` rows, `MSG:4047`), decide's audio section the
+/// `plan.settings.sub_clear_max_bytes` (`verify::subtitle_events_of`, 8.7; none without subs/index.json). Then
+/// `verify::removed_scan_streams` gives the streams MakeMKV removed, decide's audio section the
 /// content rule's verdicts against their `main=` stream (RP7), decide's subtitles section the text rule's decisions
 /// (8.7 "Text", passed through unchanged: `decide_subtitles` uses them only where 6.4 step 10 runs), and the lookup
 /// answers as the plan section parsed them (`inputs.answers`, `cmd::plan::recorded_answers`) TheDiscDB's matched title
@@ -1225,8 +1225,8 @@ pub(crate) fn gathered<'a>(
     let (remembered_audio, remembered_subtitles, remembered_differs) =
         remembered_overrides(remembered.as_deref(), &typed, scanned, &title);
     let settled = remembered.as_deref().is_some_and(|found| found.settles_subtitles(&answers, &typed, number));
-    // MSG:4047's removals as decide's own reconcile section counted them (6.2 step 7): not computed a second time.
-    let removed: BTreeSet<u32> = doc.reconcile.dropped.iter().map(|row| row.stream).collect();
+    // What `verify_rip` counted as removed. The reconcile section keeps the phase 0 rule, which knows only MSG:4047.
+    let removed = removed_scan_streams(scanned, Some(&inputs.ident), &selection, rip_text);
     let FileFacts { level_md5, probes, subs_index, packets, unread } = read_facts(inputs);
     let md5 = md5_by_stream(&level_md5?, &report);
     let profiles = profiles_by_stream(probes?.as_ref(), &report);

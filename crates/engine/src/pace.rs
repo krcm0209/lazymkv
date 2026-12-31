@@ -73,7 +73,7 @@ fn passes_to_come(
     let table = table_of(job_dir, title, plan, planned, settings, listed)?;
     let audio = title.streams.iter().any(|stream| stream.kind == StreamKind::Audio);
     let evidence = table.as_ref().map_or(settings.keep_tuning_evidence, |table| table.evidence);
-    let runs = runs(table.as_ref(), evidence, audio, step10_due(scan, typed, planned, None)?);
+    let runs = runs(table.as_ref(), evidence, audio, step10_due(scan, typed, planned, None, None)?);
     let mut kinds = Vec::new();
     if runs.step10 {
         kinds.push(PaceKind::Subtitles);

@@ -1,5 +1,13 @@
 # How lazymkv can avoid the 359 MB of library sources
 
+**Since 2026-12-30: option A is built.** FFmpeg does `mkvmerge`'s work (krcm0209/lazymkv#130 and
+krcm0209/lazymkv#156), and krcm0209/lazymkv#166 takes MKVToolNix out of the release and the tests, so a release holds
+no `mkvmerge.exe` and owes no library sources. Of the three points left open below: the owner played the three whole
+copies and found nothing wrong (nobody has yet seen Dolby Vision or Atmos come on in a player), a film and an extra
+with VC-1 pictures were copied with the same packets and times, and our own FFmpeg with `setts` was built and proven.
+See [ffmpeg-replaces-mkvmerge.md](ffmpeg-replaces-mkvmerge.md). The rest of this report is kept as it was written on
+2026-12-28: its "today" is that day, and the fallbacks it describes were not needed.
+
 **The recommendation.** Stop shipping MKVToolNix's `mkvmerge.exe`, and let the FFmpeg that lazymkv ships already do
 its work. lazymkv uses `mkvmerge` for one job only: it takes the one `.mkv` file that MakeMKV made and writes it again
 with fewer tracks, in another order, with other names and marks. That job needs none of the heavy libraries that

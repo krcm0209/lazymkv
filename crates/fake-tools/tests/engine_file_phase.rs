@@ -1487,6 +1487,18 @@ fn a_title_with_one_english_subtitle_stream_runs_no_extraction() {
     }
 }
 
+/// With the tuning evidence on, the subtitles are read whenever the file holds two English streams. A forced-only one
+/// that MakeMKV left out without a message is not in the file, so it does not count.
+#[test]
+fn a_forced_only_stream_dropped_without_a_message_is_not_extracted() {
+    let h = harness(&["movie-direct-one-sub"], evidence_on());
+    common::more_subtitles(&h, 3, &[("eng", "6144")]);
+    let id = until_decided(&h);
+    assert!(subtitle_copies(&h).is_empty() && spawns_with(&h, "-select_streams").is_empty());
+    assert!(!h.job_dir(&id).join(KEY).join("subs").exists());
+    assert!(is_decided(&h, &id));
+}
+
 /// FM-R9: `ffmpeg` ends with 1 after any failure, so nothing it wrote is read: not a file that looks whole, beside a
 /// report that names every packet, and none where it wrote no file.
 #[test]
