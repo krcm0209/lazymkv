@@ -628,10 +628,11 @@ struct Outside {
 
 const WINDOWS: Outside = Outside { explorer: win::start_explorer, browser: threads::open_address, clipboard: copy };
 
-/// Copies `text`. For now nobody looks whether it is there.
+/// Copies `text`. False when it can't be read back: another program can have the clipboard open in this moment, and
+/// GPUI does not say that it failed (RP-E57).
 fn copy(text: String, cx: &App) -> bool {
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-    true
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
 }
 
 /// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
@@ -645,8 +646,11 @@ fn fulfill(wants: Wants, outside: &Outside, sender: &Sender<Happened>, cx: &App)
     match wants {
         Wants::OpenVideo { id, job, field, path } => starts(InExplorer::Open, id, job, field, path),
         Wants::ShowInFolder { id, job, field, path } => starts(InExplorer::ShowInFolder, id, job, field, path),
-        // Nobody is told for now.
-        Wants::CopyText { text, .. } => drop((outside.clipboard)(text, cx)),
+        Wants::CopyText { page, field, text } => {
+            if (outside.clipboard)(text, cx) {
+                put(sender, Happened::Session(session::Event::Review(Did::Copied { page, field })));
+            }
+        }
         Wants::LookUp(address) => (outside.browser)(address),
         // It leads to the set-up's folder step, which is not there yet (RP-R23).
         Wants::ToFolders => {}

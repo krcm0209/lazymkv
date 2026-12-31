@@ -81,7 +81,7 @@ impl Talk {
                 None
             }
             Press::CopyPath { field, path } if self.has_path(&path) => {
-                self.copied = Some(Copied { field: field.clone(), path: path.clone(), is_there: true });
+                self.copied = Some(Copied { field: field.clone(), path: path.clone(), is_there: false });
                 out.wants.push(Wants::CopyText { page: self.number(), field, text: path });
                 None
             }
@@ -321,8 +321,11 @@ impl Talk {
     }
 
     /// The clipboard has what was to be copied at `field` last. After another press in between there is no such text.
-    /// For now the page says so before that.
-    pub(super) fn has_copied(&mut self, _field: &str) {}
+    pub(super) fn has_copied(&mut self, field: &str) {
+        if let Some(copied) = self.copied.as_mut().filter(|copied| copied.field == field) {
+            copied.is_there = true;
+        }
+    }
 
     /// What was said at `field` of the last try to open its file is not true any more.
     fn tries_to_open(&mut self, field: &str) {

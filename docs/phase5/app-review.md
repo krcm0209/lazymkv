@@ -262,6 +262,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E56.** The line of thanks stays until another page is shown, the window is closed, or the word about another disc
   takes its place. No press on the status page takes it away, or the cards would jump up by about 100 pixels under the
   mouse. Its own button leads to another page, and the line goes with that. This changes RP-R17 and RP-E31.
+- **RP-E57.** "Copied" is said only after the app has read the same text back from the clipboard. Otherwise nothing is
+  said, and there is no sentence for it. A second press takes the old "Copied" away first. The word has the number of
+  its page, so a late one never lands on another page.
 
 ### Sentences that differ from the plan
 
@@ -372,8 +375,8 @@ the real disc.
   (`is_absolute_root`), and no video in it has Play then. The same is so for a part that Windows does not take as it
   stands, as in `D:\a.\x`, and for the name of a device, as in `D:\con\x`.
 - The app can't see whether a player opened. It hears only whether the file was there and Windows started Explorer.
-- "Copied" stands there also where Windows did not take the text, because another program held the clipboard in that
-  moment. The toolkit tries once and tells the app nothing.
+- Now and then a copy that worked is not confirmed: another program can hold the clipboard in the moment in which the
+  app reads it back, and the toolkit tries only once. Then "Copied" is not said, though the path is there (RP-E57).
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
 - Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
@@ -395,7 +398,7 @@ the real disc.
 | `Session::status(…).banner` | the line at the top of the status page, and the next disc |
 | `NextDisc::label`, `NextDisc::press` | that button's text, and its press, which goes in as `Event::Pressed` |
 | `Event::OpenReview(job)` | opens a disc's page, or the status page for a disc that the app does not know |
-| `Event::Review(Did)` | a press or a text with the page's number, or what became of a video to be opened |
+| `Event::Review(Did)` | a press or a text with the page's number, what became of a start, or that a copy is there |
 | `Event::PageShown(Page)` | the window shows this page now; it may come twice |
 | `Command::ShowPage(Page)` | show this page; it comes before the request that belongs to it |
 | `Command::Review(Wants)` | play, show in the folder, copy a text, open an address, open the set-up's folders |

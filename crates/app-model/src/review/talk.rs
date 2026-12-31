@@ -265,7 +265,7 @@ enum What {
 struct Copied {
     field: String,
     path: String,
-    /// The page says that it was copied.
+    /// The app has read it back from the clipboard. Only then the page says so (RP-E57).
     is_there: bool,
 }
 
