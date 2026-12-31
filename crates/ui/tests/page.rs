@@ -9,6 +9,7 @@
 //! `TRIAL_BUTTONS`, which are empty in the plain build, and by the last tests of this file.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 #[cfg(feature = "demo")]
 use std::time::Duration;
@@ -38,7 +39,7 @@ mod app;
 #[path = "support/theme.rs"]
 mod theme;
 
-use app::{Part, WINDOW_BUTTONS, draw, has_focus, is_in_page, part, part_of, press, read, start, told_of_bar};
+use app::{Part, WINDOW_BUTTONS, draw, has_focus, is_in_page, part, part_of, press, read, start, told_of_bar, tree};
 
 /// The names of the trial card's buttons, in their order.
 #[cfg(feature = "demo")]
@@ -872,9 +873,8 @@ fn has_carpet(
     at: &str,
 ) {
     let scrolls = content - height > 0.5;
-    let carpet = cx.debug_bounds("carpet");
-    assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
     let check = |carpet: Option<Bounds<Pixels>>, bottom: f32| {
+        assert_eq!(carpet.is_some(), strip.is_some(), "{at}: {carpet:?}");
         if let (Some(carpet), Some(strip)) = (carpet, strip) {
             assert!((f32::from(carpet.size.height) - strip).abs() <= 1.0, "{at}: {carpet:?}, not {strip} px high");
             assert!((f32::from(carpet.bottom()) - bottom).abs() <= 1.0, "{at}: {carpet:?} does not end at {bottom}");
@@ -882,7 +882,7 @@ fn has_carpet(
         }
     };
     // At the bottom of the window, or right below what stands on a page that is longer than that.
-    check(carpet, if scrolls { content + strip.unwrap_or(0.0) } else { height });
+    check(cx.debug_bounds("carpet"), if scrolls { content + strip.unwrap_or(0.0) } else { height });
     // The carpet makes no page scroll that fits without it.
     assert_eq!(cx.debug_bounds("thumb").is_some(), scrolls, "{at}: the scrollbar");
     press(cx, "end");
@@ -939,6 +939,42 @@ fn the_carpet_stays_as_it_is_when_the_page_is_drawn_again(cx: &mut TestAppContex
                 assert_eq!(parts(&mut cx), first, "{room} px of room, {key}");
             }
         }
+    }
+}
+
+/// The page, and how often it was drawn.
+struct Counted(Entity<MainPage>, Rc<Cell<usize>>);
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.1.set(self.1.get() + 1);
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// The strip's height comes from how high the content is, which is known only while the page is drawn. GPUI draws a new
+/// window once while it opens it. The other tests draw at least once more before they look.
+#[gpui_kit::test]
+fn the_first_drawing_has_the_carpet_already(cx: &mut TestAppContext) {
+    start(cx);
+    let content = end_of_content(&mut open(cx, 1280.0, 700.0, 100, look(None)));
+    for (room, strip) in [(-100.0, 112.0), (60.0, 60.0)] {
+        let height = content + room;
+        let drawn = Rc::new(Cell::new(0));
+        let counts = drawn.clone();
+        let window = cx.open_window(size(px(1280.0), px(height)), |window, cx| {
+            let page = cx.new(|cx| MainPage::new(base(), |_| (), |_| (), |_| (), window, cx));
+            Root::new(cx.new(|_| Counted(page, counts)), window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let (main, carpet) = (part(&mut cx, "main"), part(&mut cx, "carpet"));
+        let thumb = cx.debug_bounds("thumb");
+        assert_eq!(drawn.get(), 1, "{room} px of room: how often the window was drawn");
+        assert!((f32::from(main.bottom()) - content).abs() <= 1.0, "{room} px of room: {main:?}");
+        assert!((f32::from(carpet.size.height) - strip).abs() <= 1.0, "{room} px of room: {carpet:?}");
+        let bottom = content.max(height - strip) + strip;
+        assert!((f32::from(carpet.bottom()) - bottom).abs() <= 1.0, "{room} px of room: {carpet:?}, not {bottom}");
+        assert_eq!(thumb.is_some(), room < 0.0, "{room} px of room: the scrollbar");
     }
 }
 
@@ -1100,6 +1136,48 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     let mut decorated = open(cx, 1280.0, 2000.0, 100, look(None));
     assert!(decorated.debug_bounds("carpet").is_some());
     assert!(!sees(&mut decorated, words::NAME));
+}
+
+/// What a screen reader knows the parts of the window by: the number that GPUI makes of a part's id and of the ids
+/// around it, each with the part's role and name. Then the number of what has the focus.
+fn known_by(cx: &mut VisualTestContext) -> (BTreeMap<String, String>, String) {
+    let tree = tree(cx);
+    let number = |node: &Value| node["accesskit_id"].as_str().expect("a part's number").to_owned();
+    let parts = tree["nodes"].as_object().expect("the parts").values();
+    let parts = parts.map(|node| (number(node), format!("{} {}", node["aria"]["role"], node["aria"]["label"])));
+    let focus = tree["gpui_focus"].as_str().expect("something has the focus");
+    (parts.collect(), number(&tree["nodes"][focus]))
+}
+
+/// Windows' theme can change while the window is open. If the parts of the page had other ids then, a screen reader
+/// would be given a whole new page, and whoever uses it would lose their place.
+#[gpui_kit::test]
+fn a_change_of_the_theme_keeps_every_id(cx: &mut TestAppContext) {
+    start(cx);
+    let (page, mut cx) = open_state(cx, (640.0, 480.0), 100, sample("could_not_be_copied"), |_| ());
+    let keeps_all = |cx: &mut VisualTestContext, at: &str| {
+        let (before, focus) = known_by(cx);
+        for (theme, look) in [("a contrast theme", theme::contrast_look()), ("the app's own look", look(None))] {
+            cx.update(|_, cx| cx.set_global(Skin::new(look, 100)));
+            let (now, focus_now) = known_by(cx);
+            let gone: Vec<_> = before.iter().filter(|(id, part)| now.get(*id) != Some(*part)).collect();
+            assert!(gone.is_empty(), "{at}, {theme}: a screen reader does not find these again: {gone:?}");
+            assert_eq!(now.len(), before.len(), "{at}, {theme}");
+            assert_eq!(focus_now, focus, "{at}, {theme}: what has the focus");
+        }
+    };
+    go_to(&mut cx, "Try again, The Paper Lighthouse");
+    keeps_all(&mut cx, "the status page");
+    let button = focused(&mut cx);
+    assert_eq!(button.label(), Some("Try again, The Paper Lighthouse"));
+    assert!(is_in_page(&mut cx, button.bounds()), "{button:?}");
+    // The page about a disc, whose sign gets the focus.
+    let mut discs = lazymkv_app_model::review::samples::states().into_iter();
+    let (_, disc) = discs.find(|(name, _)| *name == "which_movie").expect("the made-up state");
+    page.update(&mut cx, |page, cx| page.show_review(Some(disc), cx));
+    cx.update(|window, cx| page.update(cx, |page, cx| page.show_page(Page::Review, window, cx)));
+    draw(&mut cx);
+    keeps_all(&mut cx, "the page about a disc");
 }
 
 /// Every state at the widths where the page changes, and with the room that the smallest window has at 200%.

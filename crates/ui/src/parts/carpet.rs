@@ -84,3 +84,17 @@ fn tiles(picture: Picture) -> Div {
     );
     div().debug_selector(|| "carpet".into()).flex_none().w_full().child(tiles.size_full())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule for the strip's height is in `lazymkv-app-model`, which knows nothing of the drawing.
+    #[test]
+    fn the_whole_strip_is_as_high_as_the_tile_in_the_file() {
+        let (width, height) = TILE;
+        assert_eq!(layout::carpet(f32::INFINITY), Some(height));
+        let file = include_str!("../../assets/carpet.svg");
+        assert!(file.contains(&format!(r#"viewBox="0 0 {width} {height}""#)), "{width} by {height} is not its size");
+    }
+}
