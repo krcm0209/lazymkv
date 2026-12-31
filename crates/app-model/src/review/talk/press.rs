@@ -108,7 +108,9 @@ impl Talk {
             | Press::CopyPath { .. }
             | Press::ShowFolder { .. } => None,
         };
-        if end.is_none() {
+        if end.is_none() && !self.waits() {
+            // What the press led to needs none. A show is no answer to it.
+            self.is_awaited = false;
             self.renews(out);
         }
         end

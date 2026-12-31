@@ -221,11 +221,14 @@ impl Session {
     }
 
     /// The banner as it is now. The next disc is looked up each time: somebody can answer one elsewhere, and without
-    /// the engine nothing is known of any.
+    /// the engine nothing is known of any. Its button waits as the one in its card does.
     fn banner(&self) -> Option<Banner> {
         let Ended { job, text } = self.ended.clone()?;
         let is_live = *self.linker.link() == Link::Live;
-        let next = if is_live { self.reviews.next_disc(&job, &jobs_of(&self.picture)) } else { None };
+        let mut next = if is_live { self.reviews.next_disc(&job, &jobs_of(&self.picture)) } else { None };
+        if let Some(next) = &mut next {
+            next.waits = self.looks_at.as_ref() == Some(&next.job);
+        }
         Some(Banner { text, next })
     }
 

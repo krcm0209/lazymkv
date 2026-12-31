@@ -397,7 +397,7 @@ impl MainPage {
         let shown = self.shown.status().banner.as_ref()?;
         let next = shown.next.as_ref().map(|next| {
             // The same disc stands in the card of what waits, and there its button is the main one.
-            let drawn = self.asks_for(next.press(), ButtonKind::Second, next.label().into(), skin);
+            let drawn = self.asks_for(next.press(), ButtonKind::Second, next.label().into(), next.waits, skin);
             self.in_its_place(&Place::Banner, next.press(), drawn, skin, window)
         });
         Some(self.with_focus(&Place::Banner, banner(&shown.text, next, skin), CARD_CORNER, skin, window))
@@ -458,19 +458,18 @@ impl MainPage {
         window: &Window,
     ) -> Button {
         let kind = if asks.main { ButtonKind::Main } else { ButtonKind::Second };
-        let drawn = if asks.waits {
-            waiting_button(id_of(&asks.press), kind, asks.label, skin)
-        } else {
-            self.asks_for(asks.press.clone(), kind, asks.label.into(), skin)
-        };
+        let drawn = self.asks_for(asks.press.clone(), kind, asks.label.into(), asks.waits, skin);
         let drawn = drawn.when_some(title, |button, title| {
             button.accessibility_label(words::filled(words::BUTTON_NAME, &[("button", asks.label), ("title", title)]))
         });
         self.in_its_place(around, asks.press.clone(), drawn, skin, window)
     }
 
-    /// A button that tells the app of `press`.
-    fn asks_for(&self, press: Press, kind: ButtonKind, label: SharedString, skin: &Skin) -> Button {
+    /// A button that tells the app of `press`, and takes none while an earlier one `waits` for its answer.
+    fn asks_for(&self, press: Press, kind: ButtonKind, label: SharedString, waits: bool, skin: &Skin) -> Button {
+        if waits {
+            return waiting_button(id_of(&press), kind, label, skin);
+        }
         let on_press = self.on_press.clone();
         button(id_of(&press), kind, label, skin, move |_, _| on_press(press.clone()))
     }

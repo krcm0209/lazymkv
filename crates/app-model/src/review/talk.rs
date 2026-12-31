@@ -33,6 +33,10 @@
 //! - Once more a `review` or an `identity_search` that was refused as `busy`, 3 seconds later and one time, and the
 //!   `review` that "Try again" stands beside. Never one of the two that change something.
 //!
+//! The document of a show opens the text window only where a press waits for it. One that the app asked for by itself
+//! leads to the status page, where "Answer" stands (RP-E62). A show that is only picked in the list is not asked for
+//! before Next or another way forward is pressed.
+//!
 //! Every other event leads to none. So a press sends at most one `review_action` or `discard`. No news of the engine
 //! leads to one, and of its answers only the document that such a press waits for. What an answer leads to by itself
 //! ends: with the second refusal as `busy`, with the document after `out_of_date` or `answered_already`, or with the
@@ -138,13 +142,16 @@ pub struct NextDisc {
     pub job: String,
     /// What the disc is called within a sentence.
     pub title: String,
-    /// Its button was pressed, and nothing has opened yet.
+    /// Its button was pressed, and nothing has opened yet (RP-E58).
     pub waits: bool,
 }
 
 impl NextDisc {
     /// The label of the button that opens its page.
     pub fn label(&self) -> String {
+        if self.waits {
+            return words::BUTTON_ONE_MOMENT.to_string();
+        }
         filled(text::BUTTON_NEXT_DISC, &[("title", &self.title)])
     }
 
@@ -224,6 +231,9 @@ struct Talk {
     unsure: bool,
     /// So many documents were asked for since the last press.
     by_itself: u8,
+    /// The document that is on its way, or has just come, is what a press waits for that leads on: "Answer", "Try
+    /// again", or a way forward on the page. Only then a show's opens the text window (RP-E62).
+    is_awaited: bool,
 }
 
 /// What the documents that came since the last press brought.
@@ -355,8 +365,10 @@ enum End {
     Taken,
     Deleted,
     NotNeeded,
-    /// It is a show (RP-R9).
+    /// It is a show, and a press waits for it (RP-R9).
     Sheet,
+    /// It is a show, and nobody waits for it (RP-E62).
+    ToStatus,
 }
 
 /// Where a conversation puts its requests and what else it wants, and what it has to know for that.
@@ -562,6 +574,7 @@ impl Reviews {
         self.shown = None;
         let (sentence, title) = match end {
             End::Sheet => return vec![Wants::OpenSheet(job.to_string()), Wants::Leave(None)],
+            End::ToStatus => return vec![Wants::Leave(None)],
             End::Taken => (text::THANKS, called),
             End::Deleted => (text::COPY_WAS_DELETED, called),
             End::NotNeeded => (text::NEEDS_NO_ANSWER, at_the_start(&called)),
@@ -624,6 +637,7 @@ impl Talk {
             sent: None,
             unsure: false,
             by_itself: 0,
+            is_awaited: false,
         }
     }
 }

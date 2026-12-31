@@ -40,6 +40,9 @@ impl Talk {
         if self.flow.is_none() || goal == Goal::Stay {
             return None;
         }
+        if is_pressed {
+            self.is_awaited = true;
+        }
         self.problems.clear();
         let to_the_end = goal == Goal::Send || goal == Goal::To(Step::LookItOver);
         let mut here: Vec<String> =
@@ -76,7 +79,7 @@ impl Talk {
             return None;
         }
         if !out.away && self.flow.as_ref().is_some_and(|flow| flow.doc().tv || has_picked_a_show(flow)) {
-            return Some(End::Sheet);
+            return Some(self.ends_as_a_show());
         }
         match goal {
             Goal::Stay => {}
@@ -390,11 +393,18 @@ impl Talk {
 
     // ---- A show ----
 
-    /// Whether the text window goes on with this disc once its document is there: for a show, unless the user picked it
-    /// here and can still have the copy deleted because it was copied as a movie.
-    pub(super) fn leads_to_the_sheet(&self) -> bool {
+    /// How the page of a show ends. The text window opens only for a press that waits for it, and so never by itself
+    /// for somebody who went away hours ago (RP-E62).
+    pub(super) fn ends_as_a_show(&self) -> End {
+        if self.is_awaited { End::Sheet } else { End::ToStatus }
+    }
+
+    /// Whether the text window goes on with this disc once its document is there, which was asked for with `asked`: for
+    /// a show, unless the user picked it here and can still have the copy deleted because it was copied as a movie. One
+    /// that is picked and was not asked for is no more than an answer on the page.
+    pub(super) fn leads_to_the_sheet(&self, asked: &ReviewWith) -> bool {
         let Some(flow) = &self.flow else { return false };
-        if !has_picked_a_show(flow) {
+        if !has_picked_a_show(flow) || asked.identity != flow.identity() {
             return flow.doc().tv;
         }
         let questions = flow.questions();
@@ -404,7 +414,7 @@ impl Talk {
 }
 
 /// Whether the user answered that the disc is a show.
-fn has_picked_a_show(flow: &Flow) -> bool {
+pub(super) fn has_picked_a_show(flow: &Flow) -> bool {
     flow.given(IDENTITY_ID).is_some() && flow.identity().is_some_and(|identity| identity.kind == TmdbKind::Tv)
 }
 
