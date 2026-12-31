@@ -78,8 +78,9 @@ A removal says: "Nothing was removed, and lazymkv goes on with the disc."
   30 seconds means that it never began. Both count as failed.
 - `--watch` still ends `lazymkvctl` when Setup itself is ended.
 
-The text of the window has the focus. A stray Enter, Space or N does nothing. Tab and then Enter, Esc and Alt+N press
-"Not now". The test tried these. By the script, Tab and then Space and the window's X do too.
+The text of the window has the focus. A stray Enter, Space or N does nothing. Tab and then Enter, Esc, Alt+N and the
+window's X press "Not now". The test tries these; for the X it sends the window what Windows sends then. By the script,
+Tab and then Space does too.
 
 ## What the removal does
 
@@ -146,10 +147,15 @@ The logs, and pictures of the screen, are the artifacts `lazymkv-install-<part>`
 |---|---|---|
 | `update` | A stranger's task (100), installation, the same again, a held file (5), an engine that does not start (101), removal without `/ALL` beside a stranger's password, and with `/ALL` beside a stranger's files and password | 12 steps, 77 s |
 | `refused` | Another folder, an earlier task with a data folder of its own, a disc in work, a missing program, each time with nothing changed | 9 steps, 31 s |
-| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work | 16 steps, 124 s |
+| `window` | Setup and the uninstaller with their windows, their buttons and keys, also while a disc is in work, and Setup started while one of the two is open | 16 steps, 124 s |
 
 The part `window` reads each window through Windows' UI Automation and presses keys as a keyboard does. No screen
-reader ran. One step of `refused`, a newer version that was here before, is left out while the version is 0.0.0.
+reader ran. One of its waits lasts 35 s, since only a wait over 30 s shows that the script knows a file that
+`lazymkvctl` holds from one that never came. One step of `refused`, a newer version that was here before, is left out
+while the version is 0.0.0.
+
+The part `update` also looks in the logs for the two ways in which `setup check` is called: `--installed` with the
+version that Windows lists, and the answer to `--remove`.
 
 On GitHub's Windows Setup took 7 to 9 s and a removal 2 s.
 
@@ -215,6 +221,7 @@ The plan has them in full. Where the code differs, the line says how.
 | IN-E7 | In the waiting window the text has the focus, not "Not now". A screen reader gets the text. | One Tab more. |
 | IN-E8 | After "Not now", when lazymkv could not be started again, its sentence is shown and not "lazymkv goes on with the disc". | None seen. |
 | IN-E9 | The uninstaller's box after "Not now" has the information sign, since the person chose it. Refusals keep the error sign. | One constant. |
+| IN-E10 | Setup's page after "Not now" has no error sign, for the same reason. A refusal keeps it, and so does a lazymkv that could not be started again. | One line. |
 
 One sentence is in no plan and not in the design. When the deletion after "Yes" could not run at all, the last box
 adds: "Your settings, lazymkv's list of discs and the stored passwords are still there."
@@ -228,18 +235,23 @@ What comes from reading source and was not tried is marked so.
 
 **Setup**
 
+- The first page says of MakeMKV "lazymkv shows you how to get it". That is true once the app has its set-up page.
 - The last page does not say that the app's window opens, since there is no set-up page yet (IN-R12).
 - A wrong Windows or processor ends with 1 and not 7 (source).
-- A second Setup, or a removal, while one is open ends with 1. Setup started while the uninstaller is open was not
-  tried.
+- A second Setup, or a removal, while one is open ends with 1. A second removal beside an open one was not tried.
 - The refusal of an older Setup over a newer lazymkv was not tried yet. A build with the version 0.0.0 refuses nothing.
 - A failed update leaves old and new files side by side until Setup runs again.
 - Inno Setup's box for a file that can't be replaced offers "Skip this file", which would leave an old file (source).
+- With a window, a file that another program holds was not tried. lazymkv stays stopped while that box stands there
+  (source).
+- Setup that is killed after the stop leaves lazymkv stopped until the next sign-in, or until Setup runs again
+  (source).
 - A `lazymkvctl.exe` that somebody runs in a console, such as `watch`, holds its file. An update then ends with Inno
   Setup's box, or with 5. A removal leaves the file and says 0 (source).
 - A caller can give Inno Setup switches such as `/DIR`, `/LOADINF` and `/CLOSEAPPLICATIONS` (source). Another folder
   is refused. `/CLOSEAPPLICATIONS` turns on again Inno Setup's own closing of programs that hold a file.
 - Under each refusal Inno Setup writes its own "Setup cannot continue. Please click Cancel to exit."
+- Setup's windows grow with the display's scaling, but not with Windows' own setting for larger text (source).
 - In a silent run the sentence about a disc in work says "the update follows by itself". That is true for "Wait" only.
   The run ends with 7.
 - Setup that a deployment tool runs as SYSTEM would make the tasks for SYSTEM.
@@ -259,6 +271,9 @@ What comes from reading source and was not tried is marked so.
 
 **The removal**
 
+- The question about the settings has only "Yes" and "No". Whoever changes their mind there can stop the removal only
+  while a disc is in work.
+- After the box about what could not be deleted, Inno Setup still says that lazymkv was removed (source).
 - After "Yes" and a deletion that did not start, the program that could delete the data is gone. Install and remove
   again.
 - "The disc in work is given up" says too much for a disc whose copy is finished. Retry keeps what it needs.
@@ -295,7 +310,8 @@ CI can't show these:
 - a second account at the desktop;
 - `menu-remove` with the user's ordinary rights after a real removal;
 - the clearing of real stored passwords;
-- a screen reader over Setup's windows.
+- a screen reader over Setup's windows;
+- Setup's windows with 200% scaling, and in one of Windows' contrast themes.
 
 ## What pull request 6 takes
 
