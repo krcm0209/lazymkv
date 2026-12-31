@@ -103,7 +103,7 @@ mod tests {
     fn entry(key: &str, presses: &[Press]) -> Entry {
         let button = |press: &Press| PageButton { label: "", press: press.clone(), main: false, waits: false };
         let buttons = presses.iter().map(button).collect();
-        Entry { key: key.into(), title: String::new(), said: String::new(), details: None, buttons }
+        Entry { key: key.into(), title: String::new(), said: String::new(), details: None, buttons, calls: true }
     }
 
     fn try_again(id: &str) -> Press {

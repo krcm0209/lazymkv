@@ -122,8 +122,22 @@ crates_of() {
   printf '%s\n' "$seen"
 }
 
+# Prints the paths and the key of the first cache that the job `app` of the workflow $1 restores, one on each line.
+cache_of() {
+  awk '
+    /^  [^ #]/ { job = ($0 == "  app:") }
+    !job { next }
+    /^      - / { here = 0 } # the next step
+    /uses: actions\/cache\/restore@/ && !seen { seen = here = 1 }
+    !here { next }
+    taken && match($0, /[^ ]/) && RSTART > depth { print substr($0, RSTART); next }
+    { taken = 0 }
+    /^ +(path: [|]|key: >-)$/ { match($0, /[^ ]/); depth = RSTART; taken = 1; print substr($0, RSTART) }
+  ' "$1"
+}
+
 selftest() {
-  local failed=0 cases=0 want got path name app app_push manifest
+  local failed=0 cases=0 want got path name app app_push manifest cache quiet
   fail() { echo "scope self-test: $1" >&2; failed=1; }
   # The test jobs of a change of the paths $2 and on must be $1.
   expect() {
@@ -178,13 +192,28 @@ selftest() {
   for name in $(crates_of ui); do
     in_paths "crates/$name/src/lib.rs" "$app" || fail "the app is built from crates/$name, which app.yml's paths lack"
   done
-
-  # release.yml leaves two crates out, so none of the five programs may be built from them.
-  for name in engine ocr ctl tools menu-launch; do
-    case "$(crates_of "$name")" in
-      *" ui "* | *" app-model "*) fail "crates/$name is built from a crate that release.yml's paths leave out" ;;
-    esac
+  # release.yml's app job restores what app.yml saves, which GitHub finds only by the same paths and key. This is here
+  # and not in a test, since prune deletes app.yml before the tests are built.
+  cache="$(cache_of .github/workflows/app.yml)"
+  case "$cache" in
+    *crates/ui/target*"key: >-"*"app-"*) ;;
+    *) fail "app.yml's app job has no cache that this can read" ;;
+  esac
+  [ "$cache" = "$(cache_of .github/workflows/release.yml)" ] ||
+    fail "release.yml's app job does not restore app.yml's cache: its paths or its key differ"
+  # app-start.ps1 tries the shipped app as the engine starts it. The engine's arguments are in Rust, and prune deletes
+  # the script before the tests are built, so this too is here and not in a test.
+  quiet="$(sed -nE 's/^pub const QUIET_APP: .* = \["([^"]*)", "([^"]*)"\];$/\1 \2/p' crates/platform/src/lib.rs)"
+  [ -n "$quiet" ] || fail "crates/platform/src/lib.rs has no QUIET_APP that this can read"
+  # Its lines without what they are indented by.
+  start="$(sed -E 's/^[[:space:]]+//' .github/scripts/app-start.ps1)"
+  for name in first further; do
+    grep -qxF -- "\$$name = Start-Shipped '$quiet'" <<<"$start" ||
+      fail "app-start.ps1's $name start of the shipped app does not have the arguments of QUIET_APP"
   done
+  grep -qxF -- "Test-Shipped \$Shipped" <<<"$start" ||
+    fail "app-start.ps1 does not try the shipped app: it never calls Test-Shipped"
+
   [ "$failed" -eq 0 ] || exit 1
   echo "scope self-test: $cases cases and the tree's own files passed"
 }

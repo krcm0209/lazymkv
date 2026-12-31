@@ -226,7 +226,7 @@ mod tests {
     use std::time::Duration;
 
     use lazymkv_clients::{user_agent, HttpTransport, RecordedTransport, TransportError};
-    use lazymkv_core::ipc::{ChannelResult, Delivery, Notification};
+    use lazymkv_core::ipc::{ChannelResult, Delivery, Notification, Plain};
     use lazymkv_core::job::{FailureClass, NotifyEvent};
     use lazymkv_core::settings::Messages;
     use lazymkv_core::testsupport::Scratch;
@@ -249,8 +249,9 @@ mod tests {
     }
 
     fn notification(event: NotifyEvent, job: Option<&str>) -> Notification {
+        let plain = Plain { about: "The disc in drive tok0".to_string(), said: "M.".to_string(), details: None };
         Notification { event, job_id: job.map(str::to_string), fingerprint: None, title: None,
-            drive: Some("tok0".to_string()), message: "m".to_string(), time: 7 }
+            drive: Some("tok0".to_string()), message: "m".to_string(), time: 7, plain: Some(plain) }
     }
 
     /// Delivers the first notification and refuses every later one; its channel closes when the notifier drops it.
@@ -307,6 +308,9 @@ mod tests {
         assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA, HOOK]);
         for (_, headers, body) in &posts {
             assert_eq!(body, &serde_json::to_vec(&n).unwrap());
+            let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(sent["message"], serde_json::json!("m"));
+            assert_eq!(sent["plain"], serde_json::json!({"about": "The disc in drive tok0", "said": "M."}));
             assert!(headers.contains(&("Content-Type".to_string(), "application/json".to_string())));
             assert!(headers.contains(&("User-Agent".to_string(), user_agent())));
         }

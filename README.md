@@ -14,8 +14,8 @@ through, and the disc comes out by itself when it is done.
 
 > [!NOTE]
 > **lazymkv is pre-release software.** Films on UHD and Blu-ray discs work from start to finish today, driven from the
-> command line on Windows. So do TV discs, with your answers where no database maps the disc. A desktop app and a
-> ready-made download are still to come. See
+> command line on Windows. So do TV discs, with your answers where no database maps the disc. The desktop app is only
+> begun, a status page and an icon, and no ready-made download is published yet. See
 > [What works today](#what-works-today).
 
 ## Why lazymkv
@@ -180,7 +180,7 @@ name you type; this is tested on stand-in discs only.
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
 | TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature, or like a DVD's play-all of other titles, as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a DVD whose play-all is found by its length, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
-| Desktop app | **Not yet;** its first version is planned, with an installer. Everything is done with `lazymkvctl`. |
+| Desktop app | **In the release zip, not yet tried on a real PC.** `bin\lazymkv.exe` is a status page and an icon beside the clock. It has no installer and no set-up yet, so settings are made with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you build the release zip yourself (below). |
 | Start at sign-in | **Not yet**, except through `scripts/engine-task.ps1`, which is written for the maintainer's machine ([Scripts you can ignore](CONTRIBUTING.md#scripts-you-can-ignore)). You start the engine after signing in. |
 | Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release zip; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
@@ -211,6 +211,9 @@ Then:
    cd 'C:\Program Files\lazymkv\lazymkv-<version>\bin'
    .\lazymkv-engine.exe
    ```
+
+   An engine that you start like this does not start the desktop app. If you want it, open `lazymkv.exe` in the same
+   folder yourself.
 
 4. **Tell it where things go.** In a second elevated PowerShell, in the same `bin` folder, save this as
    `my-settings.json` with your own paths, and load it:
@@ -338,5 +341,6 @@ not part of this repository and is never shipped with lazymkv.
 ## Licence
 
 MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge, a minimal FFmpeg build, and libbluray and FreeType in
-agent mode's menu runtime, each under its own licence, and the ocrs OCR models, which are CC-BY-SA-4.0.
+agent mode's menu runtime, each under its own licence, the ocrs OCR models, which are CC-BY-SA-4.0, and in the desktop
+app three fonts under the SIL Open Font License and the crates it is built from.
 `lazymkvctl licenses` prints every notice, and `lazymkvctl export-models` writes the model files out.

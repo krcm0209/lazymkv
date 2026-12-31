@@ -73,8 +73,9 @@ held for you, and is not filed until you set a token again.
 version, since GitHub refuses one without a name, and nothing about you, your PC or your discs.
 
 **Why:** lazymkv does not update itself, so without this you would not hear of a version that mends a fault. Of the
-answer lazymkv reads only the version number. If that is newer than yours, [your webhook](#your-webhook) gets one
-message about it, and `lazymkvctl status` shows the number as `new_version`. Without a webhook, look there. **Nothing is
+answer lazymkv reads only the version number. If that is newer than yours, you get one message about it: the desktop
+app shows it as [a message of Windows](#what-stays-with-you), and [your webhook](#your-webhook) gets it too.
+`lazymkvctl status` shows the number as `new_version`. Without the app and a webhook, look there. **Nothing is
 downloaded and nothing is installed.** You get the new version yourself, from lazymkv's page on GitHub.
 
 **When:** at most once a day, and not before the set-up is finished. The first time is about five minutes after a start.
@@ -101,11 +102,19 @@ film is made up):
   "title": "Film",
   "drive": "D:",
   "message": "Film: it is in the library. The file is \\\\nas\\media\\Movies\\Film (2019) {tmdb-12345}\\Film (2019) {tmdb-12345} - 2160p.mkv",
-  "time": 1767225600
+  "time": 1767225600,
+  "plain": {
+    "about": "Film",
+    "said": "It is in the library."
+  }
 }
 ```
 
-As the example shows, **the message can hold a full path,** with the name of your server and your folders. For a show
+`plain` is the same message once more, cut into its parts, for a program that shows it with buttons: what it is about,
+the sentence without a command to type and without a path, and, in some messages, `details`, the technical text that
+also stands in `message`. It tells nothing that `message` or `title` does not.
+
+As the example shows, **`message` can hold a full path,** with the name of your server and your folders. For a show
 it names the show, the season, the episodes and the show's folder. When the title is not sure, a message begins with
 the disc's own name where it has one. A message about a problem can hold a path too, or a line that a tool printed, or
 the web address of a search with the disc's name in it. A message about folders that lazymkv cannot use can name the
@@ -152,6 +161,10 @@ Apart from the tuning copy, the settings, logs and job records of lazymkv stay o
 If the engine cannot start, it may leave `start-refused.json` there too: the time, lazymkv's version and the reason. The
 next start that works removes it. The first start of a new version keeps a copy of the settings and records there, in
 the folder `backups`; the newest three copies stay.
+
+The desktop app keeps its own log in another folder, `C:\ProgramData\lazymkv-app`: when it lost the connection to the
+engine, for example, or could not open its window. The log names no film, no show and no folder. The app also remembers
+its zoom there, and that you have closed its window once. If you remove lazymkv by hand, delete that folder too.
 
 ## MakeMKV
 
@@ -236,6 +249,11 @@ more, and leaves out each part in which it still finds something.
   text is on that share.
 - **Video and audio.** They go only to the folders you named. Small working copies of the audio are made in lazymkv's
   own folder on this PC and then deleted.
+- **Windows' messages.** While the desktop app runs, it shows the same news on this PC as messages of Windows. lazymkv
+  sends nothing anywhere for that. Such a message has the title of the film or show, or the disc's name, and a sentence
+  or two. It holds no path and no command. One about folders that lazymkv cannot use names the computer that holds them.
+  Windows can keep messages in its list of notifications, where whoever uses your Windows account can read them. To turn
+  them off, set `messages.windows` to `false` in the settings, or close the app's icon.
 - **What is in your library.** No request and no message holds a list of your films. Before it files a film, lazymkv
   looks into that one film's folder. If a file is already there, the message to your webhook says that the path is
   taken. For a film or show that has no folder yet, lazymkv also reads the names of the folders in your Movies or
