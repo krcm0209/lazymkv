@@ -127,9 +127,11 @@ command. The launcher works on Windows only; on other systems only the tests' st
 The **Release** workflow (`.github/workflows/release.yml`) builds the zip a user installs: the six programs, the desktop
 app, a minimal FFmpeg built from source, mkvmerge, agent mode's menu runtime, and the licences. It runs on pull requests
 that touch the code or the packaging and can be started by hand, and uploads the artifact `lazymkv-release-dry-run`. The
-files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build. So a new
-program, tool or file of the menu runtime goes into `tree.ps1`, and a new licence file also goes into the list in
-`packaging/release/assemble.ps1` that the package's `licenses` folder is compared with. Nothing else has a list.
+files of the zip are listed in `packaging/release/tree.ps1`, and a file more or less fails the build. So a new program,
+tool or licence file goes into `tree.ps1`, which names every file, and into `packaging/release/assemble.ps1`, which
+copies them (its `$programs`, its FFmpeg files, its licence lists). A file of the menu runtime also goes into
+`packaging/tools.json` (`menu_runtime.built.files`) and `packaging/release/gate.sh`. The tests in
+`crates/fake-tools/tests/scripts.rs` hold the counts.
 
 It creates a draft release only for a pushed `v<version>` tag. `packaging/release/gate.sh publish` refuses
 

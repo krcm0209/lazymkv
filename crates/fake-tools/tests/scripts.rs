@@ -1,19 +1,22 @@
-//! The repository's PowerShell scripts and release files, read on every system and, on Windows, parsed or called there
-//! function by function, never run as a whole.
+//! The repository's PowerShell scripts and release files. A test parses a script or calls functions of it, on Windows
+//! alone, or reads a file as text; no script is run as a whole.
 //! Of `scripts/phase0`: `platform-ignored.ps1`, the desktop-session run of the platform's ignored tests (design part
-//! 12.4; Task T3-25); `engine-ocr-trial.ps1`, the OCR trial's desktop-session steps (design part 10.9; pull request 5's
-//! Task 10); `ocr-goldens.ps1`; pull request 6's sitting scripts `ffmpeg-check.ps1` and `worker-check.ps1` with the
-//! helper functions they share, `check-common.ps1` (the review of pull request #21 (X13)); and `audio-levels.ps1`'s two
+//! 12.4; Task T3-25), is read and parsed on Windows. Read on every system and parsed on Windows are
+//! `engine-ocr-trial.ps1`, the OCR trial's desktop-session steps (design part 10.9; pull request 5's Task 10);
+//! `ocr-goldens.ps1`; pull request 6's sitting scripts `ffmpeg-check.ps1` and `worker-check.ps1` with the helper
+//! functions they share, `check-common.ps1` (the review of pull request #21 (X13)); and `audio-levels.ps1`, for its two
 //! roots (Task 5).
 //! `packaging/release/archive.ps1` is parsed on Windows, and its download function is called there with made-up files.
-//! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
-//! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
+//! `packaging/release/tree.ps1`, what a release tree holds, is read as text on every system; on Windows it is parsed
+//! and its functions are called. The runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read
+//! on every system.
 //! `packaging/release/earlier.ps1`, which holds `packaging/release/retired.txt` against the earlier releases, is
-//! parsed on Windows, and the two functions it judges with, which `tree.ps1` has, are called there.
+//! parsed on Windows, and the two functions it judges with, which `tree.ps1` has, are called there. That both files are
+//! there is checked on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
-//! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes before
-//! it builds them (`.github/scripts/scope.sh prune`).
+//! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
+//! before it builds them (`.github/scripts/scope.sh prune`).
 
 use std::fs;
 #[cfg(windows)]
@@ -87,15 +90,15 @@ fn redacted(text: &str) -> String {
 }
 
 /// What `call` prints, trimmed, after the functions named `functions` of the script at `path` are dot-sourced alone
-/// from its syntax tree (review round 1 of pull request 3, V13): nothing else in the script runs (Owner decision 3). The
-/// snippet goes to a temporary .ps1 that Windows PowerShell 5.1 runs with `-File`; a call that fails panics with what
-/// PowerShell printed, `redacted`.
+/// from its syntax tree (review round 1 of pull request 3, V13): nothing else in the script runs (Owner decision 3).
+/// The snippet goes to a temporary .ps1 that Windows PowerShell 5.1 runs with `-File`; a call that fails panics with
+/// what PowerShell printed, `redacted`.
 #[cfg(windows)]
 fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
     let names = functions.iter().map(|name| format!("'{}'", name.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
-    // Windows PowerShell's own modules first: GitHub's windows-latest sets PSModulePath for PowerShell 7, whose edition of
-    // Microsoft.PowerShell.Security Windows PowerShell 5.1 then finds first and cannot load, so Get-Acl fails with
-    // CouldNotAutoloadMatchingModule (the CI run of the round's head; a planted module reproduced it on the mini PC).
+    // Windows PowerShell's own modules first: GitHub's windows-latest sets PSModulePath for PowerShell 7, whose
+    // editions of the modules Windows PowerShell 5.1 then finds first and may not load
+    // (CouldNotAutoloadMatchingModule). `Get-FileHash`, which archive.ps1's Get-Sha256 calls, comes from a module too.
     let snippet = format!(
         "$ErrorActionPreference = 'Stop'\r\n\
          $env:PSModulePath = \"$PSHOME\\Modules;$env:PSModulePath\"\r\n\
@@ -250,14 +253,13 @@ fn the_engine_ocr_trial_script_parses_sets_rten_num_threads_for_rows_and_prints_
     }
 }
 
-/// A scratch folder below the temp folder, its access list reset and the folder removed on drop.
+/// A scratch folder below the temp folder, removed on drop.
 #[cfg(windows)]
 struct Scratch(PathBuf);
 
 #[cfg(windows)]
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("icacls").arg(&self.0).args(["/reset", "/T", "/Q"]).output();
         let _ = fs::remove_dir_all(&self.0);
     }
 }
