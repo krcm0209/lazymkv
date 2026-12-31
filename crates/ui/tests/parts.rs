@@ -9,7 +9,7 @@ use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::Value;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Div, Focusable as _, Hsla, IntoElement as _, MouseButton,
+    AnyElement, App, AppContext as _, Bounds, Div, ElementId, Focusable as _, Hsla, IntoElement as _, MouseButton,
     ParentElement as _, Pixels, Point, Role, Stateful, StatefulInteractiveElement as _, Styled as _, TestAppContext,
     VisualTestContext, Window, div, point, px, rems,
 };
@@ -461,10 +461,19 @@ fn a_step_that_cannot_be_opened_is_no_button(cx: &mut TestAppContext) {
     assert_eq!(gone.take(), [0]);
 }
 
+/// The texts in the window as they are at rest. What stands in a button is there twice, one exactly over the other,
+/// and of the two the one for the mouse is clear.
+fn seen(cx: &mut VisualTestContext) -> Vec<TextSnapshot> {
+    let for_the_mouse = ElementId::from("on-hover");
+    let mut seen = cx.update(|window, _| texts(window));
+    seen.retain(|shown| shown.visible() && !shown.path().contains(&for_the_mouse));
+    seen
+}
+
 /// What is seen of this text in the window.
 fn shown(cx: &mut VisualTestContext, text: &str) -> TextSnapshot {
-    let mut found = cx.update(|window, _| texts(window));
-    found.retain(|shown| shown.text() == text && shown.visible());
+    let mut found = seen(cx);
+    found.retain(|shown| shown.text() == text);
     assert_eq!(found.len(), 1, "{text}: {found:?}");
     found.remove(0)
 }
@@ -512,8 +521,7 @@ fn long_names_wrap(cx: &mut TestAppContext) {
             }
         });
         let factor = text_percent as f32 / 100.0;
-        let mut seen = cx.update(|window, _| texts(window));
-        seen.retain(TextSnapshot::visible);
+        let seen = seen(&mut cx);
         let (_, head, below, mark) = LONG_ANSWER;
         let (below, mark) = (below.expect("a line"), mark.expect("a mark"));
         let alone = [LONG_PROBLEM, LONG_BUTTON, head, below, mark, LONG_STEP, LONG_UNDER];
