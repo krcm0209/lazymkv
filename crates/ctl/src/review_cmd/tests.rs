@@ -4229,6 +4229,26 @@ fn a_groups_answer_after_a_first_episode_is_printed_for_every_title() {
     assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
 }
 
+/// The same after `e`: the line's sheet starts the group with a title that is the last one here. So its answer would be
+/// repeated onto the titles that were passed with Enter, and the line gives those their word too (RP-E82).
+#[test]
+fn one_titles_answer_after_a_first_episode_does_not_reach_the_others_on_the_line() {
+    let asks = grouped(later_disc_doc(), [2, 1, 0]);
+    let given = grouped(given_first_doc(9), [0, 1, 2]);
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let stdin = "\n\n9\n\n\n\ne\n\n\n\n\nd\n\ny\n";
+    let (code, out, err, guided) = review(&["review", JOB], &asks, then, stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(subtitles_in(&guided[2]), vec![(1, 4, SubtitleOverride::Drop)]);
+    let line = printed_line(&out);
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, again, err, requests) = review(&argv, &asks, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{again}");
+    assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
+    assert!(!line.contains("sub 5"), "{line}");
+}
+
 /// An episodes point that takes no answers is asked no first episode.
 #[test]
 fn a_first_episode_is_not_asked_of_a_point_that_takes_no_answers() {
