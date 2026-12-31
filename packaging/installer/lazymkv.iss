@@ -467,7 +467,7 @@ end;
 // kept in NotDeleted (IN-R23).
 function TakeAway: String;
 var
-  Words, Said: String;
+  App, Words, Said, Again: String;
   Code: Integer;
 begin
   Result := StopIt(True);
@@ -475,16 +475,22 @@ begin
     Exit;
   // Inno Setup's own line for the rest, which it does not set again.
   ShowLine(FmtMessage(SetupMessage(msgStatusUninstalling), ['lazymkv']));
-  RunOurs(ExpandConstant('{app}\bin\lazymkv.exe'), '--remove-tasks --quiet', Code, Said);
+  App := ExpandConstant('{app}\bin\lazymkv.exe');
+  RunOurs(App, '--remove-tasks --quiet', Code, Said);
   if Code <> 0 then begin
     Result := Said;
+    // It takes back nothing of what it did before the step that failed, and lazymkv stays installed. So the tasks are
+    // made again. What this says goes to the log only.
+    RunOurs(App, '--install-tasks --quiet', Code, Again);
     Exit;
   end;
   MustStart := False;
   Words := 'setup undo';
   if DataToo then
     Words := Words + ' --all';
-  RunOurs(Ctl, Words, Code, Said);
+  // It says itself what it left, but not when it never ran.
+  if not RunOurs(Ctl, Words, Code, Said) and DataToo then
+    Said := Said + #13#10 + 'Your settings, lazymkv''s list of discs and the stored passwords are still there.';
   if Code <> 0 then
     NotDeleted := Said;
 end;

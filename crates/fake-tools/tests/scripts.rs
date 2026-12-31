@@ -1351,7 +1351,8 @@ fn the_setup_script_says_what_the_plan_fixes_and_nothing_of_our_programs() {
 }
 
 /// After an installation that was broken off, lazymkv is started before the box that says so, which waits for a click.
-/// A silent run shows no box, so the install test can't see the order. Textual, on every system.
+/// The install test sees the same order in the log of a silent run, which has the sentence without a box. Textual, on
+/// every system.
 #[test]
 fn setup_starts_lazymkv_before_it_says_that_it_did_not_finish() {
     let script = setup_script();
@@ -1381,8 +1382,9 @@ fn the_removal_and_setup_are_never_open_at_once() {
 }
 
 /// IN-R21: up to the tasks a removal can be broken off with nothing deleted, so lazymkv stops first, then the tasks go,
-/// and only then what `setup undo` deletes. A removal that is broken off starts lazymkv before the box, which waits for
-/// a click, and `Abort` comes last, since nothing runs after it. Textual, on every system.
+/// and only then what `setup undo` deletes. `--remove-tasks` that fails can have removed some of them, so they are made
+/// again, and what that says does not replace the reason. A removal that is broken off starts lazymkv before the box,
+/// which waits for a click, and `Abort` comes last, since nothing runs after it. Textual, on every system.
 #[test]
 fn a_removal_deletes_nothing_until_lazymkv_has_stopped_and_its_tasks_are_gone() {
     let script = setup_script();
@@ -1399,7 +1401,17 @@ fn a_removal_deletes_nothing_until_lazymkv_has_stopped_and_its_tasks_are_gone() 
             .collect();
         assert!(places.is_sorted(), "{steps:?} are at {places:?} of {body:?}");
     };
-    in_order("function TakeAway: String;", &["StopIt(True)", "'--remove-tasks --quiet'", "'setup undo'"]);
+    let steps = ["StopIt(True)", "'--remove-tasks --quiet'", "'--install-tasks --quiet'", "'setup undo'"];
+    in_order("function TakeAway: String;", &steps);
+    let body = setup_procedure(&code, "function TakeAway: String;");
+    let removed = body.iter().position(|line| line.contains(steps[1])).expect("it is there once");
+    assert_eq!(body[removed + 1..removed + 6], [
+        "if Code <> 0 then begin",
+        "Result := Said;",
+        "RunOurs(App, '--install-tasks --quiet', Code, Again);",
+        "Exit;",
+        "end;",
+    ]);
     in_order(
         "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
         &["StartAgain;", "Say(Refusal);", "Abort;"],
@@ -1423,6 +1435,18 @@ fn a_removal_keeps_the_users_data_unless_somebody_says_otherwise() {
     let whole = code.join(" ");
     assert_eq!(whole.matches("DataToo := ").count(), 1, "one place decides");
     assert!(whole.contains("if DataToo then Words := Words + ' --all';"), "{whole}");
+}
+
+/// Somebody who said "Yes" must not take the data for deleted when `setup undo` never ran and so could say nothing
+/// itself. One that did run says what it left. Textual, on every system.
+#[test]
+fn a_removal_that_could_not_delete_the_users_data_says_so() {
+    let script = setup_script();
+    let code = setup_section(&script, "Code").join(" ");
+    let wanted = "if not RunOurs(Ctl, Words, Code, Said) and DataToo then Said := Said + #13#10 + 'Your settings, \
+                  lazymkv''s list of discs and the stored passwords are still there.'; if Code <> 0 then \
+                  NotDeleted := Said;";
+    assert_eq!(code.matches(wanted).count(), 1, "{wanted}");
 }
 
 /// The assembly builds the Setup file from the tree it has checked, after the signing step, since the programs in the

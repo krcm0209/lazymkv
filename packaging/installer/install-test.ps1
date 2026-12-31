@@ -5,13 +5,13 @@
 #   update    Setup beside a stranger's task (100), the installation (0), the same version again (0), a file that is
 #             held open (5), an update whose engine does not start (101), the same update again (0). Then the zip's
 #             lazymkvctl must say that no ordinary program can change what was installed. Then the removal: without /ALL
-#             the settings stay, and Setup finds them again; with /ALL the settings and the stored passwords go too, but
+#             the settings and the stored passwords stay, and Setup finds the settings again; with /ALL both go too, but
 #             no file of a stranger, whether it is in the program's folder or in the data folder.
 #   refused   After an installation: another folder, an earlier task with a data folder of its own, a newer version that
 #             was here before, and an engine that works on a disc, also with an odd name of the temporary folder. Each
-#             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was. The
-#             removal must do the same with 1 while the engine works on a disc, and when a program of lazymkv is
-#             missing. At the end Setup repairs lazymkv, and the removal with /ALL leaves nothing.
+#             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was, the
+#             settings too. The removal with /ALL must do the same with 1 while the engine works on a disc, and when a
+#             program of lazymkv is missing. At the end Setup repairs lazymkv, and that removal leaves nothing.
 #
 # It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
 # made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
@@ -45,6 +45,7 @@ $app = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'lazymkv'
 $ctl = Join-Path $app 'bin\lazymkvctl.exe'
 $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv'
 $appData = "$data-app"
+$settings = Join-Path $data 'settings.json'
 $menuEntry = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'lazymkv.lnk'
 $listEntry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\lazymkv_is1'
 # The test's own files. The busy job names this folder.
@@ -56,6 +57,8 @@ $script:runs = 0
 $script:log = ''
 $script:shown = $true
 $script:step = 0
+# Whether the step that runs is one that can't be tried here.
+$script:leftOut = $false
 $script:clock = [System.Diagnostics.Stopwatch]::StartNew()
 
 # Begins a step: says how long the one before took, and what this one does.
@@ -67,9 +70,18 @@ function Write-Step([string]$Text) {
 
 function Complete-Step {
     if ($script:step -gt 0) {
-        Write-Host "== $Part $($script:step) passed after $([int]$script:clock.Elapsed.TotalSeconds) s"
+        $end = "passed after $([int]$script:clock.Elapsed.TotalSeconds) s"
+        if ($script:leftOut) { $end = 'left out' }
+        Write-Host "== $Part $($script:step) $end"
     }
+    $script:leftOut = $false
     $script:clock.Restart()
+}
+
+# Says that the step that runs is not tried, and why.
+function Skip-Step([string]$Why) {
+    $script:leftOut = $true
+    Write-Host "  left out: $Why"
 }
 
 # Runs a program of ours without a window, $Seconds at most: its exit code and what it wrote. $In is what it reads from
@@ -317,9 +329,18 @@ function Get-Snapshot {
     }
 }
 
-# Runs $Run, which must change nothing: the same engine answers after it, and each file is as it was.
+# Changes a setting, so that the settings have a file that differs from those of a new lazymkv.
+function Set-Setting {
+    $wish = Join-Path $ci 'settings.json'
+    [IO.File]::WriteAllText($wish, '{"stall_timeout_s": 600}')
+    [void](Invoke-Ctl "settings set $wish")
+}
+
+# Runs $Run, which must change nothing: the same engine answers after it, and each file of the program's folder and the
+# settings are as they were.
 function Assert-Unchanged([scriptblock]$Run) {
     $files = @(Get-Snapshot)
+    $kept = Get-Sha256Of $settings
     # What $Run judges comes first, so this is no failure yet when no engine answers.
     $before = try { Get-Engine } catch { "no engine: $($_.Exception.Message)" }
     & $Run
@@ -328,7 +349,8 @@ function Assert-Unchanged([scriptblock]$Run) {
     $changed = @(Compare-Object $files @(Get-Snapshot))
     foreach ($row in $changed) { Write-Host "  $($row.SideIndicator) $($row.InputObject)" }
     if ($changed.Count -ne 0) { throw "files in $app changed: <= is how they were, => how they are" }
-    Write-Host "  the same engine answers, $after, and the $($files.Count) files are as they were"
+    if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
+    Write-Host "  the same engine answers, $after, and the $($files.Count) files and the settings are as they were"
 }
 
 # Runs Setup, which must refuse with 7 and $Sentence and change nothing.
@@ -336,9 +358,9 @@ function Assert-Refused([string]$Sentence, [string[]]$More = @()) {
     Assert-Unchanged { Assert-Said (Invoke-Setup $Setup 7 $More) $Sentence }
 }
 
-# The same for the uninstaller, with 1.
+# The same for the uninstaller, with 1. It gets /ALL, so that a refusal that deletes the user's data first is noticed.
 function Assert-NotRemoved([string]$Sentence) {
-    Assert-Unchanged { Assert-Said (Invoke-Remove 1) $Sentence }
+    Assert-Unchanged { Assert-Said (Invoke-Remove 1 @('/ALL')) $Sentence }
     Assert-Entries
 }
 
@@ -386,11 +408,14 @@ function Assert-Holds([string]$Folder, [string[]]$Wanted) {
     Write-Host "  $Folder holds $there and nothing else"
 }
 
-# The entries of Windows' store of passwords whose names begin with $Prefix. It lists names and never a password.
-function Get-Stored([string]$Prefix) {
+# Windows must have $Count stored passwords whose names begin with $Prefix. Only names are listed, never a password.
+function Assert-Stored([string]$Prefix, [int]$Count) {
     $lines = @(& cmdkey.exe /list)
     if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /list ended with $LASTEXITCODE" }
-    return $lines | Where-Object { $_.Contains("target=$Prefix") } | ForEach-Object { $_.Trim() }
+    $there = @($lines | Where-Object { $_.Contains("target=$Prefix") } | ForEach-Object { $_.Trim() })
+    foreach ($line in $there) { Write-Host "  stored: $line" }
+    if ($there.Count -ne $Count) { throw "Windows has $($there.Count) passwords named '$Prefix' and so on, not $Count" }
+    Write-Host "  Windows has $Count passwords named '$Prefix' and so on"
 }
 
 # Makes the engine busy for 21 minutes (packaging/installer/busy-job): lays the prepared job down while no engine runs,
@@ -454,7 +479,6 @@ function Assert-JobGoesOn([scriptblock]$Run) {
 }
 
 function Test-Update {
-    $settings = Join-Path $data 'settings.json'
     $last = Join-Path $data 'last-version.txt'
     $backups = Join-Path $data 'backups'
     $gone = Join-Path $app 'bin\retired-test.txt'
@@ -477,9 +501,7 @@ function Test-Update {
     Assert-Installed
 
     Write-Step 'The same version again, over a setting that was changed'
-    $wish = Join-Path $ci 'settings.json'
-    [IO.File]::WriteAllText($wish, '{"stall_timeout_s": 600}')
-    [void](Invoke-Ctl "settings set $wish")
+    Set-Setting
     $kept = Get-Sha256Of $settings
     $before = Get-EngineStart
     [void](Invoke-Setup $Setup 0)
@@ -491,7 +513,14 @@ function Test-Update {
     Write-Step 'Setup while a file of lazymkv is held open'
     $held = [IO.File]::Open((Join-Path $app 'licenses\SOURCES.txt'), 'Open', 'Read', 'None')
     try { $said = Invoke-Setup $Setup 5 } finally { $held.Dispose() }
-    Assert-Said $said 'The update did not finish. Run this file again.'
+    $unfinished = 'The update did not finish. Run this file again.'
+    Assert-Said $said $unfinished
+    # With a window the sentence is a box that waits for a click, so lazymkv has to run again before it.
+    $start = $said.IndexOf('lazymkvctl.exe setup start', [StringComparison]::Ordinal)
+    if ($start -lt 0 -or $start -gt $said.IndexOf($unfinished, [StringComparison]::Ordinal)) {
+        throw "Setup did not start lazymkv before it said: $unfinished"
+    }
+    Write-Host '  lazymkv was started before that'
     Write-Host "  $(Get-Engine)"
 
     Write-Step 'An update whose engine does not start, since it cannot make its backup'
@@ -526,11 +555,19 @@ function Test-Update {
     $other = Join-Path $unpacked "lazymkv-$version\bin\lazymkvctl.exe"
     [void](Invoke-Ctl "setup check --installed $version" 0 $other)
 
-    Write-Step 'The removal, which keeps the settings'
+    Write-Step 'The removal, which keeps the settings and the passwords'
+    # Made up, and for shares that no setting names. The self-test would send a made-up key to TMDb.
+    foreach ($share in @('films', 'shows')) {
+        [void](Invoke-Ctl "secret set share:\\made-up-server\$share" -In "made-up-user`nmade-up-password")
+    }
+    & cmdkey.exe /generic:lazymkv-theirs /user:theirs /pass:made-up-password | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /generic ended with $LASTEXITCODE" }
+    Assert-Stored 'lazymkv:' 2
     [void](Invoke-Remove 0)
     Assert-Removed $false
     if ((Get-Sha256Of $settings) -cne $kept) { throw "$settings changed" }
     Write-Host '  the settings are the same'
+    Assert-Stored 'lazymkv:' 2
 
     Write-Step 'Setup, which finds the settings again'
     [void](Invoke-Setup $Setup 0)
@@ -540,13 +577,6 @@ function Test-Update {
     Write-Host "  the setting stall_timeout_s is $seconds"
 
     Write-Step "The removal with /ALL, beside a stranger's files and password"
-    # Every value here is made up.
-    [void](Invoke-Ctl 'secret set tmdb_token' -In 'made-up-key')
-    [void](Invoke-Ctl 'secret set share:\\made-up-server\films' -In "made-up-user`nmade-up-password")
-    & cmdkey.exe /generic:lazymkv-theirs /user:theirs /pass:made-up-password | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "cmdkey.exe /generic ended with $LASTEXITCODE" }
-    $stored = @(Get-Stored 'lazymkv:')
-    if ($stored.Count -ne 2) { throw "Windows has $($stored.Count) passwords of lazymkv, not 2: $($stored -join ', ')" }
     $theirs = @((Join-Path $app 'bin\theirs.txt'), (Join-Path $data 'theirs.txt'))
     foreach ($file in $theirs) { [IO.File]::WriteAllText($file, 'a file of somebody else') }
     Set-Owner $theirs[1]
@@ -554,10 +584,9 @@ function Test-Update {
     Assert-NothingLeft @($appData)
     Assert-Holds $app @('bin', 'bin\theirs.txt')
     Assert-Holds $data @('theirs.txt')
-    $stored = @(Get-Stored 'lazymkv:')
-    if ($stored.Count -ne 0) { throw "Windows still has passwords of lazymkv: $($stored -join ', ')" }
-    if (@(Get-Stored 'lazymkv-theirs').Count -ne 1) { throw "cmdkey.exe does not list the stranger's password" }
-    Write-Host "  the two passwords of lazymkv are gone, and the stranger's is there"
+    Assert-Stored 'lazymkv:' 0
+    # So the list is one that was read, and not empty for another reason.
+    Assert-Stored 'lazymkv-theirs' 1
 
     Write-Step "Setup, which leaves the stranger's files alone"
     [void](Invoke-Setup $Setup 0)
@@ -571,8 +600,9 @@ function Test-Update {
 }
 
 function Test-Refused {
-    Write-Step 'Setup'
+    Write-Step 'Setup, and a setting that is changed'
     [void](Invoke-Setup $Setup 0)
+    Set-Setting
 
     Write-Step 'Setup with another folder'
     $elsewhere = Join-Path $ci 'elsewhere'
@@ -587,7 +617,7 @@ function Test-Refused {
 
     Write-Step 'Setup after a newer version was here'
     if ($version -ceq '0.0.0') {
-        Write-Host '  left out: a build with the version 0.0.0 refuses no version (TS-R18)'
+        Skip-Step 'a build with the version 0.0.0 refuses no version (TS-R18)'
     } else {
         $last = Join-Path $data 'last-version.txt'
         $noted = [IO.File]::ReadAllText($last)
