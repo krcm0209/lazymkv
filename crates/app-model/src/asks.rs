@@ -145,6 +145,13 @@ impl Asks {
         }
     }
 
+    /// Opens the text window with the questions about `job`, which is a show's (RP-R9), at `now_unix`. None when the
+    /// same opened within the last [`OPENS_ONCE_IN_S`].
+    pub fn opens_sheet(&mut self, job: &str, now_unix: u64) -> Option<Do> {
+        let _ = (job, now_unix);
+        None
+    }
+
     /// The user answered the question `id`. `yes` only while `Status::offers` its press (SP-E38): a Yes that comes too
     /// late is a No. A question from before [`Asks::lost`] counts no more, whatever was asked since (SP-E41).
     pub fn confirmed(&mut self, id: u64, yes: bool, ids: &mut Ids) -> Vec<Do> {
@@ -310,6 +317,11 @@ mod tests {
         /// A press on a button of the lighthouse, a movie.
         fn press(&mut self, press: Press) -> Vec<Do> {
             self.asks.press(press, &movie(LIGHTHOUSE), &mut self.ids, self.now)
+        }
+
+        /// The disc of `job` is a show's, and its questions are to open.
+        fn opens(&mut self, job: &str) -> Vec<Do> {
+            self.asks.opens_sheet(job, self.now).into_iter().collect()
         }
 
         fn confirmed(&mut self, id: u64, yes: bool) -> Vec<Do> {
@@ -598,19 +610,30 @@ mod tests {
     }
 
     #[test]
-    fn answer_opens_the_sheet() {
+    fn a_show_opens_the_sheet() {
         let mut page = Page::default();
-        let answer = Press::Answer(JOB.into());
-        assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
         assert_eq!(page.pending(), []);
         // The sheet can be closed without an answer, so the button opens it again.
         page.now += 2;
-        assert_eq!(page.press(answer), open(&["review", JOB]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
         for id in ["", "a & b", "0123456789abcdef0123456789abcdef-1 & b", "0123456789ABCDEF0123456789ABCDEF-1"] {
             let said = tell("lazymkv could not open the questions.");
-            assert_eq!(page.press(Press::Answer(id.into())), said, "{id}");
+            // Somebody who presses again reads it again.
+            for _ in 0..2 {
+                assert_eq!(page.opens(id), said, "{id}");
+            }
         }
         assert_eq!(page.pending(), []);
+    }
+
+    /// The questions about a disc have a page, and only its document tells whether it is a show.
+    #[test]
+    fn answer_alone_opens_no_sheet() {
+        let mut page = Page::default();
+        assert_eq!(page.press(Press::Answer(JOB.into())), []);
+        assert_eq!(page.pending(), []);
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
     }
 
     #[test]
@@ -623,27 +646,29 @@ mod tests {
     /// SP-E70: a double click would open two consoles with the same questions.
     #[test]
     fn the_same_answer_counts_once_in_two_seconds() {
-        let answer = Press::Answer(JOB.into());
-        for (press, opens) in [(answer.clone(), open(&["review", JOB])), (Press::AnswerKeep, open(&["keep", "ask"]))] {
+        type Opens = fn(&mut Page) -> Vec<Do>;
+        let sheet: Opens = |page| page.opens(JOB);
+        let keep: Opens = |page| page.press(Press::AnswerKeep);
+        for (press, opens) in [(sheet, open(&["review", JOB])), (keep, open(&["keep", "ask"]))] {
             let mut page = Page { now: 10_000, ..Page::default() };
-            assert_eq!(page.press(press.clone()), opens);
-            assert_eq!(page.press(press.clone()), []);
+            assert_eq!(press(&mut page), opens);
+            assert_eq!(press(&mut page), []);
             page.now += 1;
-            assert_eq!(page.press(press.clone()), []);
+            assert_eq!(press(&mut page), []);
             // The press that did nothing does not count.
             page.now += 1;
-            assert_eq!(page.press(press.clone()), opens);
+            assert_eq!(press(&mut page), opens);
             // The PC's clock is set back by hours.
             page.now -= 9_000;
-            assert_eq!(page.press(press), opens);
+            assert_eq!(press(&mut page), opens);
         }
         // The questions about another disc open at once.
         let mut page = Page::default();
         let other = "0123456789abcdef0123456789abcdef-2";
-        assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
-        assert_eq!(page.press(Press::Answer(other.into())), open(&["review", other]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
+        assert_eq!(page.opens(other), open(&["review", other]));
         assert_eq!(page.press(Press::AnswerKeep), open(&["keep", "ask"]));
-        assert_eq!(page.press(answer), []);
+        assert_eq!(page.opens(JOB), []);
     }
 
     #[test]

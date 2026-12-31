@@ -26,7 +26,7 @@ use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words::{self, filled, review as text};
 use lazymkv_ui::parts::SCROLLBAR;
-use lazymkv_ui::{MainPage, Skin};
+use lazymkv_ui::{MainPage, Skin, open_window};
 
 #[path = "support/app.rs"]
 mod app;
@@ -1123,6 +1123,67 @@ fn the_bar_tells_which_page_is_shown(cx: &mut TestAppContext) {
     opened.cx.update(|window, cx| main.update(cx, |main, cx| main.lead_to("no such job", window, cx)));
     assert_eq!(told.pages.take(), [Page::Review, Page::Status]);
     assert!(told.did.borrow().is_empty());
+}
+
+/// A click on a message opens the page wherever the window is. The focus goes to its sign (RP-R14).
+#[gpui_kit::test]
+fn a_message_opens_the_page_from_every_other(cx: &mut TestAppContext) {
+    start(cx);
+    let asks = state("which_movie");
+    type Before = fn(&mut Opened);
+    let befores: [(&str, Before); 3] = [
+        ("the status page", |_| ()),
+        ("Help", |opened| opened.click_in_the_bar(words::PAGE_HELP)),
+        ("another disc's page", |opened| {
+            opened.shows(Some(state("which_movie_alone")));
+            opened.turns_to(Page::Review);
+        }),
+    ];
+    for (name, before) in befores {
+        let mut opened = Opened::new(cx, HIGH, Skin::new(look(None), 100));
+        before(&mut opened);
+        press(&mut opened.cx, "tab");
+        // The app turns the page and gives it what stands on it in one go.
+        let clicks = |opened: &mut Opened| {
+            let (main, asks) = (opened.main.clone(), asks.clone());
+            opened.cx.update(|window, cx| {
+                main.update(cx, |main, cx| {
+                    main.show_page(Page::Review, window, cx);
+                    main.show_review(Some(asks), cx);
+                });
+            });
+            draw(&mut opened.cx);
+        };
+        clicks(&mut opened);
+        assert_eq!(opened.focus(), part_of("Group", &asks.reads, ""), "{name}");
+        assert!(opened.is_at_the_top(), "{name}");
+        // Another click on it changes nothing for somebody who is at an answer.
+        opened.click("The Kettles");
+        opened.told.pages.take();
+        clicks(&mut opened);
+        assert_eq!(opened.at_focus(), ("RadioButton".to_owned(), "The Kettles".to_owned()), "{name}");
+        assert_eq!(opened.told.pages.take(), [], "{name}");
+    }
+}
+
+/// There was no window when the message was clicked.
+#[gpui_kit::test]
+async fn a_window_that_was_just_made_opens_at_the_page_about_a_disc(cx: &mut TestAppContext) {
+    start(cx);
+    cx.set_global(Skin::new(look(None), 100));
+    let opened = cx.update(|cx| open_window(status(), |_| (), |_| (), |_| (), cx)).await;
+    let (window, main) = opened.expect("the window opens");
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let asks = state("which_movie");
+    let page = asks.clone();
+    cx.update(|window, cx| {
+        main.update(cx, |main, cx| {
+            main.show_page(Page::Review, window, cx);
+            main.show_review(Some(page), cx);
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(has_focus(&mut cx), part_of("Group", &asks.reads, ""));
 }
 
 /// The click on a message can come when its job is gone. What had the focus is gone with the page about the disc then.

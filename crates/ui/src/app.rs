@@ -455,15 +455,12 @@ impl Running {
                     }
                 }
                 Command::LeadTo(job) => {
-                    if let Some((window, page)) = &self.window {
+                    if let Some((_, page)) = self.window() {
                         // The page may be older than the message, and only the newest one tells where the job is.
                         self.connection.show(page, cx);
                         // A key that the page does not have shows it from its top.
                         let key = self.connection.key_of(&job).unwrap_or(job);
-                        // Errors mean the same as above.
-                        let _ = window.update(cx, |_, window, cx| {
-                            page.update(cx, |page, cx| page.lead_to(&key, window, cx))
-                        });
+                        lead_to(&key, self.window(), cx);
                     }
                 }
                 Command::AskClose => threads::ask_close(&self.sender),
@@ -615,6 +612,14 @@ fn show_page(page: Page, window: Option<&AppWindow>, sender: &Sender<Happened>, 
     if !is_shown && page == Page::Review {
         // Nobody sees the disc's page, so its conversation is not to go on as if somebody did.
         put(sender, Happened::Session(session::Event::PageShown(Page::Status)));
+    }
+}
+
+/// Shows the status page at what it has under `key`, for a click on the message about that disc.
+fn lead_to(key: &str, window: Option<&AppWindow>, cx: &mut App) {
+    if let Some((window, main)) = window {
+        // An error means that it was closed in this moment, which the channel tells of next.
+        let _ = window.update(cx, |_, window, cx| main.update(cx, |main, cx| main.lead_to(key, window, cx)));
     }
 }
 
@@ -978,6 +983,44 @@ mod tests {
             cx.update(|cx| show_page(Page::Status, window, &sender, cx));
             assert_eq!(page_told(&happened), None);
         }
+    }
+
+    /// The click on a message about a disc, once the session has said which page is to be shown.
+    #[gpui_kit::test]
+    async fn a_message_leads_to_the_page_of_its_disc_or_to_its_entry(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        let (_, status) = samples().into_iter().find(|(name, _)| *name == "waiting").expect("the made-up state");
+        let entries = status.cards.iter().find_map(|card| match &card.body {
+            lazymkv_app_model::status::Body::Entries { entries, .. } => entries.first(),
+            _ => None,
+        });
+        let key = entries.expect("a disc that waits").key.clone();
+        let asks = Rehearsal::of("kettles").page();
+        let clicks = |before, opens| {
+            cx.update(|cx| show_page(before, Some(&window), &sender, cx));
+            while page_told(&happened).is_some() {}
+            cx.update(|cx| {
+                show_page(opens, Some(&window), &sender, cx);
+                let shows = window.1.update(cx, |main, cx| {
+                    main.show_status(status.clone(), cx);
+                    main.show_review(asks.clone().filter(|_| opens == Page::Review), cx);
+                });
+                shows.expect("the window is there");
+                lead_to(&key, Some(&window), cx);
+            });
+            let told = (page_told(&happened), page_told(&happened));
+            (cx.update(|cx| page_shown(Some(&window), cx)), told)
+        };
+        // It asks something, and its page stays open. Else the status page has it.
+        for opens in [Page::Review, Page::Status] {
+            for before in [Page::Status, Page::Help, Page::Review] {
+                let told = (before != opens).then_some(opens);
+                assert_eq!(clicks(before, opens), (Some(opens), (told, None)), "{before:?}, {opens:?}");
+            }
+        }
+        cx.update(|cx| lead_to(&key, None, cx));
+        assert!(happened.is_empty());
     }
 
     /// The word of the status page comes when a message has opened a disc's page already.
