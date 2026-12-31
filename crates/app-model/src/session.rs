@@ -425,7 +425,7 @@ impl Session {
             Did::Pressed { press, .. } if !self.review(&NoTime).is_some_and(|page| page.offers(press)) => {
                 return Vec::new();
             }
-            Did::Opened { job, field, went } => self.starts.ended(job, field, *went, now_unix),
+            Did::Opened { id, went, .. } if !self.starts.ended(*id, *went, now_unix) => return Vec::new(),
             _ => {}
         }
         let mut wants = self.reviews.on(did, &mut self.ids);
@@ -701,6 +701,7 @@ mod tests {
         fn opens(&mut self, doc: &ReviewDoc) {
             let commands = self.on(Event::OpenReview(doc.job.clone()));
             let [Command::ShowPage(Page::Review), request] = &commands[..] else { panic!("{commands:?}") };
+            assert_eq!(self.on(Event::PageShown(Page::Review)), []);
             let (id, asked) = sent(request);
             assert!(matches!(asked, Request::Review { job, .. } if job == doc.job));
             assert_eq!(self.came(answer(id, Ok(json!(doc)))), []);
@@ -1886,24 +1887,39 @@ mod tests {
         let said = news(&before, &now, "").expect("somebody who does not see it hears it");
         assert!(said.starts_with("Thank you. lazymkv goes on with Seven Quiet Kettles."), "{said}");
         assert_eq!(news(&now, &now, &said), None);
-        // Any press on the page takes it away, also one on a button that is gone.
-        for press in [check(), stop()] {
-            let mut app = App::reviewing(&docs);
-            app.answers();
-            app.on(Event::Pressed(press));
-            assert_eq!(app.page().banner, None);
-        }
-
         // "Answer the next one", which is an "Answer" like the one in the list.
         let next = Press::Answer(OTHER.into());
         assert!(now.offers(&next));
         let sheet = Command::Do(Do::Open(vec!["review".into(), OTHER.into()]));
         assert_eq!(app.on(Event::Pressed(next)), [sheet]);
-        assert_eq!(app.page().banner, None);
-        let mut app = App::reviewing(&docs);
-        app.answers();
         app.opens(&docs[1]);
         assert_eq!((app.review().map(|page| page.job), app.page().banner), (Some(OTHER.into()), None));
+    }
+
+    /// RP-E56. All that stands below the line would jump up under the mouse of whoever presses something there.
+    #[test]
+    fn the_thanks_stay_while_the_status_page_is_shown() {
+        let docs = [document("nothing-asked"), two_discs()[1].clone()];
+        let mut app = App::reviewing(&docs);
+        app.answers();
+        // A button of the page, and one that is gone.
+        for press in [check(), stop()] {
+            app.on(Event::Pressed(press));
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        // A message about the disc that was just answered leads to this very page.
+        app.job(JobSummary { answered: true, ..held(&docs[0]) });
+        for job in [&docs[0].job, "gone"] {
+            assert_eq!(app.on(Event::OpenReview(job.to_string())), [Command::ShowPage(Page::Status)], "{job}");
+            assert_eq!(app.page().banner, thanks(the_other()));
+        }
+        // What becomes of the next disc takes its place.
+        app.opens(&docs[1]);
+        assert_eq!(app.page().banner, None);
+        let deleted = JobSummary { state: State::Discarded, ..held(&docs[1]) };
+        assert_eq!(app.job(deleted), [Command::ShowPage(Page::Status)]);
+        let banner = app.page().banner.expect("what became of it");
+        assert!(banner.text.ends_with(" is deleted.") && banner.next.is_none(), "{banner:?}");
     }
 
     /// The disc that is offered can be answered elsewhere, and nothing is known of it without the engine.
@@ -2078,47 +2094,80 @@ mod tests {
         assert_eq!(app.on(Event::Review(Did::Pressed { page, press: looks(&there) })), []);
     }
 
+    /// The group of the open question that has the first video to be played.
+    fn to_play(app: &App) -> review::Group {
+        match app.review().expect("the page is open").body {
+            review::Body::Question(asked) => {
+                let mut groups = asked.open.into_iter().filter(|group| group.play.is_some());
+                groups.next().expect("a video that can be played")
+            }
+            other => panic!("the question, not {other:?}"),
+        }
+    }
+
+    /// Plays that video in this second after nine, or shows its folder. Gives the number of what is started.
+    fn starts(app: &mut App, second: u64, in_folder: bool) -> Option<u64> {
+        let group = to_play(app);
+        let (field, play) = (group.field, group.play.expect("it can be played"));
+        let press = match in_folder {
+            true => review::Press::ShowFolder { field, path: play.path.expect("Play was pressed") },
+            false => review::Press::Play { field, video: play.video },
+        };
+        app.now = at(21, 0) + second;
+        match (&app.does(press)[..], in_folder) {
+            ([Command::Review(Wants::ShowInFolder { id, .. })], true) => Some(*id),
+            ([Command::Review(Wants::OpenVideo { id, .. })], false) => Some(*id),
+            ([], _) => None,
+            (other, _) => panic!("{other:?}"),
+        }
+    }
+
+    /// The app hears what became of the start `id`. Gives what the page says at the video then.
+    fn hears_of(app: &mut App, second: u64, id: u64, went: bool) -> Option<String> {
+        app.now = at(21, 0) + second;
+        let (job, field) = (app.review().expect("the page is open").job, to_play(app).field);
+        assert_eq!(app.on(Event::Review(Did::Opened { id, job, field, went })), []);
+        to_play(app).problem
+    }
+
+    const DID_NOT_GO: Option<&str> = Some(crate::words::review::VIDEO_NOT_OPENED);
+
     /// RP-E50. A press that comes too soon still leaves the line with the path on the page.
     #[test]
     fn a_second_press_of_play_starts_no_second_player() {
-        let doc = document("kettles");
-        let mut app = App::reviewing(std::slice::from_ref(&doc));
-        let line = |app: &App| match app.review().expect("the page is open").body {
-            review::Body::Question(asked) => {
-                let mut lines = asked.open.into_iter().filter_map(|group| Some((group.field, group.play?)));
-                lines.next().expect("a video that can be played")
-            }
-            other => panic!("the question, not {other:?}"),
-        };
-        let (field, video) = (line(&app).0, line(&app).1.video);
-        let play = review::Press::Play { field: field.clone(), video };
-        let opened = |went| Event::Review(Did::Opened { job: doc.job.clone(), field: field.clone(), went });
-        // What there is to do after a press of Play, or after `event`, at this second.
-        let mut in_second = |second: u64, event: Option<Event>| {
-            app.now = at(21, 0) + second - 1;
-            match event {
-                Some(event) => app.on(event),
-                None => app.does(play.clone()),
-            }
-        };
-        let plays = |commands: Vec<Command>| match &commands[..] {
-            [Command::Review(Wants::OpenVideo { .. })] => true,
-            [] => false,
-            other => panic!("{other:?}"),
-        };
-        assert!(plays(in_second(1, None)));
+        let mut app = App::reviewing(&[document("kettles")]);
+        let id = starts(&mut app, 1, false).expect("the first press plays it");
         // The share sleeps, so nothing is there for a while.
-        assert!(!plays(in_second(20, None)));
-        assert!(!plays(in_second(30, Some(opened(true)))));
-        assert!(!plays(in_second(31, None)));
-        assert!(plays(in_second(32, None)));
+        assert_eq!(starts(&mut app, 20, false), None);
+        assert_eq!(hears_of(&mut app, 30, id, true), None);
+        assert_eq!([31, 32].map(|second| starts(&mut app, second, false)), [None, None]);
+        let id = starts(&mut app, 33, false).expect("two seconds are over");
         // One that did not go is tried again at once.
-        assert!(!plays(in_second(32, Some(opened(false)))));
-        assert!(plays(in_second(32, None)));
-        let path = line(&app).1.path.expect("Play was pressed");
-        let folder = review::Press::ShowFolder { field: field.clone(), path: path.clone() };
-        let shows = Command::Review(Wants::ShowInFolder { job: doc.job.clone(), field, path });
-        assert_eq!((app.does(folder.clone()), app.does(folder)), (vec![shows], Vec::new()));
+        assert_eq!(hears_of(&mut app, 33, id, false).as_deref(), DID_NOT_GO);
+        assert!(starts(&mut app, 33, false).is_some());
+        // The folder is another button. Its answer is its own, also where it comes first.
+        let folder = starts(&mut app, 34, true).expect("the folder");
+        assert_eq!(starts(&mut app, 34, true), None);
+        assert_eq!(hears_of(&mut app, 34, folder, false).as_deref(), DID_NOT_GO);
+        assert_eq!(starts(&mut app, 34, false), None);
+        assert!(starts(&mut app, 34, true).is_some());
+        assert!(to_play(&app).play.is_some_and(|play| play.path.is_some()));
+    }
+
+    /// Windows can hold the look at a file on a share that is gone for minutes.
+    #[test]
+    fn a_start_that_hangs_can_be_tried_again() {
+        let mut app = App::reviewing(&[document("kettles")]);
+        let first = starts(&mut app, 0, false).expect("the first press plays it");
+        assert_eq!(starts(&mut app, 59, false), None);
+        let second = starts(&mut app, 60, false).expect("a minute is over");
+        // The share is back, and only then the first look fails. The page waits for the second one.
+        assert_eq!(hears_of(&mut app, 61, first, false), None);
+        assert_eq!(starts(&mut app, 61, false), None);
+        assert_eq!(hears_of(&mut app, 62, second, true), None);
+        // Whoever did not press again still hears of the first one.
+        let only = starts(&mut app, 70, false).expect("it plays once more");
+        assert_eq!(hears_of(&mut app, 200, only, false).as_deref(), DID_NOT_GO);
     }
 
     /// The engine is gone, and somebody clicks on a message of its last minute.

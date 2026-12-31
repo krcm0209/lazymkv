@@ -622,22 +622,31 @@ fn show_page(page: Page, window: Option<&AppWindow>, sender: &Sender<Happened>, 
 struct Outside {
     explorer: fn(&str, InExplorer) -> Result<(), UserStartError>,
     browser: fn(String),
+    /// Whether the clipboard has the text now.
+    clipboard: fn(String, &App) -> bool,
 }
 
-const WINDOWS: Outside = Outside { explorer: win::start_explorer, browser: threads::open_address };
+const WINDOWS: Outside = Outside { explorer: win::start_explorer, browser: threads::open_address, clipboard: copy };
+
+/// Copies `text`. For now nobody looks whether it is there.
+fn copy(text: String, cx: &App) -> bool {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    true
+}
 
 /// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
 /// whether it went where the page says so.
 fn fulfill(wants: Wants, outside: &Outside, sender: &Sender<Happened>, cx: &App) {
     let explorer = outside.explorer;
-    let starts = |how, job: String, field: String, path: String| {
-        let opened = |went| Did::Opened { job: job.clone(), field: field.clone(), went };
+    let starts = |how, id, job: String, field: String, path: String| {
+        let opened = |went| Did::Opened { id, job: job.clone(), field: field.clone(), went };
         threads::start_video(move || explorer(&path, how), opened, sender);
     };
     match wants {
-        Wants::OpenVideo { job, field, path } => starts(InExplorer::Open, job, field, path),
-        Wants::ShowInFolder { job, field, path } => starts(InExplorer::ShowInFolder, job, field, path),
-        Wants::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+        Wants::OpenVideo { id, job, field, path } => starts(InExplorer::Open, id, job, field, path),
+        Wants::ShowInFolder { id, job, field, path } => starts(InExplorer::ShowInFolder, id, job, field, path),
+        // Nobody is told for now.
+        Wants::CopyText { text, .. } => drop((outside.clipboard)(text, cx)),
         Wants::LookUp(address) => (outside.browser)(address),
         // It leads to the set-up's folder step, which is not there yet (RP-R23).
         Wants::ToFolders => {}
@@ -835,7 +844,7 @@ mod tests {
         }
     }
 
-    /// Nothing is started by this test: Explorer and the browser are its own.
+    /// Nothing leaves this test: Explorer, the browser and the clipboard are its own.
     #[gpui_kit::test]
     fn each_want_is_carried_out_or_answered(cx: &mut TestAppContext) {
         static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -848,31 +857,38 @@ mod tests {
                 if how == InExplorer::Open { Ok(()) } else { Err(UserStartError::NoDesktop) }
             },
             browser: asks,
+            clipboard: |text, _| {
+                let has_it = text == "a text";
+                asks(text);
+                has_it
+            },
         };
         let (sender, happened) = async_channel::unbounded();
         let (job, field) = (|| "job-1".to_owned(), || "a track".to_owned());
-        let play = Wants::OpenVideo { job: job(), field: field(), path: r"D:\a.mkv".into() };
-        let show = Wants::ShowInFolder { job: job(), field: field(), path: r"D:\b.mkv".into() };
-        for (wants, went) in [(play, true), (show, false)] {
+        let play = Wants::OpenVideo { id: 1, job: job(), field: field(), path: r"D:\a.mkv".into() };
+        let show = Wants::ShowInFolder { id: 2, job: job(), field: field(), path: r"D:\b.mkv".into() };
+        for (wants, id, went) in [(play, 1, true), (show, 2, false)] {
             cx.update(|cx| fulfill(wants, &TEST, &sender, cx));
             let did = told(&happened).expect("an answer");
-            assert!(did == Did::Opened { job: job(), field: field(), went }, "{went}: {did:?}");
+            assert!(did == Did::Opened { id, job: job(), field: field(), went }, "{id}: {did:?}");
         }
-        // The set-up has no page yet, and the others say nothing.
-        for wants in [Wants::CopyText("a text".into()), Wants::LookUp("https://a.b/c".into()), Wants::ToFolders] {
+        let copies = |text: &str| Wants::CopyText { page: 3, field: field(), text: text.into() };
+        cx.update(|cx| fulfill(copies("a text"), &TEST, &sender, cx));
+        assert!(told(&happened) == Some(Did::Copied { page: 3, field: field() }));
+        // The set-up has no page yet, and the browser says nothing.
+        for wants in [copies("not taken"), Wants::LookUp("https://a.b/c".into()), Wants::ToFolders] {
             cx.update(|cx| fulfill(wants, &TEST, &sender, cx));
             assert!(happened.is_empty());
         }
         let asked = mem::take(&mut *ASKED.lock().unwrap());
-        assert_eq!(asked, [r"Open D:\a.mkv", r"ShowInFolder D:\b.mkv", "https://a.b/c"]);
-        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("a text"));
+        assert_eq!(asked, [r"Open D:\a.mkv", r"ShowInFolder D:\b.mkv", "a text", "not taken", "https://a.b/c"]);
         // The app's own Explorer refuses what is no video's path before it starts anything. The page hears of that too.
         let path = || "https://a.b/c.mkv".to_owned();
-        let play = Wants::OpenVideo { job: job(), field: field(), path: path() };
-        let show = Wants::ShowInFolder { job: job(), field: field(), path: path() };
-        for wants in [play, show] {
+        let play = Wants::OpenVideo { id: 4, job: job(), field: field(), path: path() };
+        let show = Wants::ShowInFolder { id: 5, job: job(), field: field(), path: path() };
+        for (wants, id) in [(play, 4), (show, 5)] {
             cx.update(|cx| fulfill(wants, &WINDOWS, &sender, cx));
-            assert!(told(&happened) == Some(Did::Opened { job: job(), field: field(), went: false }));
+            assert!(told(&happened) == Some(Did::Opened { id, job: job(), field: field(), went: false }), "{id}");
         }
     }
 
@@ -898,16 +914,25 @@ mod tests {
 
     #[gpui_kit::test]
     fn copy_says_copied(cx: &mut TestAppContext) {
+        // Another program has the clipboard open.
+        const HELD: Outside = Outside { clipboard: |_, _| false, ..WINDOWS };
         let mut played = Rehearsal::of("kettles");
-        let (sender, _happened) = async_channel::unbounded();
+        let (sender, happened) = async_channel::unbounded();
         let (field, path, _) = plays(&mut played);
-        let mut wants = played.press(Press::CopyPath { field: field.clone(), path: path.clone() });
-        let copy = wants.pop().filter(|_| wants.is_empty()).expect("one thing to do");
-        cx.update(|cx| fulfill(copy, &WINDOWS, &sender, cx));
-        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(path));
-        for group in groups(&played) {
-            assert_eq!(group.play.is_some_and(|play| play.copied), group.field == field, "{}", group.name);
+        for (outside, is_there) in [(&HELD, false), (&WINDOWS, true), (&HELD, false)] {
+            let mut wants = played.press(Press::CopyPath { field: field.clone(), path: path.clone() });
+            let copy = wants.pop().filter(|_| wants.is_empty()).expect("one thing to do");
+            cx.update(|cx| fulfill(copy, outside, &sender, cx));
+            assert_eq!(happened.is_empty(), !is_there);
+            if is_there {
+                assert!(played.does(told(&happened).expect("the word of the clipboard")).is_empty());
+            }
+            for group in groups(&played) {
+                let says = group.play.is_some_and(|play| play.copied);
+                assert_eq!(says, is_there && group.field == field, "{}", group.name);
+            }
         }
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(path));
     }
 
     /// The app's window with the status page in it. What it says of its pages goes to `sender`.

@@ -91,8 +91,10 @@ pub enum Did {
     Pressed { page: u64, press: Press },
     /// The whole text that now stands in a field: that of a video's version, or the search.
     Typed { page: u64, field: String, text: String },
-    /// What became of a [`Wants::OpenVideo`] or a [`Wants::ShowInFolder`], with its job and its field.
-    Opened { job: String, field: String, went: bool },
+    /// What became of a [`Wants::OpenVideo`] or a [`Wants::ShowInFolder`], with its number, its job and its field.
+    Opened { id: u64, job: String, field: String, went: bool },
+    /// The clipboard has the text of a [`Wants::CopyText`], with the page and the field of that.
+    Copied { page: u64, field: String },
 }
 
 /// What has to be done.
@@ -102,11 +104,12 @@ pub enum Wants {
     Send { id: u64, kind: &'static str, payload: Value },
     /// The text window for this job, which asks about a show.
     OpenSheet(String),
-    /// Plays the video at `path`. `job` and `field` are for [`Did::Opened`].
-    OpenVideo { job: String, field: String, path: String },
+    /// Plays the video at `path`. The rest is for [`Did::Opened`]. No other start and no request has the number `id`.
+    OpenVideo { id: u64, job: String, field: String, path: String },
     /// The same for showing it in its folder.
-    ShowInFolder { job: String, field: String, path: String },
-    CopyText(String),
+    ShowInFolder { id: u64, job: String, field: String, path: String },
+    /// Copies `text`. The rest is for [`Did::Copied`], which comes only once the clipboard has it.
+    CopyText { page: u64, field: String, text: String },
     /// Opens this address in the browser.
     LookUp(String),
     /// Opens the folder step of the set-up.
@@ -193,8 +196,7 @@ struct Talk {
     settled: Option<String>,
     problems: Vec<(String, String)>,
     played: BTreeSet<String>,
-    /// The path that was just copied, after its field (`View.copied`).
-    copied: Option<(String, String)>,
+    copied: Option<Copied>,
     unfolded: bool,
     /// What a new document brought. It is said until the next press on a page that says it, whatever comes after it.
     news: Option<News>,
@@ -257,6 +259,14 @@ enum What {
     },
     /// The field of the file.
     Replace(String),
+}
+
+/// The path that was to be copied last, and the field where that was pressed.
+struct Copied {
+    field: String,
+    path: String,
+    /// The page says that it was copied.
+    is_there: bool,
 }
 
 /// Where a press wants to go.
@@ -392,9 +402,16 @@ impl Reviews {
     /// What the user did.
     pub fn on(&mut self, did: Did, ids: &mut Ids) -> Vec<Wants> {
         let (page, press) = match did {
-            Did::Opened { job, field, went } => {
+            Did::Opened { job, field, went, .. } => {
                 if let Some(talk) = self.talks.get_mut(&job) {
                     talk.opened(&field, went);
+                }
+                return Vec::new();
+            }
+            Did::Copied { page, field } => {
+                let talk = self.shown.as_ref().and_then(|job| self.talks.get_mut(job));
+                if let Some(talk) = talk.filter(|talk| talk.was_here(page)) {
+                    talk.has_copied(&field);
                 }
                 return Vec::new();
             }
@@ -631,6 +648,7 @@ impl fmt::Debug for Did {
             }
             Did::Typed { page, .. } => write!(f, "Typed(on page {page})"),
             Did::Opened { went, .. } => f.debug_struct("Opened").field("went", went).finish_non_exhaustive(),
+            Did::Copied { page, .. } => write!(f, "Copied(on page {page})"),
         }
     }
 }
@@ -644,7 +662,7 @@ impl fmt::Debug for Wants {
             Wants::OpenSheet(_) => "OpenSheet",
             Wants::OpenVideo { .. } => "OpenVideo",
             Wants::ShowInFolder { .. } => "ShowInFolder",
-            Wants::CopyText(_) => "CopyText",
+            Wants::CopyText { .. } => "CopyText",
             Wants::LookUp(_) => "LookUp",
             Wants::ToFolders => "ToFolders",
             Wants::Leave(_) => "Leave",

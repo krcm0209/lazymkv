@@ -288,7 +288,7 @@ mod tests {
         let field = "t01-00801 sub 9".to_string();
         assert_eq!(window.press(Press::Play { field: field.clone(), video: "t01-00801".to_string() }), "stays");
         let job = window.played.page().unwrap().job;
-        window.played.does(Did::Opened { job, field, went: false });
+        window.played.does(Did::Opened { id: 0, job, field, went: false });
         assert_eq!(window.shows(), "stays", "Windows found no player");
         window.played.is_cut_off();
         assert_eq!(window.shows(), "stays");

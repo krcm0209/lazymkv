@@ -8,7 +8,7 @@ use lazymkv_core::review_words;
 
 use super::gate::says;
 use super::page::NoClock;
-use super::{Comes, End, Goal, Out, Talk, Wants, What};
+use super::{Comes, Copied, End, Goal, Out, Talk, Wants, What};
 use crate::review::movie::{address, word_of, SEARCH};
 use crate::review::versions::name_in;
 use crate::review::{choice_of, chosen, given, list, path_of, typed_version, Group, Press, Step};
@@ -77,17 +77,17 @@ impl Talk {
                 None
             }
             Press::Play { field, video } => {
-                out.wants.extend(self.plays(field, &video));
+                self.plays(field, &video, out);
                 None
             }
             Press::CopyPath { field, path } if self.has_path(&path) => {
-                self.copied = Some((field, path.clone()));
-                out.wants.push(Wants::CopyText(path));
+                self.copied = Some(Copied { field: field.clone(), path: path.clone(), is_there: true });
+                out.wants.push(Wants::CopyText { page: self.number(), field, text: path });
                 None
             }
             Press::ShowFolder { field, path } if self.has_path(&path) => {
                 self.tries_to_open(&field);
-                out.wants.push(Wants::ShowInFolder { job: self.job.clone(), field, path });
+                out.wants.push(Wants::ShowInFolder { id: out.ids.next(), job: self.job.clone(), field, path });
                 None
             }
             Press::LookUp(address) => {
@@ -307,17 +307,22 @@ impl Talk {
 
     // ---- Play ----
 
-    fn plays(&mut self, field: String, video: &str) -> Option<Wants> {
+    fn plays(&mut self, field: String, video: &str, out: &mut Out) {
         let plays_it = |group: &Group| group.play.as_ref().is_some_and(|play| play.video == video);
         if !self.groups().iter().any(|group| group.field == field && plays_it(group)) {
-            return None;
+            return;
         }
-        let path = self.flow.as_ref()?.doc().titles.iter().find(|title| title.key == video).and_then(path_of)?;
+        let mut titles = self.flow.iter().flat_map(|flow| &flow.doc().titles);
+        let Some(path) = titles.find(|title| title.key == video).and_then(path_of) else { return };
         self.copied = None;
         self.tries_to_open(&field);
         self.played.insert(field.clone());
-        Some(Wants::OpenVideo { job: self.job.clone(), field, path })
+        out.wants.push(Wants::OpenVideo { id: out.ids.next(), job: self.job.clone(), field, path });
     }
+
+    /// The clipboard has what was to be copied at `field` last. After another press in between there is no such text.
+    /// For now the page says so before that.
+    pub(super) fn has_copied(&mut self, _field: &str) {}
 
     /// What was said at `field` of the last try to open its file is not true any more.
     fn tries_to_open(&mut self, field: &str) {

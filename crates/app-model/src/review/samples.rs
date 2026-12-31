@@ -19,7 +19,7 @@ use lazymkv_core::review_flow::{By, Flow, Question};
 #[cfg(test)]
 use super::last::{last, Last};
 use super::rehearsal::Rehearsal;
-use super::{Body, Did, Press, ReviewPage, Step, SEARCH};
+use super::{Body, Did, Press, ReviewPage, Step, Wants, SEARCH};
 #[cfg(test)]
 use super::{list, question, reads, sign, Asked, ListLine, View};
 #[cfg(test)]
@@ -194,12 +194,15 @@ fn tracks() -> Vec<Shown> {
         state("path_copied", "kettles", |played| {
             plays(played);
             let path = path(played);
-            played.press(Press::CopyPath { field: TRACK.to_string(), path });
+            for wants in played.press(Press::CopyPath { field: TRACK.to_string(), path }) {
+                let Wants::CopyText { page, field, .. } = wants else { panic!("the path is to be copied") };
+                played.does(Did::Copied { page, field });
+            }
         }),
         state("did_not_play", "kettles", |played| {
             plays(played);
             let job = played.page().expect("it is open").job;
-            played.does(Did::Opened { job, field: TRACK.to_string(), went: false });
+            played.does(Did::Opened { id: 0, job, field: TRACK.to_string(), went: false });
         }),
         state("many_tracks", "tracks", next),
         state("many_tracks_unfolded", "tracks", |played| {

@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn a_video_whose_thread_never_began_did_not_go() {
         let (sender, happened) = async_channel::unbounded();
-        let opened = |went| Did::Opened { job: "job-1".into(), field: "a track".into(), went };
+        let opened = |went| Did::Opened { id: 7, job: "job-1".into(), field: "a track".into(), went };
         drop(video_work(|| panic!("it is not to run"), [true, false].map(opened), &sender));
         let Ok(Happened::Session(session::Event::Review(did))) = happened.try_recv() else { panic!("no answer") };
         assert!(did == opened(false));
