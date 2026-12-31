@@ -2046,7 +2046,7 @@ mod tests {
         }
     }
 
-    /// P28: a press that comes late can be for a button that is not there any more.
+    /// RP-E3: a press that comes late can be for a button that is not there any more.
     #[test]
     fn a_press_that_the_page_does_not_have_counts_for_nothing() {
         let doc = document("unknown");

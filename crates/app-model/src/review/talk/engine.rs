@@ -167,7 +167,7 @@ impl Talk {
     }
 
     /// A later document (RP-R3). An answer that does not fit any more goes, and the page says so, but not where the
-    /// document was asked for because of the user's own answer, such as another movie (P29).
+    /// document was asked for because of the user's own answer, such as another movie (RP-E19).
     fn goes_on_with(&mut self, doc: ReviewDoc, asked: Document, out: &mut Out) -> Option<End> {
         let flow = self.flow.as_mut()?;
         // The engine counts the days that a file is kept from the moment in which it is asked, to the second.
@@ -391,7 +391,7 @@ impl Talk {
     }
 
     /// The first word of an engine after a new connection. `job` is None when it does not list the job any more. Then
-    /// nobody knows what became of it, also if the answers or the deletion were on their way (P25).
+    /// nobody knows what became of it, also if the answers or the deletion were on their way (RP-E24).
     pub(super) fn connected(&mut self, job: Option<&JobSummary>, out: &mut Out) -> Option<End> {
         let Some(job) = job else { return Some(End::NotNeeded) };
         self.line = Line::of(job);
@@ -415,7 +415,7 @@ impl Talk {
     }
 
     /// How the refusal `code` ends the conversation, if it does. `answered_already` does only where the job's line
-    /// agrees (P26): the engine tells of the job before it replies, and an end would throw the answers away.
+    /// agrees (RP-E25): the engine tells of the job before it replies, and an end would throw the answers away.
     fn ends_by(&self, code: Option<RefusalCode>) -> Option<End> {
         match code? {
             RefusalCode::AnsweredAlready => self.line.end(),

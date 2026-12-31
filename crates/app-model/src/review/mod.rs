@@ -52,7 +52,7 @@ pub enum Step {
 pub struct ReviewPage {
     /// The job that the page is about.
     pub job: String,
-    /// Which page it is (P28). No other one has it, of any disc, as long as the app runs. It changes with each step,
+    /// Which page it is (RP-E1). No other one has it, of any disc, as long as the app runs. It changes with each step,
     /// with each second question and with a document that differs, and not with an answer or a text. What the user does
     /// carries it ([`Did`]), so that a press is only taken for the page that it was made on.
     pub number: u64,

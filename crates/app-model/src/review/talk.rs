@@ -23,7 +23,7 @@
 //!     it still the one that the page showed?
 //!   - The answers or the deletion were refused with `out_of_date`.
 //!   - The answers, the deletion or a search were refused with `answered_already`, while the job's line says that the
-//!     disc still waits (P26).
+//!     disc still waits (RP-E25).
 //! - `identity_search`: "Search".
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
 //!   connection while it is open.
@@ -74,15 +74,15 @@ use crate::words::{self, filled, review as text};
 const BY_ITSELF: u8 = 3;
 
 /// What the user did. `page` is the number of the page on which they did it ([`ReviewPage::number`]), which can be an
-/// older one than the page that is shown when it comes (P28).
+/// older one than the page that is shown when it comes (RP-E2).
 ///
 /// What leads on, sends or deletes counts only on the page that is shown: Next, a later line of the list, the button
 /// that sends, "Try again", "Delete this copy", and both buttons of a second question. Else a second press would say
 /// yes to a question that came in between, which can look the same. So does an answer, since the word of a folder is
-/// its place in the document's list (P30). The rest counts at the same place of the same disc. So a text stays that was
-/// typed while a new document came, and none goes to another question or another disc. Leaving the page costs nothing,
-/// and counts wherever on that disc it was pressed. What the page says of the disc stays until a press on that very
-/// page.
+/// its place in the document's list (RP-E2). The rest counts at the same place of the same disc. So a text stays that
+/// was typed while a new document came, and none goes to another question or another disc. Leaving the page costs
+/// nothing, and counts wherever on that disc it was pressed. What the page says of the disc stays until a press on that
+/// very page.
 ///
 /// That the second click of a double click does not count is the window's part. The page can be drawn anew between the
 /// two, and then that click is on the new page, and has its number.

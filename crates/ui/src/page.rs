@@ -302,7 +302,7 @@ impl MainPage {
                 let main = main.child(self.trial.card(skin));
                 main
             }
-            // Nothing leads there yet: it is drawn from task 12 of the review page's plan on.
+            // Nothing leads there yet: the second half of the review page draws it.
             Page::Review => main,
             Page::Help => {
                 let help = card("help-text", 1, words::PAGE_HELP, false, skin);

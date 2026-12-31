@@ -111,7 +111,7 @@ impl Talk {
         self.has_none(problems)
     }
 
-    /// 2. and 3. What the open question lacks. What is shown as chosen is taken first (P27). What lacks at another
+    /// 2. and 3. What the open question lacks. What is shown as chosen is taken first (RP-E4). What lacks at another
     /// question holds nobody here, but on the way to the end no answer goes along that this page can't show.
     fn takes_question(&mut self, to_the_end: bool) -> bool {
         let mut problems = Vec::new();

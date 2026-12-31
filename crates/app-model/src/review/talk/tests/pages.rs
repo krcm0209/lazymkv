@@ -1,4 +1,5 @@
-//! Which page a press or a text was made on (P28): one that was made on an old page comes when another one is shown.
+//! Which page a press or a text was made on (RP-E1, RP-E2): one that was made on an old page comes when another one is
+//! shown.
 
 use super::*;
 
@@ -169,7 +170,8 @@ fn an_old_page_goes_nowhere() {
     assert_eq!(desk.press_on(page, Press::Later), [Wants::Leave(None)]);
 }
 
-/// The word of a folder is its place in the document's list, and another document can have another folder there (P30).
+/// The word of a folder is its place in the document's list, and another document can have another folder there
+/// (RP-E2).
 #[test]
 fn an_answer_is_to_the_list_that_was_shown() {
     let mut desk = Desk::opens("folders");

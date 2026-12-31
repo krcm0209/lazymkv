@@ -192,7 +192,7 @@ impl Watcher {
         self.flow.as_ref().expect("a document came")
     }
 
-    /// Whether `press`, made on the page `number`, counts (P28, P30).
+    /// Whether `press`, made on the page `number`, counts (RP-E1, RP-E2).
     fn counts(&self, before: &Before, number: u64, press: &Press) -> bool {
         let Some(page) = &before.page else { return false };
         let (Some(now), Some(then)) = (self.pages.get(&page.number), self.pages.get(&number)) else { return false };
@@ -434,7 +434,7 @@ impl Watcher {
         self.documents += usize::from(!is_the_same);
         self.is_different |= !is_the_same || std::mem::take(&mut self.is_out_of_date);
         let before = users(flow);
-        // What goes with a movie that the user picked themself is not told of (P29).
+        // What goes with a movie that the user picked themself is not told of (RP-E19).
         let is_of_another = matches!(&sent.request, Request::Review { with, .. } if with != flow.asked());
         let dropped = flow.renew(doc).dropped;
         if dropped.iter().any(|field| before.contains(field)) && !is_of_another {

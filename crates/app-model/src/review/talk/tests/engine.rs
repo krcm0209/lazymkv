@@ -162,7 +162,7 @@ fn another_movie_is_no_news_of_the_disc() {
     assert_eq!(desk.given(WHOLE_ID), None);
 }
 
-/// The same where the answer about the folder goes with the movie (P29): its question opens again, and says what it
+/// The same where the answer about the folder goes with the movie (RP-E19): its question opens again, and says what it
 /// asks.
 #[test]
 fn a_folder_that_goes_with_the_movie_is_no_news() {

@@ -21,11 +21,11 @@ impl Talk {
         self.pages.get(&page) == Some(&self.at)
     }
 
-    /// Whether `press` counts if it was made on the page `page` (P28, P30).
+    /// Whether `press` counts if it was made on the page `page` (RP-E1, RP-E2).
     pub(super) fn takes(&self, page: u64, press: &Press) -> bool {
         match press {
             Press::Next | Press::Send | Press::Again | Press::Delete | Press::Sure(_) => page == self.number(),
-            // The word of a folder is its place in the document's list (P30).
+            // The word of a folder is its place in the document's list (RP-E2).
             Press::Choose { .. } => page == self.number(),
             Press::Open(step) if self.is_later(step) => page == self.number(),
             Press::Later | Press::ToStatus => self.pages.contains_key(&page),

@@ -64,8 +64,10 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    Another document closes the second question. What was agreed to for one file is never used for another.
 3. **What is sent is what the last page showed.** Answers go out only by a press on the last page, or by the yes to the
    second question that this press opened. A document that such a press waited for sends nothing: the last page opens
-   again, or a question that is new. Only the movie is added to what is sent, after a copy of the whole disc. A deletion
-   goes out by the yes to its own question.
+   again, or a question that is new. There is one exception: answers that replace a file. The press asks for the
+   document first, and they go out when it comes, if it is the same one that the last page was made with (RP-E47). Only
+   the movie is added to what is sent, after a copy of the whole disc. A deletion goes out by the yes to its own
+   question.
 4. **An answer is never dropped without a word.** Where a new document takes an answer of the user away, the page says
    that something changed until a press on that very page. RP-E19 is the one exception.
 5. **The page ends only by what the engine says of the job, or by its own request.** That is the job's line, a list
@@ -73,8 +75,10 @@ now. The engine's and `lazymkvctl`'s own code is not changed.
    text window. "Answer later" and "Back to the status" only hide a page.
 6. **Answers and the deletion are never sent again by themselves,** whatever the engine answered.
 7. **Nothing with a title, a path, a job ID, a subtitle line or a typed text goes into a log.** `Did`, `Wants`,
-   `Reviews` and `Refused` have a `Debug` text by hand without them. `ReviewPage`, `Press`, `Banner`, `NextDisc`, and
-   the session's `Event` and `Command` have the usual one, which names them, so they are never written to a log.
+   `Reviews`, `Refused` and the status page's `Do` have a `Debug` text by hand without them, and the session's `Event`
+   names no job at `OpenReview`. `ReviewPage`, `Banner`, `NextDisc`, `Ended`, both kinds of `Press` and the session's
+   `Command` have the usual one, which can name them. So these are never written to a log, and neither is an `Event`,
+   which can hold a press.
 8. **`v` of the pipe stays 1.** This half adds no field and no request.
 9. **What may be bad is never chosen already, and no press takes it along.** That is a damaged copy, a movie that is too
    short, and a file that is replaced.
@@ -88,8 +92,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E1.** The number of a page is unique over all discs as long as the app runs. Without it a press that comes late
   could say yes to a question that came up in between and looks the same.
 - **RP-E2.** An answer counts only with the number of the page that is shown, too, since the word for a folder is its
-  place in the document's list. A typed text, Play and the like count at the same place of the same disc, so a text
-  survives a new document. "Answer later" and "Back to the status" count from any page of the disc.
+  place in the document's list. So does "Try again", which can send what the last page shows (RP-E47). A typed text,
+  Play and the like count at the same place of the same disc, so a text survives a new document. "Answer later" and
+  "Back to the status" count from any page of the disc, also while a second question is open.
 - **RP-E3.** The session drops a press that the page of that moment does not have (`ReviewPage::offers`), as it does for
   the status page. A press can come late, for a button that is gone.
 
@@ -151,8 +156,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E25.** The refusal `answered_already` ends the page only where the job's line agrees. Else the page asks for the
   document again. If that is refused the same way, it says "This disc was answered already." with "Try again", and the
   answers stay. A page that has no document yet says that lazymkv is busy. This changes RP-R5.
-- **RP-E26.** The next disc is offered also where the engine's news ended the page. It is the one that waits longest,
-  and it is offered only while it still asks and the engine is connected.
+- **RP-E26.** The next disc is offered also where the engine's news ended the page. It is the one that waits longest. It
+  is looked up each time the status page is made, so it still asks, the engine is connected, and its title is the one of
+  that moment. It is never the disc that the line is about, and never one whose answers are on their way.
 - **RP-E27.** A conversation that ends while its page is hidden says nothing.
 
 **The second question**
@@ -184,6 +190,34 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E37.** "It fits the movie's length." follows `core`'s rule for a movie found at TMDb, which allows 3 %. So the
   page and lazymkv judge a length in one way.
 
+**After the review of this half**
+
+- **RP-E38.** Where the disc has several videos, a question about one of them names it in the small line, and for a
+  screen reader. Two questions about sound read the same without that. The question about the videos and the one about a
+  damaged copy name none, since they are about all of them.
+- **RP-E39.** A simpler copy that goes because the user left its track out says "It is left out too, since it is a
+  simpler copy of a track that you left out." and which answer keeps it. The sentence before that stood beside "Keep it
+  as it is." and seemed to say the opposite.
+- **RP-E40.** After "It is another movie." the question about the movie says why it is asked: "You said that it is
+  another movie. Search for it by name."
+- **RP-E41.** Where the list of movies is empty, neither the search's heading nor the sentence about what is missing
+  speaks of a list. That holds on the last page too.
+- **RP-E42.** With several videos the small line of each part of the last page begins with the video, as in "Video 2,
+  1994, 2 h 26 min". That is also so where only one of them goes to the library.
+- **RP-E43.** Where the user chose to use a copy that may be damaged, the last page has a line "Copy" that says so, with
+  "Change". It stands at the first video if the engine does not say which one may be damaged.
+- **RP-E44.** On a disc with one video, the sentence about videos that can't be played yet speaks of one.
+- **RP-E45.** "Theatrical Cut" is not among the usual names while another video is chosen as the movie. Such a version
+  would get the movie's own file name.
+- **RP-E46.** Where no folder is set for movies, the sentence about that stands without "Before that:", since no
+  question leads to it.
+- **RP-E47.** A yes to "Replace it" is for the file that the page showed. Neither the job's line nor the document's
+  stamp tells when another file has its place: two discs can hold the same movie. So a page with a file in the way is
+  opened with a new document, and a press that sends such answers asks for one more. If that one is the same, the
+  answers go out. Any other one sends nothing. With another file the yes is gone and the question opens again, else the
+  last page says that something changed. Where that document does not come, "Try again" goes on with sending, until the
+  user does something else.
+
 ### Sentences that differ from the plan
 
 Where a sentence of the plan is not true in some case, the page has a true one. The plan still has the old ones, and the
@@ -210,14 +244,16 @@ design (8.2) the one about a DVD.
 | Crate | Tests |
 |---|---|
 | `core` | 3,782 in the library, 7 beside it; 2 that only write files were left out |
-| `app-model` | 524 in the library, 1 for the lock file, 15 for the pipe |
+| `app-model` | 545 in the library, 1 for the lock file, 15 for the pipe |
 | `platform` | 252; 3 were left out. Its half for Windows was type-checked only |
 
 - The 22 made-up documents are written by a test of `core`. One test holds the files and that code together, another
   checks that each is what an engine could send.
 - `nothing_goes_wrong_by_chance` goes through random conversations: presses, texts, a slow, busy or newer engine, news,
-  lost connections. It keeps a record of its own and compares what is sent with that. The code was broken in 22 ways to
-  try it, and it failed each time.
+  lost connections. It keeps a record of its own and compares what is sent with that. The code was broken in 24 ways to
+  try it, and it failed each time. It prints the name and the seed of each conversation, so that one that fails can be
+  gone through again. Once it went through 25 times as many conversations. Three checks of the test itself turned out
+  to be too strict, and the "Change" without an effect came up that is named below.
 - `a_page_open_over_night_keeps_its_connection` puts 5,000 messages through the app's pipe while a page is open.
 - `the_list_of_words_is_the_programs` holds [the list of words](app-review-words.md) and the program together.
 
@@ -234,10 +270,11 @@ was tried on a Windows PC.
 The trial of Play: not run yet.
 
 It is to show whether Windows opens a video on the share and in a folder with a difficult name, what happens where only
-lazymkv has the share's login, which program takes a file of a whole copy (`.m2ts`), and whether "Show it in its folder"
-marks the file. The test file with that ending is a short 1080p picture with one sound track, so it shows only which
-program opens such a file. Explorer can leave a hidden `Thumbs.db` in a folder that it shows; the trial counts the
-folder's entries before and after.
+lazymkv has the share's login, which program takes a file of a whole copy (`.m2ts`), whether "Show it in its folder"
+marks the file, and whether Explorer replaces a `%NAME%` in its command line by what that variable holds. The test file
+with that ending is a short 1080p picture with one sound track, so it shows only which program opens such a file.
+Explorer can leave a hidden `Thumbs.db` in a folder that it shows; the trial counts the folder's entries before and
+after.
 
 ## What is known and left as it is
 
@@ -250,32 +287,22 @@ folder's entries before and after.
 - "These lines are from the same moments of the movie." is not exact for a track with few lines.
 - A copy that goes with its track can have "Keep it as it is." chosen beside "It is left out. It is a simpler copy of
   another sound track."
-- "Before that: Choose one of the answers." does not say which question is meant. The button beside it leads there.
 - The path under Play is the one in the folder for unfinished copies, so a job ID can be read in it on the page.
 - A folder for unfinished copies that is typed as `\\?\D:\x`, `D:\a\\x` or `D:\a\..\x` passes the check of the settings,
   and no video in it has Play then.
 - The app can't see whether a player opened. It will hear only whether Windows started Explorer.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
-
-### Open at the time of the review
-
-- `video_path` takes a path with one of Windows' device names in it, such as `D:\a\NUL.mkv`.
-- `explorer_line` takes a path with forward slashes. `video_path` never gives one.
-- The tests of `video_path` do not have `\\?\UNC\homeserver\media\b.mkv` and `\\.\pipe\b.mkv` among the refused paths.
-- `filed` also counts what the menu says of a track that was answered and is not kept.
-- The top of `filed.rs` does not name two cases: sound tracks that all have no language where the menu left one out, and
-  the order where every track is kept and a suspicion ends.
+- Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
+  another file can still take its place (RP-E47). The engine compares only the path. That file is moved aside and kept
+  as any other one.
 - No test compares two tracks for equally many speakers. The comment above
   `filed_is_what_the_decision_makes_of_the_answers` names one open case of two.
-- Where `filed` gives nothing, a track that was answered with what stands already is named as kept, though the engine is
-  not told of such an answer.
-- `has_a_row` in `last.rs` repeats a rule of `core`'s `extras_without_a_row`. The tests of the last page do not have a
-  video that stands as an extra beside extras that are only counted.
-- `Do` and `Event::OpenReview` have the usual `Debug` text, which holds a job ID. Nothing writes them to a log.
-- Which disc is offered next is fixed when the page ends. If that one is answered elsewhere, no other takes its place.
-- If the PC's clock is set back after a refusal `busy`, the second try comes late.
-- `Session::review` takes the time and does not use it.
+- `has_a_row` in `last.rs` repeats a rule of `core`'s `extras_without_a_row`.
+- "Change" on the last page can lead nowhere: where a question is gone and the one behind it was never open and has no
+  answer to choose, as for videos that the copy lacks. The button that sends opens that question.
+- Where the app does not know the document that came, it still asks for it again at news of the job, at most three times
+  without a press. What the page says stays.
 
 ## What the second half takes over
 
@@ -283,7 +310,7 @@ folder's entries before and after.
 
 | Name | What it is |
 |---|---|
-| `Session::review` | the page as it is now; none while none is open |
+| `Session::review(clock)` | the page as it is now; none while none is open |
 | `Session::status(…).banner` | the line at the top of the status page, and the next disc |
 | `NextDisc::label`, `NextDisc::press` | that button's text, and its press, which goes in as `Event::Pressed` |
 | `Event::OpenReview(job)` | opens a disc's page, or the status page for a disc that the app does not know |
@@ -305,7 +332,10 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
   `thanks_for_the_answers` has that line with a next disc, and it is not drawn yet.
 - A button of this page takes only the first click of a series and no held key, as SP-E70 has it for "Answer". The page
   can be drawn anew between two clicks, and then the second one has the new page's number.
-- The focus and the scrolling follow RP-R14 and RP-R15.
+- The focus and the scrolling follow RP-R14 and RP-R15. For both the window compares the place, not the page's number:
+  the number is a new one also where only a sentence of the page is new.
+- What a refusal does while its page is hidden is not settled. Nothing outside the page says today that answers were
+  refused.
 - The functions that open a video and show it in its folder pass on what `video_path` gave, not what came in. A test
   with forward slashes holds that. They start Explorer with the user's ordinary rights.
 - `review::samples` is there for tests of `app-model` only. The pictures need it too.

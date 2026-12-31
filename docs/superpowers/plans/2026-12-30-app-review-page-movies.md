@@ -217,6 +217,8 @@ New sentences, all mine unless marked D (the design or its pictures). `{…}` is
 | another disc waits | button: Answer the next one: {title} (D) |
 | on the review page, when a disc that was answered in this app asks again | One more question about {title}. (D) |
 
+*Changed 2026-12-31, after the review of the first half:* [the app's words](../../phase5/app-review-words.md) has every sentence as it is now, and takes the place of these tables. A question about one of several videos names the video in the sign's small line and for a screen reader, and so does the small line of each part of "Look it over". After "It is another movie." the question about the movie says why it is asked. Where the list of movies is empty, the search is called "Search by name", and what is missing is "Search for the movie or show." A simpler copy of a track that was left out has a sentence of its own. "Look it over" has a line "Copy" for a copy that may be damaged. On a disc with one video, the sentence about videos that can't be played yet speaks of one. The sentence about the same moments ends with "where a track has lines there". "Theatrical Cut" is offered only while no other video is chosen as the movie. "Before that:" does not stand before the sentence about a missing folder for movies. `review_words` no longer says "Choose one of the answers." for a damaged copy and for a movie that is too short. [The notes](../../phase5/app-review.md) have the reasons (RP-E38 to RP-E46), and the sentences that were changed while the half was built.
+
 ## Files
 
 **The first half**
