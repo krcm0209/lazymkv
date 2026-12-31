@@ -147,7 +147,7 @@ A report now has the lines of a copy that failed: FFmpeg's errors and warnings, 
 
 ### Where mkvmerge is still named
 
-Jobs and settings of an older version are read: the name in a job's journal, the old header files, the old rows of a report and the old `tool_paths.mkvmerge`. The developer tool reads recorded evidence that has `mkvmerge`'s answers. MKVToolNix's option variables are still taken away from the tools lazymkv starts, which does no harm (FM-R24). The release still ships `mkvmerge.exe`; the third pull request takes it out.
+Jobs and settings of an older version are read: the name in a job's journal, the old header files, the old rows of a report and the old `tool_paths.mkvmerge`. The developer tool reads recorded evidence that has `mkvmerge`'s answers. MKVToolNix's option variables are still taken away from the tools lazymkv starts, which does no harm (FM-R24). The release still shipped `mkvmerge.exe` after this pull request; the third one took it out.
 
 ### Old jobs and old settings
 
@@ -170,3 +170,34 @@ No test holds the stand-ins' headers and counts against what `mkvmerge` said of 
 - **FM-E24. Of a failed copy the report takes only lines it knows:** those FFmpeg marks as errors (also `[fatal]` and `[panic]`) or warnings, cleaned as every sentence is, and the count lines of the tracks. Every other line stays behind, and so does a line with a byte that is not UTF-8. *Cost:* a line that would have helped may be missing.
 - **FM-E25. That subtitle tracks are empty is taken from FFmpeg's report,** never from a refusal of `ffprobe`'s, and all of them have to be named as empty, both as read and as written. A track of which FFmpeg read fewer packets than MakeMKV wrote is never an empty one (FM-R36). *Cost if wrong:* in a rip without MakeMKV's numbers, a subtitle track that was lost without a word from FFmpeg is read as an empty one, and nothing later shows it. A lost track beside a full one is read so also when FFmpeg did report a damaged place, since its line names no track and only a title without any packet is looked at for it.
 - **FM-E26. A full disk is known by FFmpeg's text `No space left on device`.** *Cost if wrong:* where a system or a share gives another error for it, the user reads the exit code, as before. FFmpeg's text was seen on a full disk of a Mac, not on Windows and not on a share.
+
+## The third pull request: MKVToolNix leaves
+
+Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/lazymkv#166) takes MKVToolNix off the tests' machines, out of the release and out of the documents. The engine does not change.
+
+### The tests' machines
+
+- `ci.yml` installs FFmpeg alone, on all three systems. The tests are handed `LAZYMKV_TEST_FFPROBE` and `LAZYMKV_TEST_FFMPEG`; nothing reads `LAZYMKV_TEST_MKVMERGE` any more.
+- The smoke job of `ffmpeg.yml` runs the layer 2 tests with the two programs that ship, and fetches no other. So a change of `packaging/release/archive.ps1` no longer starts that workflow.
+- What FFmpeg and the menu runtime are built from did not change: their inputs' digests are the recorded ones, and all three parts stay verified.
+
+### The release
+
+- **The tree** has no `mkvmerge.exe` and no licence text of MKVToolNix: 29 files in place of 31 (6 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 17 in `licenses\`). krcm0209/lazymkv#157, not merged as this was written, makes them 34 (7, 2, 4 and 21).
+- **The assets** are the zip, the source archives of FFmpeg, zlib, libbluray and FreeType, the FFmpeg build settings, the two models, their attribution and `SHA256SUMS`. MKVToolNix's source archive is gone.
+- **The download** should be about 10.6 MB smaller, as the report of 2026-12-28 worked out. No zip made by this pull request has been measured.
+- **The manifest**, `packaging/tools.json`, has no `mkvtoolnix` block. `archive.ps1` keeps only the pinned download, which `assemble.ps1` and `ci.yml`'s Windows tests use. The steps of `assemble.ps1` keep their numbers, so there is no step 2.
+- `scripts/engine-task.ps1` copies twelve files, without `mkvmerge.exe`; with krcm0209/lazymkv#157, thirteen.
+
+### The gate
+
+- The check that the sources of the libraries inside `mkvmerge.exe` are listed is gone, with the list. The publish job no longer refuses for it.
+- The gate still refuses a wrong tag, the version `0.0.0` and any of the three parts that is not verified, and it stops at a broken manifest. The 38 cases of its self-test that judged the list are gone with it.
+- **What keeps a tag from making a draft release now** is the workspace version `0.0.0`. A tag has to name the version, all three parts have to be verified, which they are, and `CHANGELOG.md` needs a section for the version.
+- The owner's answer of 2026-12-27, that the libraries' sources are attached too, is no longer needed. The two licence questions about `mkvmerge.exe`, libdvdcss and OpenSSL beside the GPL 2, fall away with it.
+- A test on every system fails when the release's scripts, the manifest or the gate name MKVToolNix or `mkvmerge` again. It takes the place of the test that held the assembly to the list (MR4-E6).
+
+### What stayed
+
+- What the second pull request says under "Where mkvmerge is still named" holds, but for the release.
+- The six helpers of FM-E2 stay public. Tests of another crate and the engine use them, so none could be made narrower without moving a test.
