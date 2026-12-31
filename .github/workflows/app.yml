@@ -227,3 +227,171 @@ jobs:
           path: ${{ runner.temp }}/app-start
           retention-days: 14
           if-no-files-found: ignore
+
+  # For one run only, then this job goes out again: how Explorer marks a file. In the trial on a real PC
+  # `/select,"<path>"` opened a folder and marked nothing for a path with a comma, an "&", an accent and "%TEMP%". Which
+  # of them does that? Each case is started with the line that crates/platform/src/cmdline.rs writes, and then other
+  # lines are tried for the ones that fail. One line is printed for each. It builds nothing and fails nothing, and all
+  # names are made up.
+  explorer-marks:
+    name: how Explorer marks a file
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Try each kind of name
+        continue-on-error: true
+        timeout-minutes: 9
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clock = [System.Diagnostics.Stopwatch]::StartNew()
+          $limit = 440 # in s, after which nothing new is begun
+          $root = 'C:\marks'
+          $explorer = Join-Path $env:windir 'explorer.exe'
+          $shell = New-Object -ComObject Shell.Application
+
+          # The folder that each of Explorer's windows shows, and what is marked in it.
+          function Get-Shown {
+            foreach ($window in @($shell.Windows() | Where-Object { $_ })) {
+              try {
+                $place = $window.Document.Folder.Self.Path
+                if ($place) {
+                  $marked = @($window.Document.SelectedItems() | ForEach-Object { $_.Path })
+                  New-Object psobject -Property @{ Place = $place; Marked = $marked }
+                }
+              } catch { }
+            }
+          }
+
+          function Close-All {
+            foreach ($window in @($shell.Windows() | Where-Object { $_ })) { try { [void]$window.Quit() } catch { } }
+            $since = [System.Diagnostics.Stopwatch]::StartNew()
+            while (@($shell.Windows() | Where-Object { $_ }).Count -and $since.Elapsed.TotalSeconds -lt 5) {
+              Start-Sleep -Milliseconds 100
+            }
+          }
+
+          # Starts Explorer with these arguments and says what it shows. A window that has nothing marked gets 3 s more.
+          # The names are compared without what stands before them, since one file has more than one path.
+          function Try-Line([string]$Arguments, [string]$File, [string]$Without = '', [int]$Wait = 10, [switch]$Keep) {
+            if ($clock.Elapsed.TotalSeconds -gt $limit) { return 'not tried, the time is over' }
+            if (-not $Keep) { Close-All }
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = $explorer
+            $start.Arguments = $Arguments
+            $start.UseShellExecute = $false
+            $start.WorkingDirectory = $env:windir
+            if ($Without) { $start.EnvironmentVariables.Remove($Without) }
+            $folder = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($File))
+            $name = [IO.Path]::GetFileName($File)
+            $began = [System.Diagnostics.Stopwatch]::StartNew()
+            [void][System.Diagnostics.Process]::Start($start)
+            $seen = $null
+            $shown = @()
+            while ($began.Elapsed.TotalSeconds -lt $Wait) {
+              Start-Sleep -Milliseconds 200
+              $shown = @(Get-Shown)
+              $after = [Math]::Round($began.Elapsed.TotalSeconds, 1)
+              foreach ($one in $shown) {
+                if ($one.Marked.Count -eq 1 -and [IO.Path]::GetFileName($one.Marked[0]) -eq $name) {
+                  return "marked after $after s, windows: $($shown.Count)"
+                }
+              }
+              if ($shown.Count -and $null -eq $seen) { $seen = $after }
+              if ($null -ne $seen -and $after - $seen -ge 3) { break }
+            }
+            if (-not $shown.Count) { return "NOT MARKED, no window in $Wait s" }
+            $what = foreach ($one in $shown) {
+              $which = 'ANOTHER folder'
+              if ([IO.Path]::GetFileName($one.Place) -eq $folder) { $which = 'the right folder' }
+              "$which <$($one.Place)> with marked: $($one.Marked.Count) <$($one.Marked -join '|')>"
+            }
+            return "NOT MARKED, $($what -join '; ')"
+          }
+
+          function Get-Address([string]$Path) {
+            $parts = $Path.Substring(3).Split('\') | ForEach-Object { [Uri]::EscapeDataString($_) }
+            return $Path.Substring(0, 2) + '/' + ($parts -join '/')
+          }
+
+          # What could take the line's place: a name for it, the arguments, and a variable that Explorer is not given.
+          function Get-Ways([string]$Path) {
+            $folder = [IO.Path]::GetDirectoryName($Path)
+            $short = (New-Object -ComObject Scripting.FileSystemObject).GetFile($Path).ShortPath
+            $address = Get-Address $Path
+            ,@('all of it in quotes', "`"/select,$Path`"", '')
+            ,@('a space after the comma', "/select, `"$Path`"", '')
+            ,@('no quotes', "/select,$Path", '')
+            ,@('the address in quotes', "/select,`"file:///$address`"", '')
+            ,@('the address without quotes', "/select,file:///$address", '')
+            ,@('without the variable TEMP', "/select,`"$Path`"", 'TEMP')
+            ,@('the path by a share', ('/select,"\\localhost\C$' + $Path.Substring(2) + '"'), '')
+            ,@('the address by a share', ('/select,"file://localhost/C$' + $address.Substring(2) + '"'), '')
+            ,@('the long form of the path', "/select,`"\\?\$Path`"", '')
+            if ($short -ne $Path) { ,@("the short name <$short>", "/select,`"$short`"", '') }
+            ,@('the folder alone', "`"$folder`"", '')
+            ,@("the folder's address alone", "`"file:///$(Get-Address $folder)`"", '')
+          }
+
+          try {
+            $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+            $explorers = @(Get-Process -Name explorer -ErrorAction SilentlyContinue).Count
+            $build = "$($windows.CurrentBuild).$($windows.UBR)"
+            Write-Host "Windows: $($windows.ProductName) $($windows.DisplayVersion), $build"
+            Write-Host "Explorer's processes before: $explorers"
+            if (-not $explorers) {
+              [void][System.Diagnostics.Process]::Start($explorer)
+              Start-Sleep -Seconds 15
+            }
+
+            $accent = [string][char]0xE9
+            $names = [ordered]@{
+              'plain' = 'Paper Lighthouse'
+              'a comma' = 'Paper, Lighthouse'
+              'an and sign' = 'Paper & Lighthouse'
+              'an accent' = "Paper Lighthous$accent"
+              'a variable' = 'Paper %TEMP% Lighthouse'
+              'one percent sign' = '100% Paper Lighthouse'
+              'two percent signs' = '50% or 60% Paper'
+              'other signs' = 'No. 1 + 2 = 3; it''s (a) [b] {c} ^ ~ # ! $ @'
+              'all together' = "Paper, 1 & $accent %TEMP%"
+              '200 letters' = 'Lighthouse' * 20
+            }
+            $cases = @()
+            foreach ($name in $names.Keys) { $cases += ,@("file's name, $name", "$root\files\$($names[$name]).mkv") }
+            foreach ($name in $names.Keys) { $cases += ,@("folder's name, $name", "$root\$($names[$name])\plain.mkv") }
+            $cases += ,@('both, as in the trial', "$root\a, b & $accent\test %TEMP%, 1 & 2.mkv")
+            foreach ($case in $cases) {
+              [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($case[1]))
+              [IO.File]::WriteAllText($case[1], '')
+            }
+
+            # Explorer's first window can take long, so it is no case.
+            $plain = $cases[0]
+            $said = Try-Line "/select,`"$($plain[1])`"" $plain[1] -Wait 40
+            Write-Host "the first window: $said"
+            $failed = @()
+            foreach ($case in $cases) {
+              $said = Try-Line "/select,`"$($case[1])`"" $case[1]
+              Write-Host "$($case[0]): $said"
+              if ($said -like 'NOT MARKED*') { $failed += ,$case }
+            }
+
+            # The folder is open already, with another file marked.
+            [void](Try-Line "/select,`"$($plain[1])`"" $plain[1])
+            $comma = $cases[1]
+            $said = Try-Line "/select,`"$($comma[1])`"" $comma[1] -Keep
+            Write-Host "the folder is open already: $said"
+
+            # The plain name first, which shows what each way does where nothing is in it.
+            foreach ($case in @(,$plain) + $failed) {
+              foreach ($way in @(Get-Ways $case[1])) {
+                $said = Try-Line $way[1] $case[1] $way[2]
+                Write-Host "$($case[0]) | $($way[0]): $said"
+              }
+            }
+            Close-All
+            Write-Host "done after $([Math]::Round($clock.Elapsed.TotalSeconds)) s"
+          } catch {
+            Write-Host "stopped in line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+          }
