@@ -147,7 +147,7 @@ A report now has the lines of a copy that failed: FFmpeg's errors and warnings, 
 
 ### Where mkvmerge is still named
 
-Jobs and settings of an older version are read: the name in a job's journal, the old header files, the old rows of a report and the old `tool_paths.mkvmerge`. The developer tool reads recorded evidence that has `mkvmerge`'s answers. MKVToolNix's option variables are still taken away from the tools lazymkv starts, which does no harm (FM-R24). The release still shipped `mkvmerge.exe` after this pull request; the third one took it out.
+Jobs and settings of an older version are read: the name in a job's journal, the old header files, the old rows of a report and the old `tool_paths.mkvmerge`. The developer tool reads recorded evidence that has `mkvmerge`'s answers. MKVToolNix's option variables are still taken away from the tools lazymkv starts, which does no harm (FM-R24). The release still ships `mkvmerge.exe`; the third pull request takes it out. (Done on 2026-12-30, below.)
 
 ### Old jobs and old settings
 
@@ -178,7 +178,7 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 ### The tests' machines
 
 - `ci.yml` installs FFmpeg alone, on all three systems. The tests are handed `LAZYMKV_TEST_FFPROBE` and `LAZYMKV_TEST_FFMPEG`; nothing reads `LAZYMKV_TEST_MKVMERGE` any more.
-- The smoke job of `ffmpeg.yml` runs the layer 2 tests with the two programs that ship, and fetches no other. So a change of `packaging/release/archive.ps1` no longer starts that workflow.
+- The smoke job of `ffmpeg.yml` runs the layer 2 tests with the two programs that ship and fetches no `mkvmerge.exe`; Chocolatey's full FFmpeg still only makes the input files. So a change of `packaging/release/archive.ps1` no longer starts that workflow.
 - What FFmpeg and the menu runtime are built from did not change: their inputs' digests are the recorded ones, and all three parts stay verified.
 
 ### The release
@@ -195,9 +195,9 @@ Nothing has run `mkvmerge` since the second pull request. This one (krcm0209/laz
 - The gate still refuses a wrong tag, the version `0.0.0` and any of the three parts that is not verified, and it stops at a broken manifest. The 38 cases of its self-test that judged the list are gone with it.
 - **What keeps a tag from making a draft release now** is the workspace version `0.0.0`. A tag has to name the version, all three parts have to be verified, which they are, and `CHANGELOG.md` needs a section for the version.
 - The owner's answer of 2026-12-27, that the libraries' sources are attached too, is no longer needed. The two licence questions about `mkvmerge.exe`, libdvdcss and OpenSSL beside the GPL 2, fall away with it.
-- A test on every system fails when the release's scripts, the manifest or the gate name MKVToolNix or `mkvmerge` again. It takes the place of the test that held the assembly to the list (MR4-E6).
+- A test on every system fails when the release's scripts, its workflow or the gate name MKVToolNix or `mkvmerge` again, or when the manifest gets a `mkvtoolnix` block. It takes the place of the test that held the assembly to the list (MR4-E6).
 
 ### What stayed
 
 - What the second pull request says under "Where mkvmerge is still named" holds, but for the release.
-- The six helpers of FM-E2 stay public. Tests of another crate and the engine use them, so none could be made narrower without moving a test.
+- The six helpers of FM-E2 stay public. Tests of another crate, the engine and `copy-proof` use them, so none could be made narrower.
