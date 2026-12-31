@@ -13,17 +13,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY,
-    REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER, RRF_RT_REG_DWORD,
+    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_USERS,
+    KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER, RRF_RT_REG_DWORD,
 };
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
 
 use super::pipe::manual_event;
-use super::{came, wide, Listener};
+use super::{came, own_token, real_user_sid, wide, Listener};
 use crate::look::{from_colorref, text_percent, SystemColors, SystemLook};
 
-/// The key below `HKEY_CURRENT_USER` that holds the size of text.
+/// The key that holds the size of text, below the part of the registry of the user behind this process (`Place`).
 const TEXT_SIZE_KEY: &str = r"Software\Microsoft\Accessibility";
 /// Its value with the size in percent, a number that can be missing until the user first changes the size.
 const TEXT_SIZE_VALUE: &str = "TextScaleFactor";
@@ -31,7 +31,54 @@ const TEXT_SIZE_VALUE: &str = "TextScaleFactor";
 /// Windows' look now. What Windows does not tell counts as not set: no contrast theme, text at 100 percent.
 /// Def: the desktop app's shell, task 4. Use: the same, task 9.
 pub fn system_look() -> SystemLook {
-    SystemLook { text_percent: text_size(TEXT_SIZE_KEY), contrast: contrast_theme_on().then(system_colors) }
+    let text_percent = text_size(&Place::of_the_user(TEXT_SIZE_KEY));
+    SystemLook { text_percent, contrast: contrast_theme_on().then(system_colors) }
+}
+
+/// Where a key of the user's is: below `HKEY_CURRENT_USER`, or, for a user who is another account than this process's,
+/// below that account's part of `HKEY_USERS`. That is so for a raised program under Windows' Administrator protection,
+/// whose own `HKEY_CURRENT_USER` is a hidden account's. Def: Administrator protection, task 7. Use: `system_look`,
+/// `TextSizeWatch`.
+struct Place {
+    /// The SID of the other account; None for `HKEY_CURRENT_USER`.
+    user: Option<String>,
+    /// The key below that part.
+    key: String,
+}
+
+impl Place {
+    /// The place of `key` for the user behind this process. When Windows does not say who that is, it is below
+    /// `HKEY_CURRENT_USER`.
+    fn of_the_user(key: &str) -> Place {
+        let user = match (own_token(), real_user_sid()) {
+            (Ok(own), Ok(user)) if own.user_sid != user => Some(user),
+            _ => None,
+        };
+        Place { user, key: key.to_string() }
+    }
+
+    /// The key of the registry that `path` is below. It is not kept, since an `HKEY` can't go to another thread.
+    fn root(&self) -> HKEY {
+        match self.user {
+            Some(_) => HKEY_USERS,
+            None => HKEY_CURRENT_USER,
+        }
+    }
+
+    /// The key's name below `root`.
+    fn path(&self) -> String {
+        match &self.user {
+            Some(user) if self.key.is_empty() => user.clone(),
+            Some(user) => format!(r"{user}\{}", self.key),
+            None => self.key.clone(),
+        }
+    }
+
+    /// The place of the key above this one, for the same user.
+    fn above(&self) -> Place {
+        let above = self.key.rsplit_once('\\').map_or("", |(above, _)| above);
+        Place { user: self.user.clone(), key: above.to_string() }
+    }
 }
 
 /// Whether a contrast theme is on.
@@ -64,16 +111,16 @@ fn system_colors() -> SystemColors {
     }
 }
 
-/// The size of text in percent as the key `key` below `HKEY_CURRENT_USER` holds it (`look::text_percent`).
-fn text_size(key: &str) -> u32 {
-    let (key, value) = (wide(key), wide(TEXT_SIZE_VALUE));
+/// The size of text in percent as the key at `place` holds it (`look::text_percent`).
+fn text_size(place: &Place) -> u32 {
+    let (key, value) = (wide(place.path()), wide(TEXT_SIZE_VALUE));
     let mut number = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: both names are NUL-terminated and outlive the call; `number` holds the `size` bytes passed, which is all
     // a REG_DWORD has, the one type the flag lets through; the type pointer may be null.
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            place.root(),
             key.as_ptr(),
             value.as_ptr(),
             RRF_RT_REG_DWORD,
@@ -98,14 +145,13 @@ impl TextSizeWatch {
     /// a later one, the thread ends and no more changes are told.
     /// Def: the desktop app's shell, task 4. Use: the same, task 9.
     pub fn new(on_change: Box<dyn Fn() + Send>) -> io::Result<TextSizeWatch> {
-        TextSizeWatch::on_key(TEXT_SIZE_KEY, on_change)
+        TextSizeWatch::on_key(Place::of_the_user(TEXT_SIZE_KEY), on_change)
     }
 
-    /// `new`, on the key `key` below `HKEY_CURRENT_USER`.
-    fn on_key(key: &str, on_change: Box<dyn Fn() + Send>) -> io::Result<TextSizeWatch> {
-        let key = key.to_string();
+    /// `new`, on the key at `place`.
+    fn on_key(place: Place, on_change: Box<dyn Fn() + Send>) -> io::Result<TextSizeWatch> {
         let (report, started) = mpsc::channel();
-        let listener = Listener::start("lazymkv-text-size", move |stop| watch(&key, stop, &on_change, &report))?;
+        let listener = Listener::start("lazymkv-text-size", move |stop| watch(&place, stop, &on_change, &report))?;
         match started.recv() {
             Ok(Ok(())) => Ok(TextSizeWatch { _listener: listener }),
             Ok(Err(error)) => Err(error),
@@ -116,22 +162,22 @@ impl TextSizeWatch {
 
 /// The watching thread. `report` gets what became of the first watch. The size is read after each watch is set, so a
 /// change between the two is seen, and compared, since the watch also tells of the key's other values.
-fn watch(key: &str, stop: &OwnedHandle, on_change: &dyn Fn(), report: &mpsc::Sender<io::Result<()>>) {
-    let mut watched = match Watched::new(key) {
+fn watch(place: &Place, stop: &OwnedHandle, on_change: &dyn Fn(), report: &mpsc::Sender<io::Result<()>>) {
+    let mut watched = match Watched::new(place) {
         Ok(watched) => watched,
         Err(error) => {
             let _ = report.send(Err(error));
             return;
         }
     };
-    let mut last = text_size(key);
+    let mut last = text_size(place);
     let _ = report.send(Ok(()));
     while came(stop, &watched.change) {
-        watched = match Watched::new(key) {
+        watched = match Watched::new(place) {
             Ok(watched) => watched,
             Err(_) => return,
         };
-        let now = text_size(key);
+        let now = text_size(place);
         if now != last {
             last = now;
             on_change();
@@ -149,21 +195,20 @@ struct Watched {
 }
 
 impl Watched {
-    /// A watch on the values of `key` below `HKEY_CURRENT_USER`. While there is no such key, as can be until the user
-    /// first changes the size, it is a watch on the key above it, which tells when a key is made there.
-    fn new(key: &str) -> io::Result<Watched> {
-        if let Some(watched) = Watched::on(key, REG_NOTIFY_CHANGE_LAST_SET)? {
+    /// A watch on the values of the key at `place`. While there is no such key, as can be until the user first changes
+    /// the size, it is a watch on the key above it, which tells when a key is made there.
+    fn new(place: &Place) -> io::Result<Watched> {
+        if let Some(watched) = Watched::on(place, REG_NOTIFY_CHANGE_LAST_SET)? {
             return Ok(watched);
         }
-        let above = key.rsplit_once('\\').map_or("", |(above, _)| above);
-        let above = Watched::on(above, REG_NOTIFY_CHANGE_NAME)?.ok_or(io::ErrorKind::NotFound)?;
+        let above = Watched::on(&place.above(), REG_NOTIFY_CHANGE_NAME)?.ok_or(io::ErrorKind::NotFound)?;
         // The key may have been made between the two.
-        Ok(Watched::on(key, REG_NOTIFY_CHANGE_LAST_SET)?.unwrap_or(above))
+        Ok(Watched::on(place, REG_NOTIFY_CHANGE_LAST_SET)?.unwrap_or(above))
     }
 
-    /// A watch for the changes `filter` names on the key `key` itself; None when there is no such key.
-    fn on(key: &str, filter: REG_NOTIFY_FILTER) -> io::Result<Option<Watched>> {
-        let Some(key) = Key::open(key)? else {
+    /// A watch for the changes `filter` names on the key at `place` itself; None when there is no such key.
+    fn on(place: &Place, filter: REG_NOTIFY_FILTER) -> io::Result<Option<Watched>> {
+        let Some(key) = Key::open(place)? else {
             return Ok(None);
         };
         let change = manual_event()?;
@@ -182,12 +227,12 @@ impl Watched {
 struct Key(HKEY);
 
 impl Key {
-    /// The key `key` below `HKEY_CURRENT_USER`, opened to be watched and for nothing else; None when there is none.
-    fn open(key: &str) -> io::Result<Option<Key>> {
-        let key = wide(key);
+    /// The key at `place`, opened to be watched and for nothing else; None when there is none.
+    fn open(place: &Place) -> io::Result<Option<Key>> {
+        let key = wide(place.path());
         let mut opened: HKEY = null_mut();
         // SAFETY: the name is NUL-terminated and outlives the call, which writes the key's handle to `opened`.
-        match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_NOTIFY, &mut opened) } {
+        match unsafe { RegOpenKeyExW(place.root(), key.as_ptr(), 0, KEY_NOTIFY, &mut opened) } {
             ERROR_SUCCESS => Ok(Some(Key(opened))),
             ERROR_FILE_NOT_FOUND => Ok(None),
             error => Err(io::Error::from_raw_os_error(error as i32)),
@@ -243,14 +288,25 @@ mod tests {
             reg(&["add", &key, "/v", value, "/t", "REG_DWORD", "/d", &number.to_string(), "/f"]);
         }
 
-        /// A watch on the key, and the size it finds at each change it tells of.
-        fn watch(&self) -> (TextSizeWatch, Receiver<u32>) {
+        /// The key's place below `HKEY_CURRENT_USER`.
+        fn place(&self) -> Place {
+            Place { user: None, key: self.key.clone() }
+        }
+
+        /// The key's place below `HKEY_USERS` and the own SID, which is the same part of the registry.
+        fn place_by_sid(&self) -> Place {
+            let own = own_token().expect("the process's token").user_sid;
+            Place { user: Some(own), key: self.key.clone() }
+        }
+
+        /// A watch on the key at `place`, and the size it finds at each change it tells of.
+        fn watch(&self, place: fn(&Scratch) -> Place) -> (TextSizeWatch, Receiver<u32>) {
             let (sender, sizes) = mpsc::channel();
-            let key = self.key.clone();
+            let read = place(self);
             let on_change = Box::new(move || {
-                let _ = sender.send(text_size(&key));
+                let _ = sender.send(text_size(&read));
             });
-            (TextSizeWatch::on_key(&self.key, on_change).expect("the watch starts"), sizes)
+            (TextSizeWatch::on_key(place(self), on_change).expect("the watch starts"), sizes)
         }
     }
 
@@ -283,7 +339,7 @@ mod tests {
     fn a_changed_size_is_told_once() {
         let scratch = Scratch::new();
         scratch.set(TEXT_SIZE_VALUE, 100);
-        let (watch, sizes) = scratch.watch();
+        let (watch, sizes) = scratch.watch(Scratch::place);
         for size in [150, 125] {
             scratch.set(TEXT_SIZE_VALUE, size);
             assert_eq!(sizes.recv_timeout(limit()), Ok(size));
@@ -299,8 +355,8 @@ mod tests {
     #[test]
     fn a_key_that_is_made_later_is_found() {
         let scratch = Scratch::new();
-        assert_eq!(text_size(&scratch.key), 100);
-        let (watch, sizes) = scratch.watch();
+        assert_eq!(text_size(&scratch.place()), 100);
+        let (watch, sizes) = scratch.watch(Scratch::place);
         for size in [150, 175] {
             scratch.set(TEXT_SIZE_VALUE, size);
             assert_eq!(sizes.recv_timeout(limit()), Ok(size));
@@ -309,10 +365,26 @@ mod tests {
         within(limit(), move || drop(watch));
     }
 
+    /// The way to another account's part of the registry, taken here with the own SID, since CI has no Administrator
+    /// protection. The key is made later, so the key above is watched by this way too. A failure prints no SID.
+    #[test]
+    fn a_size_is_read_and_watched_below_the_users_sid() {
+        let scratch = Scratch::new();
+        let (watch, sizes) = scratch.watch(Scratch::place_by_sid);
+        for size in [150, 175] {
+            scratch.set(TEXT_SIZE_VALUE, size);
+            assert_eq!(sizes.recv_timeout(limit()), Ok(size));
+        }
+        assert_eq!(text_size(&scratch.place_by_sid()), 175);
+        expect_no_more(&sizes);
+        within(limit(), move || drop(watch));
+    }
+
     #[test]
     fn a_watch_that_cannot_start_is_an_error() {
         let key = format!(r"Software\{}\Accessibility", test_name("text-size"));
-        let error = TextSizeWatch::on_key(&key, Box::new(|| {})).err().expect("neither key is there");
+        let place = Place { user: None, key };
+        let error = TextSizeWatch::on_key(place, Box::new(|| {})).err().expect("neither key is there");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
