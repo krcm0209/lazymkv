@@ -676,14 +676,16 @@ struct Outside {
 const WINDOWS: Outside = Outside {
     explorer: win::start_explorer,
     browser: threads::open_address,
-    clipboard: |text, cx| copy(text, || 0, cx),
+    clipboard: |text, cx| copy(text, win::clipboard_changes, cx),
 };
 
 /// Copies `text`. False when it can't be read back: another program can have the clipboard open in this moment, and
-/// GPUI does not say that it failed (RP-E57).
-fn copy(text: String, _changes: fn() -> u32, cx: &App) -> bool {
+/// GPUI does not say that it failed (RP-E57). `changes` counts how often the clipboard has changed. Where it did not,
+/// what stands there is another program's, and the app does not read that.
+fn copy(text: String, changes: fn() -> u32, cx: &App) -> bool {
+    let before = changes();
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
+    changes() != before && cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
 }
 
 /// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
