@@ -599,9 +599,9 @@ fn page_shown(window: Option<&AppWindow>, cx: &mut App) -> Option<Page> {
     window?.1.update(cx, |page, _| page.shown_page()).ok()
 }
 
-/// Whether the window still shows the page `told`, of which it told. That can be another one: a message about a disc can
-/// open its page while the word of the page before is still on its way, and the session would take that for the end of
-/// the new one. Without a window there is none.
+/// Whether the window still shows the page `told`, of which it told. That can be another one: a message about a disc
+/// can open its page while the word of the page before is still on its way, and the session would take that for the end
+/// of the new one. Without a window there is none.
 fn is_still_shown(told: Page, window: Option<&AppWindow>, cx: &mut App) -> bool {
     page_shown(window, cx).is_none_or(|shown| shown == told)
 }

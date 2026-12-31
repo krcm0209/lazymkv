@@ -155,8 +155,9 @@ pub struct Session {
     reviews: Reviews,
     /// The videos and folders that they had opened.
     starts: Starts,
-    /// What the status page says at its top: until another page is shown, the window is closed, or something else is to
-    /// be said there (RP-R17, RP-E56). No press on it takes it away, or all below it would jump up under the mouse.
+    /// What the status page says at its top: until another page is shown, the window is closed, something else is to be
+    /// said there, or its disc asks something again (RP-R17, RP-E56). No press on that page takes it away, or all below
+    /// it would jump up under the mouse.
     ended: Option<Ended>,
     /// For all requests of the app's whole life.
     ids: Ids,
@@ -286,6 +287,7 @@ impl Session {
             }
         };
         if matches!(self.end, End::NotAsked) {
+            self.ends_the_line();
             commands.extend(self.next_message(now_unix));
             commands.extend(self.next_tick());
         }
@@ -443,6 +445,14 @@ impl Session {
             self.ended = None;
         }
         Vec::new()
+    }
+
+    /// Lets go of what the status page says at its top once the engine lists that disc with a question. That lazymkv goes
+    /// on with it is not true then, and is over also when somebody answers that one elsewhere (RP-E56). The engine tells
+    /// of a disc before it answers a request about it, so the line about answers that were just taken stays.
+    fn ends_the_line(&mut self) {
+        let is_listed = |job: &str| self.picture.jobs().any(|known| known.summary.id == job && asks(&known.summary));
+        self.ended.take_if(|ended| is_listed(&ended.job));
     }
 
     /// Whether the page has a button for `press` at this moment (SP-E38). No button depends on how a time is written.

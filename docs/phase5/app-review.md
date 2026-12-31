@@ -261,7 +261,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   disc stands under "Waiting for you" as before, and nothing else says it.
 - **RP-E56.** The line of thanks stays until another page is shown, the window is closed, or the word about another disc
   takes its place. No press on the status page takes it away, or the cards would jump up by about 100 pixels under the
-  mouse. Its own button leads to another page, and the line goes with that. This changes RP-R17 and RP-E31.
+  mouse. Its own button leads to another page, and the line goes with that. This changes RP-R17 and RP-E31. Added on
+  2026-12-31: the line also goes when its own disc asks again, as where the answers could not be saved. "lazymkv goes on
+  with …" is not true then. It does not come back when that question is answered elsewhere.
 - **RP-E57.** "Copied" is said only after the app has read the same text back from the clipboard. Otherwise nothing is
   said, and there is no sentence for it. A second press takes the old "Copied" away first. The word has the number of
   its page, so a late one never lands on another page.
