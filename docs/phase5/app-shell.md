@@ -132,7 +132,7 @@ What the sitting changed:
 
 | Found | Cause | Now |
 |---|---|---|
-| The first window was too short, and the carpet was cut off | the trial's page was about 815 px high and the window 760; the carpet had a fixed height | the window is 1120 by 900, and the carpet takes only the room that is left (SH-E35) |
+| The first window was too short, and the carpet was cut off | the trial's page was about 815 px high and the window 760; the carpet had a fixed height | the window is 1120 by 900, and the carpet takes the room that is left, or stands below a page that is longer than the window (SH-E35) |
 | The carpet had another color than the page; the owner did not like it | the design had a ground for it | it lies on the page's black |
 | A web page opened behind the app | the app did not hand on the right to come to the front | it does, right before it opens the page |
 | After a double-click the window opened behind Explorer's | nothing asked for the front once the window was there | the app asks for it |
@@ -245,7 +245,7 @@ no cost was named.
 | SH-E32 | The app has a folder of its own, `lazymkv-app`, beside the engine's. In the engine's folder a file that the engine was just writing could make the check of the folder fail. A refusal is told, and the app runs on without a log. | One more folder for the uninstaller. |
 | SH-E33 | The start test requires the window, closes and opens it again, and ends the app by a button through Windows' interface for screen readers. | – |
 | SH-E34 | Every button has a look under the mouse and one while it is pressed. Nothing moves or is animated. Every later control needs both too. | A look at the colors. |
-| SH-E35 | The carpet takes only the room that the page leaves, at most 112 px, and is left out below 40. So it is never cut off and never makes the page scroll. | – |
+| SH-E35 | On a page that fits into the window the carpet takes only the room that is left, at most 112 px, and is left out below 40. So it is never cut off and never makes a page scroll that fits without it. **The owner's, of 2026-12-31:** a page that is longer than the window ends with all of the carpet, 112 px. Until then it had none. Whether a page is longer is judged without the carpet, or the strip could come and go from one drawing to the next. | The end of a long page is 112 px further down. |
 | SH-E36 | The page is at most 1280 px wide and stands in the middle. Only the carpet goes across the whole window. | One number. |
 | SH-E37 | **The owner's.** The app draws the window's top bar itself. The plan has the ruling in full. | The way back is Windows' own bar in the page's black. |
 | SH-E38 | In a contrast theme the button of a page that is not shown gets no line under it when the mouse is there. It would look like the current page. | One line. |

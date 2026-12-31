@@ -11,8 +11,8 @@ The movie "Seven Quiet Kettles" and the show "Marmalade Station" are made up. Na
 of your own disc. For a show, a sentence says "the show" where it says "the movie" here. TMDb (themoviedb.org) is where
 lazymkv looks up movies and shows.
 
-Not here are the buttons, the hints beside a field and most of the last page, "Look it over". They come with the page
-itself.
+Not here are the buttons, the hints beside a field and most of the last page, "Look it over". They are on [a page of
+their own](app-review-words.md).
 
 ## When there is nothing special to ask
 

@@ -16,17 +16,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, GraphicalEnvironment, QuitMode, Task, WeakEntity, WindowingRequest};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, ClipboardItem, GraphicalEnvironment, QuitMode, Task, WeakEntity, WindowingRequest,
+};
 use lazymkv_app_model::asks::Do;
 use lazymkv_app_model::colors::look;
 use lazymkv_app_model::link::LinkCommand;
 use lazymkv_app_model::log::{AppLog, crash, window_failed};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::{Did, Wants};
 use lazymkv_app_model::shell::{Command, Event, Shell};
 use lazymkv_app_model::start::Said;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::{kept, session, words};
 use lazymkv_platform::win::{self, AppInstance, InstanceRefusal, TextSizeWatch, WinHost, WinTray};
-use lazymkv_platform::{Host as _, Tray as _, TrayEvent, TrayIcons, TrayMessage, TrayView, TrayWords, within};
+use lazymkv_platform::{
+    Host as _, InExplorer, Tray as _, TrayEvent, TrayIcons, TrayMessage, TrayView, TrayWords, UserStartError, within,
+};
 
 use crate::build::{self, Connection, Probe};
 use crate::skin::Skin;
@@ -47,6 +53,9 @@ const ICONS: TrayIcons = TrayIcons {
     cannot_work: include_bytes!("../assets/icons/cannot-work.ico"),
 };
 
+/// The app's window, with its page.
+type AppWindow = (AnyWindowHandle, WeakEntity<MainPage>);
+
 /// What reaches the task that runs the app.
 pub(crate) enum Happened {
     /// Something at the icon, or a change of Windows' look, which the icon's window hears of.
@@ -58,7 +67,7 @@ pub(crate) enum Happened {
     /// Setup tells the app to end.
     EndAsked,
     /// The window that was asked for is there, with its page, or GPUI's reason why it is not.
-    Opened(Result<(AnyWindowHandle, WeakEntity<MainPage>), String>),
+    Opened(Result<AppWindow, String>),
     /// The window was closed.
     Closed,
     /// What the user did with a box of the shell's.
@@ -249,7 +258,7 @@ struct Running {
     sender: Sender<Happened>,
     records: Records,
     /// The window that opened last, with its page. `Shell` knows whether it is still there.
-    window: Option<(AnyWindowHandle, WeakEntity<MainPage>)>,
+    window: Option<AppWindow>,
     tray: WinTray,
     /// What the icon shows.
     shown: TrayView,
@@ -403,6 +412,10 @@ impl Running {
                 Event::WindowClosed
             }
             Happened::Shell(event) => event,
+            // The window went on to another page before this came, and tells of that one too.
+            Happened::Session(session::Event::PageShown(page)) if !is_still_shown(page, self.window(), cx) => {
+                return true;
+            }
             Happened::Session(event) => return self.tell_session(event, cx),
             #[cfg(feature = "demo")]
             Happened::LookForIcon => {
@@ -425,9 +438,7 @@ impl Running {
             self.tray.show(&view);
             self.shown = view;
         }
-        if let Some((_, page)) = self.window.as_ref().filter(|_| self.shell.is_open()) {
-            self.connection.show(page, cx);
-        }
+        self.show_pages(cx);
     }
 
     /// Carries out the shell's commands. False once the app is to end.
@@ -441,16 +452,10 @@ impl Running {
                         let _ = window.update(cx, |_, window, _| window.activate_window());
                     }
                 }
+                // The shell has the window opened first.
                 Command::LeadTo(job) => {
-                    if let Some((window, page)) = &self.window {
-                        // The page may be older than the message, and only the newest one tells where the job is.
-                        self.connection.show(page, cx);
-                        // A key that the page does not have shows it from its top.
-                        let key = self.connection.key_of(&job).unwrap_or(job);
-                        // Errors mean the same as above.
-                        let _ = window.update(cx, |_, window, cx| {
-                            page.update(cx, |page, cx| page.lead_to(&key, window, cx))
-                        });
+                    if !lead_to_the_disc(job, self, cx) {
+                        return false;
                     }
                 }
                 Command::AskClose => threads::ask_close(&self.sender),
@@ -488,9 +493,8 @@ impl Running {
                 session::Command::Do(Do::Tell(text)) => threads::say(text),
                 // The pipe has carried out the first, and the session keeps the others.
                 session::Command::Do(Do::Send { .. } | Do::CopiesAgain(_) | Do::TriesAgain(_) | Do::Checked) => {}
-                // Neither comes yet: "Answer" still opens the text window. What the page wants done, and the way to it,
-                // come with the second half of the review page.
-                session::Command::Review(_) | session::Command::ShowPage(_) => {}
+                session::Command::Review(wants) => fulfill(wants, &WINDOWS, &self.sender, cx),
+                session::Command::ShowPage(page) => show_page(page, self.window(), &self.sender, cx),
                 session::Command::TakeNamesBack => {
                     if !self.take_names_back() {
                         return false;
@@ -507,6 +511,11 @@ impl Running {
             }
         }
         true
+    }
+
+    /// The window with its page, None while there is none.
+    fn window(&self) -> Option<&AppWindow> {
+        self.window.as_ref().filter(|_| self.shell.is_open())
     }
 
     /// Tells the session `event` after `wait`, unless the task is dropped before that.
@@ -577,19 +586,148 @@ impl Running {
     }
 }
 
-/// The window with its page, once the graphics that were asked for are there. It shows `status` first, and what is
-/// pressed in it goes to `sender`.
+/// What the click on a message about a disc needs of the app.
+trait Leads {
+    /// Tells the session what happened, and carries out what it wants. False once the app is to end.
+    fn tell(&mut self, event: session::Event, cx: &mut App) -> bool;
+    /// Has the window show its pages as the session makes them now.
+    fn show_pages(&self, cx: &mut App);
+    /// The key of what the status page has of `job` now, None when it has nothing of it.
+    fn key_of(&self, job: &str) -> Option<String>;
+    /// The window with its page, None while there is none.
+    fn its_window(&self) -> Option<&AppWindow>;
+}
+
+impl Leads for Running {
+    fn tell(&mut self, event: session::Event, cx: &mut App) -> bool {
+        self.tell_session(event, cx)
+    }
+
+    fn show_pages(&self, cx: &mut App) {
+        if let Some((_, page)) = self.window() {
+            self.connection.show(page, cx);
+        }
+    }
+
+    fn key_of(&self, job: &str) -> Option<String> {
+        self.connection.key_of(job)
+    }
+
+    fn its_window(&self) -> Option<&AppWindow> {
+        self.window()
+    }
+}
+
+/// Leads to the disc of `job` in the window, for a click on the message about it. A disc that asks something now has
+/// its page, whatever the message said, and the session knows. False once the app is to end.
+fn lead_to_the_disc(job: String, app: &mut impl Leads, cx: &mut App) -> bool {
+    if !app.tell(session::Event::OpenReview(job.clone()), cx) {
+        return false;
+    }
+    // The page may be older than the message, and only the newest one tells where the job is.
+    app.show_pages(cx);
+    // A key that the page does not have shows it from its top.
+    let key = app.key_of(&job).unwrap_or(job);
+    lead_to(&key, app.its_window(), cx);
+    true
+}
+
+/// The page that the window shows, None without a window.
+fn page_shown(window: Option<&AppWindow>, cx: &mut App) -> Option<Page> {
+    window?.1.update(cx, |page, _| page.shown_page()).ok()
+}
+
+/// Whether the window still shows the page `told`, of which it told. That can be another one: a message about a disc
+/// can open its page while the word of the page before is still on its way, and the session would take that for the end
+/// of the new one. Without a window there is none.
+fn is_still_shown(told: Page, window: Option<&AppWindow>, cx: &mut App) -> bool {
+    page_shown(window, cx).is_none_or(|shown| shown == told)
+}
+
+/// Has the window show this page. What stands on it comes after this, as after everything that happens.
+fn show_page(page: Page, window: Option<&AppWindow>, sender: &Sender<Happened>, cx: &mut App) {
+    let is_shown = window.is_some_and(|(window, main)| {
+        let shows = window.update(cx, |_, window, cx| main.update(cx, |main, cx| main.show_page(page, window, cx)));
+        shows.is_ok_and(|shows| shows.is_ok())
+    });
+    if !is_shown && page == Page::Review {
+        // Nobody sees the disc's page, so its conversation is not to go on as if somebody did.
+        put(sender, Happened::Session(session::Event::PageShown(Page::Status)));
+    }
+}
+
+/// Shows the status page at what it has under `key`, for a click on the message about that disc. Where the click opened
+/// the page about the disc, or it was open, the window stays there.
+fn lead_to(key: &str, window: Option<&AppWindow>, cx: &mut App) {
+    if let Some((window, main)) = window.filter(|_| page_shown(window, cx) != Some(Page::Review)) {
+        // An error means that it was closed in this moment, which the channel tells of next.
+        let _ = window.update(cx, |_, window, cx| main.update(cx, |main, cx| main.lead_to(key, window, cx)));
+    }
+}
+
+/// What the page about a disc reaches outside of the app. A test has others, which start nothing.
+struct Outside {
+    explorer: fn(&str, InExplorer) -> Result<(), UserStartError>,
+    browser: fn(String),
+    /// Whether the clipboard has the text now.
+    clipboard: fn(String, &App) -> bool,
+}
+
+const WINDOWS: Outside = Outside {
+    explorer: win::start_explorer,
+    browser: threads::open_address,
+    clipboard: |text, cx| copy(text, win::clipboard_changes, cx),
+};
+
+/// Copies `text`. False when it can't be read back: another program can have the clipboard open in this moment, and
+/// GPUI does not say that it failed (RP-E57). `changes` counts how often the clipboard has changed. Where it did not,
+/// what stands there is another program's, and the app does not read that.
+fn copy(text: String, changes: fn() -> u32, cx: &App) -> bool {
+    let before = changes();
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    changes() != before && cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
+}
+
+/// Does what the page about a disc wants done. Whatever starts a program has a thread of its own, and tells `sender`
+/// whether it went where the page says so.
+fn fulfill(wants: Wants, outside: &Outside, sender: &Sender<Happened>, cx: &App) {
+    let explorer = outside.explorer;
+    let starts = |how, id, job: String, field: String, path: String| {
+        let opened = |went| Did::Opened { id, job: job.clone(), field: field.clone(), went };
+        threads::start_video(move || explorer(&path, how), opened, sender);
+    };
+    match wants {
+        Wants::OpenVideo { id, job, field, path } => starts(InExplorer::Open, id, job, field, path),
+        Wants::ShowInFolder { id, job, field, path } => starts(InExplorer::ShowInFolder, id, job, field, path),
+        Wants::CopyText { page, field, text } => {
+            if (outside.clipboard)(text, cx) {
+                put(sender, Happened::Session(session::Event::Review(Did::Copied { page, field })));
+            }
+        }
+        Wants::LookUp(address) => (outside.browser)(address),
+        // The set-up's folder step, which is not there yet. Until it is, no button leads to it (RP-R23).
+        Wants::ToFolders => {}
+        // The session has made other commands of these.
+        Wants::Send { .. } | Wants::OpenSheet(_) | Wants::Leave(_) => {}
+    }
+}
+
+/// The window with its page, once the graphics that were asked for are there. It shows `status` first, and what the
+/// user does in it goes to `sender`.
 async fn opened(
     graphics: Option<Task<gpui_kit::Result<()>>>,
     status: Status,
     sender: Sender<Happened>,
     cx: &mut AsyncApp,
-) -> gpui_kit::Result<(AnyWindowHandle, WeakEntity<MainPage>)> {
+) -> gpui_kit::Result<AppWindow> {
     if let Some(graphics) = graphics {
         graphics.await?;
     }
+    let (of_the_disc, of_the_page) = (sender.clone(), sender.clone());
     let pressed = move |press| put(&sender, Happened::Session(session::Event::Pressed(press)));
-    let (window, page) = cx.update(|cx| crate::open_window(status, pressed, cx)).await?;
+    let reviewed = move |did| put(&of_the_disc, Happened::Session(session::Event::Review(did)));
+    let shown = move |page| put(&of_the_page, Happened::Session(session::Event::PageShown(page)));
+    let (window, page) = cx.update(|cx| crate::open_window(status, pressed, reviewed, shown, cx)).await?;
     Ok((window, page.downgrade()))
 }
 
@@ -656,16 +794,7 @@ impl Running {
             Wish::Message => self.message(trial::MESSAGE),
             // It is shown after this, as after everything that happens.
             Wish::NextIcon => self.icon = Some(crate::demo::icon_after(self.shown.icon)),
-            // On a thread of its own: Windows starts a program for it, and a box may follow. An address that was not
-            // opened, as with User Account Control switched off, is shown instead.
-            Wish::WebPage => {
-                let open = || {
-                    if win::open_link(trial::PAGE).is_err() {
-                        win::tell(words::NAME, &words::with_detail(words::LINK_NOT_OPENED, trial::PAGE));
-                    }
-                };
-                let _ = std::thread::Builder::new().name("lazymkv-link".into()).spawn(open);
-            }
+            Wish::WebPage => threads::open_address(trial::PAGE.into()),
             Wish::End => return false,
         }
         true
@@ -674,10 +803,18 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
+    use std::{fs, mem, thread};
 
-    use gpui_kit::TestAppContext;
+    use gpui_kit::private::serde_json::{self, Value};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use lazymkv_app_model::review::rehearsal::Rehearsal;
+    use lazymkv_app_model::review::{Body, Group, Press};
+    use lazymkv_app_model::samples::{self, NOW, SampleClock, samples};
     use lazymkv_app_model::scale::Zoom;
+    use lazymkv_app_model::session::Session;
+    use lazymkv_app_model::words::review as review_words;
 
     use super::*;
 
@@ -733,6 +870,333 @@ mod tests {
         cx.update(|cx| cx.global_mut::<Skin>().set_zoom(Zoom::default()));
         assert_eq!(kept::zoom(&folder), Some(Zoom::default()));
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// What the page is told next. The thread that tells it is given ten seconds.
+    fn told(happened: &Receiver<Happened>) -> Option<Did> {
+        for _ in 0..1000 {
+            match happened.try_recv() {
+                Ok(Happened::Session(session::Event::Review(did))) => return Some(did),
+                Ok(_) => panic!("something else happened"),
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        None
+    }
+
+    /// The groups of the question that is open.
+    fn groups(played: &Rehearsal) -> Vec<Group> {
+        match played.page().expect("the page is open").body {
+            Body::Question(asked) => asked.open,
+            _ => panic!("no question is open"),
+        }
+    }
+
+    /// Presses Play at the first track that has it. Gives its field, the path, and what there is to do.
+    fn plays(played: &mut Rehearsal) -> (String, String, Wants) {
+        let mut offered = groups(played).into_iter().filter_map(|group| Some((group.field, group.play?.video)));
+        let (field, video) = offered.next().expect("a video that can be played");
+        let mut wants = played.press(Press::Play { field: field.clone(), video });
+        let play = wants.pop().filter(|_| wants.is_empty()).expect("one thing to do");
+        match &play {
+            Wants::OpenVideo { field: at, path, .. } if *at == field => (field, path.clone(), play),
+            _ => panic!("the video is to be opened"),
+        }
+    }
+
+    /// Nothing leaves this test: Explorer, the browser and the clipboard are its own.
+    #[gpui_kit::test]
+    fn each_want_is_carried_out_or_answered(cx: &mut TestAppContext) {
+        static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn asks(what: String) {
+            ASKED.lock().unwrap().push(what);
+        }
+        const TEST: Outside = Outside {
+            explorer: |path, how| {
+                asks(format!("{how:?} {path}"));
+                if how == InExplorer::Open { Ok(()) } else { Err(UserStartError::NoDesktop) }
+            },
+            browser: asks,
+            clipboard: |text, _| {
+                let has_it = text == "a text";
+                asks(text);
+                has_it
+            },
+        };
+        let (sender, happened) = async_channel::unbounded();
+        let (job, field) = (|| "job-1".to_owned(), || "a track".to_owned());
+        let play = Wants::OpenVideo { id: 1, job: job(), field: field(), path: r"D:\a.mkv".into() };
+        let show = Wants::ShowInFolder { id: 2, job: job(), field: field(), path: r"D:\b.mkv".into() };
+        for (wants, id, went) in [(play, 1, true), (show, 2, false)] {
+            cx.update(|cx| fulfill(wants, &TEST, &sender, cx));
+            let did = told(&happened).expect("an answer");
+            assert!(did == Did::Opened { id, job: job(), field: field(), went }, "{id}: {did:?}");
+        }
+        let copies = |text: &str| Wants::CopyText { page: 3, field: field(), text: text.into() };
+        cx.update(|cx| fulfill(copies("a text"), &TEST, &sender, cx));
+        assert!(told(&happened) == Some(Did::Copied { page: 3, field: field() }));
+        // The set-up has no page yet, and the browser says nothing.
+        for wants in [copies("not taken"), Wants::LookUp("https://a.b/c".into()), Wants::ToFolders] {
+            cx.update(|cx| fulfill(wants, &TEST, &sender, cx));
+            assert!(happened.is_empty());
+        }
+        let asked = mem::take(&mut *ASKED.lock().unwrap());
+        assert_eq!(asked, [r"Open D:\a.mkv", r"ShowInFolder D:\b.mkv", "a text", "not taken", "https://a.b/c"]);
+        // The app's own Explorer refuses what is no video's path before it starts anything. The page hears of that too.
+        let path = || "https://a.b/c.mkv".to_owned();
+        let play = Wants::OpenVideo { id: 4, job: job(), field: field(), path: path() };
+        let show = Wants::ShowInFolder { id: 5, job: job(), field: field(), path: path() };
+        for (wants, id) in [(play, 4), (show, 5)] {
+            cx.update(|cx| fulfill(wants, &WINDOWS, &sender, cx));
+            assert!(told(&happened) == Some(Did::Opened { id, job: job(), field: field(), went: false }), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_play_says_so_at_its_line(cx: &mut TestAppContext) {
+        const FAILS: Outside = Outside { explorer: |_, _| Err(UserStartError::NoDesktop), ..WINDOWS };
+        const GOES: Outside = Outside { explorer: |_, _| Ok(()), ..WINDOWS };
+        let mut played = Rehearsal::of("kettles");
+        let (sender, happened) = async_channel::unbounded();
+        let (field, _, play) = plays(&mut played);
+        cx.update(|cx| fulfill(play, &FAILS, &sender, cx));
+        assert!(played.does(told(&happened).expect("an answer")).is_empty());
+        for group in groups(&played) {
+            let expected = (group.field == field).then_some(review_words::VIDEO_NOT_OPENED);
+            assert_eq!(group.problem.as_deref(), expected, "{}", group.name);
+        }
+        // The next one goes, and nothing is said any more.
+        let (_, _, play) = plays(&mut played);
+        cx.update(|cx| fulfill(play, &GOES, &sender, cx));
+        assert!(played.does(told(&happened).expect("an answer")).is_empty());
+        assert!(groups(&played).iter().all(|group| group.problem.is_none()));
+    }
+
+    /// How often the clipboard has changed, as if each text came to it. Windows would count the real clipboard, and
+    /// GPUI's test window has one of its own.
+    fn changes() -> u32 {
+        static CHANGES: AtomicU32 = AtomicU32::new(0);
+        CHANGES.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Where the text did not come to the clipboard, another program's stands there, and that is not read. GPUI's test
+    /// clipboard takes every text, so here only the count can say that this one was not taken.
+    #[gpui_kit::test]
+    fn a_copy_that_changed_nothing_is_not_read_back(cx: &mut TestAppContext) {
+        let copies = |count: fn() -> u32| cx.update(|cx| copy("a text".to_owned(), count, cx));
+        assert!(copies(changes));
+        assert!(!copies(|| 7), "the count says that nothing changed");
+    }
+
+    #[gpui_kit::test]
+    fn copy_says_copied(cx: &mut TestAppContext) {
+        const TAKEN: Outside = Outside { clipboard: |text, cx| copy(text, changes, cx), ..WINDOWS };
+        // Another program has the clipboard open.
+        const HELD: Outside = Outside { clipboard: |_, _| false, ..WINDOWS };
+        let mut played = Rehearsal::of("kettles");
+        let (sender, happened) = async_channel::unbounded();
+        let (field, path, _) = plays(&mut played);
+        for (outside, is_there) in [(&HELD, false), (&TAKEN, true), (&HELD, false)] {
+            let mut wants = played.press(Press::CopyPath { field: field.clone(), path: path.clone() });
+            let copy = wants.pop().filter(|_| wants.is_empty()).expect("one thing to do");
+            cx.update(|cx| fulfill(copy, outside, &sender, cx));
+            assert_eq!(happened.is_empty(), !is_there);
+            if is_there {
+                assert!(played.does(told(&happened).expect("the word of the clipboard")).is_empty());
+            }
+            for group in groups(&played) {
+                let says = group.play.is_some_and(|play| play.copied);
+                assert_eq!(says, is_there && group.field == field, "{}", group.name);
+            }
+        }
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(path));
+    }
+
+    /// The app's window with the status page in it. What it says of its pages goes to `sender`.
+    async fn window(sender: &Sender<Happened>, cx: &mut TestAppContext) -> AppWindow {
+        cx.update(gpui_kit::init);
+        cx.update(crate::register).expect("the fonts are taken");
+        let (_, status) = samples().remove(0);
+        let sender = sender.clone();
+        let shown = move |page| put(&sender, Happened::Session(session::Event::PageShown(page)));
+        let opened = cx.update(|cx| crate::open_window(status, |_| (), |_| (), shown, cx)).await;
+        let (window, page) = opened.expect("the window opens");
+        (window, page.downgrade())
+    }
+
+    /// The page of which the window told, or the app in its place.
+    fn page_told(happened: &Receiver<Happened>) -> Option<Page> {
+        match happened.try_recv() {
+            Ok(Happened::Session(session::Event::PageShown(page))) => Some(page),
+            Ok(_) => panic!("something else happened"),
+            Err(_) => None,
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_page_that_no_window_shows_is_told_as_the_status(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        for page in [Page::Review, Page::Status] {
+            cx.update(|cx| show_page(page, Some(&window), &sender, cx));
+            assert_eq!(cx.update(|cx| page_shown(Some(&window), cx)), Some(page));
+            assert_eq!((page_told(&happened), page_told(&happened)), (Some(page), None));
+        }
+        // The window closes, and the app has not heard of it yet. Then it has.
+        let closes = cx.update(|cx| window.0.update(cx, |_, window, _| window.remove_window()));
+        closes.expect("the window is there");
+        for window in [Some(&window), None] {
+            cx.update(|cx| show_page(Page::Review, window, &sender, cx));
+            assert_eq!((page_told(&happened), page_told(&happened)), (Some(Page::Status), None));
+            cx.update(|cx| show_page(Page::Status, window, &sender, cx));
+            assert_eq!(page_told(&happened), None);
+        }
+    }
+
+    /// The click on a message about a disc, once the session has said which page is to be shown.
+    #[gpui_kit::test]
+    async fn a_message_leads_to_the_page_of_its_disc_or_to_its_entry(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        let (_, status) = samples().into_iter().find(|(name, _)| *name == "waiting").expect("the made-up state");
+        let entries = status.cards.iter().find_map(|card| match &card.body {
+            lazymkv_app_model::status::Body::Entries { entries, .. } => entries.first(),
+            _ => None,
+        });
+        let key = entries.expect("a disc that waits").key.clone();
+        let asks = Rehearsal::of("kettles").page();
+        let clicks = |before, opens| {
+            cx.update(|cx| show_page(before, Some(&window), &sender, cx));
+            while page_told(&happened).is_some() {}
+            cx.update(|cx| {
+                show_page(opens, Some(&window), &sender, cx);
+                let shows = window.1.update(cx, |main, cx| {
+                    main.show_status(status.clone(), cx);
+                    main.show_review(asks.clone().filter(|_| opens == Page::Review), cx);
+                });
+                shows.expect("the window is there");
+                lead_to(&key, Some(&window), cx);
+            });
+            let told = (page_told(&happened), page_told(&happened));
+            (cx.update(|cx| page_shown(Some(&window), cx)), told)
+        };
+        // It asks something, and its page stays open. Else the status page has it.
+        for opens in [Page::Review, Page::Status] {
+            for before in [Page::Status, Page::Help, Page::Review] {
+                let told = (before != opens).then_some(opens);
+                assert_eq!(clicks(before, opens), (Some(opens), (told, None)), "{before:?}, {opens:?}");
+            }
+        }
+        cx.update(|cx| lead_to(&key, None, cx));
+        assert!(happened.is_empty());
+    }
+
+    /// The app around a click on a message: a session with an engine, and a window that shows an older status.
+    struct Clicked {
+        session: Session,
+        window: AppWindow,
+        sender: Sender<Happened>,
+        /// The app is to end, whatever it is told.
+        ends: bool,
+        /// What was asked of the app, in this order.
+        asked: RefCell<Vec<&'static str>>,
+    }
+
+    impl Leads for Clicked {
+        fn tell(&mut self, event: session::Event, cx: &mut App) -> bool {
+            self.asked.borrow_mut().push("tell");
+            for command in self.session.on(event, NOW) {
+                if let session::Command::ShowPage(page) = command {
+                    show_page(page, Some(&self.window), &self.sender, cx);
+                }
+            }
+            !self.ends
+        }
+
+        fn show_pages(&self, cx: &mut App) {
+            self.asked.borrow_mut().push("show_pages");
+            let (status, review) = (self.session.status(&SampleClock, NOW), self.session.review(&SampleClock));
+            let shows = self.window.1.update(cx, |page, cx| {
+                page.show_status(status, cx);
+                page.show_review(review, cx);
+            });
+            shows.expect("the window is there");
+        }
+
+        fn key_of(&self, job: &str) -> Option<String> {
+            self.asked.borrow_mut().push("key_of");
+            self.session.key_of(job, NOW)
+        }
+
+        fn its_window(&self) -> Option<&AppWindow> {
+            Some(&self.window)
+        }
+    }
+
+    /// The name and the description of what a screen reader is told has the focus.
+    fn in_focus(window: &AppWindow, cx: &mut TestAppContext) -> [String; 2] {
+        let mut cx = VisualTestContext::from_window(window.0, cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("the tree a screen reader is given");
+        let tree: Value = serde_json::from_str(&tree).expect("the tree as JSON");
+        let aria = &tree["nodes"][tree["gpui_focus"].as_str().expect("something has the focus")]["aria"];
+        ["label", "description"].map(|name| aria[name].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Somebody clicks on the message about `job` while the window shows Help, so that it tells of each page that it
+    /// shows on the way. Gives whether the app goes on, what was asked of it, and the pages.
+    fn clicks(
+        job: &str,
+        app: &mut Clicked,
+        happened: &Receiver<Happened>,
+        cx: &mut TestAppContext,
+    ) -> (bool, Vec<&'static str>, [Option<Page>; 2]) {
+        cx.update(|cx| show_page(Page::Help, Some(&app.window), &app.sender, cx));
+        while page_told(happened).is_some() {}
+        let goes_on = cx.update(|cx| lead_to_the_disc(job.into(), app, cx));
+        (goes_on, app.asked.take(), [page_told(happened), page_told(happened)])
+    }
+
+    /// The session hears of the click first and says which page is to be shown. Only then the page is made anew, since
+    /// the entry can be one that the window has not shown yet, and at last the window leads there.
+    #[gpui_kit::test]
+    async fn a_click_goes_where_the_session_says(cx: &mut TestAppContext) {
+        let (sender, happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        let mut app = Clicked { session: samples::session(), window, sender, ends: false, asked: RefCell::default() };
+        let entries = app.session.status(&SampleClock, NOW).cards.into_iter().flat_map(|card| match card.body {
+            lazymkv_app_model::status::Body::Entries { entries, .. } => entries,
+            _ => Vec::new(),
+        });
+        let failed = entries.into_iter().find(|entry| entry.key == "lighthouse").expect("a disc that failed");
+        let in_order = vec!["tell", "show_pages", "key_of"];
+        // It could not be copied and asks nothing. The window has not heard of that yet.
+        let told = clicks("lighthouse", &mut app, &happened, cx);
+        assert_eq!(told, (true, in_order.clone(), [Some(Page::Status), None]));
+        assert_eq!(in_focus(&app.window, cx), [failed.title, failed.said]);
+        // It waits with a question. The status page, which has an entry for it too, is not shown on the way.
+        let told = clicks("kettles", &mut app, &happened, cx);
+        assert_eq!(told, (true, in_order, [Some(Page::Review), None]));
+        // The app ends, and nothing is led anywhere.
+        app.ends = true;
+        for job in ["lighthouse", "kettles"] {
+            let (goes_on, asked, _) = clicks(job, &mut app, &happened, cx);
+            assert_eq!((goes_on, asked), (false, vec!["tell"]), "{job}");
+        }
+    }
+
+    /// The word of the status page comes when a message has opened a disc's page already.
+    #[gpui_kit::test]
+    async fn the_word_of_a_page_that_is_gone_is_not_told(cx: &mut TestAppContext) {
+        let (sender, _happened) = async_channel::unbounded();
+        let window = window(&sender, cx).await;
+        let counts = |told| cx.update(|cx| is_still_shown(told, Some(&window), cx));
+        assert!(counts(Page::Status) && !counts(Page::Review));
+        cx.update(|cx| show_page(Page::Review, Some(&window), &sender, cx));
+        assert!(counts(Page::Review) && !counts(Page::Status));
+        // The window is gone, and with it the page.
+        assert!(cx.update(|cx| is_still_shown(Page::Status, None, cx)));
     }
 
     /// Another app that has the names is no failure, so nothing is said.

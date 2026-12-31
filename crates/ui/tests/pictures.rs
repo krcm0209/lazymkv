@@ -17,14 +17,18 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Bounds, Context, GraphicalEnvironment, IntoElement, ParentElement as _, QuitMode,
-    Render, Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, rems, rgb, size,
+    Render, ScrollHandle, Styled as _, Window, WindowBounds, WindowOptions, WindowingRequest, div, point, px, relative,
+    rems, rgb, size,
 };
 use lazymkv_app_model::colors::{Rgb, look};
+use lazymkv_app_model::pages::Page;
+use lazymkv_app_model::review::samples::states;
+use lazymkv_app_model::review::{AnswerLine, Group, Press, ReviewPage};
 use lazymkv_app_model::samples::samples;
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words;
-use lazymkv_ui::parts::{ButtonKind, button};
-use lazymkv_ui::{MainPage, Skin, register};
+use lazymkv_ui::parts::{Around, ButtonKind, button, group};
+use lazymkv_ui::{InView, MainPage, Skin, register};
 
 #[path = "support/bmp.rs"]
 mod bmp;
@@ -59,6 +63,10 @@ enum Shows {
     Buttons,
     /// The status page with the mouse on the button that closes the window.
     CloseButton,
+    /// A track of the review page with subtitle lines in other scripts.
+    Lines,
+    /// The page about a disc in the made-up state with this name, after these keys.
+    Review(&'static str, &'static [&'static str]),
     /// The trial's card, which is on the status page.
     #[cfg(feature = "demo")]
     Trial,
@@ -85,6 +93,26 @@ fn sample(name: &str) -> Status {
     found.unwrap_or_else(|| panic!("no state {name}")).1
 }
 
+/// The made-up state of the page about a disc with this name.
+fn review_sample(name: &str) -> ReviewPage {
+    let found = states().into_iter().find(|(other, _)| *other == name);
+    found.unwrap_or_else(|| panic!("no state {name}")).1
+}
+
+/// The states of the page about a disc that have something the others do not: the movies with thin lines between them
+/// and "Look it up", an answer that is missing, a track with its button to play, a path that was copied, a list that is
+/// folded out, the end with a file that will be replaced, and the second question.
+const REVIEW: [&str; 8] = [
+    "which_movie",
+    "which_folder_missing",
+    "version_with_a_name",
+    "which_subtitles",
+    "path_copied",
+    "which_sound_unfolded",
+    "file_replaced",
+    "delete",
+];
+
 /// Every picture. Those of the states have the state's name in theirs.
 fn shots() -> Vec<Shot> {
     let shot = |file: &str, size, text_percent, contrast, shows, state: &Status| Shot {
@@ -109,6 +137,10 @@ fn shots() -> Vec<Shot> {
         shot("bar", (1120.0, 200.0), 100, false, Shows::CloseButton, &copying),
         shot("bar-contrast", (1120.0, 200.0), 100, true, Shows::CloseButton, &copying),
         shot("bar-text-200", (640.0, 300.0), 200, false, Shows::CloseButton, &copying),
+        // Whether Arabic letters are joined, and whether the lines from right to left begin at the right place. In the
+        // narrow window the long ones go on in a second line.
+        shot("review-group-lines", (960.0, 640.0), 100, false, Shows::Lines, &copying),
+        shot("review-group-lines-320", (320.0, 910.0), 100, false, Shows::Lines, &copying),
     ];
     // They show in which fonts Windows sets the letters that the app's own do not have. This state has no buttons, so
     // the keyboard comes to the trial's card at once.
@@ -131,6 +163,30 @@ fn shots() -> Vec<Shot> {
             shots.push(shot(&format!("state-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &state));
             shots.push(shot(&format!("state-{name}-text-200-{part}"), size, 200, false, shows, &state));
         }
+    }
+    let mut review = |name: &'static str, part: &str, keys| {
+        let shows = Shows::Review(name, keys);
+        shots.push(shot(&format!("review-{name}-{part}"), size, 100, false, shows, &copying));
+        shots.push(shot(&format!("review-{name}-320-{part}"), (320.0, 910.0), 100, false, shows, &copying));
+    };
+    for name in REVIEW {
+        // What is seen when it opens: in the narrow window that is the sign, and the list stands above it.
+        review(name, "top", &[]);
+        review(name, "end", &["end"]);
+    }
+    // A disc that lazymkv knows no movie for: only the search stands there. After Next that has the focus, which is the
+    // first stop after the sign, with the sentence that says what lacks.
+    review("which_movie_alone", "top", &[]);
+    review("which_movie_alone_missing", "search", &["tab"]);
+    // From the sign past "Play" and the two buttons under it to the first answer, so all that belongs to "Play" is seen
+    // above that.
+    review("path_copied", "play", &["tab", "tab", "tab", "tab"]);
+    let list = Shows::Review("which_movie", &["home"]);
+    shots.push(shot("review-which_movie-320-list", (320.0, 910.0), 100, false, list, &copying));
+    for name in ["which_movie", "path_copied", "which_folder_missing"] {
+        let shows = Shows::Review(name, &[]);
+        shots.push(shot(&format!("review-{name}-contrast"), size, 100, true, shows, &copying));
+        shots.push(shot(&format!("review-{name}-text-200"), size, 200, false, shows, &copying));
     }
     shots
 }
@@ -259,34 +315,48 @@ async fn draw(shot: Shot, file: PathBuf, cx: &mut AsyncApp) -> gpui_kit::Result<
     let options =
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, ..Default::default() };
     // GPUI has the window when it calls these, and draws it once before `open_window` is done.
-    let page = |window: &mut Window, cx: &mut App| {
+    let page = move |window: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
-        cx.new(|cx| MainPage::new(state, |_| (), window, cx))
+        let main = cx.new(|cx| MainPage::new(state, |_| (), |_| (), |_| (), window, cx));
+        if let Shows::Review(name, _) = shows {
+            main.update(cx, |main, cx| {
+                main.show_review(Some(review_sample(name)), cx);
+                main.show_page(Page::Review, window, cx);
+            });
+        }
+        main
     };
     let buttons = |_: &mut Window, cx: &mut App| {
         println!("\n{OPENED}");
         cx.new(|_| Buttons)
     };
+    let lines = |_: &mut Window, cx: &mut App| {
+        println!("\n{OPENED}");
+        cx.new(|_| Lines { in_view: InView::new(&ScrollHandle::new()) })
+    };
     let window = match shows {
         Shows::Buttons => cx.update(|cx| gpui_kit::open_window(options, cx, buttons)).await?.0,
+        Shows::Lines => cx.update(|cx| gpui_kit::open_window(options, cx, lines)).await?.0,
         _ => cx.update(|cx| gpui_kit::open_window(options, cx, page)).await?.0,
     };
     // Windows tells a new window its size and scale in messages, which come in between.
     cx.background_executor().timer(Duration::from_millis(300)).await;
+    // By keyboard, so that the picture has the focus ring as well.
+    let keys: &[&str] = match shows {
+        Shows::Status | Shows::Buttons | Shows::CloseButton | Shows::Lines => &[],
+        Shows::End => &["end"],
+        Shows::Review(_, keys) => keys,
+        Shows::Help => &["tab", "tab", "enter"],
+        // To the card's first button, which brings the title above it into view too.
+        #[cfg(feature = "demo")]
+        Shows::Trial => &["tab", "tab", "tab"],
+    };
+    for key in keys {
+        // Each in an update of its own, as in the app. The kit scrolls to what got the focus right after the update
+        // that has the key, and only for the last key in it. So there is nothing to wait for.
+        window.update(cx, |_, window, cx| window.press(key, cx))?;
+    }
     window.update(cx, |_, window, cx| -> gpui_kit::Result<()> {
-        // By keyboard, so that the picture has the focus ring as well.
-        let keys: &[&str] = match shows {
-            Shows::Status | Shows::Buttons | Shows::CloseButton => &[],
-            Shows::End => &["end"],
-            Shows::Help => &["tab", "tab", "enter"],
-            // To the card's first button, which brings the title above it into view too.
-            #[cfg(feature = "demo")]
-            Shows::Trial => &["tab", "tab", "tab"],
-        };
-        for key in keys {
-            window.press(key, cx);
-            window.render_frame(cx);
-        }
         window.render_frame(cx);
         if let Some(id) = under_the_mouse {
             window.hover(id, cx);
@@ -323,5 +393,63 @@ impl Render for Buttons {
             .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
             .child(second("at-rest", words::PAGE_STATUS))
             .child(second(UNDER_THE_MOUSE, words::PAGE_HELP))
+    }
+}
+
+/// Lines from right to left, one that has a name from left to right in it, and one in a script with neither spaces nor
+/// letters that the app's own fonts have.
+const LINES: [&str; 5] = [
+    "إلى أين أنت ذاهب بهذه الغلاية؟",
+    "لم تعد أبدا إلى البيت القديم بعد ذلك اليوم، ولم يسألها أحد عن السبب.",
+    "קראתי את Seven Quiet Kettles פעמיים.",
+    "そのやかんを持って、こんな夜中にどこへ行くの？",
+    "Put the kettle on.",
+];
+
+/// A track of the review page alone.
+struct Lines {
+    in_view: InView,
+}
+
+impl Render for Lines {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::now(window, cx);
+        window.set_rem_size(px(16.0 * skin.factor()));
+        let answer = |word: &str, head: &str, guess: bool| AnswerLine {
+            word: word.to_owned(),
+            head: head.to_owned(),
+            more: None,
+            guess,
+            chosen: guess,
+            look_up: None,
+            look_up_reads: None,
+        };
+        let track = Group {
+            field: "track".to_owned(),
+            head: Some("Third track".to_owned()),
+            name: "Subtitle track 3".to_owned(),
+            about: vec!["1,410 lines".to_owned()],
+            room: None,
+            lines: LINES.map(str::to_owned).to_vec(),
+            play: None,
+            answers: vec![
+                answer("usual", "Keep it as the usual subtitles.", true),
+                answer("out", "Leave it out.", false),
+            ],
+            text: None,
+            problem: None,
+        };
+        // Nothing gets the focus here, so nothing has to keep it.
+        let focus = |_: &str, _: &Press| cx.focus_handle();
+        let around = Around { in_view: &self.in_view, skin: &skin, focus: &focus };
+        let Rgb(red, green, blue) = skin.look.palette.black;
+        div()
+            .size_full()
+            .p(rems(1.0))
+            .font_family("Barlow")
+            .text_size(rems(18.0 / 16.0))
+            .line_height(relative(1.45))
+            .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
+            .child(group(&track, None, &around, |_, _, _| ()))
     }
 }

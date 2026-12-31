@@ -9,6 +9,14 @@ const DIGITS_BESIDE: f32 = 980.0;
 /// Below this width, in pixels at 100%, the cards stand in one column.
 const CARDS_BESIDE: f32 = 980.0;
 
+/// Below this width, in pixels at 100%, the list of the questions stands above the open one and not at its left
+/// (RP-R15).
+const LIST_BESIDE: f32 = 980.0;
+
+/// From this width of the window on, in pixels at 100%, two tracks of a question stand beside each other, with the list
+/// at their left. Each then has the room for its answers in short lines.
+const TRACKS_BESIDE: f32 = 1150.0;
+
 /// Below this width, in pixels at 100%, the pages' buttons are no longer in the bar but in a row of their own below it.
 /// When later pages make the bar's row longer, this may grow, but not above 960: a window on one half of a screen that
 /// is 1920 wide keeps all of it in the bar (Ruling SH-E44).
@@ -20,6 +28,15 @@ const RUNNING_IN_BAR: f32 = 760.0;
 /// Below this width, in pixels at 100%, there are the fewest bulbs.
 const FEWEST_BULBS: f32 = 640.0;
 
+/// How high the strip of carpet at the bottom of the page is where there is room for all of it, in pixels at 100%.
+const CARPET: f32 = 112.0;
+
+/// The least height of the strip in the room that the page leaves, in pixels at 100%. With less room there is none.
+const LEAST_CARPET: f32 = 40.0;
+
+/// What a page can be longer than the window for no other reason than the rounding of its parts, in pixels at 100%.
+const HALF_A_PIXEL: f32 = 0.5;
+
 /// Whether the digits stand beside the sign's letters in a window this wide, in pixels at 100%.
 pub fn digits_beside(width: f32) -> bool {
     width >= DIGITS_BESIDE
@@ -28,6 +45,16 @@ pub fn digits_beside(width: f32) -> bool {
 /// Whether the cards stand beside each other in a window this wide, in pixels at 100%.
 pub fn cards_beside(width: f32) -> bool {
     width >= CARDS_BESIDE
+}
+
+/// Whether the list of the questions stands at the left of the open one in a window this wide, in pixels at 100%.
+pub fn list_beside(width: f32) -> bool {
+    width >= LIST_BESIDE
+}
+
+/// Whether two tracks of a question stand beside each other in a window this wide, in pixels at 100%.
+pub fn tracks_beside(width: f32) -> bool {
+    width >= TRACKS_BESIDE
 }
 
 /// Whether the bar has room for the pages' buttons in a window this wide, in pixels at 100%.
@@ -57,6 +84,23 @@ pub fn bulbs(width: f32) -> usize {
     } else {
         10
     }
+}
+
+/// Whether the page is longer than the window. `room` is what the window has left below all that stands on the page, in
+/// pixels at 100%, and below zero where that is too long. The strip of carpet does not count: if it did, a page could
+/// scroll only for its carpet, and the strip come and go from one drawing to the next.
+pub fn scrolls(room: f32) -> bool {
+    room < -HALF_A_PIXEL
+}
+
+/// How high the strip of carpet is, in pixels at 100%, or None where there is none. `room` is that of [`scrolls`]. A
+/// page that scrolls ends with all of the strip. One that fits has it at the bottom of the window, in the room that is
+/// left.
+pub fn carpet(room: f32) -> Option<f32> {
+    if scrolls(room) {
+        return Some(CARPET);
+    }
+    (room >= LEAST_CARPET).then(|| room.min(CARPET))
 }
 
 /// The sizes that a text on the sign can have.
@@ -162,8 +206,39 @@ mod tests {
     fn a_narrow_window_has_one_column_and_a_row_for_the_pages() {
         let widths = [1280.0, 980.0, 979.0, 760.0, 759.0, 640.0, 639.0, 320.0];
         assert_eq!(widths.map(cards_beside), [true, true, false, false, false, false, false, false]);
+        assert_eq!(widths.map(list_beside), [true, true, false, false, false, false, false, false]);
+        assert_eq!(widths.map(tracks_beside), [true, false, false, false, false, false, false, false]);
+        assert!(tracks_beside(1150.0) && !tracks_beside(1149.0));
         assert_eq!(widths.map(running_in_bar), [true, true, true, true, false, false, false, false]);
         assert_eq!(widths.map(pages_in_bar), [true, true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_carpet_stands_below_a_long_page_or_in_the_room_that_a_short_one_leaves() {
+        for (room, expected) in [
+            (-5000.0, Some(112.0)),
+            (-112.0, Some(112.0)),
+            (-40.0, Some(112.0)),
+            (-1.0, Some(112.0)),
+            // As long as the window, but for what the rounding can add.
+            (-0.5, None),
+            (0.0, None),
+            (1.0, None),
+            (39.9, None),
+            (40.0, Some(40.0)),
+            (80.0, Some(80.0)),
+            (111.5, Some(111.5)),
+            (112.0, Some(112.0)),
+            (5000.0, Some(112.0)),
+        ] {
+            assert_eq!(carpet(room), expected, "{room} px of room");
+        }
+    }
+
+    #[test]
+    fn a_page_that_is_longer_only_by_the_rounding_does_not_scroll() {
+        let rooms = [-5000.0, -1.0, -0.6, -0.5, -0.1, 0.0, 39.0, 5000.0];
+        assert_eq!(rooms.map(scrolls), [true, true, true, false, false, false, false, false]);
     }
 
     #[test]

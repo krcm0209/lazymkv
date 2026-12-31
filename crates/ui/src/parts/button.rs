@@ -11,6 +11,7 @@ use gpui_kit::{
 use lazymkv_app_model::colors::{Look, Rgb};
 use lazymkv_app_model::words;
 
+use super::mark::{Mark, mark};
 use crate::skin::{Skin, color, rem};
 
 /// How wide the focus ring's box is on each side of a button's face: 3 px of ring and 3 px of room.
@@ -23,8 +24,13 @@ pub enum ButtonKind {
     Main,
     /// Something else that can be done.
     Second,
+    /// The same for what plays a video: a triangle stands before its label. The label says it too, so the triangle is
+    /// nothing to a screen reader.
+    Play,
     /// A way out of the page's own matter, such as Help.
     Quiet,
+    /// Something small that belongs to the words beside it. It looks like a link in a text.
+    Link,
     /// A page of the app; the current one is underlined.
     Nav {
         /// Whether this page is shown now.
@@ -57,8 +63,9 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
         // In a contrast theme a button's ground may be the page's own, so there it has an edge.
         ButtonKind::Main if look.decorated => (palette.button_ink, Some(palette.button), Some(palette.button)),
         ButtonKind::Main => (palette.button_ink, Some(palette.text), Some(palette.button)),
-        ButtonKind::Second => (palette.text, Some(palette.teal), Some(palette.black)),
+        ButtonKind::Second | ButtonKind::Play => (palette.text, Some(palette.teal), Some(palette.black)),
         ButtonKind::Quiet => (palette.text, Some(palette.tube_off), Some(palette.black)),
+        ButtonKind::Link => (palette.teal, None, None),
         ButtonKind::Nav { current: true } => (palette.text, Some(palette.pink), None),
         ButtonKind::Nav { current: false } => (palette.dusk, None, None),
     };
@@ -80,6 +87,8 @@ fn colors(kind: ButtonKind, look: &Look) -> [Colors; 3] {
 /// its edge is the focus ring, and turns visible when the keyboard moves the focus there. The face is inside, so
 /// nothing moves when the ring appears. The box is what takes a click, so the face answers to the mouse on all of it.
 /// It must not be made `disabled`, as the kit's button can be: [`waiting_button`] is the one that takes no press.
+///
+/// It takes the first click of a series and not the others, so that a double click presses once.
 pub fn button(
     id: impl Into<ElementId>,
     kind: ButtonKind,
@@ -90,7 +99,11 @@ pub fn button(
     let on_click = Rc::new(on_click);
     let on_press = on_click.clone();
     drawn(id.into(), kind, label.into(), skin, colors(kind, &skin.look), skin.mouse_here)
-        .on_click(move |_, window, cx| on_click(window, cx))
+        .on_click(move |event, window, cx| {
+            if event.click_count() <= 1 {
+                on_click(window, cx);
+            }
+        })
         // A screen reader's press. GPUI by itself would click at the button's middle, and that goes nowhere while the
         // button is scrolled out of view. With this listener it does not.
         .on_a11y_action(AccessibleAction::Click, move |_, window, cx| on_press(window, cx))
@@ -134,7 +147,7 @@ fn drawn(
     let group = SharedString::from(id.to_string());
     let face = div().flex().items_center().justify_center().min_w(rem(44.0)).line_height(relative(1.25));
     let face = match kind {
-        ButtonKind::Main | ButtonKind::Second => face
+        ButtonKind::Main | ButtonKind::Second | ButtonKind::Play => face
             .min_h(rem(48.0))
             .px(rem(24.0))
             .py(rem(8.0))
@@ -150,6 +163,13 @@ fn drawn(
             .border(rem(2.0))
             .text_size(rem(17.0))
             .font_weight(FontWeight::SEMIBOLD),
+        ButtonKind::Link => face
+            .min_h(rem(44.0))
+            .px(rem(8.0))
+            .rounded(rem(8.0))
+            .text_size(rem(18.0))
+            .font_weight(FontWeight::BOLD)
+            .underline(),
         ButtonKind::Nav { .. } => face
             .min_h(rem(44.0))
             .px(rem(6.0))
@@ -165,7 +185,15 @@ fn drawn(
     // Where a button gets less room than its label needs, the label wraps.
     let letters = |ink: Rgb| {
         let text = Text::new_inaccessible(label.clone()).test_text(label.clone());
-        div().min_w_0().text_center().text_color(color(ink)).child(text)
+        let words = div().min_w_0().text_center().text_color(color(ink)).child(text);
+        match kind {
+            // It has the color of the letters, also where the mouse changes that.
+            ButtonKind::Play => {
+                let sign = mark(Mark::Triangle, 20.0, 2.6, ink);
+                div().flex().items_center().min_w_0().gap(rem(8.0)).child(sign).child(words)
+            }
+            _ => words,
+        }
     };
     let face = if hover.letters == rest.letters {
         face.child(letters(rest.letters))
@@ -327,6 +355,7 @@ mod tests {
         let look = look(None);
         let others = [
             (ButtonKind::Second, NEON.text, Some(NEON.teal)),
+            (ButtonKind::Play, NEON.text, Some(NEON.teal)),
             (ButtonKind::Quiet, NEON.text, Some(NEON.tube_off)),
             (ButtonKind::Nav { current: true }, NEON.text, Some(NEON.pink)),
             (ButtonKind::Nav { current: false }, NEON.dusk, None),
@@ -342,6 +371,18 @@ mod tests {
         assert_eq!(colors(ButtonKind::Main, &look), expected);
     }
 
+    /// Only its letters say what it is, so they have the color of what can be pressed.
+    #[test]
+    fn a_link_has_no_edge_and_no_ground_until_the_mouse_is_on_it() {
+        let [rest, hover, pressed] = colors(ButtonKind::Link, &look(None));
+        assert_eq!(rest, Colors { letters: NEON.teal, edge: None, ground: None });
+        assert_eq!(hover, Colors { letters: NEON.text, edge: None, ground: Some(NEON.hover) });
+        assert_eq!(pressed, Colors { letters: NEON.text, edge: None, ground: Some(NEON.pressed) });
+        // In a contrast theme they have the color of its links, and then the one that it has for its highlight.
+        let [rest, hover, _] = colors(ButtonKind::Link, &contrast_theme());
+        assert_eq!((rest.letters, hover.letters, hover.ground), (Rgb(3, 3, 3), Rgb(5, 5, 5), Some(Rgb(4, 4, 4))));
+    }
+
     #[test]
     fn in_a_contrast_theme_the_mouse_gives_every_button_the_themes_highlight() {
         let look = contrast_theme();
@@ -349,6 +390,7 @@ mod tests {
         for kind in [
             ButtonKind::Main,
             ButtonKind::Second,
+            ButtonKind::Play,
             ButtonKind::Quiet,
             ButtonKind::Nav { current: true },
             ButtonKind::Nav { current: false },

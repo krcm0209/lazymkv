@@ -909,8 +909,8 @@ pub(super) fn made() -> Made {
          where lazymkv looks up movies and shows.",
     ));
     page.paragraph(
-        "Not here are the buttons, the hints beside a field and most of the last page, \"Look it over\". They come \
-         with the page itself.",
+        "Not here are the buttons, the hints beside a field and most of the last page, \"Look it over\". They are on \
+         [a page of their own](app-review-words.md).",
     );
     page.paragraph("## When there is nothing special to ask");
     page.paragraph(

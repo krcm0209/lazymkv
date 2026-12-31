@@ -21,7 +21,9 @@ use lazymkv_platform::TaskState;
 use crate::incoming::Incoming;
 use crate::link::Link;
 use crate::picture::{KnownJob, Picture};
+use crate::pipe::PipeEvent;
 use crate::review::{Banner, NextDisc};
+use crate::session::{Event, Session};
 use crate::status::{status, Status};
 use crate::times::Clock;
 use crate::words;
@@ -596,9 +598,27 @@ fn answered() -> Story {
 /// it is put in here as `Session` does it.
 fn thanked() -> Status {
     let text = words::filled(words::review::THANKS, &[("title", LIGHTHOUSE)]);
-    let next = Some(NextDisc { job: question().id, title: KETTLES.into() });
+    let next = Some(NextDisc { job: question().id, title: KETTLES.into(), waits: false });
     let goes_on = lighthouse(at(20, 17), State::Remuxing);
     Status { banner: Some(Banner { text, next }), ..evening().job(question()).job(goes_on).page() }
+}
+
+/// The session of an app with an open window that is connected to an engine. The engine holds the disc of "Seven Quiet
+/// Kettles" with a question, which is the job `kettles`, and could not copy that of "The Paper Lighthouse", the job
+/// `lighthouse`.
+pub fn session() -> Session {
+    let jobs = vec![question(), lighthouse(at(20, 15), failed(FailureClass::Unknown, State::Ripping))];
+    let snapshot = Incoming::Snapshot(Box::new(Snapshot { jobs, overview: all_well() }));
+    let mut session = Session::new();
+    for event in [
+        Event::Tick,
+        Event::Pipe(PipeEvent::Connected),
+        Event::Pipe(PipeEvent::Came(snapshot)),
+        Event::Window(true),
+    ] {
+        session.on(event, NOW);
+    }
+    session
 }
 
 /// The states in which something waits.

@@ -1,11 +1,11 @@
 //! The start of a program with the logged-on user's own rights (SC-2): the desktop shell's process becomes the new
 //! process's parent, so the new process gets the shell's token, the user's ordinary logon, and not this process's
 //! raised one. The shell's token and then the new process's own are checked to be this process's user, in its session,
-//! not raised, before the new process runs. `start_lowered` does that for the engine's `DesktopStarter` and for the
-//! desktop app's `open_link`. `DesktopStarter` puts the new process in a Job Object, which ends it when the engine
-//! ends, before its own token is checked; `open_link` puts it in none. A process that was created and then fails a
-//! step is ended before the error is returned: through `TerminateProcess`, and once it is in a Job Object through the
-//! Job's end too.
+//! not raised, before the new process runs. `start_lowered_line` does that for the desktop app, and `start_lowered`,
+//! which writes the command line itself, for the engine's `DesktopStarter` and for the app's `open_link`.
+//! `DesktopStarter` puts the new process in a Job Object, which ends it when the engine ends, before its own token is
+//! checked; the app puts it in none. A process that was created and then fails a step is ended before the error is
+//! returned: through `TerminateProcess`, and once it is in a Job Object through the Job's end too.
 
 use std::io::{self, Read};
 use std::mem::size_of;
@@ -50,16 +50,32 @@ impl UserStarter for DesktopStarter {
     }
 }
 
-/// Starts `spawn` with the logged-on user's own rights, in the order `DesktopStarter` describes, and returns the
-/// running process and what `hold` made for it. `hold` gets the new process while it is suspended, before its token is
-/// checked, and may put it in a Job Object. On an error the process is ended before what `hold` made drops.
+/// Starts `spawn` as `start_lowered_line` does, with the command line that `windows_command_line` writes for it.
 /// Def: the engine step's task 3; the desktop app's shell, task 4. Use: `DesktopStarter`, `win::open_link`.
 pub(super) fn start_lowered<T>(
     spawn: &UserSpawn,
     hold: impl FnOnce(&OwnedHandle) -> io::Result<T>,
 ) -> Result<(OwnedHandle, T), UserStartError> {
     let program = spawn.program.to_str().ok_or_else(|| invalid("the program's path is not Unicode"))?;
-    let mut line: Vec<u16> = windows_command_line(program, &spawn.args).map_err(invalid)?.encode_utf16().collect();
+    start_lowered_line(spawn, &windows_command_line(program, &spawn.args).map_err(invalid)?, hold)
+}
+
+/// Starts `spawn` with the logged-on user's own rights, in the order `DesktopStarter` describes, and returns the
+/// running process and what `hold` made for it. `line` is the whole command line, the program in it too, for one that
+/// a list of arguments cannot give; `spawn.args` is not looked at. `hold` gets the new process while it is suspended,
+/// before its token is checked, and may put it in a Job Object. On an error the process is ended before what `hold`
+/// made drops.
+/// Def: the app's review page, task 13. Use: `start_lowered`, `win::start_explorer`.
+pub(super) fn start_lowered_line<T>(
+    spawn: &UserSpawn,
+    line: &str,
+    hold: impl FnOnce(&OwnedHandle) -> io::Result<T>,
+) -> Result<(OwnedHandle, T), UserStartError> {
+    // It would end the line there, and the program would get only what stands before it.
+    if line.contains('\0') {
+        return Err(invalid("a NUL in a command line"));
+    }
+    let mut line: Vec<u16> = line.encode_utf16().collect();
     line.push(0);
     let block = environment_block(&spawn.env).map_err(invalid)?;
     // SAFETY: GetCurrentProcess takes nothing and returns a pseudo handle that needs no closing.
@@ -116,7 +132,7 @@ pub(super) fn invalid(text: &'static str) -> UserStartError {
 
 /// The variables of a new process as the block CreateProcessW takes: `child_environment` of this process's own and
 /// `extra`, with only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept
-/// one. Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
+/// one. Def: the engine step's task 3. Use: `start_lowered_line`, `DesktopApp`.
 pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value) in child_environment(std::env::vars_os(), extra) {

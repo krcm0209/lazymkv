@@ -72,8 +72,8 @@ impl fmt::Debug for Do {
     }
 }
 
-/// In how many seconds the same "Answer" opens its questions once. Nothing tells when they are open, and a double click
-/// would open them twice (SP-E70).
+/// In how many seconds the same questions open once in a text window. Nothing tells when it is open, and a double click
+/// would open two (SP-E70).
 const OPENS_ONCE_IN_S: u64 = 2;
 
 /// The presses of the page that are not done yet.
@@ -85,7 +85,7 @@ pub struct Asks {
     sent: BTreeMap<u64, Sent>,
     /// Those whose question is on the screen (SP-E35), by the numbers of the questions.
     asked: BTreeMap<u64, Press>,
-    /// Those that opened a program within the last [`OPENS_ONCE_IN_S`], with the Unix time of the press.
+    /// Those that opened a program within the last [`OPENS_ONCE_IN_S`], with the Unix time at which it opened.
     opened: BTreeMap<Press, u64>,
 }
 
@@ -110,20 +110,11 @@ impl Asks {
     /// Only for a press that `Status::offers` at that moment (SP-E38): after a loss a request goes nowhere, and its
     /// button would wait for the answer until the next [`Asks::lost`].
     pub fn press(&mut self, press: Press, disc: &PressedDisc, ids: &mut Ids, now_unix: u64) -> Vec<Do> {
-        // The difference and not the order: the PC's clock can be set back.
-        self.opened.retain(|_, at| now_unix.abs_diff(*at) < OPENS_ONCE_IN_S);
         let under_way = self.pending.contains(&press) || self.asked.values().any(|asked| *asked == press);
-        if under_way || self.opened.contains_key(&press) {
+        if under_way || self.has_just_opened(&press, now_unix) {
             return Vec::new();
         }
         match &press {
-            Press::Answer(job) => {
-                let sheet = sheet_of(job);
-                if matches!(sheet, Do::Open(_)) {
-                    self.opened.insert(press, now_unix);
-                }
-                vec![sheet]
-            }
             Press::AnswerKeep => {
                 self.opened.insert(press, now_unix);
                 vec![Do::Open(vec!["keep".into(), "ask".into()])]
@@ -140,9 +131,29 @@ impl Asks {
                 let names: Vec<&String> = row.iter().collect();
                 self.send("run_selftest", json!({ "names": names }), press, ids)
             }
-            // SP-E36: `Linker` takes these.
-            Press::Link(_) => Vec::new(),
+            // `Linker` takes the first (SP-E36), and `Reviews` the second, which opens the page about its disc.
+            Press::Link(_) | Press::Answer(_) => Vec::new(),
         }
+    }
+
+    /// Opens the text window with the questions about `job`, which is a show's (RP-R9), at `now_unix`. None when the
+    /// same opened within the last [`OPENS_ONCE_IN_S`].
+    pub fn opens_sheet(&mut self, job: &str, now_unix: u64) -> Option<Do> {
+        let press = Press::Answer(job.to_string());
+        if self.has_just_opened(&press, now_unix) {
+            return None;
+        }
+        let sheet = sheet_of(job);
+        if matches!(sheet, Do::Open(_)) {
+            self.opened.insert(press, now_unix);
+        }
+        Some(sheet)
+    }
+
+    fn has_just_opened(&mut self, press: &Press, now_unix: u64) -> bool {
+        // The difference and not the order: the PC's clock can be set back.
+        self.opened.retain(|_, at| now_unix.abs_diff(*at) < OPENS_ONCE_IN_S);
+        self.opened.contains_key(press)
     }
 
     /// The user answered the question `id`. `yes` only while `Status::offers` its press (SP-E38): a Yes that comes too
@@ -211,7 +222,7 @@ impl Asks {
 
 /// Opens the text window with the questions about `job`. The arguments go through a command line, so nothing but a
 /// job's ID may stand there (SP-R22).
-pub(crate) fn sheet_of(job: &str) -> Do {
+fn sheet_of(job: &str) -> Do {
     match job_id_shaped(job) {
         true => Do::Open(vec!["review".into(), job.into()]),
         false => Do::Tell(words::SHEET_NOT_OPENED.into()),
@@ -310,6 +321,11 @@ mod tests {
         /// A press on a button of the lighthouse, a movie.
         fn press(&mut self, press: Press) -> Vec<Do> {
             self.asks.press(press, &movie(LIGHTHOUSE), &mut self.ids, self.now)
+        }
+
+        /// The disc of `job` is a show's, and its questions are to open.
+        fn opens(&mut self, job: &str) -> Vec<Do> {
+            self.asks.opens_sheet(job, self.now).into_iter().collect()
         }
 
         fn confirmed(&mut self, id: u64, yes: bool) -> Vec<Do> {
@@ -598,19 +614,30 @@ mod tests {
     }
 
     #[test]
-    fn answer_opens_the_sheet() {
+    fn a_show_opens_the_sheet() {
         let mut page = Page::default();
-        let answer = Press::Answer(JOB.into());
-        assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
         assert_eq!(page.pending(), []);
         // The sheet can be closed without an answer, so the button opens it again.
         page.now += 2;
-        assert_eq!(page.press(answer), open(&["review", JOB]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
         for id in ["", "a & b", "0123456789abcdef0123456789abcdef-1 & b", "0123456789ABCDEF0123456789ABCDEF-1"] {
             let said = tell("lazymkv could not open the questions.");
-            assert_eq!(page.press(Press::Answer(id.into())), said, "{id}");
+            // Somebody who presses again reads it again.
+            for _ in 0..2 {
+                assert_eq!(page.opens(id), said, "{id}");
+            }
         }
         assert_eq!(page.pending(), []);
+    }
+
+    /// The questions about a disc have a page, and only its document tells whether it is a show.
+    #[test]
+    fn answer_alone_opens_no_sheet() {
+        let mut page = Page::default();
+        assert_eq!(page.press(Press::Answer(JOB.into())), []);
+        assert_eq!(page.pending(), []);
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
     }
 
     #[test]
@@ -623,27 +650,29 @@ mod tests {
     /// SP-E70: a double click would open two consoles with the same questions.
     #[test]
     fn the_same_answer_counts_once_in_two_seconds() {
-        let answer = Press::Answer(JOB.into());
-        for (press, opens) in [(answer.clone(), open(&["review", JOB])), (Press::AnswerKeep, open(&["keep", "ask"]))] {
+        type Opens = fn(&mut Page) -> Vec<Do>;
+        let sheet: Opens = |page| page.opens(JOB);
+        let keep: Opens = |page| page.press(Press::AnswerKeep);
+        for (press, opens) in [(sheet, open(&["review", JOB])), (keep, open(&["keep", "ask"]))] {
             let mut page = Page { now: 10_000, ..Page::default() };
-            assert_eq!(page.press(press.clone()), opens);
-            assert_eq!(page.press(press.clone()), []);
+            assert_eq!(press(&mut page), opens);
+            assert_eq!(press(&mut page), []);
             page.now += 1;
-            assert_eq!(page.press(press.clone()), []);
+            assert_eq!(press(&mut page), []);
             // The press that did nothing does not count.
             page.now += 1;
-            assert_eq!(page.press(press.clone()), opens);
+            assert_eq!(press(&mut page), opens);
             // The PC's clock is set back by hours.
             page.now -= 9_000;
-            assert_eq!(page.press(press), opens);
+            assert_eq!(press(&mut page), opens);
         }
         // The questions about another disc open at once.
         let mut page = Page::default();
         let other = "0123456789abcdef0123456789abcdef-2";
-        assert_eq!(page.press(answer.clone()), open(&["review", JOB]));
-        assert_eq!(page.press(Press::Answer(other.into())), open(&["review", other]));
+        assert_eq!(page.opens(JOB), open(&["review", JOB]));
+        assert_eq!(page.opens(other), open(&["review", other]));
         assert_eq!(page.press(Press::AnswerKeep), open(&["keep", "ask"]));
-        assert_eq!(page.press(answer), []);
+        assert_eq!(page.opens(JOB), []);
     }
 
     #[test]

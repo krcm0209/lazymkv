@@ -1,11 +1,14 @@
 //! Where the page is, and what is on it.
 
-use lazymkv_core::review_doc::ItemKind;
+use std::collections::BTreeSet;
+
+use lazymkv_core::review_doc::{ItemKind, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Flow, Question, QuestionId};
 
 use super::gate::{can_be_answered, needs_a_yes};
 use super::page::NoClock;
-use super::{Goal, Talk};
+use super::{Goal, Talk, Turn, Why};
+use crate::review::movie::SEARCH;
 use crate::review::{is_answered, question, question_of, Asked, Group, Press, Step};
 
 impl Talk {
@@ -125,11 +128,24 @@ impl Talk {
         }
     }
 
-    /// Whatever a press waits for a document for, the page does not go there any more: the user did something else.
-    /// Neither does "Try again" for one that did not come.
-    pub(super) fn stays(&mut self) {
-        self.document.iter_mut().for_each(|document| document.goal = Goal::Stay);
+    /// The user does something else than to wait for a document (RP-E62). The page does not go any more where a press
+    /// wanted to go, and nobody waits. One for a movie or show that is picked and not taken yet is called off: whatever
+    /// comes of it is an `old` answer, and Next asks anew. Nor does "Try again" go on for one that did not come.
+    pub(super) fn stays(&mut self, old: &mut BTreeSet<u64>) {
         self.failed.iter_mut().for_each(|failed| failed.goal = Goal::Stay);
+        let Some(document) = &mut self.document else { return };
+        (document.goal, document.is_awaited) = (Goal::Stay, false);
+        if self.flow.as_ref().is_none_or(|flow| document.with == *flow.asked()) {
+            return;
+        }
+        if let Turn::Out(id) = document.turn {
+            old.insert(id);
+        }
+        if document.why == Why::OutOfDate {
+            // The one in hand is an old one all the same, though the job's line does not say so.
+            self.seen = None;
+        }
+        self.document = None;
     }
 
     // ---- What is on the page ----
@@ -184,7 +200,11 @@ impl Talk {
         self.unfolded |= folded.is_some_and(|folded| folded.groups.iter().any(|group| group.field == field));
     }
 
+    /// What stands at `field` is over. Without a movie to pick from, what is said of the movie and what is said of the
+    /// search stand at the same place (`movie::asked`), so there is one of them at a time.
     pub(super) fn clears(&mut self, field: &str) {
-        self.problems.retain(|(at, _)| at != field);
+        let both = [IDENTITY_ID, SEARCH];
+        let is_one_place = both.contains(&field) && !self.has_group(IDENTITY_ID);
+        self.problems.retain(|(at, _)| at != field && !(is_one_place && both.contains(&at.as_str())));
     }
 }

@@ -8,16 +8,20 @@
 //! [`movie`], [`folder`], [`versions`], [`tracks`] for the sound and the subtitles, and [`file`] for a file in the way
 //! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]). The end of the page,
 //! and the second question before something is deleted or replaced, are in [`last`]. What happens when somebody presses
-//! something, and what is asked of the engine, is in [`talk`], which also puts the page together.
+//! something, and what is asked of the engine, is in [`talk`], which also puts the page together. Where the focus goes
+//! when the page changes is in [`focus`].
 //!
 //! The values here hold titles, paths and what somebody typed. None of them goes into a log.
 
 mod file;
+mod focus;
 mod folder;
 mod last;
 mod movie;
-#[cfg(test)]
-pub(crate) mod samples;
+#[cfg(any(test, feature = "samples"))]
+pub mod rehearsal;
+#[cfg(any(test, feature = "samples"))]
+pub mod samples;
 mod talk;
 #[cfg(test)]
 mod tests;
@@ -28,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::review_doc::{shown_text, DocTitle, IdentityCandidate, ReviewDoc, IDENTITY_ID};
-use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, QuestionId, WHOLE_ID};
+use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_platform::video_path;
@@ -37,7 +41,13 @@ use crate::status::{with_a_large_letter, PressedDisc, SignText};
 use crate::times::Clock;
 use crate::words::{self, filled, review as text};
 
+/// Which question a [`Step`] leads to.
+pub use lazymkv_core::review_flow::QuestionId;
+
+pub use focus::{FieldText, Goes, Lead};
 pub use last::{Block, Lacks, Last, Row, Sure};
+/// The field of the search, for [`Did::Typed`].
+pub use movie::SEARCH;
 pub use talk::{Banner, Did, Ended, NextDisc, Reviews, Wants};
 
 /// Where the page is: at a question, or at its end.
@@ -99,8 +109,9 @@ impl ReviewPage {
                 let plays = |play: &PlayLine| play.video == *video;
                 groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(plays))
             }
-            Press::CopyPath(path) | Press::ShowFolder(path) => {
-                groups.filter_map(|group| group.play.as_ref()).any(|play| play.path.as_ref() == Some(path))
+            Press::CopyPath { field, path } | Press::ShowFolder { field, path } => {
+                let has_it = |play: &PlayLine| play.path.as_ref() == Some(path);
+                groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(has_it))
             }
             Press::Fold => folded.is_some(),
             // It asks the engine.
@@ -178,6 +189,9 @@ pub struct Group {
     pub name: String,
     /// What is known about it.
     pub about: Vec<String>,
+    /// The sentence that was the second one of `about` before the user's answers took it away. Nobody sees or hears it.
+    /// It only holds its room, so that no answer moves away from under the mouse.
+    pub room: Option<String>,
     /// Lines of its subtitles.
     pub lines: Vec<String>,
     pub play: Option<PlayLine>,
@@ -223,7 +237,7 @@ pub struct Search {
     pub text: String,
     /// What came of it, where that is no list.
     pub said: Option<String>,
-    /// It is on its way.
+    /// It is on its way, and "Search" does nothing. With another text in the field it searches for that.
     pub waits: bool,
 }
 
@@ -245,7 +259,10 @@ pub struct PlayLine {
     pub place: Option<String>,
     /// Where the file is, after the first press here.
     pub path: Option<String>,
-    /// That path was just copied.
+    /// Windows did not open it at the last try, nor its folder. So nothing may say that a player asks for something, or
+    /// that the file is there.
+    pub failed: bool,
+    /// That path was just copied, with the button here.
     pub copied: bool,
 }
 
@@ -283,10 +300,10 @@ pub enum Press {
     Send,
     /// Plays the video with this key. `field` is the group's where it was pressed.
     Play { field: String, video: String },
-    /// Copies this path.
-    CopyPath(String),
-    /// Shows the file at this path in its folder.
-    ShowFolder(String),
+    /// Copies this path. `field` is the group's where it was pressed, which says so then.
+    CopyPath { field: String, path: String },
+    /// Shows the file at this path in its folder. `field` is the group's where it was pressed.
+    ShowFolder { field: String, path: String },
     /// Opens the folder step of the set-up.
     ToFolders,
     /// Asks the engine once more.
@@ -311,13 +328,15 @@ pub(crate) struct View<'a> {
     problems: &'a [(String, String)],
     /// The groups where Play was pressed, by their fields.
     played: &'a BTreeSet<String>,
-    /// The path that was just copied.
-    copied: Option<&'a str>,
+    /// Those of them where the last try to open the file, or its folder, failed.
+    not_opened: &'a BTreeSet<String>,
+    /// The path that was just copied, after the field of the group where that was pressed.
+    copied: Option<(&'a str, &'a str)>,
     /// The other tracks are folded open.
     unfolded: bool,
     /// The questions that were open once.
     reached: &'a [QuestionId],
-    /// A search is on its way.
+    /// A search is on its way, and no other text was typed since.
     waits: bool,
     clock: &'a dyn Clock,
 }
@@ -562,6 +581,7 @@ fn group(view: &View, question: &Question, field: &Field) -> Group {
         head: None,
         name: review_words::asks(view.flow, question),
         about: Vec::new(),
+        room: None,
         lines: Vec::new(),
         play: None,
         answers: answers(view, field),
@@ -699,14 +719,16 @@ fn path_of(title: &DocTitle) -> Option<String> {
 }
 
 /// The button that plays `title` in the group of `field`; None for a video without a path. Once it was pressed there
-/// the path stands under it, and not at the other groups of the same video.
+/// the path stands under it, and not at the other groups of the same video. The same goes for what says that it was
+/// copied.
 fn play(view: &View, title: &DocTitle, field: &str) -> Option<PlayLine> {
     let path = path_of(title)?;
     let label = match view.flow.doc().titles.len() {
         1 => text::PLAY_MOVIE.to_string(),
         _ => filled(text::PLAY_VIDEO, &[("video", &video_within(view, &title.key))]),
     };
-    let copied = view.copied == Some(path.as_str());
+    let copied = view.copied == Some((field, path.as_str()));
     let path = Some(path).filter(|_| view.played.contains(field));
-    Some(PlayLine { video: title.key.clone(), label, place: None, copied: copied && path.is_some(), path })
+    let (video, failed) = (title.key.clone(), view.not_opened.contains(field));
+    Some(PlayLine { video, label, place: None, copied: copied && path.is_some(), path, failed })
 }

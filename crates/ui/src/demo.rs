@@ -1,6 +1,7 @@
 //! The trial program's own parts: the feature `demo`, never in a release. The names it goes by in place of the
 //! release's (`release.rs`, which is not built into it), the file it writes down what happened in, and a card with
-//! buttons for what the wiring can do and no page asks for yet, and for the made-up states of the status page.
+//! buttons for what the wiring can do and no page asks for yet, and for the made-up states of the status page and of
+//! the page about a disc.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -10,7 +11,9 @@ use std::time::Duration;
 use gpui_kit::base::Button;
 use gpui_kit::{App, Context, Div, Global, ParentElement as _, Stateful, Task, WeakEntity, Window};
 use lazymkv_app_model::link::LinkEvent;
+use lazymkv_app_model::pages::Page;
 use lazymkv_app_model::pipe::PipeEvent;
+use lazymkv_app_model::review::samples::states;
 use lazymkv_app_model::samples::{NOW, SampleClock, copying_at, samples};
 use lazymkv_app_model::session::{Command, Event, Session};
 use lazymkv_app_model::status::Status;
@@ -155,11 +158,13 @@ pub fn read_refusal() -> LinkEvent {
     LinkEvent::Refusal(None)
 }
 
-/// What the card's buttons know of the status page.
+/// What the card's buttons know of the pages.
 pub(crate) struct Trial {
     page: WeakEntity<MainPage>,
-    /// Which made-up state "Next state" shows.
+    /// Which made-up state "Next state" shows: those of the status page, and after them those of the page about a disc.
     next: usize,
+    /// Whether the page about a disc shows one of them. The card is on that page then.
+    pub(crate) asks: bool,
     /// How much of the made-up disc is copied, in percent.
     percent: u8,
     /// Counts that up once a second for as long as it is kept.
@@ -168,16 +173,16 @@ pub(crate) struct Trial {
 
 impl Trial {
     pub(crate) fn new(page: WeakEntity<MainPage>) -> Trial {
-        Trial { page, next: 1, percent: 0, counting: None }
+        Trial { page, next: 1, asks: false, percent: 0, counting: None }
     }
 
     /// The card: the made-up title and the six buttons.
     pub(crate) fn card(&self, skin: &Skin) -> Stateful<Div> {
-        let on_page = |change: fn(&mut MainPage, &mut Context<MainPage>)| {
+        let on_page = |change: fn(&mut MainPage, &mut Window, &mut Context<MainPage>)| {
             let page = self.page.clone();
-            move |_: &mut Window, cx: &mut App| {
+            move |window: &mut Window, cx: &mut App| {
                 // An error means that the page is gone, and its button with it.
-                let _ = page.update(cx, change);
+                let _ = page.update(cx, |page, cx| change(page, window, cx));
             }
         };
         let buttons = vec![
@@ -194,19 +199,29 @@ impl Trial {
     }
 }
 
-/// Shows the next made-up state, and after the last one the first. A disc that is counted up stops there.
-fn show_next(page: &mut MainPage, cx: &mut Context<MainPage>) {
-    let mut samples = samples();
-    let at = page.trial.next % samples.len();
+/// Shows the next made-up state, and after the last one the first. A disc that is counted up stops there. The page
+/// about a disc is a picture here: nobody hears of what is pressed on it.
+fn show_next(page: &mut MainPage, window: &mut Window, cx: &mut Context<MainPage>) {
+    let (mut samples, mut discs) = (samples(), states());
+    let at = page.trial.next % (samples.len() + discs.len());
     page.trial.next = at + 1;
     page.trial.counting = None;
-    let (_, status) = samples.swap_remove(at);
-    page.show_status(status, cx);
+    page.trial.asks = at >= samples.len();
+    if page.trial.asks {
+        let (_, disc) = discs.swap_remove(at - samples.len());
+        page.show_review(Some(disc), cx);
+        page.show_page(Page::Review, window, cx);
+    } else {
+        let (_, status) = samples.swap_remove(at);
+        page.show_status(status, cx);
+        page.show_page(Page::Status, window, cx);
+    }
 }
 
 /// Shows a disc whose copy goes on by a percent every second, and begins again after the last one. Another press
-/// stops it.
-fn count(page: &mut MainPage, cx: &mut Context<MainPage>) {
+/// stops it. It is on the status page.
+fn count(page: &mut MainPage, window: &mut Window, cx: &mut Context<MainPage>) {
+    page.show_page(Page::Status, window, cx);
     page.trial.counting = match page.trial.counting.take() {
         Some(_) => None,
         None => Some(cx.spawn(async move |page, cx| {

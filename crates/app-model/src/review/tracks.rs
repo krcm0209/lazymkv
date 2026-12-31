@@ -48,16 +48,7 @@ const SUBTITLES: Kind = Kind {
 };
 
 pub(super) fn asked(view: &View, question: &Question) -> Asked {
-    let doc = view.flow.doc();
-    let kind = if matches!(question.id, QuestionId::Sound(_)) { &SOUND } else { &SUBTITLES };
-    // All tracks of a question are of one video; those of a group of episodes are the first one's.
-    let title = question.fields.first().and_then(|field| title_with(doc, &field.id));
-    let filed = title.and_then(|title| review_words::filed(view.flow, &title.key));
-    let of = Tracks {
-        kind,
-        title,
-        kept: filed.map(|filed| if kind.stream == StreamKind::Audio { filed.sound } else { filed.subtitles }),
-    };
+    let of = Tracks::of(view, question);
     // Where no reason is about a single track, the question is about the choice as a whole.
     let none_is_in_doubt = !question.fields.iter().any(|field| field.in_doubt);
     let (mut open, mut folded) = (Vec::new(), Vec::new());
@@ -68,12 +59,12 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
 
     let mut said = under_the_sign(&review_words::says(view.flow, question), &[]);
     // The sentence has a movie in it. A show has a window of its own until its questions are on this page.
-    if !doc.tv && open.iter().filter(|group| !group.lines.is_empty()).count() > 1 {
+    if !view.flow.doc().tv && open.iter().filter(|group| !group.lines.is_empty()).count() > 1 {
         said.push(text::SAME_MOMENTS.to_string());
     }
     let name = match folded.len() {
-        1 => kind.other.to_string(),
-        number => filled(kind.others, &[("number", &number.to_string())]),
+        1 => of.kind.other.to_string(),
+        number => filled(of.kind.others, &[("number", &number.to_string())]),
     };
     let folded = (!folded.is_empty()).then_some(Folded { name, is_open: view.unfolded, groups: folded });
     let your_answer = your_answer(of.says(view, question));
@@ -89,7 +80,16 @@ struct Tracks<'a> {
     kept: Option<Vec<FiledTrack>>,
 }
 
-impl Tracks<'_> {
+impl<'a> Tracks<'a> {
+    fn of(view: &View<'a>, question: &Question) -> Tracks<'a> {
+        let kind = if matches!(question.id, QuestionId::Sound(_)) { &SOUND } else { &SUBTITLES };
+        // All tracks of a question are of one video; those of a group of episodes are the first one's.
+        let title = question.fields.first().and_then(|field| title_with(view.flow.doc(), &field.id));
+        let filed = title.and_then(|title| review_words::filed(view.flow, &title.key));
+        let kept = filed.map(|filed| if kind.stream == StreamKind::Audio { filed.sound } else { filed.subtitles });
+        Tracks { kind, title, kept }
+    }
+
     /// The track of `field`, the one with this `number` in the question.
     fn track(&self, view: &View, question: &Question, field: &Field, number: usize) -> Group {
         let item = self.item(field);
@@ -99,10 +99,13 @@ impl Tracks<'_> {
             evidence.map(|each| each.text.clone()).collect::<Vec<String>>()
         };
         let lines = evidence("lines");
-        let mut about = Vec::new();
+        let (mut about, mut room) = (Vec::new(), None);
         if let Some((item, track)) = item.zip(track) {
             about.push(review_words::track(track).name);
-            about.extend(self.becomes(view, field, item, track));
+            match self.becomes(view, field, item, track) {
+                Some(becomes) => about.push(becomes),
+                None => room = became(view, question, field),
+            }
         }
         if lines.is_empty() && !evidence("unread").is_empty() {
             about.push(text::NOT_READ.to_string());
@@ -114,6 +117,7 @@ impl Tracks<'_> {
             name: name(&head, track),
             head: Some(head),
             about,
+            room,
             lines,
             play: self.title.and_then(|title| play(view, title, &field.id)).map(|play| PlayLine { place, ..play }),
             ..group(view, question, field)
@@ -200,6 +204,26 @@ impl Tracks<'_> {
             None => Some(!matches!(does(view, field)?, Does::LeaveOut | Does::LeaveOutAsCommentary)),
         }
     }
+}
+
+/// What the page said of the track of `field` before the user's answers took that away: what it would say without the
+/// one about this track, or else without any to `question`. None if it said nothing.
+fn became(view: &View, question: &Question, field: &Field) -> Option<String> {
+    let said_without = |fields: &[&Field]| {
+        let mut flow = view.flow.clone();
+        fields.iter().for_each(|field| flow.take_back(&field.id));
+        let questions = flow.questions();
+        let question = questions.iter().find(|each| each.id == question.id)?;
+        let field = question.fields.iter().find(|each| each.id == field.id)?;
+        let view = View { flow: &flow, ..*view };
+        let tracks = Tracks::of(&view, question);
+        let item = tracks.item(field)?;
+        tracks.becomes(&view, field, item, tracks.track_of(item)?)
+    };
+    let is_answered = |field: &&Field| field.given.as_ref().is_some_and(|given| given.by == By::User);
+    let answered: Vec<&Field> = question.fields.iter().filter(is_answered).collect();
+    let own = is_answered(&field).then(|| said_without(&[field])).flatten();
+    own.or_else(|| if answered.is_empty() { None } else { said_without(&answered) })
 }
 
 /// Whether the answer of `field` leaves the track `item` as lazymkv decided.
