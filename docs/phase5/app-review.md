@@ -266,8 +266,8 @@ design (8.2) the one about a DVD.
 
 **By CI only.** `ui`, `ctl`, `engine` and `fake-tools` are built and tested by GitHub alone, and so is the check for
 warnings and form (clippy, rustfmt). So is `a_client_that_only_listens_stays` in `fake-tools`, in which an engine with
-stand-in tools keeps a client that takes 300 messages and asks nothing. This text was written before the branch was
-pushed, so there is no result here yet.
+stand-in tools keeps a client that takes 300 messages and asks nothing. GitHub's run for 7d62a668 passed with 9,516
+tests on Ubuntu, 9,809 on Windows and 199 of the app. A pull request has no macOS run.
 
 **By reading only.** That `lazymkvctl` does what it did before with the two rules for answers. Its tests run in CI.
 
