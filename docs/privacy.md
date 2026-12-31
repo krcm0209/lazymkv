@@ -219,10 +219,10 @@ There are two forms:
   - your settings without the folders, the programs and the names in them, so also your answers on what to keep, such as
     the languages you chose.
 - **The small form,** `lazymkvctl report JOB --small`, does not name the disc. It holds the versions of lazymkv and
-  MakeMKV, and of mkvmerge, ffprobe and ffmpeg when the job has them, the kind of disc, lazymkv's own words for what
-  happened, rough counts, the numbers of MakeMKV's messages, the exit codes of programs that failed, which settings you
-  changed (not to what), and whether agent mode is on. The numbers of the messages depend on the disc, so together they
-  say a little about it.
+  MakeMKV, and of ffprobe and ffmpeg when the job has them (and of mkvmerge, for a job that an earlier lazymkv worked
+  on), the kind of disc, lazymkv's own words for what happened, rough counts, the numbers of MakeMKV's messages, the
+  exit codes of programs that failed, which settings you changed (not to what), and whether agent mode is on. The
+  numbers of the messages depend on the disc, so together they say a little about it.
 
 **Neither form holds** a path of your PC or your network, a key, a line of the subtitles, a date or a time of the job,
 or a title that only TMDb gave. The name of your Windows account and your PC's name are taken out as well, except in a

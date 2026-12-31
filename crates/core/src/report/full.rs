@@ -41,7 +41,7 @@ pub enum Cleaner {
     /// A file of JSON lines, by the table with this name (`values::clean_lines`).
     ValueLines(&'static str),
     /// MakeMKV's output (`lines::makemkv`). One that is not UTF-8 is read as the engine reads it, with U+FFFD for the
-    /// bytes that are none; any other file that is not UTF-8 is left out.
+    /// bytes that are none; any other file that is not UTF-8 is left out, but for `FailedCopy`.
     MakeMkv,
     /// The disc's name in its own `bdmt` file (`lines::bdmt`).
     Bdmt,
@@ -56,8 +56,11 @@ pub enum Cleaner {
     /// The same from the folder of an audio level pass. It goes in as the title's own `streamhash.txt` when that is
     /// missing or cannot be read.
     LevelStreamHash,
-    /// The last lines of a remux, only when it failed (`lines::last_lines`).
+    /// The last lines of a remux of mkvmerge's, only when it failed (`lines::last_lines`).
     FailedRemux,
+    /// What FFmpeg said of a copy, only when it failed (`lines::copy_lines`). Of one that is not UTF-8 only the lines
+    /// that are not are left out.
+    FailedCopy,
 }
 
 /// What the full form does with a file (PR-R1).
@@ -70,7 +73,8 @@ pub enum Ruling {
 }
 
 use Cleaner::{
-    Bdmt, FailedRemux, LevelStreamHash, LookupStatus, MakeMkv, Packets, StreamHash, ValueLines, Values, Version,
+    Bdmt, FailedCopy, FailedRemux, LevelStreamHash, LookupStatus, MakeMkv, Packets, StreamHash, ValueLines, Values,
+    Version,
 };
 use Ruling::{In, Out};
 
@@ -82,11 +86,14 @@ const PROFILES: &str = "the profiles that lazymkv gives to MakeMKV";
 const BESIDE: &str = "what the tools printed beside their output";
 const SUBTITLES: &str = "the subtitles, and what was read from them";
 const MEASURED: &str = "measurements of the sound, and earlier attempts";
+const PROGRESS: &str = "how far a copy got";
+const PIECES: &str = "pieces of the film, listed to compare the file with the rip";
 const MENU: &str = "the map of the disc's menu, and what an agent program wrote";
 const FOLDERS: &str = "the names of folders in the library";
 const FOUND: &str = "the header of a file that was in the library";
 const HALF_WRITTEN: &str = "half-written files";
 const GOOD_REMUX: &str = "the output of a remux that did not fail";
+const ENDED_WITH_0: &str = "the output of a copy that ended with code 0";
 
 pub(super) const NOT_READ: &str = "it could not be read";
 pub(super) const NOT_UTF8: &str = "it is not UTF-8 text";
@@ -131,8 +138,13 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("sessions.json", In(Values("sessions.json"))),
     ("review.json", In(Values("review.json"))),
     ("<t>/rip-summary.json", In(Values("rip-summary.json"))),
+    ("<t>/header.json", In(Values("header.json"))),
+    // The rip's header in a job from before `ffprobe` read it.
     ("<t>/mkvmerge.json", In(Values("mkvmerge.json"))),
+    // The finished file's, and in a job from before `ffprobe` read that too.
+    ("<t>/partial-header.json", In(Values("header.json"))),
     ("<t>/partial-mkvmerge.json", In(Values("mkvmerge.json"))),
+    ("<t>/copy-check.json", In(Values("copy-check.json"))),
     ("<t>/ffprobe-streams.json", In(Values("ffprobe-streams.json"))),
     ("<t>/passes.json", In(Values("passes.json"))),
     ("<t>/decide.json", In(Values("decide.json"))),
@@ -142,6 +154,8 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("<t>/streamhash.txt", In(StreamHash)),
     ("<t>/audio-levels-20ms-*/streamhash.txt", In(LevelStreamHash)),
     ("<t>/remux-mkvmerge.txt", In(FailedRemux)),
+    // Before the row of all that the tools printed beside their output, since the first row that fits counts.
+    ("<t>/remux-ffmpeg.txt.stderr", In(FailedCopy)),
     ("tmdb.json", Out(TMDB)),
     ("tmdb-record.json", Out(TMDB)),
     ("files.json", Out(DISC_LISTS)),
@@ -158,7 +172,13 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("*.stderr", Out(BESIDE)),
     ("*.timing.jsonl", Out(BESIDE)),
     ("*.makemkv-debug.txt", Out(BESIDE)),
+    ("<t>/evidence-ffmpeg.txt", Out(SUBTITLES)),
+    // In a job from before FFmpeg copied the subtitles out.
     ("<t>/evidence-mkvmerge.txt", Out(SUBTITLES)),
+    ("<t>/remux-ffmpeg.txt", Out(PROGRESS)),
+    // They are never kept. The rows let their exit files in.
+    ("<t>/piece-<n>-rip", Out(PIECES)),
+    ("<t>/piece-<n>-file", Out(PIECES)),
     ("<t>/subs/**", Out(SUBTITLES)),
     ("<t>/subs-ocr/**", Out(SUBTITLES)),
     ("<t>/audio-levels-20ms-*/**", Out(MEASURED)),
@@ -174,6 +194,7 @@ pub const RULINGS: &[(&str, Ruling)] = &[
     ("menu-off.tsv", Out(MENU)),
     ("folder.json", Out(FOLDERS)),
     ("filing.json", Out(FOLDERS)),
+    ("<t>/found-header.json", Out(FOUND)),
     ("<t>/found-mkvmerge.json", Out(FOUND)),
     ("*.lazymkv-tmp", Out(HALF_WRITTEN)),
     ("*.partial", Out(HALF_WRITTEN)),
@@ -194,7 +215,11 @@ pub fn ruling(name: &str) -> Option<&'static Ruling> {
 /// The first row of `RULINGS` that fits a file's name.
 fn row(name: &str) -> Option<usize> {
     RULINGS.iter().position(|&(pattern, _)| match name.strip_suffix(&EXIT[1..]) {
-        Some(call) if pattern == EXIT => RULINGS.iter().any(|(output, _)| !output.contains('*') && fits(output, call)),
+        // A `.stderr` is what a call printed, and no call's output of its own.
+        Some(call) if pattern == EXIT => {
+            let whole = |output: &str| !output.contains('*') && !output.ends_with(".stderr");
+            RULINGS.iter().any(|&(output, _)| whole(output) && fits(output, call))
+        }
         _ => pattern != EXIT && fits(pattern, name),
     })
 }
@@ -381,8 +406,8 @@ fn held_in_name(found: Found) -> String {
     format!("A part was left out: its name held {found}.")
 }
 
-/// The name of a file's part in the report, or what the file is when it stays out: a remux that did not fail, or the
-/// hashes of a level folder when the title's own are in the report already.
+/// The name of a file's part in the report, or what the file is when it stays out: a remux that did not fail, a copy
+/// that FFmpeg ended with 0, or the hashes of a level folder when the title's own are in the report already.
 fn part_name(
     cleaner: Cleaner,
     name: &str,
@@ -399,13 +424,28 @@ fn part_name(
             if sections.iter().any(|section| section.name == part) { Err(MEASURED) } else { Ok(part) }
         }
         FailedRemux => {
-            let exit = job.get(format!("{name}{}", &EXIT[1..]).as_str()).copied().flatten().and_then(json);
+            let exit = exit_of(job, name);
             // mkvmerge ends with 1 after a warning, and lazymkv goes on then.
             let failed = exit.and_then(|exit| exit["exit_code"].as_i64()).is_some_and(|code| code != 0 && code != 1);
             if failed { Ok(name.to_string()) } else { Err(GOOD_REMUX) }
         }
+        FailedCopy => {
+            let call = name.strip_suffix(".stderr").unwrap_or(name);
+            // FFmpeg ends with 0 alone when all went well. An exit file without a code is of a run that did not.
+            match exit_of(job, call) {
+                Some(exit) if exit["exit_code"] != 0 => Ok(name.to_string()),
+                // lazymkv may still have refused what this copy made. The job's message says why, or the extra's note.
+                Some(_) => Err(ENDED_WITH_0),
+                None => Err(GOOD_REMUX),
+            }
+        }
         _ => Ok(name.to_string()),
     }
+}
+
+/// The exit file of the call whose output is `call`, when the job has it whole.
+fn exit_of(job: &BTreeMap<&str, Option<&[u8]>>, call: &str) -> Option<Value> {
+    job.get(format!("{call}{}", &EXIT[1..]).as_str()).copied().flatten().and_then(json)
 }
 
 /// The file of a job that a part of a full report stands for, by the part's name; None when no full report has a part
@@ -431,7 +471,7 @@ pub fn file_of_part(part: &str) -> Option<String> {
 fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts) -> Result<String, &'static str> {
     let text = String::from_utf8_lossy(bytes);
     // `from_utf8_lossy` gives an owned text only when it had to replace something.
-    if matches!(text, Cow::Owned(_)) && cleaner != MakeMkv {
+    if matches!(text, Cow::Owned(_)) && !matches!(cleaner, MakeMkv | FailedCopy) {
         return Err(NOT_UTF8);
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text).replace("\r\n", "\n").replace('\r', "\n");
@@ -457,6 +497,7 @@ fn cleaned(cleaner: Cleaner, bytes: &[u8], shared: &mut Shared, cuts: &mut Cuts)
         Packets => lines::packets(&text).ok_or(ODD),
         StreamHash | LevelStreamHash => Ok(lines::streamhash(&text)),
         FailedRemux => Ok(lines::last_lines(&text, &shared.private, cuts)),
+        FailedCopy => Ok(lines::copy_lines(&text, &shared.private, cuts)),
     }
 }
 
@@ -948,7 +989,10 @@ mod tests {
             ("rescan-2.txt.exit.json", values("*.exit.json")),
             ("t00-00800/rip.txt.exit.json", values("*.exit.json")),
             ("t00-00800/rip-stopped-1.txt.exit.json", values("*.exit.json")),
+            ("t00-00800/evidence-ffmpeg.txt.exit.json", values("*.exit.json")),
             ("t00-00800/evidence-mkvmerge.txt.exit.json", values("*.exit.json")),
+            ("t00-00800/remux-ffmpeg.txt.exit.json", values("*.exit.json")),
+            ("t01-00901/found-header.json.exit.json", values("*.exit.json")),
             ("t01-00901/found-mkvmerge.json.exit.json", values("*.exit.json")),
             ("t00-00800/subs/sub-3.packets.json.exit.json", values("*.exit.json")),
             ("thediscdb-hash.json", values("thediscdb-hash.json")),
@@ -959,7 +1003,14 @@ mod tests {
             ("sessions.json", values("sessions.json")),
             ("review.json", values("review.json")),
             ("t00-00800/rip-summary.json", values("rip-summary.json")),
+            ("t00-00800/header.json", values("header.json")),
+            ("t00-00800/header.json.exit.json", values("*.exit.json")),
             ("t00-00800/mkvmerge.json", values("mkvmerge.json")),
+            ("t00-00800/partial-header.json", values("header.json")),
+            ("t00-00800/partial-header.json.exit.json", values("*.exit.json")),
+            ("t00-00800/copy-check.json", values("copy-check.json")),
+            ("t00-00800/piece-1-rip.exit.json", values("*.exit.json")),
+            ("t00-00800/piece-3-file.exit.json", values("*.exit.json")),
             ("t00-00800/partial-mkvmerge.json", values("mkvmerge.json")),
             ("t00-00800/ffprobe-streams.json", values("ffprobe-streams.json")),
             ("t00-00800/passes.json", values("passes.json")),
@@ -970,6 +1021,7 @@ mod tests {
             ("t00-00800/streamhash.txt", Cleaner::StreamHash),
             ("t00-00800/audio-levels-20ms-1-2/streamhash.txt", Cleaner::LevelStreamHash),
             ("t00-00800/remux-mkvmerge.txt", Cleaner::FailedRemux),
+            ("t00-00800/remux-ffmpeg.txt.stderr", Cleaner::FailedCopy),
         ] {
             assert_eq!(ruling(name), Some(&Ruling::In(cleaner)), "{name}");
         }
@@ -995,7 +1047,12 @@ mod tests {
             "t00-00800/rip.txt.stderr",
             "t00-00800/rip-stopped-1.txt.stderr",
             "t00-00800/extract-stopped-1.txt.timing.jsonl",
+            "t00-00800/evidence-ffmpeg.txt",
+            "t00-00800/evidence-ffmpeg.txt.stderr",
             "t00-00800/evidence-mkvmerge.txt",
+            "t00-00800/remux-ffmpeg.txt",
+            "t00-00800/piece-1-rip",
+            "t00-00800/piece-1-file.stderr",
             "t00-00800/subs/sub-3.sup",
             "t00-00800/subs/sub-3.packets.json.stderr",
             "t00-00800/subs-ocr/sub-3.ocr.jsonl",
@@ -1015,6 +1072,7 @@ mod tests {
             "menu-off.tsv",
             "folder.json",
             "filing.json",
+            "t01-00901/found-header.json",
             "t01-00901/found-mkvmerge.json",
             "state.json.lazymkv-tmp",
             "t00-00800/title.mkv.partial",
@@ -1248,6 +1306,46 @@ mod tests {
         }
     }
 
+    /// FM-15: FFmpeg's lines of a copy are a part when the copy ended with another code than 0. mkvmerge's 1 was a
+    /// warning; FFmpeg has no such code.
+    #[test]
+    fn ffmpegs_lines_go_in_only_when_its_copy_failed() {
+        let said = ("t00-00800/remux-ffmpeg.txt.stderr", "[error] Error opening output 'Zq.mkv'\n");
+        let exit = |text: &str| format!(r#"{{ "exit_code": {text}, "elapsed_ms": 5, "lines": 1 }}"#);
+        let name = "t00-00800/remux-ffmpeg.txt.exit.json";
+        let good = made(&ripped(&[said, (name, &exit("0"))]), &ThisPc::default());
+        assert!(!names(&good).contains(&said.0), "{:?}", names(&good));
+        assert_eq!(good.left_out, Vec::<String>::new());
+        // lazymkv may have refused what the copy made, so the report says how FFmpeg ended, and not that all went well.
+        let intro = |made: &Made| made.report.intro.clone();
+        assert!(intro(&good).contains("- 1 file: the output of a copy that ended with code 0\n"), "{}", intro(&good));
+        assert!(!intro(&good).contains("did not fail"), "{}", intro(&good));
+        // Without its exit file the copy may still run, and nothing says that it failed.
+        let running = made(&ripped(&[said]), &ThisPc::default());
+        assert!(!names(&running).contains(&said.0));
+        assert!(intro(&running).contains("- 1 file: the output of a remux that did not fail\n"), "{}", intro(&running));
+        assert!(!names(&made(&ripped(&[said, (name, "{")]), &ThisPc::default())).contains(&said.0));
+        for code in ["1", "2", "-1", "-22", "null"] {
+            let made = made(&ripped(&[said, (name, &exit(code))]), &ThisPc::default());
+            assert_eq!(section(&made, said.0), "[error] Error opening output [cut]\n", "{code}");
+        }
+    }
+
+    /// One byte that is no letter, in a line that would not go in, does not take the errors with it.
+    #[test]
+    fn ffmpegs_lines_go_in_without_the_one_that_is_not_utf8() {
+        let name = "t00-00800/remux-ffmpeg.txt.stderr";
+        let mut files = ripped(&[("t00-00800/remux-ffmpeg.txt.exit.json", r#"{ "exit_code": 1 }"#)]);
+        let said = b"[info]       title           : Zq\xe9\n[error] Error muxing a packet\n";
+        files.files.push((name.to_string(), said.to_vec()));
+        let made = made(&files, &ThisPc::default());
+        assert_eq!(made.left_out, Vec::<String>::new());
+        assert_eq!(section(&made, name), "[error] Error muxing a packet\n");
+        // The rest of the job has the other one.
+        assert!(made.report.intro.contains("and 2 values that lazymkv does not know."), "{}", made.report.intro);
+        assert!(!made.report.intro.contains("were replaced"), "{}", made.report.intro);
+    }
+
     #[test]
     fn a_level_folders_hashes_stand_in_for_missing_ones() {
         let hash = |digit: &str| format!("1,a,MD5={}\n", digit.repeat(32));
@@ -1470,6 +1568,7 @@ mod tests {
         let record = r#"[{ "disc": { "name": "Zq 4K" }, "titles": [{ "item": { "title": "Zq extra" } }] }]"#;
         let mkvmerge = r#"{ "tracks": [{ "id": 0, "properties": { "track_name": "Surround 5.1" } },
             { "id": 1, "properties": { "track_name": "Zqperson's commentary" } }] }"#;
+        let header = r#"{ "streams": [{ "index": 0, "tags": { "title": "Zq track" } }], "chapters": [] }"#;
         let ffprobe = r#"{ "streams": [{ "index": 0, "tags": { "title": "Zq stream" } }] }"#;
         let index = r#"[{ "n": 0, "track_id": 2, "track_name": "zqmia" }]"#;
         let files = job(&[
@@ -1477,6 +1576,7 @@ mod tests {
             ("state.json", state),
             ("thediscdb-discid.json", record),
             ("t00-00800/mkvmerge.json", mkvmerge),
+            ("t01-00801/header.json", header),
             ("t00-00800/ffprobe-streams.json", ffprobe),
             ("t00-00800/subs/index.json", index),
         ]);
@@ -1493,6 +1593,7 @@ mod tests {
             "Zqperson and Zqmia, birthday - 3 chapter(s) , 1.2 GB (Zqpart)",
             "DTS-HD MA Zq sings Dutch",
             "Zq extra",
+            "Zq track",
             "Zqperson's commentary",
             "Zq stream",
             "zqmia",
@@ -1648,7 +1749,9 @@ mod tests {
             match table {
                 "transitions.jsonl" => transitions += &format!("{value}\n"),
                 "*.exit.json" => {
-                    for call in ["scan.txt", "t00-00800/rip.txt", "t00-00800/remux-mkvmerge.txt"] {
+                    let calls = ["scan.txt", "t00-00800/rip.txt", "t00-00800/remux-mkvmerge.txt",
+                        "t00-00800/remux-ffmpeg.txt"];
+                    for call in calls {
                         files.files.push(file(&format!("{call}.exit.json"), &value.to_string().replace('1', "2")));
                     }
                 }
@@ -1698,6 +1801,12 @@ mod tests {
                 "t00-00800/remux-mkvmerge.txt",
                 "Error: C:\\Users\\Zqpers\\x.mkv\nZqline I never said\n\
                  Warning: by Zqpers on ZQBOX at 192.168.4.20 for Zqtmdb Title, 2026-12-27\n",
+            ),
+            (
+                "t00-00800/remux-ffmpeg.txt.stderr",
+                "[in#0/matroska,webm @ 0x1] [error] C:\\Users\\Zqpers\\x.mkv: Input/output error\n\
+                 [info]     title           : Zqline I never said\nZqline I never said\n\
+                 [warning] by Zqpers on ZQBOX at 192.168.4.20 for Zqtmdb Title, 2026-12-27\n",
             ),
             ("tmdb.json", r#"{ "title": "Zqtmdb Title", "original_title": "Zqpremier", "release_date": "1913-1-1" }"#),
             ("job.log", "ran C:\\Users\\Zqlogged On\\x.exe\n"),
@@ -1769,7 +1878,7 @@ mod tests {
             }
         }
         // What these hold is not of a kind that the look can know: a typed name, numbers, a serial number, a line of
-        // the subtitles, and the disc's own names. In passes.json there is nothing to find.
+        // the subtitles, and the disc's own names. In passes.json and copy-check.json there is nothing to find.
         assert_eq!(
             passed,
             [
@@ -1779,6 +1888,8 @@ mod tests {
                 "scan.txt.exit.json",
                 "t00-00800/rip.txt.exit.json",
                 "t00-00800/remux-mkvmerge.txt.exit.json",
+                "t00-00800/remux-ffmpeg.txt.exit.json",
+                "t00-00800/copy-check.json",
                 "t00-00800/passes.json",
                 "t00-00800/subs/index.json",
                 "t00-00800/subs/sub-1.packets.json",
@@ -1847,7 +1958,7 @@ mod tests {
             if tables_cut_it {
                 assert_eq!(made.left_out, Vec::<String>::new(), "{text}");
             } else {
-                assert!((1..=13).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
+                assert!((1..=15).contains(&made.left_out.len()), "{text}: {:?}", made.left_out);
             }
         }
     }
@@ -1903,7 +2014,7 @@ mod tests {
         let kinds: Vec<&'static str> = RULINGS
             .iter()
             .filter_map(|(_, ruling)| if let Ruling::Out(kind) = ruling { Some(*kind) } else { None })
-            .chain([GOOD_REMUX])
+            .chain([GOOD_REMUX, ENDED_WITH_0])
             .collect();
         for count in [0, 1, 2] {
             let cuts = Cuts { paths: count, names: count, unknown: count };
@@ -1942,6 +2053,14 @@ mod tests {
         assert_eq!(file_of_part("engine/state.json").as_deref(), Some("state.json"));
         assert_eq!(file_of_part("t00-a/subs/sub-3.packets.txt").as_deref(), Some("t00-a/subs/sub-3.packets.json"));
         assert_eq!(file_of_part("scan.txt.exit.json").as_deref(), Some("scan.txt.exit.json"));
+        // Of all that the tools printed beside their output, a failed copy's alone is a part.
+        let said = "t00-a/remux-ffmpeg.txt.stderr";
+        assert_eq!(file_of_part(said).as_deref(), Some(said));
+        for name in ["scan.txt.stderr", "t00-a/rip.txt.stderr", "t00-a/evidence-ffmpeg.txt.stderr",
+            "t00-a/piece-1-rip.stderr", "remux-ffmpeg.txt.stderr", "t00-a/remux-mkvmerge.txt.stderr",
+            "t00-a/remux-ffmpeg.txt.stderr.exit.json"] {
+            assert_eq!(file_of_part(name), None, "{name}");
+        }
         for name in [
             "", ".git/config", "HEAD", "config", "engine", "engine/", "engine/scan.txt", "engine/engine/state.json",
             "state.json", "settings.json", "tmdb.json", "job.log", "nav/x", "t00-a", "t00-a/x", "t0-a/rip.txt",
@@ -1969,6 +2088,16 @@ mod tests {
         jobs[2].files.push(("lookup-status.txt".to_string(), vec![0xff]));
         jobs[2].files.push(file("nav/BDMV/META/DL/bdmt_eng.xml", ""));
         jobs[2].unreadable.push("backup.txt".to_string());
+        // A failed copy's part: the stand-in's lines, and the names that FFmpeg gives the parts of a copy.
+        let parts = ["vist#0:0/hevc", "aist#0:1/truehd", "sist#0:2/hdmv_pgs_subtitle", "vost#0:0/copy",
+            "aost#0:1/copy", "sost#0:2/copy"];
+        let said: String = parts.iter().map(|part| format!("[{part} @ 0x1] [warning] \n")).collect();
+        let said = scenario("copy-error.txt") + &scenario("copy-report.txt") + &said
+            + "[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:6 (attachment): 1 packets read (1 bytes); \n";
+        jobs.push(job(&[
+            ("t00-00800/remux-ffmpeg.txt.stderr", &said),
+            ("t00-00800/remux-ffmpeg.txt.exit.json", r#"{ "exit_code": 1 }"#),
+        ]));
         for entry in std::fs::read_dir(corpus().join("scenarios")).unwrap() {
             let mut files = JobFiles::default();
             for entry in std::fs::read_dir(entry.unwrap().path()).unwrap().map(Result::unwrap) {
@@ -1989,6 +2118,9 @@ mod tests {
                 let from_disc = |line: &&str| ["CINFO:", "TINFO:", "SINFO:"].iter().any(|kind| line.starts_with(kind));
                 section.text.lines().filter(|line| !from_disc(line)).for_each(|line| text += &format!("{line}\n"));
             }
+        }
+        for (_, check) in values::tests::files().into_iter().filter(|(name, _)| *name == "copy-check.json") {
+            text += &check["differences"].to_string();
         }
         let text = text.to_lowercase();
         let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');

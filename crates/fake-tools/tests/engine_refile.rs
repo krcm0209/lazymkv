@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::{
     collision_item, dropping_the_first_kept, file_with_both_subtitles, file_with_one_subtitle,
     filed_with_both_subtitles, first_kept_subtitle, hold_two_subs, ident_follows_the_next_remux, refiling_end,
-    remux_subtitle_tracks, subtitle_item_id, Client, FINAL,
+    remux_inputs, remux_subtitle_tracks, subtitle_item_id, Client, FINAL,
 };
 use lazymkv_core::ipc::{Envelope, Reply};
 use lazymkv_core::job::{Event, FailureClass, Held, State};
@@ -518,7 +518,7 @@ fn a_file_that_changes_during_the_remux_is_a_collision() {
     let target = h.library().join(FINAL);
     let changed: &[u8] = b"written during the remux";
     let late = target.clone();
-    h.on_spawn(&["--track-order"], move || fs::write(&late, changed).unwrap());
+    h.on_spawn(&common::REMUX, move || fs::write(&late, changed).unwrap());
     let mut c = client(&h);
     refinalise_dropping(&h, &mut c, &id);
     assert_eq!(refiling_end(&h, &id, 1), "NeedsReview", "{:?}", h.record(&id).message);
@@ -599,15 +599,6 @@ fn extraction_count(h: &Harness) -> usize {
         spawn.args.iter().any(|arg| arg == "mkv") && spawn.args.iter().any(|arg| arg.starts_with("file:"))
     };
     h.spawns().iter().filter(|spawn| extracts(spawn)).count()
-}
-
-/// The file each remux (the mkvmerge run whose arguments hold `--track-order`) reads: its last argument, in order.
-fn remux_inputs(h: &Harness) -> Vec<String> {
-    let remuxes = h.spawns().into_iter().filter(|spawn| {
-        let mkvmerge = spawn.program.file_stem().is_some_and(|stem| stem == "mkvmerge");
-        mkvmerge && spawn.args.iter().any(|arg| arg == "--track-order")
-    });
-    remuxes.map(|spawn| spawn.args.last().cloned().unwrap_or_default()).collect()
 }
 
 /// `<staging>/<id>/extract/<key>`, a title's extraction folder (T36-R18).
@@ -693,7 +684,7 @@ fn a_filed_copy_jobs_track_answer_is_refiled_from_the_extracted_file() {
     let inputs = remux_inputs(&h);
     assert_eq!(inputs.len(), 2, "{inputs:?}");
     assert_eq!(inputs[1], inputs[0], "the re-filing reads the same file as the first filing");
-    assert_eq!(PathBuf::from(&inputs[1]), extracted);
+    assert_eq!(inputs[1], extracted);
     assert_eq!(extraction_count(&h), extractions, "no extraction ran again");
     assert!(extracted.is_file());
     assert!(!h.staging().join(&id).join("rip").exists(), "a rip folder was made");
@@ -772,7 +763,7 @@ fn a_title_extracted_then_not_wanted_is_refiled_from_its_extracted_file_when_giv
     assert_eq!(refiling_end(&h, &id, 2), "Filed", "{:?}", h.record(&id).message);
     let reads = remux_inputs(&h);
     assert!(reads.len() > inputs, "{reads:?}");
-    assert_eq!(PathBuf::from(reads.last().unwrap()), second, "{reads:?}");
+    assert_eq!(reads.last(), Some(&second), "{reads:?}");
     assert_eq!(extraction_count(&h), extractions, "no extraction ran again");
     assert!(h.record(&id).titles.iter().all(|title| title.filed.is_some()), "{:?}", h.record(&id).titles);
     assert!(!h.staging().join(&id).join("rip").exists());

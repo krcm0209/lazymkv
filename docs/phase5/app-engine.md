@@ -129,15 +129,15 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 
 ### The rows and their words
 
-These are the eighteen rows in their order. Each can also have `ok`, `not_checked` (it has not run since the engine
-started) and, when the engine stops during the check, `cancelled`. Only `drive` is never `cancelled` in a self-test. An
-address that is switched off keeps `switched_off`.
+These are the seventeen rows in their order (eighteen until krcm0209/lazymkv#156, with one for `mkvmerge`). Each can
+also have `ok`, `not_checked` (it has not run since the engine started) and, when the engine stops during the check,
+`cancelled`. Only `drive` is never `cancelled` in a self-test. An address that is switched off keeps `switched_off`.
 
 | Row | What it looks at | Its other words |
 |---|---|---|
 | `makemkvcon` | MakeMKV is there, new enough, free, and accepts its key | `not_found`, `not_run`, `below_minimum`, `makemkv_open`, `makemkv_busy`, `licence_refused` |
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
-| `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
+| `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
 | `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `inside_lazymkv`, `holds_lazymkv`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
@@ -186,7 +186,7 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `ok`, more | {n} drives found. |
 | | `no_drive` | No disc drive found. Plug it in, wait a moment, then choose Check again. |
 | | `drive_unseen` | Windows sees the drive, but MakeMKV does not. Restart the PC, then choose Check again. |
-| `mkvmerge`, `ffprobe`, `ffmpeg` | `ok` | Ready. |
+| `ffprobe`, `ffmpeg` | `ok` | Ready. |
 | | `not_found`, `not_run`, `below_minimum` | A part of lazymkv is missing. Install lazymkv again. Your settings stay. |
 | `java` | `ok` | Java {n} is installed. |
 | | `not_found` | Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead. |
@@ -403,7 +403,7 @@ Windows' Task Scheduler:
 | EP-E16 | A disc that starts or stops waiting, and a change of the open questions, go out as `overview`. The second `snapshot` of KP3-R7 is gone: no command of `lazymkvctl` needs it, and one change should not come twice. `lazymkvctl watch` prints every line, so it now shows the `overview` there. | A program that reads only `snapshot` hears of it when it connects again. |
 | EP-E17 | A change of the settings takes every disc off the list whose reason it settles, not only those that waited for the answers. Else the `overview` would show the finished set-up beside a disc that waits for it. | A disc that also waits for something else is off the list until the engine has read it again. |
 | EP-E18 | The sentences of the design's pictures hold where the plan's table had others. `not_a_path`, `overlaps`, room below 2 GB, TMDb's other answers, a share's `missing` and `no_access`, and a Java that does not start got clearer texts. The owner reads all of them before pull requests 3 and 4 are merged (TO-6). | A text in one file. |
-| EP-E19 | An `mkvmerge`, `ffprobe` or `ffmpeg` that `tool_paths` names and that is missing, broken or too old is `failed`, since installing lazymkv again would not help. | The user reads the engine's `detail`. |
+| EP-E19 | An `ffprobe` or `ffmpeg` that `tool_paths` names and that is missing, broken or too old is `failed`, since installing lazymkv again would not help. | The user reads the engine's `detail`. |
 | EP-E20 | Error 5 of a share's login is `no_access`, not a wrong password, as Microsoft documents it. A login that was refused is not tried again by itself. After an error 5, or one of the errors of `login_blocked` (EP-E35), each check asks once more, since somebody may have put the account right; so does the second look after a start. After a wrong name or password (86, 1272, 1326) no check asks again until the stored login changes, since that could lock the account. | A server that answers 5 to a wrong password gets the wrong sentence. |
 | EP-E21 | The row `drive` counts only drives that MakeMKV lists too, when its list ended whole, since Windows also calls a mounted image a drive. | Without a whole list a mounted image counts. |
 | EP-E22 | `no_task` is said only if Task Scheduler itself answers. An answer that cannot be read is `failed`. The engine's own task is asked first: if it is there and off, the row is `task_off`, also while the older one is on. | A task that the engine may not see reads as missing. |

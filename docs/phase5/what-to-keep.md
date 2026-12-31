@@ -18,7 +18,8 @@ pull request 3 asks the questions. With it every recorded title is decided as be
 
 One thing in the file does change today (KP1-R9). `mkvmerge` now writes the commentary flag and the flag for blind
 viewers on every sound track, yes or no. A track that the disc marks as a commentary and that the user kept by hand is
-written with "no", since that word says it is the film's own sound. Before, MakeMKV's own flag stayed.
+written with "no", since that word says it is the film's own sound. Before, MakeMKV's own flag stayed. Since
+2026-12-30 FFmpeg writes the two flags the same way.
 
 What the rule can do with other answers:
 
@@ -28,7 +29,7 @@ What the rule can do with other answers:
 - **One track for each language**, or all of them. The one that stays is the one that plays first.
 - **What a kept track is called.** "Commentary (Dolby Digital 2.0)", "Audio description (…)", "Music only (…)", "Music
   and effects (…)", "Picture in picture (…)". Such a track stands after the film's own sound, is never the default, and
-  a commentary and a description carry `mkvmerge`'s flag for it.
+  a commentary and a description carry the file's own flag for it.
 - **What is asked.** Only what can change the file. Someone who keeps every kind is not asked whether a track is a
   commentary; the note stays on the sheet.
 - **The disc's menu** says what a track is; the answer says whether it stays (`marked` is the new outcome).
@@ -92,7 +93,8 @@ expected value of today's rules changed. All other tests run in CI.
   suspects a commentary that no mark names, and KP1-E20 cannot help: when it is the only track in the user's first
   language, it plays first.
 - No recorded disc was decided with other answers. The tests of other answers use made-up titles.
-- `crates/fake-tools` (layer 2: the real `mkvmerge` and the two new flags) runs only in CI.
+- `crates/fake-tools` (layer 2: the real `mkvmerge` and the two new flags) runs only in CI. Since 2026-12-30 layer 2
+  runs FFmpeg's copy in its place.
 
 ### What the next pull requests take from this one
 
@@ -552,8 +554,8 @@ These differences are allowed, each by its ruling, only with the answers it is a
   and lazymkv then asks without need. Nobody has seen a removed sound track.
 - On a file that does not match the disc's listing, the sheet can say "two full tracks that do not match" beside
   `verify_failed`, though nobody compared them. It did so before.
-- A job that waits for a tool goes on only when `mkvmerge`, `ffprobe` and `ffmpeg` are all found, also when its passes
-  need one of them.
+- A job that waits for a tool goes on only when `ffprobe` and `ffmpeg` are both found, also when its passes need one
+  of them.
 - A job begun under pull request 3's build is measured twice. No such build was installed.
 - When the step runs again, making the table reads more of the job folder than it needs.
 - Two dubs with a constant bit rate have equal sizes. They make the checksum pass run although they are no copies.
@@ -771,10 +773,10 @@ question on which of two sound tracks plays first.
   movie still needs there. As in every check, the kept rip of a filed job can be deleted to make it.
 - **What leaves one out**: the disc taken out, a read error, a second failed check, no room, MakeMKV's licence or
   version, the network, a file that cannot be written, `cancel` once the movie is filed, and while filing also a missing
-  mkvmerge, a missing movie folder and a name that is not free. The user hears of it from the note `extra_left_out`
-  (`t05-00012: left out: there was no room for it`): it stands on the review sheet, in `job.log` and in the job's notes
-  that the engine sends. No message is sent for it, `lazymkvctl status` does not print it, and the message `filed`
-  counts only the extras that are there ("with 3 extras").
+  `ffmpeg` or `ffprobe`, a missing movie folder and a name that is not free. The user hears of it from the note
+  `extra_left_out` (`t05-00012: left out: there was no room for it`): it stands on the review sheet, in `job.log` and in
+  the job's notes that the engine sends. No message is sent for it, `lazymkvctl status` does not print it, and the
+  message `filed` counts only the extras that are there ("with 3 extras").
 - **A second disc** with an extra that is there already files it once: the same name and the same length to 2 seconds,
   and without a name the same length to 0.1 seconds with the same tracks. The second one is left out, with the note
   (`... is already there and is the same`). Ripping the same disc again finds the extras by the rule again.
@@ -792,7 +794,8 @@ question on which of two sound tracks plays first.
   not stopped: extras are left out until they answer, and under "Everything" they are kept from the update on. The
   engine sends one notification, `new_question`, the snapshot carries `keep_news`, and `lazymkvctl keep` says the same.
 - **New on disk**: in a job folder `filing.json` (what this filing has put into the library) and
-  `<t>/found-mkvmerge.json` (mkvmerge's reading of a file that was in the library); in `drives.json` the key
+  `<t>/found-header.json` (`ffprobe`'s reading of a file that was in the library; until 2026-12-30
+  `found-mkvmerge.json`, from `mkvmerge`); in `drives.json` the key
   `told_questions`.
 - **The expected times** (pull request 5) count the extras: a disc that is ripped is out only when its extras are ripped
   too, and a job is in the library when `filed` is said, after its extras. No sentence changes. The speed of an extra
@@ -845,7 +848,7 @@ on them one by one. E18 and E21 narrow E17 and R12.
 | KP6-R13 | Extras keep language tags and get no track names; no subtitles show by themselves. No second 3D picture. | Subtitles of an extra are switched on by hand. |
 | KP6-R14 | `filing.json` says what this filing has put into the library, since a stop of the engine loses what a step has not written yet. | One more file in the job folder. |
 | KP6-E1 | The trial's clips may stand beside what a test library holds already; only its own three folders must be new. | Jellyfin shows other titles beside the clips. |
-| KP6-E2 | The engine map's 22 rulings hold, among them: extras are ripped only when every title of the movie is done, and a missing mkvmerge leaves them out. | A job files its movie without extras that a wait would have brought. |
+| KP6-E2 | The engine map's 22 rulings hold, among them: extras are ripped only when every title of the movie is done, and a missing mkvmerge leaves them out. Since 2026-12-30 it is a missing `ffmpeg` or `ffprobe`. | A job files its movie without extras that a wait would have brought. |
 | KP6-E3 | The core map's rulings hold. After a copy, a title the user did not name is an extra only if a fresh plan says so, else not wanted. | A title the user forgot to name is filed as an extra. The sheet says so beforehand (E21). |
 | KP6-E4 | A play-all that TheDiscDB describes stays an extra when none of its parts is described or filed. | A reel called "Play All" is one file in place of its parts. |
 | KP6-E5 | On a movie's Blu-ray, a short undescribed title is also held against the versions that are not filed: a piece of one is no extra. | A scene that only another cut has is missing. |
@@ -858,7 +861,7 @@ on them one by one. E18 and E21 narrow E17 and R12.
 | KP6-E12 | A cancel or a missing tool among the extras acts as today, and the room check may delete a filed job's kept rip for an extra. | That job's rip is gone for an extra's sake. |
 | KP6-E13 | An extra's staging folder is emptied before its room is asked for. | None found. |
 | KP6-E14 | When every name for an extra is taken, the file it had before stays where it is. | An old file stays under an old name. |
-| KP6-E15 | A share that times out while a found file is read leaves the extra out, not filed under a second number. | An extra is missing after a slow share; a note says so. |
+| KP6-E15 | A share that times out while a found file is read leaves the extra out, not filed under a second number. Since 2026-12-30 `ffprobe` reads the file, and the same holds for every read that did not come to its end (FM-R27). | An extra is missing after a slow share; a note says so. |
 | KP6-E16 | On a DVD, an undescribed title that the play-all rule finds by its length is no extra. | One title less; the sheet says so. |
 | KP6-E17 | A movie's extra cannot be dropped on its sheet; `lazymkvctl keep` is the place (narrowed by E18, E21). | One unwanted file, which the user deletes. |
 | KP6-E18 | An extra the user named keeps its line on a movie's sheet, so the word can be taken back (narrows KP6-R12). | One more line on a sheet answered before. |
@@ -932,7 +935,7 @@ showed that the expected times were too early: "The expected times with extras".
   is too late until they are passed over.
 - Until a first extra was ripped in a drive, extras count at the movies' speed there, and they are slower. On the first
   disc with extras the disc is out some minutes later than said, until its first extra is ripped.
-- The final file of an extra counts at the movies' speed, without the start of `mkvmerge`.
+- The final file of an extra counts at the movies' speed, without the start of `ffmpeg`.
 
 ### What the next pull requests take from this one
 
@@ -1047,7 +1050,7 @@ final review, and the owner accepted them all on 2026-12-30.
 | KP6-E32 | An extra that is in the library in this filing never becomes a repeat, so a filing that goes on after a stop does not take back what it has done. | Two files where one would do. |
 | KP6-E33 | When the extra that stays cannot be filed, the choice is made again without it. | A repeat is filed that the next filing removes. |
 | KP6-E34 | Two subtitle tracks are copies only when both or neither are marked as forced only. | One small track too many. |
-| KP6-E35 | An FFmpeg that is missing, too old or fails costs a line in `job.log`, and the extra is filed whole. A share that does not answer makes the job wait. | An extra with its copies. |
+| KP6-E35 | An FFmpeg that is missing, too old or fails costs a line in `job.log`, and the extra is filed whole. A share that does not answer makes the job wait. Since 2026-12-30 FFmpeg makes the extra's file too (FM-R25): without one that is there and new enough the extra is left out until the job is filed again. A checksum run that fails still costs a line, and the extra keeps all its tracks. | An extra with its copies. |
 | KP6-E36 | `job.log` says which copies are left out right before the file is made, not for every extra. | One line fewer on a second filing. |
 | KP6-E37 | The job's own earlier file is looked at only when copies are left out now. | An extra whose checksums are lost keeps its smaller file. |
 | KP6-E38 | When an extra that is made anew cannot be made, its old file stays, with a line in `job.log` and no note. | The sheet does not say that a file still holds copies. |

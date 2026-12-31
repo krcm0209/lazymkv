@@ -1,0 +1,3 @@
+{"responses":[
+ {"args_contain":["pipe:1",".partial"],"stdout":"copy-progress.txt","stderr":"copy-error.txt","exit_code":1},
+ {"args_contain":["pipe:1",".mks"],"stdout":"copy-progress.txt","stderr":"copy-error.txt","exit_code":1}]}

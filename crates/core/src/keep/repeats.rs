@@ -9,7 +9,7 @@ use super::{Answers, KeepOrLeave, Languages};
 use crate::disc::{Flags, StreamKind, Title};
 use crate::lang::{is_no_language, language_name, norm_lang, Wanted};
 use crate::plan::extras::ExtraKind;
-use crate::recording::files::MkvmergeIdent;
+use crate::recording::files::FileHeader;
 use crate::tracks::Counts;
 use crate::verify::VerifyReport;
 
@@ -48,7 +48,7 @@ impl Rip {
         name: Option<(ExtraKind, String)>,
         title: &Title,
         staged: &VerifyReport,
-        file: &MkvmergeIdent,
+        file: &FileHeader,
     ) -> Rip {
         let track = |&(number, id): &(u32, Option<i64>)| {
             let id = id?;
@@ -629,7 +629,7 @@ mod tests {
         let forced = [ENG_PGS, &[(22, "4096")]].concat();
         let streams = [(0, VIDEO), (1, ENG_AC3), (2, ENG_PGS), (3, forced.as_slice())];
         let disc = disc_of(&scan_text(BLURAY, &[(0, &[(9, "0:05:00")], &streams)]));
-        let file: MkvmergeIdent = serde_json::from_value(json!({"tracks": [
+        let file: FileHeader = serde_json::from_value(json!({"tracks": [
             {"id": 0, "type": "video", "codec": "AVC", "properties": {"tag_number_of_frames": "7200"}},
             {"id": 1, "type": "audio", "codec": "AC-3",
              "properties": {"tag_number_of_frames": "9375", "tag_number_of_bytes": "7200000"}},

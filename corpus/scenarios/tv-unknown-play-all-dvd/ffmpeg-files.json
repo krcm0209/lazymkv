@@ -1,0 +1,3 @@
+{"responses":[
+ {"args_contain":["pipe:1",".partial"],"stdout":"copy-progress.txt","stderr":"copy-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]},
+ {"args_contain":["pipe:1",".mks"],"stdout":"copy-progress.txt","stderr":"evidence-report.txt","creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]}]}

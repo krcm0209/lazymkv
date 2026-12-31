@@ -23,6 +23,7 @@ use lazymkv_core::lang::wanted_languages;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind, TmdbRecord};
 use lazymkv_core::plan::{Plan, PlannedRole};
 use lazymkv_core::record::job_id_shaped;
+use lazymkv_core::recording::header::{HEADER, OLD_HEADER};
 use lazymkv_core::report::lines::packets_back;
 use lazymkv_core::report::values::{clean, table, without_ruling, Shared};
 use lazymkv_core::report::{file_of_part, private_values, read, Cuts, Form, JobFiles, Section, ThisPc};
@@ -442,8 +443,16 @@ fn lacks(job: &Job) -> Lacks {
     keys.extend(job.decisions().map(|(key, _)| key));
     for key in keys {
         let here = |part: &str| job.text(&format!("{key}/{part}")).is_some();
-        if let Some(part) = ["decide.json", "mkvmerge.json", "rip-summary.json"].iter().find(|part| !here(part)) {
-            lacks.lines.push(format!("{key} cannot be decided again: {key}/{part} is not here."));
+        // Of the two names of a title's header either will do.
+        let lacking = if !here("decide.json") {
+            Some(format!("{key}/decide.json is not here"))
+        } else if !here(HEADER) && !here(OLD_HEADER) {
+            Some(format!("neither {key}/{HEADER} nor {key}/{OLD_HEADER} is here"))
+        } else {
+            (!here("rip-summary.json")).then(|| format!("{key}/rip-summary.json is not here"))
+        };
+        if let Some(lacking) = lacking {
+            lacks.lines.push(format!("{key} cannot be decided again: {lacking}."));
             lacks.titles.insert(key.to_string());
             continue;
         }

@@ -324,6 +324,86 @@ pub fn probe_streams_json(streams: &[(&str, Option<&str>, i64, &str)]) -> String
     serde_json::to_string(&serde_json::json!({"streams": list})).expect("serialisable")
 }
 
+/// The text of a header.json that says what `ident`, a header as `mkvmerge -J` writes it, says: `ffprobe`'s answer as
+/// `recording::header::file_header` reads it, for the tests that put one in the other's place. A track's property that
+/// `file_header` never writes is left out. Def: FM-9. Use: FM-9.
+pub fn header_json(ident: &str) -> String {
+    use serde_json::{json, Map, Value};
+
+    let ident: Value = serde_json::from_str(ident.trim_start_matches('\u{feff}')).expect("a header of mkvmerge");
+    let marks = [
+        ("default_track", "default"),
+        ("forced_track", "forced"),
+        ("flag_hearing_impaired", "hearing_impaired"),
+        ("flag_original", "original"),
+        ("flag_commentary", "comment"),
+        ("flag_visual_impaired", "visual_impaired"),
+    ];
+    let stream = |track: &Value| {
+        let name = track["codec"].as_str().unwrap_or_default();
+        let (codec_name, profile) = match name {
+            "HEVC/H.265/MPEG-H" => ("hevc", ""),
+            "AVC/H.264/MPEG-4p10" => ("h264", ""),
+            "MPEG-1/2" => ("mpeg2video", ""),
+            "VC-1" => ("vc1", ""),
+            "TrueHD Atmos" => ("truehd", "Dolby TrueHD + Dolby Atmos"),
+            "TrueHD" => ("truehd", ""),
+            "DTS-HD Master Audio" => ("dts", "DTS-HD MA"),
+            "DTS-HD High Resolution Audio" => ("dts", "DTS-HD HRA"),
+            "DTS Express" | "DTS-ES" | "DTS 96/24" => ("dts", name),
+            "DTS" => ("dts", ""),
+            "AC-3" => ("ac3", ""),
+            "E-AC-3" => ("eac3", ""),
+            "FLAC" => ("flac", ""),
+            "MP2" => ("mp2", ""),
+            "AAC" => ("aac", ""),
+            "PCM" => ("pcm_s24le", ""),
+            "HDMV PGS" => ("hdmv_pgs_subtitle", ""),
+            "VobSub" => ("dvd_subtitle", ""),
+            "SubRip/SRT" => ("subrip", ""),
+            "HDMV TextST" => ("hdmv_text_subtitle", ""),
+            // A name that no table knows is kept as it is, both ways.
+            other => (other, ""),
+        };
+        let kind = track["type"].as_str().unwrap_or_default();
+        let properties = track["properties"].as_object().cloned().unwrap_or_default();
+        let (mut tags, mut disposition) = (Map::new(), Map::new());
+        for (property, value) in &properties {
+            if let Some(tag) = property.strip_prefix("tag_") {
+                tags.insert(tag.to_uppercase(), value.clone());
+            }
+        }
+        for (property, tag) in [("language", "language"), ("track_name", "title")] {
+            if let Some(value) = properties.get(property).filter(|value| !value.is_null()) {
+                tags.insert(tag.to_string(), value.clone());
+            }
+        }
+        for (property, mark) in marks {
+            let set = properties.get(property).and_then(Value::as_bool).unwrap_or_default();
+            disposition.insert(mark.to_string(), json!(i32::from(set)));
+        }
+        let mut stream = json!({
+            "index": track["id"], "codec_type": if kind == "subtitles" { "subtitle" } else { kind },
+            "codec_name": codec_name, "profile": profile, "disposition": disposition, "tags": tags,
+        });
+        if let Some(channels) = properties.get("audio_channels") {
+            stream["channels"] = channels.clone();
+        }
+        stream
+    };
+    let streams: Vec<Value> = ident["tracks"].as_array().into_iter().flatten().map(stream).collect();
+    // ffprobe lists the chapters once, so the entries of several editions are added up, as the rules count them.
+    let editions = ident["chapters"].as_array().into_iter().flatten();
+    let count: i64 = editions.filter_map(|edition| edition["num_entries"].as_i64()).sum();
+    let chapters: Vec<Value> = (0..count).map(|id| json!({ "id": id })).collect();
+    let mut answer = json!({"streams": streams, "chapters": chapters, "format": {}});
+    if let Some(length) = ident["container"]["properties"]["duration"].as_i64() {
+        let seconds = format!("{}.{:09}", length / 1_000_000_000, length % 1_000_000_000);
+        answer["format"]["duration"] = json!(seconds);
+    }
+    answer.to_string()
+}
+
 /// One level folder's manifest.txt and streams.json as audio-levels.ps1 writes them (main stream 1 with six
 /// channels, streams.json listing every stream up to the highest measured one), as (path under the label folder,
 /// bytes). Py: test_audio_dataset.folder, without the level series (`labels auto` reads none).

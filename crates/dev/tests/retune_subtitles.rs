@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use lazymkv_core::disc::disc;
-use lazymkv_core::recording::files::{rip_label, MkvmergeIdent, SubsIndexEntry};
+use lazymkv_core::recording::files::{rip_label, FileHeader, SubsIndexEntry};
 use lazymkv_core::recording::{read_json, read_text, Encoding, Errors, MemTree, PathKey, Tree};
 use lazymkv_core::robot::parse;
 use lazymkv_core::settings::Settings;
@@ -355,7 +355,7 @@ fn found(tree: &MemTree) -> Vec<Found> {
         let title = typed.title(number).expect("the scan lists the rip's title");
         let selection = selected_streams(&scan, number, rip.selection).expect("the selection reads");
         let folder = slug_dir.join(label);
-        let ident: MkvmergeIdent = read_json(tree, &folder.join("mkvmerge.json")).expect("mkvmerge.json reads");
+        let ident: FileHeader = read_json(tree, &folder.join("mkvmerge.json")).expect("mkvmerge.json reads");
         let rip_log = read_text(tree, &folder.join("rip.txt"), Encoding::Utf8Sig, Errors::Replace).expect("rip.txt reads");
         let report = verify_rip(title, &ident, &selection, Some(&rip_log), typed.is_dvd);
         assert!(report.ok, "{at}: the rip does not verify: {:?}", report.mismatches);

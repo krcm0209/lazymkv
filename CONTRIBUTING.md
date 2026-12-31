@@ -85,11 +85,11 @@ cargo build --locked --release -p lazymkv-engine -p lazymkv-ocr -p lazymkv-ctl -
 
 That gives `lazymkv-engine.exe`, `lazymkv-ocr.exe`, `lazymkvctl.exe`, `lazymkv-menu-run.exe` and `lazymkv-menu.exe` in
 `target\release`. The engine starts the OCR worker from its own folder. A source build has no bundled tools, so the
-engine looks for mkvmerge, ffprobe and ffmpeg in this order:
+engine looks for ffprobe and ffmpeg in this order:
 
-1. the paths in the `tool_paths` setting (`mkvmerge`, `ffprobe`, `ffmpeg`, `makemkvcon`, `java`);
+1. the paths in the `tool_paths` setting (`ffprobe`, `ffmpeg`, `makemkvcon`, `java`);
 2. a `resources` folder beside the folder that holds the engine, which is where the release zip puts them;
-3. MKVToolNix's and MakeMKV's own install folders;
+3. MakeMKV's own install folder, for `makemkvcon`;
 4. a folder on `PATH`.
 
 A `resources` or `PATH` folder counts only when a process that is not elevated cannot write to it. From there, follow
@@ -159,14 +159,13 @@ cargo test --workspace --locked
 Add `--exclude lazymkv-ocr` to skip the OCR worker's tests. What to expect:
 
 - **No disc, drive or network is needed.** Whole jobs run against stand-ins: `fake-tool` plays the part of
-  `makemkvcon`, `mkvmerge`, `ffprobe` and `ffmpeg` by replaying scenarios from `corpus/scenarios/`, and the operating
+  `makemkvcon`, `ffprobe` and `ffmpeg` by replaying scenarios from `corpus/scenarios/`, and the operating
   system is an in-memory fake. TheDiscDB and TMDb answers are replayed from recordings.
 - **Some tests print `skipped: ...` and pass.** They compare against the maintainer's private recordings
   ([below](#test-data-and-what-never-goes-in-this-repository)), which you will not have. That is expected.
-- **A second layer runs the real tools.** `cargo test -p fake-tools --locked --test layer2` runs mkvmerge, ffprobe and
-  ffmpeg (7.0 or later) on generated files. It finds them on `PATH`, or where `LAZYMKV_TEST_MKVMERGE`,
-  `LAZYMKV_TEST_FFPROBE` and `LAZYMKV_TEST_FFMPEG` point, and skips when they are missing. With `CI` set, a missing
-  tool is a failure.
+- **A second layer runs the real tools.** `cargo test -p fake-tools --locked --test layer2` runs ffprobe and ffmpeg
+  (7.0 or later) on generated files. It finds them on `PATH`, or where `LAZYMKV_TEST_FFPROBE` and
+  `LAZYMKV_TEST_FFMPEG` point, and skips when they are missing. With `CI` set, a missing tool is a failure.
 - **The engine's tests wait on real timers.** On a busy machine some can time out. If a run fails only at waits in the
   `fake-tools` or `lazymkv-engine` tests, run them again with `-- --test-threads=2`.
 - **`#[ignore]` tests are not for a normal run.** They are the live checks against TheDiscDB and TMDb and the tests
@@ -184,7 +183,7 @@ Every pull request runs `.github/workflows/ci.yml`. [docs/ci.md](docs/ci.md) say
 | Job | What it does |
 |---|---|
 | `models` | Decides in which jobs the change is tested, and fetches the two OCR model files once and caches them for the other jobs. |
-| `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with real mkvmerge and FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. On Windows the tests are in two jobs. |
+| `test` | Builds and tests the workspace on Linux and Windows with `--locked`, and on macOS once the change is on `main`, with a real FFmpeg installed for the second layer. Linux also builds the OCR worker, runs the `ocr-trial` tests and checks that the OCR engine is linked into `lazymkv-ocr` only. On Windows the tests are in two jobs. |
 | `programs` | Builds the workspace on Windows as a developer does, and keeps agent mode's programs as an artifact. |
 | `downloads` | On `main` only: keeps a copy of the files that a release and its builds download, so that a server that is down stops no run. |
 | `guard` | Fails if anything under `corpus/owner/` is tracked, if any file holds something shaped like a TMDb token, if a path rule no longer fits the repository, or if `Cargo.toml` names a release version that `CHANGELOG.md` has no text for. |
@@ -207,7 +206,7 @@ from takes `main`'s finished build. The dry run builds the desktop app too, in a
 Four things that catch people out:
 
 - **You added or removed a layer-2 test.** `.github/workflows/ffmpeg.yml` requires an exact count
-  (`test result: ok. 15 passed; 0 failed`). Change the number there and in the comment above it.
+  (`test result: ok. 16 passed; 0 failed`). Change the number there and in the comment above it.
 - **You changed a dependency.** The `notices` job fails until `crates/ctl/crate-notices.txt` matches. Download the
   job's `crate-notices` artifact and commit it as that file. For the desktop app it is `crates/ui/crate-notices.txt`,
   from the artifact `app-crate-notices`.
@@ -226,7 +225,7 @@ scans every pull request.
 |---|---|---|
 | `crates/core` | library | Every decision, with no I/O: the MakeMKV output parser and disc model, identification, the title planner, the audio and subtitle rules, naming, the check of a rip against its scan, confidence, the job state machine, the review sheet, and the decoders for bitmap subtitles. |
 | `crates/platform` | library | What lazymkv asks of the operating system (drives, eject, shares, the credential store, child processes, the named pipe) as traits, with the Windows implementations and in-memory fakes. |
-| `crates/tools` | library | Drivers for `makemkvcon`, `mkvmerge`, `ffprobe`, `ffmpeg` and the OCR worker: command lines, watchdogs, parsed output, and finding each tool. |
+| `crates/tools` | library | Drivers for `makemkvcon`, `ffprobe`, `ffmpeg` and the OCR worker: command lines, watchdogs, parsed output, and finding each tool. |
 | `crates/clients` | library | TheDiscDB and TMDb over HTTPS, and a transport that replays recorded answers in tests. |
 | `crates/engine` | `lazymkv-engine` | The job owner: the pipeline's steps, persistence, restart, cleanup, notifications and the IPC server. Windows only. |
 | `crates/ctl` | `lazymkvctl` | The command line. The engine commands go over the named pipe; `plan`, `decide`, `retune`, `licenses` and `export-models` run locally. |

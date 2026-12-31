@@ -5,10 +5,9 @@ use crate::ipc::SelfTestCheck;
 
 /// The self-test's rows in its order. Def: the desktop app's engine part, task 8. Use: the desktop app's engine part,
 /// tasks 10 and 11.
-pub const CHECK_ROWS: [&str; 18] = [
+pub const CHECK_ROWS: [&str; 17] = [
     "makemkvcon",
     "drive",
-    "mkvmerge",
     "ffprobe",
     "ffmpeg",
     "java",
@@ -165,7 +164,7 @@ fn sentence(check: &SelfTestCheck) -> Option<String> {
         (_, CheckCode::Cancelled) => said("The check was stopped. Choose Check again."),
         ("makemkvcon", _) => makemkv_text(check),
         ("drive", _) => drive_text(check),
-        ("mkvmerge" | "ffprobe" | "ffmpeg", code) => part_text(code),
+        ("ffprobe" | "ffmpeg", code) => part_text(code),
         ("java", _) => java_text(check),
         ("folder", CheckCode::Ok) => said("The folder is there now."),
         ("folder", CheckCode::Missing) => said("The folder above it does not exist either. Choose another one."),
@@ -417,7 +416,7 @@ mod tests {
     const SHARE: &str = r"share:\\homeserver\media";
     const MAKEMKV: &[&str] = &["makemkvcon"];
     const DRIVE: &[&str] = &["drive"];
-    const PARTS: &[&str] = &["mkvmerge", "ffprobe", "ffmpeg"];
+    const PARTS: &[&str] = &["ffprobe", "ffmpeg"];
     const JAVA: &[&str] = &["java"];
     const ROOTS: &[&str] = &["staging_root", "tuning_root", "movies_root", "tv_root"];
     const ROOTS_AND_LOGIN: &[&str] = &["staging_root", "tuning_root", "movies_root", "tv_root", SHARE];

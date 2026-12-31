@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use lazymkv_core::codec::mkvmerge_names;
+use lazymkv_core::codec::file_codec_names;
 use lazymkv_core::disc::{disc, Disc, StreamKind, Title};
 use lazymkv_core::job::State;
 use lazymkv_core::keep::{FileTracks, PassesFile, TitleFacts};
@@ -123,7 +123,7 @@ fn has_pictures_to_read(title: &Title) -> bool {
     title.streams.iter().any(|stream| {
         stream.kind == StreamKind::Subtitles
             && read_language(stream.language.as_deref())
-            && !mkvmerge_names(&stream.file_codec).iter().any(|name| is_text_codec(Some(name)))
+            && !file_codec_names(&stream.file_codec).iter().any(|name| is_text_codec(Some(name)))
     })
 }
 

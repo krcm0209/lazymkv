@@ -27,7 +27,7 @@ pub type Command = fn(&Ctx, &[String], &mut dyn Write, &mut dyn Write) -> i32;
 /// Tasks 2 to 14 adds its row, for example `("scan", cmd::scan::run as Command, "<slug|dir> [--title N] [--label L]")`.
 pub const COMMANDS: &[(&str, Command, &str)] = &[
     ("scan", cmd::scan::run as Command, "<slug|dir> [--title N] [--label L]"),
-    ("reconcile", cmd::reconcile::run as Command, "<scan> <title> <mkvmerge_json> [--selection all|eng] [--rip-log FILE]"),
+    ("reconcile", cmd::reconcile::run as Command, "<scan> <title> <header> [--selection all|eng] [--rip-log FILE]"),
     ("decide", cmd::decide::run as Command, "(<slug> <label> | --rec DIR) [--text DIR] [--selection all|eng] [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--menu MAP] [--sessions FILE] [--planned FILE] [--folder FILE]"),
     ("plan", cmd::plan::run as Command, "<slug|recording dir|scan file> [--evidence DIR] [--settings FILE] [--tmdb-search FILE] [--tmdb-record FILE] [--remembered FILE] [--overrides FILE] [--again FILE] [--sessions FILE] [--planned FILE]"),
     ("retune", cmd::retune::run as Command, "[--evidence DIR[=TEXTDIR] ...] [--set NAME=VALUE ...] [--snapshot FILE] [--compare FILE] [--spec FILE] [--allow-unmeasured] [--subtitles] [--text DIR]"),

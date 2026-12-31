@@ -1,0 +1,4 @@
+{"responses":[
+ {"args_contain":["stream_disposition","title_t00.mkv"],"stdout":"header-raw.json"},
+ {"args_contain":["stream_disposition",".partial"],"stdout":"no-header.json","stderr":"header-error.txt","exit_code":1},
+ {"args_contain":["-show_data_hash"],"stdout":"packets.csv"}]}

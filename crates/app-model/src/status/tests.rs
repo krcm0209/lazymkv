@@ -1971,11 +1971,11 @@ fn java_needs_nobody() {
     assert!(!waiting.calls);
 }
 
-/// Three programs that are missing say the same: one entry is enough.
+/// Two programs that are missing say the same: one entry is enough.
 #[test]
 fn the_same_problem_is_said_once() {
     let story = quiet().then(at(20, 0), |overview| {
-        overview.selftest.checks = ["mkvmerge", "ffprobe", "ffmpeg", "movies_root", "tv_root"]
+        overview.selftest.checks = ["ffprobe", "ffmpeg", "movies_root", "tv_root"]
             .map(|name| check(name, CheckCode::NotRun, false))
             .to_vec();
     });

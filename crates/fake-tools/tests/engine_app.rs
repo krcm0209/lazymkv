@@ -1020,7 +1020,7 @@ fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
 
     // A remux is no part of copying the disc.
     let h = stand_in(&[DISC_A]);
-    pause_before(&h, "mkvmerge.json", "--gui-mode");
+    pause_before(&h, "ffmpeg-files.json", ".partial");
     let (mut c, _) = opened(&h);
     h.insert("tok0", DISC_A);
     h.deliver();
