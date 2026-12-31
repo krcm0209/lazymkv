@@ -816,7 +816,7 @@ fn a_video_is_played_from_the_copy() {
     let path = r"\\homeserver\media\lazymkv-staging\job-1\extract\t01-00801\title_t01.mkv";
     assert_eq!((play(1).path.as_deref(), play(2).path), (Some(path), None));
     assert!(!play(1).copied);
-    let copied = Sample { copied: Some(path.to_string()), ..page.clone() }.asked();
+    let copied = Sample { copied: Some((row(1), path.to_string())), ..page.clone() }.asked();
     assert!(group(&copied, &row(1)).play.as_ref().unwrap().copied);
     // A path that is not opened has no button.
     let mut doc = document("versions");

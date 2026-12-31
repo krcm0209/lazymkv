@@ -192,7 +192,8 @@ struct Talk {
     settled: Option<String>,
     problems: Vec<(String, String)>,
     played: BTreeSet<String>,
-    copied: Option<String>,
+    /// The path that was just copied, after its field (`View.copied`).
+    copied: Option<(String, String)>,
     unfolded: bool,
     /// What a new document brought. It is said until the next press on a page that says it, whatever comes after it.
     news: Option<News>,

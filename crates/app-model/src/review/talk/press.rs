@@ -24,7 +24,7 @@ impl Talk {
             press,
             Press::Fold
                 | Press::Play { .. }
-                | Press::CopyPath(_)
+                | Press::CopyPath { .. }
                 | Press::ShowFolder(_)
                 | Press::LookUp(_)
                 | Press::ToFolders
@@ -80,8 +80,8 @@ impl Talk {
                 out.wants.extend(self.plays(field, &video));
                 None
             }
-            Press::CopyPath(path) if self.has_path(&path) => {
-                self.copied = Some(path.clone());
+            Press::CopyPath { field, path } if self.has_path(&path) => {
+                self.copied = Some((field, path.clone()));
                 out.wants.push(Wants::CopyText(path));
                 None
             }
@@ -104,7 +104,7 @@ impl Talk {
             | Press::Send
             | Press::Delete
             | Press::Again
-            | Press::CopyPath(_)
+            | Press::CopyPath { .. }
             | Press::ShowFolder(_) => None,
         };
         if end.is_none() {

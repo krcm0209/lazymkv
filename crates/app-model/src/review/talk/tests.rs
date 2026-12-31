@@ -396,6 +396,10 @@ fn left(text: &str) -> Vec<Wants> {
     vec![Wants::Leave(Some(Ended { job: JOB.to_string(), text: text.to_string() }))]
 }
 
+fn copies(field: &str, path: &str) -> Press {
+    Press::CopyPath { field: field.to_string(), path: path.to_string() }
+}
+
 /// What can be pressed on `page`, the button for "Try again" beside its notice too. A second question has no button for
 /// "Answer later", and the page is left all the same.
 fn presses(page: &ReviewPage) -> Vec<Press> {
@@ -414,8 +418,7 @@ fn presses(page: &ReviewPage) -> Vec<Press> {
                 }
                 if let Some(PlayLine { video, path, .. }) = play {
                     all.push(Press::Play { field: field.clone(), video: video.clone() });
-                    let path = path.iter();
-                    all.extend(path.flat_map(|path| [Press::CopyPath(path.clone()), Press::ShowFolder(path.clone())]));
+                    all.extend(path.iter().flat_map(|path| [copies(field, path), Press::ShowFolder(path.clone())]));
                 }
             }
             all.extend(asked.folded.iter().map(|_| Press::Fold));
@@ -1414,7 +1417,7 @@ fn play_names_a_video_and_gets_its_path() {
     let line = |desk: &Desk, field: &str| desk.group(field).play.expect("it can be played");
     assert_eq!((line(&desk, &row(1)).path.as_deref(), line(&desk, &row(2)).path), (Some(path), None));
     assert_eq!(desk.press(Press::ShowFolder(path.into())), [Wants::ShowInFolder(path.into())]);
-    assert_eq!(desk.press(Press::CopyPath(path.into())), [Wants::CopyText(path.into())]);
+    assert_eq!(desk.press(copies(&row(1), path)), [Wants::CopyText(path.into())]);
     assert!(line(&desk, &row(1)).copied);
     // The line stays, and a player that does not start says so there.
     let opened = |job: &str, field: &str, went| Did::Opened { job: job.into(), field: field.into(), went };
@@ -1434,7 +1437,7 @@ fn play_names_a_video_and_gets_its_path() {
     let mut desk = Desk::of(doc);
     assert_eq!(desk.group(&row(1)).play, None);
     assert_eq!(desk.press(play(&row(1), 1)), []);
-    assert_eq!(desk.press(Press::CopyPath(r"D:\copy\title.exe".into())), []);
+    assert_eq!(desk.press(copies(&row(1), r"D:\copy\title.exe")), []);
     assert_eq!(desk.press(Press::ShowFolder(r"C:\Windows".into())), []);
 
     // At a track the line stands at that track alone, and a problem at a folded one folds the others open.
@@ -1451,6 +1454,29 @@ fn play_names_a_video_and_gets_its_path() {
     assert_eq!(fields(&desk), [one]);
     desk.does(opened(JOB, &other, false));
     assert!(desk.asked().folded.unwrap().is_open && desk.problem(&other).is_some());
+}
+
+/// The tracks of one video have the same path. The user looks for "Copied" where they pressed "Copy".
+#[test]
+fn only_the_group_where_the_path_was_copied_says_so() {
+    let mut desk = Desk::opens("tracks");
+    desk.press(Press::Fold);
+    let asked = desk.asked();
+    let mut fields = groups(&asked).filter(|group| group.play.is_some()).map(|group| group.field.clone());
+    let [one, other, third] = [(); 3].map(|()| fields.next().expect("a track that can be played"));
+    for field in [&one, &other] {
+        desk.press(Press::Play { field: field.clone(), video: key(1) });
+    }
+    let lines = |desk: &Desk| [&one, &other].map(|field| desk.group(field).play.expect("it can be played"));
+    let path = lines(&desk)[0].path.clone().expect("Play was pressed there");
+    assert_eq!(lines(&desk).map(|line| (line.path, line.copied)), [(); 2].map(|()| (Some(path.clone()), false)));
+    for (field, says) in [(&one, [true, false]), (&other, [false, true]), (&one, [true, false])] {
+        assert!(desk.page().offers(&copies(field, &path)), "{field}");
+        assert_eq!(desk.press(copies(field, &path)), [Wants::CopyText(path.clone())], "{field}");
+        assert_eq!(lines(&desk).map(|line| line.copied), says, "{field}");
+    }
+    // Nobody pressed Play at the third one, so it has no path to copy.
+    assert!(!desk.page().offers(&copies(&third, &path)));
 }
 
 #[test]
@@ -1481,7 +1507,7 @@ fn no_private_word_in_a_debug_text() {
     desk.does(typed);
     let presses = presses(&desk.page()).into_iter().chain([
         Press::Play { field: row(1), video: key(1) },
-        Press::CopyPath(r"\\homeserver\media\lazymkv-staging\job-1\rip\t01-00801\title_t01.mkv".into()),
+        copies(&row(1), r"\\homeserver\media\lazymkv-staging\job-1\rip\t01-00801\title_t01.mkv"),
         Press::LookUp("https://www.themoviedb.org/movie/900001".into()),
         Press::Choose { field: row(2), word: "cut Secret Cut".into() },
     ]);

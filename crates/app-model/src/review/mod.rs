@@ -102,7 +102,11 @@ impl ReviewPage {
                 let plays = |play: &PlayLine| play.video == *video;
                 groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(plays))
             }
-            Press::CopyPath(path) | Press::ShowFolder(path) => {
+            Press::CopyPath { field, path } => {
+                let has_it = |play: &PlayLine| play.path.as_ref() == Some(path);
+                groups.any(|group| group.field == *field && group.play.as_ref().is_some_and(has_it))
+            }
+            Press::ShowFolder(path) => {
                 groups.filter_map(|group| group.play.as_ref()).any(|play| play.path.as_ref() == Some(path))
             }
             Press::Fold => folded.is_some(),
@@ -248,7 +252,7 @@ pub struct PlayLine {
     pub place: Option<String>,
     /// Where the file is, after the first press here.
     pub path: Option<String>,
-    /// That path was just copied.
+    /// That path was just copied, with the button here.
     pub copied: bool,
 }
 
@@ -286,8 +290,8 @@ pub enum Press {
     Send,
     /// Plays the video with this key. `field` is the group's where it was pressed.
     Play { field: String, video: String },
-    /// Copies this path.
-    CopyPath(String),
+    /// Copies this path. `field` is the group's where it was pressed, which says so then.
+    CopyPath { field: String, path: String },
     /// Shows the file at this path in its folder.
     ShowFolder(String),
     /// Opens the folder step of the set-up.
@@ -314,8 +318,8 @@ pub(crate) struct View<'a> {
     problems: &'a [(String, String)],
     /// The groups where Play was pressed, by their fields.
     played: &'a BTreeSet<String>,
-    /// The path that was just copied.
-    copied: Option<&'a str>,
+    /// The path that was just copied, after the field of the group where that was pressed.
+    copied: Option<(&'a str, &'a str)>,
     /// The other tracks are folded open.
     unfolded: bool,
     /// The questions that were open once.
@@ -702,14 +706,15 @@ fn path_of(title: &DocTitle) -> Option<String> {
 }
 
 /// The button that plays `title` in the group of `field`; None for a video without a path. Once it was pressed there
-/// the path stands under it, and not at the other groups of the same video.
+/// the path stands under it, and not at the other groups of the same video. The same goes for what says that it was
+/// copied.
 fn play(view: &View, title: &DocTitle, field: &str) -> Option<PlayLine> {
     let path = path_of(title)?;
     let label = match view.flow.doc().titles.len() {
         1 => text::PLAY_MOVIE.to_string(),
         _ => filled(text::PLAY_VIDEO, &[("video", &video_within(view, &title.key))]),
     };
-    let copied = view.copied == Some(path.as_str());
+    let copied = view.copied == Some((field, path.as_str()));
     let path = Some(path).filter(|_| view.played.contains(field));
     Some(PlayLine { video: title.key.clone(), label, place: None, copied: copied && path.is_some(), path })
 }

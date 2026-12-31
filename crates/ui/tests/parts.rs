@@ -1377,7 +1377,8 @@ fn the_path_can_be_read_and_wraps(cx: &mut TestAppContext) {
     let buttons = [words::PLAY_MOVIE, words::BUTTON_COPY, words::BUTTON_SHOW_IN_FOLDER];
     assert_eq!(controls(&mut cx, Role::Button).iter().map(|one| one.label()).collect::<Vec<_>>(), buttons.map(Some));
     assert_eq!(press_one(&mut cx, &held, Role::Button, 2), [Press::ShowFolder(path.clone())]);
-    assert_eq!(press_one(&mut cx, &held, Role::Button, 1), [Press::CopyPath(path)]);
+    let copies = Press::CopyPath { field: "second".to_owned(), path };
+    assert_eq!(press_one(&mut cx, &held, Role::Button, 1), [copies]);
     // It is said once: by the part that is there all the time and says nothing until then.
     let said_now = |heard: &Value| -> Vec<Option<String>> {
         in_role(heard, "Status").iter().map(|part| part["aria"]["label"].as_str().map(str::to_owned)).collect()

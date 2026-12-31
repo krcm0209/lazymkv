@@ -30,7 +30,7 @@ pub fn play_line(
             around.button(field, id, ButtonKind::Quiet, label, press, &on_press)
         };
         let buttons = control_row([
-            button("copy", text::BUTTON_COPY, Press::CopyPath(path.clone())),
+            button("copy", text::BUTTON_COPY, Press::CopyPath { field: field.to_owned(), path: path.clone() }),
             button("show", text::BUTTON_SHOW_IN_FOLDER, Press::ShowFolder(path.clone())),
         ]);
         // It is there as long as the buttons are, or a screen reader would not say it when it comes. It comes after
