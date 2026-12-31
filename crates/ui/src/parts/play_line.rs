@@ -27,7 +27,8 @@ pub fn play_line(
     let file = play.path.as_ref().map(|path| {
         let which_app = aside().child(paragraph("which-app", text::WHICH_APP));
         // One word that is longer than a line, as a path can be, goes on in the next line at any letter.
-        let where_it_is = aside().child(paragraph("path", filled(text::DID_NOT_OPEN, &[("path", path)])));
+        let where_it_is = paragraph("path", filled(text::DID_NOT_OPEN, &[("path", path)]));
+        let where_it_is = aside().debug_selector(|| "path".into()).child(where_it_is);
         let button = |id: &'static str, label: &'static str, press: Press| {
             around.button(field, id, ButtonKind::Quiet, label, press, &on_press)
         };

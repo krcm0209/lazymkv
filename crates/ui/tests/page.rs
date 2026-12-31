@@ -1138,6 +1138,23 @@ fn a_contrast_theme_has_no_glow_and_no_carpet(cx: &mut TestAppContext) {
     assert!(!sees(&mut decorated, words::NAME));
 }
 
+/// Without the carpet a page that is longer than the window ends with what stands on it, and below one that fits there
+/// is only room.
+#[gpui_kit::test]
+fn a_page_in_a_contrast_theme_ends_with_its_content(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(1280.0, 100), (640.0, 200)] {
+        let content = end_of_content(&mut open(cx, width, 700.0, text_percent, theme::contrast_look()));
+        let factor = text_percent as f32 / 100.0;
+        for (room, _) in CARPETS {
+            let height = content + room * factor;
+            let mut cx = open(cx, width, height, text_percent, theme::contrast_look());
+            let at = format!("{width} px, text at {text_percent}%, {room} px of room");
+            has_carpet(&mut cx, (width, height), content, None, &at);
+        }
+    }
+}
+
 /// What a screen reader knows the parts of the window by: the number that GPUI makes of a part's id and of the ids
 /// around it, each with the part's role and name. Then the number of what has the focus.
 fn known_by(cx: &mut VisualTestContext) -> (BTreeMap<String, String>, String) {

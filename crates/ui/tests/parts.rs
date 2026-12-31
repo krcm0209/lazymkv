@@ -1477,6 +1477,43 @@ fn the_path_can_be_read_and_wraps(cx: &mut TestAppContext) {
     assert_eq!((places(&mut cx), has_focus(&mut cx, Role::Button)), (before, Some(1)));
 }
 
+/// A video on a share, after "Copy" was pressed there.
+fn copied() -> PlayLine {
+    PlayLine { copied: true, ..play(Some(r"\\homeserver\media\Seven Quiet Kettles\title_t01.mkv")) }
+}
+
+/// The name of a share begins with two backslashes, and a line can end between them. So the path does not go on in the
+/// line of the words before it. A screen reader is given all of it as one sentence.
+#[gpui_kit::test]
+fn the_path_begins_on_a_line_of_its_own(cx: &mut TestAppContext) {
+    start(cx);
+    let draws = |shown: &PlayLine, around: &Around, held: &Rc<Held>| play_line("second", shown, around, presses(held));
+    for width in [1280.0, 320.0] {
+        let (_, _, mut cx) = open_shown(cx, (width, 900.0), copied(), draws);
+        let said = filled(words::DID_NOT_OPEN, &[("path", copied().path.as_deref().expect("a path"))]);
+        assert!(is_read(&heard(&mut cx), &said), "{width} px");
+        let all = edges(shown(&mut cx, &said).bounds());
+        let path = edges(part(&mut cx, "path"));
+        assert!((path[0] - all[0]).abs() <= 1.0 && (path[3] - all[3]).abs() <= 1.0, "{width} px: {path:?} in {all:?}");
+        // One line is more than 24 px high.
+        assert!(path[1] >= all[1] + 24.0, "{width} px: the path begins in the first line, {path:?} in {all:?}");
+    }
+}
+
+/// In the narrow window there is no room for it beside the buttons.
+#[gpui_kit::test]
+fn copied_begins_where_the_text_begins(cx: &mut TestAppContext) {
+    start(cx);
+    let draws = |shown: &PlayLine, around: &Around, held: &Rc<Held>| play_line("second", shown, around, presses(held));
+    let (_, _, mut cx) = open_shown(cx, (320.0, 900.0), copied(), draws);
+    let text = edges(shown(&mut cx, words::WHICH_APP).bounds());
+    let said = edges(shown(&mut cx, words::COPIED).bounds());
+    let buttons = controls(&mut cx, Role::Button);
+    let last = edges(buttons.last().expect("the buttons").bounds());
+    assert!(said[1] >= last[3] - 1.0, "{said:?} is not below {last:?}");
+    assert!((said[0] - text[0]).abs() <= 1.0, "{said:?} begins beside {text:?}");
+}
+
 const ARABIC: &str = "لم تعد أبدا إلى البيت القديم بعد ذلك اليوم، ولم يسألها أحد عن السبب.";
 
 #[gpui_kit::test]

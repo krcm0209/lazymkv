@@ -673,11 +673,15 @@ struct Outside {
     clipboard: fn(String, &App) -> bool,
 }
 
-const WINDOWS: Outside = Outside { explorer: win::start_explorer, browser: threads::open_address, clipboard: copy };
+const WINDOWS: Outside = Outside {
+    explorer: win::start_explorer,
+    browser: threads::open_address,
+    clipboard: |text, cx| copy(text, || 0, cx),
+};
 
 /// Copies `text`. False when it can't be read back: another program can have the clipboard open in this moment, and
 /// GPUI does not say that it failed (RP-E57).
-fn copy(text: String, cx: &App) -> bool {
+fn copy(text: String, _changes: fn() -> u32, cx: &App) -> bool {
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
 }
@@ -798,6 +802,7 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
     use std::{fs, mem, thread};
 
     use gpui_kit::private::serde_json::{self, Value};
@@ -965,14 +970,31 @@ mod tests {
         assert!(groups(&played).iter().all(|group| group.problem.is_none()));
     }
 
+    /// How often the clipboard has changed, as if each text came to it. Windows would count the real clipboard, and
+    /// GPUI's test window has one of its own.
+    fn changes() -> u32 {
+        static CHANGES: AtomicU32 = AtomicU32::new(0);
+        CHANGES.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Where the text did not come to the clipboard, another program's stands there, and that is not read. GPUI's test
+    /// clipboard takes every text, so here only the count can say that this one was not taken.
+    #[gpui_kit::test]
+    fn a_copy_that_changed_nothing_is_not_read_back(cx: &mut TestAppContext) {
+        let copies = |count: fn() -> u32| cx.update(|cx| copy("a text".to_owned(), count, cx));
+        assert!(copies(changes));
+        assert!(!copies(|| 7), "the count says that nothing changed");
+    }
+
     #[gpui_kit::test]
     fn copy_says_copied(cx: &mut TestAppContext) {
+        const TAKEN: Outside = Outside { clipboard: |text, cx| copy(text, changes, cx), ..WINDOWS };
         // Another program has the clipboard open.
         const HELD: Outside = Outside { clipboard: |_, _| false, ..WINDOWS };
         let mut played = Rehearsal::of("kettles");
         let (sender, happened) = async_channel::unbounded();
         let (field, path, _) = plays(&mut played);
-        for (outside, is_there) in [(&HELD, false), (&WINDOWS, true), (&HELD, false)] {
+        for (outside, is_there) in [(&HELD, false), (&TAKEN, true), (&HELD, false)] {
             let mut wants = played.press(Press::CopyPath { field: field.clone(), path: path.clone() });
             let copy = wants.pop().filter(|_| wants.is_empty()).expect("one thing to do");
             cx.update(|cx| fulfill(copy, outside, &sender, cx));
