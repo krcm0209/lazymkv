@@ -1551,11 +1551,12 @@ fn the_waiting_window_closes_only_with_an_answer_or_after_not_now() {
     }
 }
 
-/// "Not now" at a removal is what the person chose, so the box after it has the information sign. A refusal, a removal
-/// that could not go on and a lazymkv that did not start again have the error sign. Setup can be told "Not now" and go
-/// on after "Back", so each stop begins without the mark. No run sees which sign a box has. Textual, on every system.
+/// "Not now" is what the person chose, so the uninstaller's box after it has the information sign, and Setup's page has
+/// none (IN-E9, IN-E10). A refusal, a removal that could not go on and a lazymkv that did not start again have the
+/// error sign. After "Not now" and "Back" Setup can look at the PC again and refuse before any stop, so the mark goes
+/// before that look. No run sees which sign there is. Textual, on every system.
 #[test]
-fn only_the_box_after_not_now_has_no_error_sign() {
+fn only_after_not_now_there_is_no_error_sign() {
     let script = setup_script();
     let code = setup_section(&script, "Code");
     let say = setup_procedure(&code, "procedure Say(const Text: String);").join(" ");
@@ -1564,13 +1565,26 @@ fn only_the_box_after_not_now_has_no_error_sign() {
     assert_eq!(say, signs);
     let stop = setup_procedure(&code, "function StopIt(const Removal: Boolean): String;").join(" ");
     for part in [
-        "begin Result := ''; PutOff := False;",
+        "Said := StartAgain; if Said = '' then begin Said := 'Nothing was changed, and lazymkv goes on with the disc.",
         "Said := 'Nothing was removed, and lazymkv goes on with the disc.'; PutOff := True; end; end;",
     ] {
         assert_eq!(stop.matches(part).count(), 1, "{part}: {stop}");
     }
+    let prepare = setup_procedure(&code, "function PrepareToInstall(var NeedsRestart: Boolean): String;").join(" ");
+    assert!(prepare.starts_with("begin PutOff := False; try StepPage.Show; try Result := LookAtPC;"), "{prepare}");
+    // Inno Setup shows the sign before the last of these events for the page.
+    let page = setup_procedure(&code, "procedure CurPageChanged(CurPageID: Integer);").join(" ");
+    let hides = "end else if CurPageID = wpPreparing then begin if PutOff then \
+                 WizardForm.PreparingErrorBitmapImage.Visible := False; end else if ";
+    assert_eq!(page.matches(hides).count(), 1, "{hides}: {page}");
     let whole = code.join(" ");
-    for (part, times) in [("PutOff := ", 2), (" MsgBox(", 2), ("mbInformation", 1), ("mbError", 1)] {
+    for (part, times) in [
+        ("PutOff := ", 2),
+        (" MsgBox(", 2),
+        ("mbInformation", 1),
+        ("mbError", 1),
+        ("PreparingErrorBitmapImage", 1),
+    ] {
         assert_eq!(whole.matches(part).count(), times, "{part}");
     }
 }

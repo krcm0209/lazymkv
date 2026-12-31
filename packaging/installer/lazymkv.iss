@@ -13,8 +13,9 @@
 ; The code is at the end. It looks at the PC, stops lazymkv, and after the files makes the tasks and starts lazymkv
 ; again (the design, 5.3). The decisions are not here but in lazymkvctl setup and lazymkv.exe: the code runs them, goes
 ; by their exit codes and shows what they write (docs/phase5/tasks-and-setup.md). Setup ends with 0; 7 for a refusal,
-; with nothing changed; 5 for files that could not be replaced; or 100 and 101 (NoTasks and NotStarted). Inno Setup's
-; other codes stay possible, such as 1 for a wrong Windows, 2 for Cancel, and 3 and 4 for a fatal error.
+; with nothing changed; 5 for files that could not be replaced, also after "Cancel" in Inno Setup's box for a file that
+; another program holds; or 100 and 101 (NoTasks and NotStarted). Inno Setup's other codes stay possible: 1 for a wrong
+; Windows, or when Setup or a removal is open already, 2 for Cancel, and 3 and 4 for a fatal error.
 ;
 ; While lazymkv works on a disc, a box asks whether to wait for it, and a small window then stands there until lazymkv
 ; has stopped or somebody presses "Not now". That ends the run as a refusal does. A silent run asks nothing and never
@@ -454,8 +455,6 @@ var
   GoesOn: Boolean;
 begin
   Result := '';
-  // Setup can come here again, by "Back" on the page that ends a run.
-  PutOff := False;
   ShowLine('Stopping lazymkv');
   Remove := '';
   Text := 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.';
@@ -608,6 +607,11 @@ begin
       ' on this PC. It starts by itself when you sign in. It also needs MakeMKV, a program of another maker. ' +
       'lazymkv shows you how to get it.';
     WizardForm.AdjustLabelHeight(WizardForm.ReadyLabel);
+  end else if CurPageID = wpPreparing then begin
+    // Inno Setup shows its error sign on this page before it calls this, and hides it again before the next look at the
+    // PC. After "Not now" nothing failed (IN-E10).
+    if PutOff then
+      WizardForm.PreparingErrorBitmapImage.Visible := False;
   end else if CurPageID = wpFinished then begin
     WizardForm.FinishedLabel.Caption := LastPage;
     WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
@@ -618,6 +622,8 @@ end;
 // (IN-R6). Only the unpacking of lazymkvctl.exe is known to raise one.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  // Setup can come here again, by "Back" on the page that ends a run.
+  PutOff := False;
   try
     StepPage.Show;
     try
