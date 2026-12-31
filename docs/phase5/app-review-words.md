@@ -10,8 +10,8 @@ What a question asks and why, what each answer does and what is still missing is
 
 A word in braces, such as `{title}`, stands for something that changes. The titles in the examples are made up.
 
-This is not all of it yet. The sound, the subtitles, a file in the way, a damaged copy, the last page and the questions
-before something is deleted or replaced get their texts here as they are built.
+This is not all of it yet. The last page, and the questions before something is deleted or replaced, get their texts
+here as they are built.
 
 ## Around the question
 
@@ -148,15 +148,87 @@ out."
 | this is the whole movie. | the disc is much shorter than the movie, and you use it as it is |
 | it is another movie. | the same, and it is not that movie |
 
+## Which sound track is the movie's? Which subtitles are the movie's?
+
+### A track
+
+| Text | When |
+|---|---|
+| {which} track | above each track, with a capital letter: "Second track". The next ten words can stand in it |
+| first | "First track" |
+| second | "Second track" |
+| third | "Third track" |
+| fourth | "Fourth track" |
+| fifth | "Fifth track" |
+| sixth | "Sixth track" |
+| seventh | "Seventh track" |
+| eighth | "Eighth track" |
+| ninth | "Ninth track" |
+| tenth | "Tenth track" |
+| track {number} | the same from the eleventh on: "Track 11" |
+| Sound track {number}, {language} | a screen reader says this for a sound track: "Sound track 2, English" |
+| Sound track {number} | the same, when lazymkv does not know the language |
+| Subtitle track {number}, {language} | the same for subtitles: "Subtitle track 2, English" |
+| Subtitle track {number} | the same, when lazymkv does not know the language |
+| lazymkv could not read these subtitles. | in place of the lines, when lazymkv tried to read them and could not |
+
+### Around the tracks
+
+| Text | When |
+|---|---|
+| These lines are from the same moments of the movie. | above the tracks, when at least two of them show lines, so that you can compare them |
+| The other {number} sound tracks | lazymkv asks about some tracks only, and these are the ones it has no doubt about. They are folded away; a press opens them |
+| The other sound track | the same, when it is only one |
+| The other {number} subtitle tracks | the same for subtitles |
+| The other subtitle track | the same, when it is only one |
+
+### Your answer
+
+Up to three tracks are named: "Your answer: the first track is kept, the second is left out." More are counted, the
+folded ones too: "Your answer: 5 tracks are kept, 1 is left out. The third plays first."
+
+| Text | When |
+|---|---|
+| the {which} track is kept | the first of up to three tracks |
+| the {which} track is left out | the same |
+| the {which} is kept | the others of them |
+| the {which} is left out | the same |
+| {number} tracks are kept | there are more than three tracks |
+| 1 track is kept | the same |
+| {number} are left out | after how many are kept |
+| 1 is left out | the same |
+| {number} tracks are left out | none of more than three is kept |
+| the {which} plays first. | after that, when you chose the track that plays first |
+| track {number} plays first. | the same from the eleventh track on |
+
+## There is already a file with this name
+
+| Text | When |
+|---|---|
+| {size}, from {date} | under the name of the file that is there: "58 GB, from 12/24/2026" |
+| both files are kept. | after "Your answer:", for "Both." |
+| the new file takes the place of the old one. | the same, for "The new one." |
+| the old file stays. | the same, for "The old one." |
+
+## The copy may be damaged
+
+| Text | When |
+|---|---|
+| the copy is used as it is. | after "Your answer:", for "Use it anyway." |
+
+For "Delete this copy." it says "this copy is deleted.", as above.
+
 ## Play
 
 | Text | When |
 |---|---|
 | Play {video} | opens the video in your own player: "Play video 1" |
 | Play the movie | the same, on a disc with one video |
+| In your player this is sound track {number}. | under the button at a sound track: which one to pick in the player to hear it |
+| In your player this is subtitle track {number}. | the same at subtitles |
 | Did the video not open? The file is here: {path} | under the button, once you pressed it |
 | Copy | copies the place of the file |
 | Copied | in its place after that |
 | Show it in its folder | opens the folder with the file |
 | lazymkv could not open the file. | Windows did not open it |
-| These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and the copy has no file that a player can open, as with every DVD; the videos have no button yet |
+| These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |

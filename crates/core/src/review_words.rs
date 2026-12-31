@@ -28,7 +28,7 @@ use crate::review_cuts::hours_and_minutes;
 use crate::review_doc::{shown_text, DocTitle, Item, ReviewDoc};
 use crate::review_flow::{Flow, Question, QuestionId, WHOLE_ID};
 
-pub use choices::{choice, found, ChoiceText};
+pub use choices::{choice, file_name, found, ChoiceText};
 pub use filed::{filed, Filed, FiledTrack};
 pub use problems::{missing, not_changeable, refusal};
 pub use reasons::{notes, says, Said};
@@ -128,8 +128,9 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", shown_text(name))
 }
 
-/// A length in seconds, rounded to the minute: "1 h 46 min".
-fn length(seconds: u32) -> String {
+/// A length in seconds, rounded to the minute: "1 h 46 min". Def: the review page's answers, task 9. Use: here, and the
+/// desktop app for the videos it names itself.
+pub fn length(seconds: u32) -> String {
     match seconds.saturating_add(30) / 60 {
         0 => "less than 1 min".to_string(),
         minutes => hours_and_minutes(minutes),

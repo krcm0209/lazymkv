@@ -8,8 +8,8 @@ use lazymkv_core::review_flow::{Choice, Does, Field, Question, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
 
 use super::{
-    chosen, group, length, play, problem, title_with, under_the_sign, video_within, your_answer, Asked, Group, TextLine,
-    View,
+    chosen, does, group, play, problem, title_with, under_the_sign, video_with_length, video_within, your_answer, Asked,
+    Group, TextLine, View,
 };
 use crate::words::{filled, review as text};
 
@@ -68,19 +68,9 @@ fn without_episodes(question: &Question) -> Question {
     question
 }
 
-/// What the chosen answer of `field` does.
-fn does(view: &View, field: &Field) -> Option<Does> {
-    Some(chosen(view, field)?.choice?.does)
-}
-
 /// A video with what is known about it and its answers.
 fn video(view: &View, question: &Question, field: &Field, title: &DocTitle, said: &[Said]) -> Group {
-    let doc = view.flow.doc();
-    let video = review_words::video(doc, &title.key);
-    let head = match title.seconds {
-        Some(seconds) => filled(text::VIDEO, &[("video", &video), ("length", &length(seconds))]),
-        None => video,
-    };
+    let head = video_with_length(view, title);
     let chapters = title.chapters.filter(|chapters| *chapters > 0).map(|chapters| match chapters {
         1 => text::ONE_CHAPTER.to_string(),
         _ => filled(text::CHAPTERS, &[("number", &chapters.to_string())]),

@@ -1,4 +1,8 @@
 //! Tests of the page as one value: the list, the sign, and the questions about the movie, the folder and the versions.
+//! Those about the tracks, a file in the way and a damaged copy are in files of their own.
+
+mod file;
+mod tracks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -595,6 +599,18 @@ fn each_video_has_its_length_and_how_well_it_fits() {
     assert_eq!(about(None, None), ("Video 1".to_string(), Vec::new()));
 }
 
+/// Only a disc that was read with a changed setting has so short a video. `core` has the words.
+#[test]
+fn a_video_of_a_few_seconds_has_a_length() {
+    let head = |seconds: u32| {
+        let mut doc = document("versions");
+        doc.titles[0].seconds = Some(seconds);
+        Sample::of(doc).asked().open[0].head.clone().unwrap()
+    };
+    assert_eq!(head(20), "Video 1, less than 1 min");
+    assert_eq!(head(40), "Video 1, 1 min");
+}
+
 /// A sentence about one video stands at that video, and every other one under the sign.
 #[test]
 fn a_sentence_stands_at_its_video() {
@@ -715,8 +731,8 @@ fn a_video_is_played_from_the_copy() {
     let mut doc = document("versions");
     doc.titles[0].staged_path = Some(r"D:\copy\title.exe".to_string());
     assert_eq!(Sample::of(doc).asked().open[0].play, None);
-    // The engine finds the path in the disc's own list of files, also for a video that the copy lacks or that was not
-    // taken out of it.
+    // While a copy of the whole disc waits, the engine finds the path in the disc's own list of files, also for a video
+    // that the copy lacks. After that it is the .mkv in the video's own folder, which one that was not taken out lacks.
     for (name, number) in [("whole-copy", 5), ("versions", 4)] {
         let mut doc = document(name);
         doc.titles[number - 1].staged_path = doc.titles[0].staged_path.clone();

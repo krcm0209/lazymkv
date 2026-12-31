@@ -10,6 +10,7 @@ mod news;
 mod sign;
 mod waiting;
 
+pub(crate) use cards::with_a_large_letter;
 pub use news::{news, Shown};
 pub(crate) use waiting::followed_by;
 

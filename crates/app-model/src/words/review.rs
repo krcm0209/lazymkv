@@ -132,12 +132,77 @@ pub const VIDEOS_ARE_LEFT_OUT: &str = "{number} videos are left out";
 pub const IS_WHOLE_MOVIE: &str = "this is the whole movie.";
 pub const IS_ANOTHER_MOVIE: &str = "it is another movie.";
 
+// ---- Which sound, which subtitles ----
+
+/// The head of a track, with a large letter, and its name after [`YOUR_ANSWER`]. `{which}` is one of the next ten.
+pub const TRACK: &str = "{which} track";
+pub const FIRST: &str = "first";
+pub const SECOND: &str = "second";
+pub const THIRD: &str = "third";
+pub const FOURTH: &str = "fourth";
+pub const FIFTH: &str = "fifth";
+pub const SIXTH: &str = "sixth";
+pub const SEVENTH: &str = "seventh";
+pub const EIGHTH: &str = "eighth";
+pub const NINTH: &str = "ninth";
+pub const TENTH: &str = "tenth";
+/// The same from the eleventh on.
+pub const TRACK_NUMBER: &str = "track {number}";
+/// Its name for a screen reader.
+pub const SOUND_TRACK: &str = "Sound track {number}, {language}";
+pub const SUBTITLE_TRACK: &str = "Subtitle track {number}, {language}";
+/// The same where the disc gives no language, or one that has no name here.
+pub const SOUND_TRACK_BARE: &str = "Sound track {number}";
+pub const SUBTITLE_TRACK_BARE: &str = "Subtitle track {number}";
+/// The tracks that lazymkv is sure of, folded away under the others.
+pub const OTHER_SOUND: &str = "The other sound track";
+pub const OTHER_SOUNDS: &str = "The other {number} sound tracks";
+pub const OTHER_SUBTITLE: &str = "The other subtitle track";
+pub const OTHER_SUBTITLES: &str = "The other {number} subtitle tracks";
+/// Under the sign, where several tracks show lines.
+pub const SAME_MOMENTS: &str = "These lines are from the same moments of the movie.";
+/// At a track, in the place of its lines.
+pub const NOT_READ: &str = "lazymkv could not read these subtitles.";
+/// After [`YOUR_ANSWER`] for up to three tracks, one after the other with commas between them: the first one's, and
+/// those of the others.
+pub const TRACK_IS_KEPT: &str = "the {which} track is kept";
+pub const TRACK_IS_LEFT_OUT: &str = "the {which} track is left out";
+pub const NEXT_IS_KEPT: &str = "the {which} is kept";
+pub const NEXT_IS_LEFT_OUT: &str = "the {which} is left out";
+/// The same for more than three, which are counted.
+pub const TRACKS_ARE_KEPT: &str = "{number} tracks are kept";
+pub const ONE_TRACK_IS_KEPT: &str = "1 track is kept";
+pub const OTHERS_ARE_LEFT_OUT: &str = "{number} are left out";
+pub const ONE_IS_LEFT_OUT: &str = "1 is left out";
+/// Where none is kept.
+pub const TRACKS_ARE_LEFT_OUT: &str = "{number} tracks are left out";
+/// After that, where the user chose the one that plays first.
+pub const PLAYS_FIRST: &str = "the {which} plays first.";
+pub const NUMBER_PLAYS_FIRST: &str = "track {number} plays first.";
+
+// ---- A file in the way ----
+
+/// Under the name of the file that is there.
+pub const FILE_FROM: &str = "{size}, from {date}";
+/// After [`YOUR_ANSWER`].
+pub const BOTH_ARE_KEPT: &str = "both files are kept.";
+pub const NEW_ONE_IS_KEPT: &str = "the new file takes the place of the old one.";
+pub const OLD_ONE_IS_KEPT: &str = "the old file stays.";
+
+// ---- A damaged copy ----
+
+/// After [`YOUR_ANSWER`]. For the other answer it is [`COPY_IS_DELETED`].
+pub const COPY_IS_USED: &str = "the copy is used as it is.";
+
 // ---- Play ----
 
 /// Opens a video in the user's own player.
 pub const PLAY_VIDEO: &str = "Play {video}";
 /// The same where the disc has one video.
 pub const PLAY_MOVIE: &str = "Play the movie";
+/// Under the button at a track: what to pick in the player to hear or see this one.
+pub const PLACE_OF_SOUND: &str = "In your player this is sound track {number}.";
+pub const PLACE_OF_SUBTITLES: &str = "In your player this is subtitle track {number}.";
 /// Under the button once it was pressed. The app cannot see whether a player opened.
 pub const DID_NOT_OPEN: &str = "Did the video not open? The file is here: {path}";
 pub const BUTTON_COPY: &str = "Copy";
@@ -145,5 +210,6 @@ pub const COPIED: &str = "Copied";
 pub const BUTTON_SHOW_IN_FOLDER: &str = "Show it in its folder";
 /// Windows does not start the player.
 pub const VIDEO_NOT_OPENED: &str = "lazymkv could not open the file.";
-/// The whole disc was copied, and the copy has no file that a player opens. That of a DVD never has: it is one image.
+/// The whole disc was copied, and lazymkv knows no file in the copy that a player can open. For a DVD it never does:
+/// that copy is one image.
 pub const PLAYED_ONCE_TAKEN: &str = "These videos can be played once lazymkv has taken them from the copy.";

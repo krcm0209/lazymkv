@@ -5,31 +5,33 @@
 //!
 //! What an answer means and what counts without one is `core`'s to say (`review_flow::Flow`), and so are nearly all
 //! sentences (`review_words`); the page's own words are in [`crate::words::review`]. Each kind of question has a file:
-//! [`movie`], [`folder`] and [`versions`]. A question of any other kind is shown as `core` describes it ([`plain`]).
+//! [`movie`], [`folder`], [`versions`], [`tracks`] for the sound and the subtitles, and [`file`] for a file in the way
+//! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]).
 //!
 //! The values here hold titles, paths and what somebody typed. None of them goes into a log.
 
 // Until the conversation (the plan's task 8) puts the page together, only the tests call most of this.
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod file;
 mod folder;
 mod movie;
 #[cfg(any(test, feature = "samples"))]
 pub(crate) mod samples;
 #[cfg(test)]
 mod tests;
+mod tracks;
 mod versions;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
-use lazymkv_core::review_cuts::hours_and_minutes;
 use lazymkv_core::review_doc::{shown_text, DocTitle, IdentityCandidate, ReviewDoc, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, QuestionId, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
 use lazymkv_platform::video_path;
 
-use crate::status::{PressedDisc, SignText};
+use crate::status::{with_a_large_letter, PressedDisc, SignText};
 use crate::times::Clock;
 use crate::words::{self, filled, review as text};
 
@@ -108,7 +110,8 @@ pub struct Asked {
 /// One thing that takes an answer of its own: the movie, the folder, a video, a track, a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
-    /// The field of the `Flow` that it answers.
+    /// The field of the `Flow` that it answers. One of several damaged videos has its key here, since one answer goes
+    /// for all of them.
     pub field: String,
     /// None where the sign says it.
     pub head: Option<String>,
@@ -119,7 +122,8 @@ pub struct Group {
     /// Lines of its subtitles.
     pub lines: Vec<String>,
     pub play: Option<PlayLine>,
-    /// Empty for a video that nothing can be answered about; `about` says why.
+    /// Empty for a video that nothing can be answered about, where `about` says why, and for one of several damaged
+    /// videos, whose answers stand under the last one.
     pub answers: Vec<AnswerLine>,
     /// A field that belongs to the chosen answer.
     pub text: Option<TextLine>,
@@ -245,14 +249,11 @@ pub(crate) struct View<'a> {
     /// The videos that were played, by their keys.
     played: &'a BTreeSet<String>,
     /// The other tracks are folded open.
-    // Read once the tracks have a file here (the plan's task 6), as the clock is.
-    #[allow(dead_code)]
     unfolded: bool,
     /// The questions that were open once.
     reached: &'a [QuestionId],
     /// Something that the page asked for is on its way.
     waits: bool,
-    #[allow(dead_code)]
     clock: &'a dyn Clock,
 }
 
@@ -425,7 +426,10 @@ pub(crate) fn question(view: &View, question: &Question) -> Asked {
         QuestionId::Identity => movie::asked(view, question),
         QuestionId::Folder => folder::asked(view, question),
         QuestionId::Titles => versions::asked(view, question),
-        _ => plain(view, question),
+        QuestionId::Sound(_) | QuestionId::Subtitles(_) => tracks::asked(view, question),
+        QuestionId::Collision(_) => file::in_the_way(view, question),
+        QuestionId::Damage => file::damaged(view, question),
+        QuestionId::Episodes => plain(view, question),
     }
 }
 
@@ -496,6 +500,11 @@ fn chosen<'a>(view: &View, field: &'a Field) -> Option<Chosen<'a>> {
     Some(Chosen { word, choice })
 }
 
+/// What the chosen answer of `field` does.
+fn does(view: &View, field: &Field) -> Option<Does> {
+    Some(chosen(view, field)?.choice?.does)
+}
+
 /// The version whose name is being typed at `field`, as an answer for the `Flow`.
 fn typed_version(view: &View, field: &Field) -> Option<String> {
     view.typed.get(&field.id).and_then(|name| versions::with_name(field, name))
@@ -543,10 +552,8 @@ fn your_answer(sentences: Vec<String>) -> String {
     let mut sentences = sentences.into_iter();
     let Some(mut answer) = sentences.next() else { return text::NOTHING_CHOSEN.to_string() };
     for sentence in sentences {
-        let mut letters = sentence.chars();
         answer.push(' ');
-        answer.extend(letters.next().into_iter().flat_map(char::to_uppercase));
-        answer.push_str(letters.as_str());
+        answer.push_str(&with_a_large_letter(&sentence));
     }
     filled(text::YOUR_ANSWER, &[("answer", &answer)])
 }
@@ -558,20 +565,23 @@ fn video_within(view: &View, key: &str) -> String {
     review_words::video(view.flow.doc(), key).to_lowercase()
 }
 
+/// The head of `title`: "Video 2, 2 h 12 min", or without a length where nobody knows it.
+fn video_with_length(view: &View, title: &DocTitle) -> String {
+    let video = review_words::video(view.flow.doc(), &title.key);
+    match title.seconds {
+        Some(seconds) => filled(text::VIDEO, &[("video", &video), ("length", &review_words::length(seconds))]),
+        None => video,
+    }
+}
+
 /// The video that has the item `id`.
 fn title_with<'a>(doc: &'a ReviewDoc, id: &str) -> Option<&'a DocTitle> {
     doc.titles.iter().find(|title| title.items.iter().any(|item| item.id == id))
 }
 
-/// How long `seconds` are, rounded to the minute as in `core`'s sentences. Their words for less than one minute are
-/// private to `review_words`; only a disc read with a changed setting has so short a video, and says "0 min" here.
-fn length(seconds: u32) -> String {
-    hours_and_minutes(seconds.saturating_add(30) / 60)
-}
-
-/// The button that plays `title`; None where the document has no file of it, or one that is not opened (RP-R21). After
-/// a copy of the whole disc the engine takes the path from the disc's own list of files, so a video that the copy
-/// lacks, or that was not taken out of it, can have one too.
+/// The button that plays `title`; None where the document has no file of it, or one that is not opened (RP-R21). While
+/// a copy of the whole disc waits, the engine takes the path from the disc's own list of files, so a video that the
+/// copy lacks can have one too. In every other case the path is that of the .mkv in the video's own folder.
 fn play(view: &View, title: &DocTitle) -> Option<PlayLine> {
     if title.missing_from_copy || title.not_extracted {
         return None;

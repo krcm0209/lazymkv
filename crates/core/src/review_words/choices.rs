@@ -219,8 +219,9 @@ fn both(item: Option<&Item>) -> String {
     }
 }
 
-/// The name of the file at `path`, without its ending.
-fn file_name(path: &str) -> &str {
+/// The name of the file at `path`, without its ending. Def: the review page's answers, task 9. Use: `choice`, and the
+/// desktop app for the file that is in the way.
+pub fn file_name(path: &str) -> &str {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     name.strip_suffix(".mkv").unwrap_or(name)
 }
