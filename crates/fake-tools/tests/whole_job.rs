@@ -215,10 +215,15 @@ fn a_media_arrival_takes_a_synthetic_movie_disc_to_a_filed_placeholder() {
     }
     // T35-R20: each judged tool's version run, once per engine run, in the first job that needs it.
     let mut runs: Vec<String> = vec!["drive-list.txt".into(), "scan.txt".into()];
-    runs.extend(["mkvmerge-version.txt", "ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
+    runs.extend(["ffprobe-version.txt", "ffmpeg-version.txt"].map(String::from));
     runs.extend(LATER_LISTINGS.iter().map(|name| name.to_string()));
-    for name in ["rip.txt", "mkvmerge.json", "ffprobe-streams.json", "remux-mkvmerge.txt", "partial-mkvmerge.json"] {
+    for name in ["rip.txt", "header.json", "ffprobe-streams.json", "remux-ffmpeg.txt", "partial-header.json"] {
         runs.push(format!("{KEY}/{name}"));
+    }
+    // The check of the finished file against its rip, whose listings are not kept (FM-R20).
+    expected.insert(format!("{KEY}/copy-check.json"));
+    for piece in (1..=3).flat_map(|n| [format!("piece-{n}-rip"), format!("piece-{n}-file")]) {
+        expected.extend([".stderr", ".exit.json"].map(|suffix| format!("{KEY}/{piece}{suffix}")));
     }
     for run in &runs {
         for suffix in ["", ".stderr", ".timing.jsonl", ".exit.json"] {

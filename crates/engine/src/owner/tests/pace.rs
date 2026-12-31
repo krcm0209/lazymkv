@@ -159,25 +159,6 @@ fn times(summary: &Value) -> (Option<u64>, Option<u64>, &str) {
 }
 
 impl Peer {
-    /// The job `id` in the snapshot of this new client.
-    fn shown(&mut self, id: &str) -> Value {
-        let snapshot = self.until(|line| line["type"] == json!("snapshot"));
-        let jobs = snapshot["payload"]["jobs"].as_array().unwrap();
-        jobs.iter().find(|job| job["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no {id} in {snapshot}"))
-    }
-
-    /// The updates of the job `id` up to the first one that `last` takes.
-    fn updates(&mut self, id: &str, last: impl Fn(&Value) -> bool) -> Vec<Value> {
-        let is_update = |line: &Value| line["type"] == json!("job_update") && line["payload"]["id"] == json!(id);
-        let mut seen = Vec::new();
-        loop {
-            seen.push(self.until(is_update)["payload"].take());
-            if seen.last().is_some_and(&last) {
-                return seen;
-            }
-        }
-    }
-
     fn progress(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
         self.until(|line| line["type"] == json!("progress") && wanted(&line["payload"]))["payload"].take()
     }
@@ -393,6 +374,102 @@ fn late_news_give_their_speed_alone() {
 
 fn sample_of(kind: PaceKind, ms: u64) -> Sample {
     Sample { kind, drive: None, disc: None, size: Some(4096), ms }
+}
+
+/// A harness whose job copies KEY from the disc in tok0, with the hold on that rip. The plan wants another title of
+/// the same size too, which is copied already when `is_later`.
+fn copying(is_later: bool) -> (Harness, String, Held) {
+    let (step, rip) = held_step(None);
+    let add_a_title = |record: &mut JobRecord| {
+        let titles = &mut record.plan.as_mut().unwrap().titles;
+        let mut planned = titles[0].clone();
+        planned.key = "t01-00801".to_string();
+        titles.push(planned);
+        let mut title = record.titles[0].clone();
+        (title.key, title.rip_index, title.verified) = ("t01-00801".to_string(), is_later.then_some(1), is_later);
+        record.titles.push(title);
+    };
+    let (h, id) = started_with_disc(vec![("RipTitle", rip)], State::Ripping, add_a_title);
+    h.wait("RipTitle", |h| called(h, "RipTitle"));
+    (h, id, step)
+}
+
+impl Peer {
+    /// Every progress until the answer to a request that is sent now.
+    fn progress_so_far(&mut self) -> Vec<Value> {
+        self.writer.write_all(b"{\"v\":1,\"type\":\"sessions\",\"id\":7}\n").unwrap();
+        self.writer.flush().unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let mut line = self.until(|line| line["type"] == json!("progress") || line["id"] == json!(7));
+            if line["id"] == json!(7) {
+                return seen;
+            }
+            seen.push(line["payload"].take());
+        }
+    }
+}
+
+/// MakeMKV opens the disc anew for each title, for up to a minute and a half, and tells nothing that counts. A client
+/// that is there and one that comes meanwhile hear how much of the disc is copied already.
+#[test]
+fn the_opening_for_a_later_title_tells_what_is_copied_already() {
+    for kind in [PaceKind::Rip, PaceKind::RipExtra] {
+        let (h, id, step) = copying(true);
+        let mut peer = Peer::open(&h);
+        peer.shown(&id);
+        h.pace_news(&id, 0, News::Began(work(kind)));
+        let copied = json!({"job": id, "step": "RipTitle", "title": KEY, "fraction": 0.0, "overall": 0.5});
+        assert_eq!(peer.progress(|_| true), copied, "{kind:?}");
+        // Each new client hears it, so the piece still has no fraction.
+        for _ in 0..2 {
+            let mut late = Peer::open(&h);
+            late.shown(&id);
+            assert_eq!(late.progress_so_far(), [copied.clone()], "{kind:?}");
+        }
+        // The client that was there does not hear it again. The first share of the copy goes out at once.
+        step.report(0.2);
+        let of_the_copy = json!({"job": id, "step": "RipTitle", "title": KEY, "fraction": 0.2, "overall": 0.6});
+        assert_eq!(peer.progress_so_far(), [of_the_copy], "{kind:?}");
+        // From now on MakeMKV says how far it is.
+        let mut late = Peer::open(&h);
+        late.shown(&id);
+        assert_eq!(late.progress_so_far(), [] as [Value; 0], "{kind:?}");
+        drop(step);
+    }
+}
+
+/// Nothing is copied yet, and the app says that the copy has just started as long as it hears of no share.
+#[test]
+fn the_opening_for_the_first_title_tells_nothing() {
+    let (h, id, step) = copying(false);
+    let mut peer = Peer::open(&h);
+    peer.shown(&id);
+    h.pace_news(&id, 0, News::Began(work(PaceKind::Rip)));
+    assert_eq!(peer.progress_so_far(), [] as [Value; 0]);
+    let mut late = Peer::open(&h);
+    late.shown(&id);
+    assert_eq!(late.progress_so_far(), [] as [Value; 0]);
+    drop(step);
+}
+
+/// What the engine says at the opening is no fraction of MakeMKV's: the time of the copy counts from its first share.
+#[test]
+fn what_is_copied_already_does_not_begin_the_count_of_the_time() {
+    let (h, id, step) = copying(true);
+    let mut peer = Peer::open(&h);
+    peer.shown(&id);
+    h.pace_news(&id, 0, News::Began(work(PaceKind::Rip)));
+    peer.progress(|_| true);
+    // The disc opens for 600 s, and half of the title is copied in the 600 s after that.
+    h.host().set_now_ms((START + 600) * 1000);
+    step.report(0.0);
+    // The owner has counted it when it answers.
+    assert_eq!(peer.progress_so_far().len(), 1);
+    h.host().set_now_ms((START + 1200) * 1000);
+    step.report(0.5);
+    assert_eq!(times(&Peer::open(&h).shown(&id)).0, Some(START + 1800));
+    drop(step);
 }
 
 /// The menu step says its limit, however short a time ago the last fraction went out, and its 0 stops no count.

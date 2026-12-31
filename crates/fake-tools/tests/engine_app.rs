@@ -587,6 +587,24 @@ fn an_engine_that_crashed_tells_the_app_once_it_says_hello() {
     }
 }
 
+/// An app of another version passes over all that the engine tells, and after an update by hand the old one can still
+/// be open (SP-E96).
+#[test]
+fn a_kept_message_waits_for_an_app_of_the_engines_version() {
+    let h = scripted(vec![]);
+    h.restarted_after("3");
+    h.restart();
+    let (mut older, _) = opened(&h);
+    older.ok("hello", hello_of_an_older_app());
+    let mut app = app_client(&h);
+    assert_eq!(app.next_notice()["event"], "engine_restarted");
+    h.restart();
+    for client in [&mut older, &mut app] {
+        let (_, news) = client.to_the_end();
+        assert!(news.iter().all(|envelope| envelope.kind != "notice"), "{news:?}");
+    }
+}
+
 /// `Client`'s reads set a notice aside until it is asked for, so the order is read from the lines themselves.
 #[test]
 fn the_message_of_a_crash_comes_after_the_ok_of_hello() {
@@ -694,7 +712,8 @@ fn a_new_version_is_told_once_and_stays_in_the_overview() {
     look(&h, &mut c, VERSION_FIRST_LOOK_MINUTES, 0);
     let notice = c.next_notice();
     assert_eq!(notice, json!({"event": "new_version", "version": "0.2.0", "job_id": null, "fingerprint": null,
-        "title": null, "drive": null, "message": IS_OUT, "time": START}));
+        "title": null, "drive": null, "message": IS_OUT, "time": START,
+        "plain": {"about": "lazymkv", "said": IS_OUT}}));
     c.until_overview(|overview| overview["new_version"] == "0.2.0");
     let file = json!({"format": "lazymkv version check v1", "asked_unix": START, "newest": "0.2.0", "told": "0.2.0"});
     assert_eq!(kept(&h), Some(file));
@@ -820,6 +839,22 @@ fn without_the_app_the_message_is_kept_and_a_newer_one_takes_its_place() {
     }
 }
 
+/// It would be told to nobody else, since each version is told once (SP-E96).
+#[test]
+fn a_new_version_is_kept_while_only_an_app_of_another_version_is_there() {
+    let (h, mut older) = first_release();
+    older.ok("hello", hello_of_an_older_app());
+    release(&h, "0.2.0");
+    look(&h, &mut older, VERSION_FIRST_LOOK_MINUTES, 0);
+    noted(&h, "0.2.0");
+    let mut app = app_client(&h);
+    assert_eq!(app.next_notice()["version"], "0.2.0");
+    h.restart();
+    for client in [&mut older, &mut app] {
+        assert_eq!(versions_told(&client.to_the_end().1), [""; 0]);
+    }
+}
+
 /// A message that is kept for the app is out of date when it speaks of a version that was taken back, or when the user
 /// wants to hear of none any more.
 #[test]
@@ -921,16 +956,23 @@ fn the_selftest_asks_no_channel_that_is_switched_off() {
 
 // ---- The progress of the whole disc ----
 
-/// Makes the stand-in sleep before the first line of its response for `needle`, longer than the second between two
-/// progress pushes of a job, so that the progress which follows is pushed.
-fn pause_before(h: &Harness, scenario: &str, needle: &str) {
+/// Makes the stand-in sleep after each of `lines` of its response for `needle`, 0 being before the first one, longer
+/// than the second between two progress pushes of a job, so that the progress which follows is pushed. Returns the path
+/// of what the response prints.
+fn pause_after(h: &Harness, scenario: &str, needle: &str, lines: &[usize]) -> PathBuf {
     let path = h.tools().join(scenario);
     let mut read: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let responses = read["responses"].as_array_mut().unwrap();
     let named = |response: &&mut Value| response["args_contain"].as_array().unwrap().contains(&json!(needle));
     let response = responses.iter_mut().find(named).unwrap_or_else(|| panic!("no response for {needle}"));
-    response["pauses"] = json!([{"after_line": 0, "ms": 1500}]);
+    response["pauses"] = lines.iter().map(|line| json!({"after_line": line, "ms": 1500})).collect();
+    let printed = h.tools().join(response["stdout"].as_str().unwrap());
     fs::write(&path, read.to_string()).unwrap();
+    printed
+}
+
+fn pause_before(h: &Harness, scenario: &str, needle: &str) {
+    pause_after(h, scenario, needle, &[0]);
 }
 
 /// The progress payloads until the job's state is `state`.
@@ -978,7 +1020,7 @@ fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
 
     // A remux is no part of copying the disc.
     let h = stand_in(&[DISC_A]);
-    pause_before(&h, "mkvmerge.json", "--gui-mode");
+    pause_before(&h, "ffmpeg-files.json", ".partial");
     let (mut c, _) = opened(&h);
     h.insert("tok0", DISC_A);
     h.deliver();
@@ -987,6 +1029,47 @@ fn the_progress_of_a_rip_says_how_much_of_the_disc_is_done() {
     assert!(!remuxes.is_empty(), "no progress of the remux: {progress:?}");
     for payload in remuxes {
         assert!(!payload.as_object().unwrap().contains_key("overall"), "{payload}");
+    }
+}
+
+/// MakeMKV counts to the end while it looks for the drives, and again from nothing while it opens the disc and while it
+/// copies. A client hears of the copy alone, so the share of the disc never falls. While the disc opens for the second
+/// title, a client that is there and one that comes then hold the share of the first.
+#[test]
+fn the_share_of_the_disc_does_not_fall_while_makemkv_opens_it_for_the_next_title() {
+    let h = stand_in(&[DISC_A, "movie-direct-rivals"]);
+    let opening = concat!(
+        "PRGT:5018,0,\"Scanning CD-ROM devices\"\nPRGV:65536,65536,65536\n",
+        "PRGT:3404,0,\"Opening Blu-ray disc\"\nPRGV:0,13107,65536\n",
+        "PRGT:5024,0,\"Saving all titles to MKV files\"\n"
+    );
+    // Before each of the opening's two shares, and before the first one of the copy, which comes after three messages.
+    let rip = pause_after(&h, "makemkvcon64.json", "t01-00801", &[1, 3, 8]);
+    let copy = fs::read_to_string(&rip).unwrap();
+    assert!(copy.lines().nth(3).unwrap().starts_with("PRGV:"), "{copy}");
+    fs::write(&rip, format!("{opening}{copy}")).unwrap();
+    let (mut c, _) = opened(&h);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let mut progress = Vec::new();
+    while progress.last().is_none_or(|payload: &Value| payload["title"] != json!("t01-00801")) {
+        let envelope = c.push();
+        if envelope.kind == "progress" {
+            progress.push(envelope.payload);
+        }
+    }
+    let (mut late, _) = opened(&h);
+    let first = late.push();
+    assert_eq!((first.kind.as_str(), Some(&first.payload)), ("progress", progress.last()));
+    progress.extend(progress_until(&mut c, "NeedsReview"));
+    let mut of_the_late = vec![first.payload];
+    of_the_late.extend(progress_until(&mut late, "NeedsReview"));
+    for progress in [&progress, &of_the_late] {
+        let of_the_second = of_step(progress, "RipTitle", "t01-00801");
+        let fractions: Vec<&Value> = of_the_second.iter().map(|payload| &payload["fraction"]).take(2).collect();
+        assert_eq!(fractions, [&json!(0.0), &json!(0.5)], "{progress:?}");
+        let shares: Vec<f64> = progress.iter().filter_map(|payload| payload["overall"].as_f64()).collect();
+        assert!(shares[0] > 0.0 && shares.is_sorted(), "{shares:?}");
     }
 }
 
@@ -1045,11 +1128,44 @@ fn a_drives_name_comes_with_makemkvs_listing() {
     assert_eq!(drives(&named), drives(&disc), "nothing else has changed");
 }
 
+/// SP-E80, over the copy of a whole disc: every update of the job says that its disc is in until it is out, and none
+/// does from then on. The drive says that it is empty, and the step that opens it says that it is done. Either can
+/// reach the engine first: the update of `Ejected` is without the disc already, or it still has it and one more
+/// update follows.
+#[test]
+fn a_job_says_where_its_disc_is_until_it_is_out() {
+    let h = stand_in(&[DISC_A]);
+    let (mut c, _) = opened(&h);
+    let is_update = |envelope: &Envelope| envelope.kind == "job_update";
+    let place = |update: &Envelope| update.payload.get("disc").cloned();
+    let is = |e: &Envelope, state: &str| is_update(e) && e.payload["state"]["state"] == json!(state);
+    h.insert("tok0", DISC_A);
+    h.deliver();
+    let told = c.until("a job without its disc", |e| is_update(e) && place(e).is_none());
+    let (out, before) = told.split_last().expect("the disc is out");
+    let updates: Vec<&Envelope> = told.iter().filter(|envelope| is_update(envelope)).collect();
+    assert!(is(updates[0], "Detected"), "{}", updates[0].payload);
+    for update in before.iter().filter(|envelope| is_update(envelope)) {
+        assert_eq!(place(update), Some(json!("in")), "{}", update.payload);
+    }
+    let ejected = told.iter().position(|e| is(e, "Ejected")).expect("the place goes no earlier than that");
+    // When the step came first, the job says so before its drive does.
+    let drives_say = |e: &Envelope| e.kind == "overview" && drives(&e.payload) == ["tok0 empty"];
+    assert!(!told[ejected..].iter().any(drives_say), "{told:?}");
+
+    if !is(out, "Filed") {
+        for update in c.until("Filed", |e| is(e, "Filed")).iter().filter(|envelope| is_update(envelope)) {
+            assert_eq!(place(update), None, "{}", update.payload);
+        }
+    }
+}
+
 // ---- The desktop app ----
 
 const NOT_THE_APP: &str = "ui_quit is for the desktop app, after its hello";
 const STARTED: &str = "the desktop app was started";
-const SAID_HELLO: &str = "the desktop app said hello (0.0.0)";
+/// All crates of the workspace have one version.
+const SAID_HELLO: &str = concat!("the desktop app said hello (", env!("CARGO_PKG_VERSION"), ")");
 const GAVE_UP: &str = "the desktop app did not stay open; no more tries until the engine's next start";
 const SILENT: &str = "the desktop app runs, but it has not reported to the engine";
 /// A start that is still under way when a test has done what it does meanwhile; times `ci_factor`.
@@ -1062,8 +1178,14 @@ const QUICK: AppTimes = AppTimes {
     most: 3,
 };
 
+/// The hello of a client that has the engine's version.
 fn hello_as(client: &str) -> Value {
-    json!({"client": client, "version": "0.0.0"})
+    json!({"client": client, "version": lazymkv_core::VERSION})
+}
+
+/// The hello of an app that was not updated with the engine.
+fn hello_of_an_older_app() -> Value {
+    json!({"client": "app", "version": "0.0.0-older"})
 }
 
 /// What engine.log says of the desktop app, without the times. `SILENT` is left out: with the `QUICK` looks it comes

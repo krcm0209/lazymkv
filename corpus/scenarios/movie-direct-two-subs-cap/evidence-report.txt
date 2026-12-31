@@ -1,0 +1,7 @@
+[in#0/matroska,webm @ 0x1] [verbose] Input file #0 (title_t00.mkv):
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:2 (subtitle): 10 packets read (40000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:3 (subtitle): 10 packets read (40000 bytes); 
+[out#0/matroska @ 0x2] [verbose] Output file #0 (evidence.mks):
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:0 (subtitle): 10 packets muxed (40000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:1 (subtitle): 10 packets muxed (40000 bytes); 
+[verbose] Exiting with exit code 0

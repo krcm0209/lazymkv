@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,7 +35,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::wide;
 use crate::tray::{
-    menu_event, menu_text, nul_ended, pick_icon, tray_anchor, tray_click, TrayClick, TrayGiven, MENU_CLOSE, MENU_OPEN,
+    menu_event, menu_text, nul_ended, pick_icon, tray_anchor, tray_click, MessageTags, TrayClick, TrayGiven,
+    MENU_CLOSE, MENU_OPEN,
 };
 use crate::{Tray, TrayEvent, TrayIcons, TrayMessage, TrayView, TrayWords};
 
@@ -49,7 +51,7 @@ const NUMBER: u32 = 1;
 /// The message `WinTray`'s drop posts to end the window thread, in the class's own range, so a WM_CLOSE from another
 /// process never removes the icon.
 const STOP: u32 = WM_APP;
-/// The message the taskbar sends for a click on the icon or on a message of it.
+/// The message the taskbar sends for a click on the icon or on a message of it, and when a message comes on the screen.
 const CLICK: u32 = WM_APP + 1;
 /// The message `WinTray` posts when `TrayGiven` holds something new.
 const GIVEN: u32 = WM_APP + 2;
@@ -89,8 +91,8 @@ struct Icon {
     given: Arc<Mutex<TrayGiven>>,
     /// Whether the taskbar has the icon, as far as its last answer tells. Only the window thread changes it.
     in_taskbar: Arc<AtomicBool>,
-    /// The tag of the last message the taskbar took, which `TrayEvent::MessageClicked` gives back.
-    tag: RefCell<Option<String>>,
+    /// The tags of the messages the taskbar was given, of which `TrayEvent::MessageClicked` gives one back.
+    tags: RefCell<MessageTags>,
     /// Whether the timer `LOOK` runs.
     look_waits: Cell<bool>,
     /// Whether the menu is open, so that the thread is inside the menu's own message loop.
@@ -155,7 +157,7 @@ impl WinTray {
             taskbar_created: taskbar_created()?,
             given: Arc::clone(&given),
             in_taskbar: Arc::clone(&in_taskbar),
-            tag: RefCell::new(None),
+            tags: RefCell::default(),
             look_waits: Cell::new(false),
             menu_open: Cell::new(false),
             stopping: Cell::new(false),
@@ -405,6 +407,8 @@ impl Drop for Menu {
 fn add(window: HWND, icon: &Icon) {
     let view = lock(&icon.given).start_over();
     (icon.taskbar)(NIM_DELETE, &named(window));
+    // Its messages went with the icon.
+    icon.tags.borrow_mut().forget();
     let picture = Picture::new(icon.icons.of(view.icon));
     let version = NOTIFYICONDATAW {
         Anonymous: NOTIFYICONDATAW_0 { uVersion: NOTIFYICON_VERSION_4 },
@@ -459,10 +463,13 @@ fn show_messages(window: HWND, icon: &Icon) {
             dwInfoFlags: NIIF_RESPECT_QUIET_TIME,
             ..named(window)
         };
+        // Before the call, during which the taskbar can say already that the message came on.
+        icon.tags.borrow_mut().given(&waiting.message.tag, Instant::now());
         if (icon.taskbar)(NIM_MODIFY, &data) {
-            *icon.tag.borrow_mut() = Some(waiting.message.tag);
             continue;
         }
+        // The icon was taken out of the taskbar with all its messages, now or just before this second try.
+        icon.tags.borrow_mut().forget();
         let waits = lock(&icon.given).give_back(waiting);
         if waits {
             return lost(window, icon);
@@ -476,11 +483,12 @@ fn clicked(window: HWND, icon: &Icon, wparam: WPARAM, lparam: LPARAM) {
         TrayClick::Open => (icon.events)(TrayEvent::Open),
         TrayClick::Menu => open_menu(window, icon, wparam),
         TrayClick::Message => {
-            let tag = icon.tag.borrow().clone();
+            let tag = icon.tags.borrow().clicked(Instant::now());
             if let Some(tag) = tag {
                 (icon.events)(TrayEvent::MessageClicked(tag));
             }
         }
+        TrayClick::MessageShown => icon.tags.borrow_mut().came_on(Instant::now()),
         TrayClick::Nothing => {}
     }
 }
@@ -704,12 +712,12 @@ fn pump(window: HWND) {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetGuiResources, GET_GUI_RESOURCES_FLAGS, GR_GDIOBJECTS, GR_USEROBJECTS,
     };
-    use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_BALLOONUSERCLICK, NIN_SELECT};
+    use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_BALLOONSHOW, NIN_BALLOONUSERCLICK, NIN_SELECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetGUIThreadInfo, GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
         GetWindowThreadProcessId, IsWindow, SendMessageW, GUITHREADINFO, GUI_INMENUMODE, MF_BYPOSITION, WM_CONTEXTMENU,
@@ -960,6 +968,70 @@ mod tests {
         drop_in_time(tray);
     }
 
+    /// SP-R28: Windows took both, and shows one after the other.
+    #[test]
+    fn a_click_means_the_message_on_the_screen() {
+        let (tray, told, heard) = icon_with(|_| true);
+        expect_added(&told, "first");
+        for tag in ["a", "b"] {
+            tray.message(&message(tag));
+            assert_eq!(next(&told).text, message(tag).text);
+        }
+        for tag in ["a", "b"] {
+            post_click(&tray, NIN_BALLOONSHOW);
+            post_click(&tray, NIN_BALLOONUSERCLICK);
+            assert_eq!(heard.recv_timeout(limit()), Ok(TrayEvent::MessageClicked(tag.into())));
+        }
+        drop_in_time(tray);
+    }
+
+    #[test]
+    fn without_a_word_from_windows_the_last_one_counts() {
+        let (tray, told, heard) = icon_with(|_| true);
+        expect_added(&told, "first");
+        for tag in ["a", "b"] {
+            tray.message(&message(tag));
+            assert_eq!(next(&told).text, message(tag).text);
+        }
+        post_click(&tray, NIN_BALLOONUSERCLICK);
+        assert_eq!(heard.recv_timeout(limit()), Ok(TrayEvent::MessageClicked("b".into())));
+        drop_in_time(tray);
+    }
+
+    /// The first message was taken and never shown, and Explorer has made its taskbar anew since.
+    #[test]
+    fn a_message_of_the_taskbar_before_is_not_meant_any_more() {
+        let (tray, told, heard) = icon_with(|_| true);
+        expect_added(&told, "first");
+        tray.message(&message("a"));
+        assert_eq!(next(&told).text, message("a").text);
+        post(&tray, taskbar_created().expect("the message has a number"), 0, 0);
+        expect_added(&told, "first");
+        tray.message(&message("b"));
+        assert_eq!(next(&told).text, message("b").text);
+        post_click(&tray, NIN_BALLOONSHOW);
+        post_click(&tray, NIN_BALLOONUSERCLICK);
+        assert_eq!(heard.recv_timeout(limit()), Ok(TrayEvent::MessageClicked("b".into())));
+        drop_in_time(tray);
+    }
+
+    /// A message that is refused twice is never shown, so its tag must not stand before the next one's.
+    #[test]
+    fn a_message_the_taskbar_refused_is_never_meant() {
+        let (tray, told, heard) = icon_with(|told| told.text != message("a").text);
+        expect_added(&told, "first");
+        tray.message(&message("a"));
+        assert_eq!(next(&told).text, message("a").text, "the first try");
+        expect_added(&told, "first");
+        assert_eq!(next(&told).text, message("a").text, "the second try");
+        tray.message(&message("b"));
+        assert_eq!(next(&told).text, message("b").text);
+        post_click(&tray, NIN_BALLOONSHOW);
+        post_click(&tray, NIN_BALLOONUSERCLICK);
+        assert_eq!(heard.recv_timeout(limit()), Ok(TrayEvent::MessageClicked("b".into())));
+        drop_in_time(tray);
+    }
+
     #[test]
     fn a_message_the_taskbar_refuses_is_shown_once_the_icon_is_added_again() {
         let refused = AtomicBool::new(false);
@@ -1010,6 +1082,7 @@ mod tests {
         assert_eq!(tray_click(NIN_SELECT | NINF_KEY), TrayClick::Open);
         assert_eq!(tray_click(WM_CONTEXTMENU), TrayClick::Menu);
         assert_eq!(tray_click(NIN_BALLOONUSERCLICK), TrayClick::Message);
+        assert_eq!(tray_click(NIN_BALLOONSHOW), TrayClick::MessageShown);
         assert_eq!(tray_click(WM_MOUSEMOVE), TrayClick::Nothing);
     }
 

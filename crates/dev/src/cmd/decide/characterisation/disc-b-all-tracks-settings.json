@@ -220,7 +220,6 @@
    "menu_agent_env": [],
    "tool_paths": {
     "makemkvcon": null,
-    "mkvmerge": null,
     "ffprobe": null,
     "ffmpeg": null,
     "java": null,

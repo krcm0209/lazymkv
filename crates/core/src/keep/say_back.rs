@@ -344,7 +344,7 @@ mod tests {
             texts.extend(["maybe", ""].into_iter().filter_map(|text| Keep::default().set(key, Some(text)).err()));
         }
         texts.extend(one_answer_changed().iter().flat_map(said));
-        texts.extend([News::Extras, News::ExtrasByEverything].map(|news| news.text().to_string()));
+        texts.extend([News::Extras, News::ExtrasByEverything].map(News::text));
         for text in &texts {
             for word in REFUSED {
                 assert!(!holds(text, word), "{word}: {text}");

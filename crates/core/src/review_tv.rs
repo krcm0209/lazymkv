@@ -2638,12 +2638,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3), (3, "2:10:00", 4)]);
         let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
         assert_eq!((doc.not_ripped, doc.identity.short), (1, None));
-        assert!(!render(&doc).contains("of a film that runs"), "{}", render(&doc));
+        assert!(!render(&doc).contains("of a movie that runs"), "{}", render(&doc));
         let disc = bluray(&[(0, "0:22:00", 1), (1, "0:22:00", 2), (2, "0:22:00", 3)]);
         let doc = sheet(&three_ripped_as_episodes(&disc), &disc, &given());
         assert_eq!(doc.not_ripped, 0);
         assert_eq!(doc.identity.short, Some(ShortFilm { seconds: 1320, runtime_min: 130 }));
-        assert!(render(&doc).contains("this disc holds 22 min of a film that runs 2 h 10 min."), "{}", render(&doc));
+        assert!(render(&doc).contains("this disc holds 22 min of a movie that runs 2 h 10 min."), "{}", render(&doc));
     }
 
     /// The lookups of a disc whose film's `record` is in hand.
@@ -2710,8 +2710,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         assert_eq!(
             titles.sentence,
             format!(
-                "Titles: the title filed as the film runs 22 min, and the film runs 2 h 10 min. Another title on this \
-                 disc is long enough to be the film. Approving files it as it stands. {REMEMBER_THE_FILM}"
+                "Titles: the title filed as the movie runs 22 min, and the movie runs 2 h 10 min. Another title on \
+                 this disc is long enough to be the movie. Approving files it as it stands. {REMEMBER_THE_FILM}"
             )
         );
 
@@ -2744,8 +2744,8 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
         assert_eq!(
             titles.sentence,
-            "Titles: the title filed as the film runs 1 h 5 min, and the film runs 2 h 10 min. Another title on this \
-             disc is long enough to be the film. Approving files it as it stands."
+            "Titles: the title filed as the movie runs 1 h 5 min, and the movie runs 2 h 10 min. Another title on this \
+             disc is long enough to be the movie. Approving files it as it stands."
         );
         assert_eq!(doc.not_ripped, 0);
 
@@ -2772,7 +2772,7 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 03\Made Up (2005) - S03E1
         let titles = doc.points.iter().find(|point| point.kind == PointKind::Titles).unwrap();
         assert_eq!(
             titles.sentence,
-            "Titles: this disc holds 1 h 5 min of a film that runs 2 h 10 min. It may be one of two discs. Approving \
+            "Titles: this disc holds 1 h 5 min of a movie that runs 2 h 10 min. It may be one of two discs. Approving \
              files it as it stands."
         );
         assert_eq!(doc.not_ripped, 0);

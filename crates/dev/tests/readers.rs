@@ -3,7 +3,7 @@
 //! reason; without the clone every evidence test skips. And the clone's rips that hold both programs' answers:
 //! `ffprobe`'s, read by `recording::header`, says the same as `mkvmerge`'s.
 
-use lazymkv_core::recording::files::MkvmergeIdent;
+use lazymkv_core::recording::files::FileHeader;
 use lazymkv_core::recording::header::file_header;
 use lazymkv_core::recording::{PathKey, Tree};
 use lazymkv_core::testsupport::sha1_hex;
@@ -280,7 +280,7 @@ fn recorded_headers_agree() {
             let value = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
             value.unwrap_or_else(|| panic!("folder {place}: {name} cannot be read"))
         };
-        let old: MkvmergeIdent = serde_json::from_value(json_in("mkvmerge.json"))
+        let old: FileHeader = serde_json::from_value(json_in("mkvmerge.json"))
             .unwrap_or_else(|_| panic!("folder {place}: mkvmerge.json is no header"));
         // Probe does not ask for the chapters, and `file_header` refuses an answer without them.
         let mut answer = json_in("ffprobe-streams.json");

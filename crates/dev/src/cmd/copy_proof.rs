@@ -26,15 +26,15 @@ use std::time::{Duration, Instant};
 
 use lazymkv_core::disc::{StreamKind, DURATION_MATCH_S};
 use lazymkv_core::ipc::{OutputStream, CANCELLED};
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::tracks::layout::{Layout, OutputTrack};
 use lazymkv_core::verify::VerifyReport;
 use lazymkv_platform::{native_guard, Host, ProcessGuard};
 use lazymkv_tools::{
-    copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, picture_seconds,
-    piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits, MakeMkvCount, Piece,
-    PieceListing, ToolCtx, TrackCount, TrackPair,
+    copy_counts, copy_final, count_differences, final_args, header, makemkv_count, mark_and_text, miscounted,
+    picture_seconds, piece_differences, pieces, read_piece, with_suffix, CancelToken, CopyCounts, Limits,
+    MakeMkvCount, Piece, PieceListing, Side, ToolCtx, TrackCount, TrackPair,
 };
 use serde_json::{Map, Value};
 
@@ -253,9 +253,9 @@ impl Proof<'_> {
     }
 
     /// The header of a file, and the answer of `ffprobe` that it was read from, which stands in the record `out`.
-    fn header(&self, file: &Path, out: &Path) -> Result<(MkvmergeIdent, Value), String> {
+    fn header(&self, file: &Path, out: &Path) -> Result<(FileHeader, Value), String> {
         const ODD: &str = "the header of a file does not read";
-        let read = header(self.tools, &self.asked.ffprobe, file, out);
+        let read = header(self.tools, &self.asked.ffprobe, file, out).map(|read| read.map_err(String::from));
         // The sentence about an answer that does not read begins with its record, and may repeat a title from it.
         let private = |why: &String| why.starts_with(&out.display().to_string());
         let header =
@@ -285,7 +285,7 @@ impl Proof<'_> {
 
     /// The copy, and all that is compared: with `--reads` its numbers alone, since it leaves no file. `answer` is what
     /// `ffprobe` said of the rip.
-    fn copy(&mut self, rip: &MkvmergeIdent, answer: &Value, bytes: u64, seconds: u64) -> Result<(), String> {
+    fn copy(&mut self, rip: &FileHeader, answer: &Value, bytes: u64, seconds: u64) -> Result<(), String> {
         let (asked, layout) = (self.asked, layout(rip)?);
         let (copy, out) = (asked.copy(), asked.records().join("copy.txt"));
         let (to, name) = if asked.reads { (Path::new(NULL_DEVICE), "read") } else { (copy.as_path(), "copy") };
@@ -313,17 +313,24 @@ impl Proof<'_> {
         }
         let counts = copy_counts(&errors.unwrap_or_default());
         self.numbers(rip, &counts);
-        self.compared("counts", count_differences(&pairs, rip, &counts));
+        self.compared("counts", count_differences(&pairs, rip, &counts).all());
         if asked.reads {
             return Ok(());
         }
 
-        let in_rip: Vec<u32> = pairs.iter().map(|pair| pair.rip).collect();
-        let in_copy: Vec<u32> = pairs.iter().map(|pair| pair.finished).collect();
-        for piece in pieces(seconds) {
+        let in_rip: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Rip)).collect();
+        let in_copy: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(Side::Finished)).collect();
+        for piece in pieces(seconds, &pairs) {
             let place = place(*piece);
             let of_rip = self.piece(&format!("{place}, rip"), &asked.rip, *piece, seconds, &in_rip)?;
             let of_copy = self.piece(&format!("{place}, copy"), &copy, *piece, seconds, &in_copy)?;
+            // FM-R34, as in the engine.
+            for (side, listing) in [(Side::Rip, &of_rip), (Side::Finished, &of_copy)] {
+                let whole = listing.as_ref().filter(|_| *piece == Piece::Whole);
+                if let Some(why) = whole.and_then(|listing| miscounted(&pairs, side, listing, &counts)) {
+                    self.fault(&format!("{place}: {why}"));
+                }
+            }
             if let (Some(of_rip), Some(of_copy)) = (of_rip, of_copy) {
                 self.compared(place, piece_differences(&pairs, *piece, seconds, &of_rip, &of_copy));
             }
@@ -331,17 +338,18 @@ impl Proof<'_> {
         Ok(())
     }
 
-    /// Reads a piece of a file and prints the packets of `streams`, in this order. None when it could not be read,
+    /// Reads a piece of a file and prints the packets of `tracks`, in this order. None when it could not be read,
     /// which is a fault, but the other pieces are still worth reading; `Err` after a cancel.
-    fn piece(&mut self, name: &str, file: &Path, piece: Piece, seconds: u64, streams: &[u32])
+    fn piece(&mut self, name: &str, file: &Path, piece: Piece, seconds: u64, tracks: &[(u32, StreamKind)])
         -> Result<Option<PieceListing>, String> {
         let out = self.asked.records().join("piece.txt");
         let started = Instant::now();
-        let read = read_piece(self.tools, &self.asked.ffprobe, file, piece, seconds, streams, &out);
+        let read = read_piece(self.tools, &self.asked.ffprobe, file, piece, seconds, tracks, &out);
         let took = since(started);
         match self.ended("ffprobe", read) {
             Ok(listing) => {
-                let packets: Vec<String> = streams.iter().map(|stream| listing.packets(*stream).to_string()).collect();
+                let packets: Vec<String> =
+                    tracks.iter().map(|(track, _)| listing.packets(*track).to_string()).collect();
                 self.say(&format!("{name}: {took}, packets by track {}", packets.join(" ")));
                 Ok(Some(listing))
             }
@@ -355,7 +363,7 @@ impl Proof<'_> {
 
     /// Prints MakeMKV's numbers of every track against FFmpeg's. A missing one is no failure for the engine (FM-R16),
     /// but it is one here, since these numbers are what is to be proved. The bytes of text prove nothing.
-    fn numbers(&mut self, rip: &MkvmergeIdent, counts: &CopyCounts) {
+    fn numbers(&mut self, rip: &FileHeader, counts: &CopyCounts) {
         for track in &rip.tracks {
             let read = u32::try_from(track.id).ok().and_then(|id| counts.read.get(&id));
             self.say(&numbers_line(track, read));
@@ -391,7 +399,7 @@ fn place(piece: Piece) -> &'static str {
 /// The layout that is tried: every track of the rip, the sound tracks in reversed order and the subtitle tracks too,
 /// with names of their own. The first sound track is the default one, the last of two or more a commentary, and the
 /// first subtitle track is forced and for the hard of hearing.
-fn layout(rip: &MkvmergeIdent) -> Result<Layout, String> {
+fn layout(rip: &FileHeader) -> Result<Layout, String> {
     let of = |kind: StreamKind| {
         rip.tracks.iter().filter(move |track| track.r#type == kind.as_str()).map(move |track| (kind, track))
     };
@@ -438,7 +446,7 @@ fn staged(layout: &Layout) -> VerifyReport {
 
 /// The streams in the answer of `ffprobe` that are no tracks of the header made from it: how many attachments, and how
 /// many others, such as data or an attached picture.
-fn no_tracks(answer: &Value, header: &MkvmergeIdent) -> (usize, usize) {
+fn no_tracks(answer: &Value, header: &FileHeader) -> (usize, usize) {
     let is_track = |stream: &Value| header.tracks.iter().any(|track| stream["index"].as_i64() == Some(track.id));
     let streams = answer["streams"].as_array().into_iter().flatten().filter(|stream| !is_track(stream));
     let (attachments, others): (Vec<&Value>, Vec<&Value>) =
@@ -446,7 +454,7 @@ fn no_tracks(answer: &Value, header: &MkvmergeIdent) -> (usize, usize) {
     (attachments.len(), others.len())
 }
 
-fn chapters(header: &MkvmergeIdent) -> i64 {
+fn chapters(header: &FileHeader) -> i64 {
     header.chapters.first().map_or(0, |edition| edition.num_entries)
 }
 
@@ -461,7 +469,7 @@ fn code(language: &str) -> &str {
 }
 
 /// What the copy's header says otherwise than the layout and the rip's header. A name is not repeated.
-fn header_differences(layout: &Layout, rip: &MkvmergeIdent, finished: &MkvmergeIdent) -> Vec<String> {
+fn header_differences(layout: &Layout, rip: &FileHeader, finished: &FileHeader) -> Vec<String> {
     let mut said = Vec::new();
     if finished.tracks.len() != layout.tracks.len() {
         said.push(format!("tracks {} in the layout, {} in the copy", layout.tracks.len(), finished.tracks.len()));
@@ -676,13 +684,13 @@ mod tests {
     use std::sync::Mutex;
 
     /// A rip's header with these tracks, in their order: kind, codec and language.
-    fn header_of(tracks: &[(&str, &str, &str)], chapters: i64) -> MkvmergeIdent {
+    fn header_of(tracks: &[(&str, &str, &str)], chapters: i64) -> FileHeader {
         let track = |(id, (kind, codec, language)): (i64, &(&str, &str, &str))| {
             let Value::Object(properties) = json!({"language": language}) else { unreachable!() };
             MkvTrack { id, r#type: kind.to_string(), codec: codec.to_string(), properties }
         };
         let chapters = if chapters > 0 { vec![MkvChapters { num_entries: chapters }] } else { Vec::new() };
-        MkvmergeIdent { tracks: (0..).zip(tracks).map(track).collect(), chapters, ..MkvmergeIdent::default() }
+        FileHeader { tracks: (0..).zip(tracks).map(track).collect(), chapters, ..FileHeader::default() }
     }
 
     /// Each track of a layout: the rip's track, the kind, the language, the name and the marks.
@@ -1357,6 +1365,7 @@ not marked
             "counts: track 1 (video): 3 packets in the rip, 2 in the file",
             "whole, rip: T s, packets by track 3 4 2 1 1",
             "whole, copy: T s, packets by track 3 4 2 1 1",
+            "whole: ffprobe listed 3 packets of track 1 (video) in the finished file, and ffmpeg wrote 2",
             "whole: track 1 (video): the times differ from 0:00:02 on",
             "RESULT FAILED: header: track 2 (audio): language eng in the layout, fre in the copy",
         ]));
@@ -1455,6 +1464,30 @@ not marked
         ]));
     }
 
+    /// FM-R34, as in the engine: `ffprobe` can stop at one place in both files without a word, and the lists are equal
+    /// then.
+    #[test]
+    fn a_whole_file_is_held_against_ffmpegs_counts() {
+        let trial = Trial::new();
+        let ended = trial.run(&|args| {
+            let mut good = play(args);
+            if args.contains(&"-show_data_hash".to_string()) {
+                let kept = good.stdout.lines().filter(|line| !line.starts_with("0,2000,"));
+                good.stdout = kept.map(|line| format!("{line}\n")).collect();
+            }
+            good
+        });
+        let said: Vec<&str> = ended.lines.iter().rev().take(6).rev().map(String::as_str).collect();
+        assert_eq!((ended.code, said), (1, vec![
+            "whole, rip: T s, packets by track 2 4 2 1 1",
+            "whole, copy: T s, packets by track 2 4 2 1 1",
+            "whole: ffprobe listed 2 packets of track 1 (video) in the rip, and ffmpeg read 3",
+            "whole: ffprobe listed 2 packets of track 1 (video) in the finished file, and ffmpeg wrote 3",
+            "whole: no difference",
+            "RESULT FAILED: whole: ffprobe listed 2 packets of track 1 (video) in the rip, and ffmpeg read 3",
+        ]));
+    }
+
     /// `--reads`: the very same copy into the null device. So nothing is made but the records, and nothing is looked at
     /// after it.
     #[test]
@@ -1501,7 +1534,7 @@ not marked
             for (from, to, line, why) in [
                 ("(40 bytes)", "(39 bytes)",
                     "rip track 3 (audio, TrueHD, eng): packets equal (4), bytes 39 by ffmpeg, 40 by MakeMKV",
-                    "counts: track 2 (audio): 40 bytes in the rip, 39 in the file"),
+                    "counts: the rip lacks a part of track 2 (audio): MakeMKV wrote 40 bytes, ffmpeg could read 39"),
                 ("4 packets muxed", "3 packets muxed", NUMBERS[2],
                     "counts: track 2 (audio): 4 packets in the rip, 3 in the file"),
                 ("[verbose]   Input", "[info] Input", "rip track 3 (audio, TrueHD, eng): not in ffmpeg's report",

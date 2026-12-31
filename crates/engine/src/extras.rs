@@ -18,7 +18,7 @@ use lazymkv_core::lang::norm_lang;
 use lazymkv_core::naming::{NamedPath, ShowDisc};
 use lazymkv_core::plan::{Plan, PlannedRole};
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord};
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack};
 use lazymkv_core::review::{Note, Noted};
 use lazymkv_core::settings::same_path;
 use lazymkv_core::tracks::layout::Layout;
@@ -152,14 +152,14 @@ pub(crate) struct Look {
 }
 
 impl Look {
-    pub(crate) fn of(file: &MkvmergeIdent) -> Look {
+    pub(crate) fn of(file: &FileHeader) -> Look {
         let track = |track: &MkvTrack| (track.r#type.clone(), track.codec.clone(), file_language(track));
         Look { seconds: file_duration(file), tracks: file.tracks.iter().map(track).collect() }
     }
 
     /// The look of the file that a remux with `layout` makes of the staged `file`, whose report is `staged`: the tracks
     /// and languages are the layout's, the codecs and the length the file's own.
-    pub(crate) fn remuxed(layout: &Layout, staged: &VerifyReport, file: &MkvmergeIdent) -> Look {
+    pub(crate) fn remuxed(layout: &Layout, staged: &VerifyReport, file: &FileHeader) -> Look {
         let tracks = layout.tracks.iter().filter_map(|track| {
             let (_, id) = staged.pairs.iter().find(|(stream, _)| *stream == track.stream)?;
             let found = file.tracks.iter().find(|found| Some(found.id) == *id)?;
