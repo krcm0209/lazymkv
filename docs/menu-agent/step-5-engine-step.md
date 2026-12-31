@@ -612,9 +612,9 @@ runs the copy at once, and while the copy's write handle is open another test's 
 file's runs did not go through a retry, so the test could fail on Linux at any run, on main as well. They go through
 one now: a helper of the file's own with the engine's numbers (20 tries 50 ms apart), because the engine depends on
 the tools crate and its helper cannot be used there, and a test of the helper. The run's two other test jobs had not
-ended when the fix was made. One place of the same kind is left as it is, because it has not failed: the made-up
-runtime's launcher in `crates/fake-tools/tests/common/menu.rs` is copied without the settling start that
-`copy_settled` gives the other stand-ins.
+ended when the fix was made. One place of the same kind was left as it was, because it had not failed: the made-up
+runtime's launcher in `crates/fake-tools/tests/common/menu.rs` was copied without the settling start that
+`copy_settled` gives the other stand-ins. It has that start since 2026-12-31.
 
 ## The proof on the Windows machine
 

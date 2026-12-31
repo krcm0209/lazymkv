@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -21,6 +21,9 @@ const EXIT_NO_BRIEF: u8 = 9;
 const SLEEPER: &str = "--sleeper";
 /// The faults the plan may name.
 const FAULTS: [&str; 7] = ["hang", "no-answer", "loud", "child", "env", "plant", "late-answer"];
+/// How many times a busy command is started in all, and the pause between two starts.
+const BUSY_TRIES: u32 = 20;
+const BUSY_PAUSE: Duration = Duration::from_millis(50);
 
 /// The made-up plan; every key may be absent.
 #[derive(Debug, Default, Deserialize)]
@@ -144,11 +147,12 @@ fn play(plan: &Plan, brief: &str, work: Option<&str>) -> io::Result<ExitCode> {
     }
     for (index, command) in plan.commands.iter().enumerate() {
         let number = index + 1;
-        let code = command.split_first().and_then(|(program, rest)| {
-            Command::new(program).args(rest).stdin(Stdio::null()).output().ok()
-        });
-        match code {
-            Some(output) => {
+        let ran = match command.split_first() {
+            Some((program, rest)) => run_command(program, rest),
+            None => Err(io::ErrorKind::InvalidInput.into()),
+        };
+        match ran {
+            Ok(output) => {
                 out.write_all(&output.stdout)?;
                 out.write_all(&output.stderr)?;
                 match output.status.code() {
@@ -156,7 +160,7 @@ fn play(plan: &Plan, brief: &str, work: Option<&str>) -> io::Result<ExitCode> {
                     None => writeln!(out, "CMD {number} exit=none")?,
                 }
             }
-            None => writeln!(out, "CMD {number} exit=none")?,
+            Err(error) => writeln!(out, "CMD {number} exit=none error={}", error.kind())?,
         }
         out.flush()?;
     }
@@ -171,6 +175,23 @@ fn play(plan: &Plan, brief: &str, work: Option<&str>) -> io::Result<ExitCode> {
         std::thread::sleep(Duration::from_secs(plan.late_seconds));
     }
     Ok(ExitCode::from(plan.exit))
+}
+
+/// Runs a command of the plan to its end and keeps its output. A start that is refused as busy is tried again, as the
+/// engine's `testkit::retry_busy` does, which this program cannot use. The bound `lazymkv-menu` is a copy made some
+/// milliseconds ago by the test's process, and on Linux it cannot be started while a program that another test starts
+/// at that moment still holds the copy's write handle.
+fn run_command(program: &str, args: &[String]) -> io::Result<Output> {
+    let mut tries = 1;
+    loop {
+        match Command::new(program).args(args).stdin(Stdio::null()).output() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            ran => return ran,
+        }
+    }
 }
 
 /// Writes one file of the plan, making the folders below it.
