@@ -67,7 +67,7 @@ A word in braces, such as `{title}`, stands for something that changes. The titl
 | Something changed on this disc. {number} questions are new. | the same, with several new questions |
 | Something changed on this disc. Your answers still fit. | the same, and nothing is new |
 | One more question about {title}. | you answered this disc, and lazymkv asks about it once more: "One more question about Seven Quiet Kettles." |
-| lazymkv is busy at the moment. | the app asked for too much in a short time; beside it stands "Try again" |
+| lazymkv is busy at the moment. | the app asked for too much in a short time; "Try again" stands beside it above a question, and not beside a search, which has its own button |
 | Your answers are kept. | lazymkv does not run or can't be reached; before it stands what the status page says about that |
 | This disc has a question that this app does not know. Restart lazymkv. | lazymkv was updated, and this window is still the old one |
 
@@ -359,5 +359,5 @@ When the page of a disc has ended, the status page opens and says at its top wha
 |---|---|
 | Thank you. lazymkv goes on with {title}. | you pressed "Put it in my library" or "Go on", and lazymkv took your answers |
 | The copy of {title} is deleted. | you deleted the copy, or somebody did it in another place while its page was open |
-| {title} needs no answer any more. | somebody answered the disc in another place, or lazymkv went on by itself |
+| {title} needs no answer any more. | somebody answered the disc in another place, lazymkv went on by itself, or it does not know the disc any more |
 | Answer the next one: {title} | the button after that, when another disc waits for an answer: "Answer the next one: Marmalade Station" |

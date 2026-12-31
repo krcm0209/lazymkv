@@ -10,7 +10,8 @@
 //! Which event leads to which request:
 //!
 //! - `review`, the document:
-//!   - The page of a disc opens, for the first time or after the job changed.
+//!   - The page of a disc opens, for the first time, after the job changed, or while the one that was asked for has not
+//!     come.
 //!   - The job's line differs from the one that the document was made with, or a connection is new. That is counted: at
 //!     most [`BY_ITSELF`] times until the user presses something. While the page is hidden or somebody types it waits
 //!     for the next press.
@@ -19,17 +20,19 @@
 //!     that the engine did not make is asked for once. Where the press waited for one document, and the guess that it
 //!     takes then needs another one, that is counted as above.
 //!   - The answers or the deletion were refused with `out_of_date`.
+//!   - The answers, the deletion or a search were refused with `answered_already`, while the job's line says that the
+//!     disc still waits (P26).
 //! - `identity_search`: "Search".
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
 //!   connection while it is open.
 //! - `discard`: "Delete" at that question.
 //! - `review_action`: the button that sends, or "Replace it" at the question that came after that button.
-//! - Once more what was refused as `busy`, 3 seconds later and one time, and what "Try again" stands beside. That is a
-//!   `review` or an `identity_search`, and never one of the two that change something.
+//! - Once more a `review` or an `identity_search` that was refused as `busy`, 3 seconds later and one time, and the
+//!   `review` that "Try again" stands beside. Never one of the two that change something.
 //!
 //! Every other event leads to none. So a press sends at most one `review_action` or `discard`, and neither an answer
 //! of the engine nor its news leads to one. What an answer leads to by itself ends: with the second refusal as `busy`,
-//! with the document after `out_of_date`, or with the count.
+//! with the document after `out_of_date` or `answered_already`, or with the count.
 //!
 //! Each page has a number, and what the user does carries that of the page on which they did it ([`Did`]).
 //!
@@ -173,6 +176,9 @@ struct Talk {
     played: BTreeSet<String>,
     copied: Option<String>,
     unfolded: bool,
+    /// What a new document brought. It is said until the next press, whatever comes after it.
+    news: Option<News>,
+    /// What went wrong. It stands after the news.
     notice: Option<Notice>,
     /// The disc was answered in this app before. It is said until the first press.
     one_more: Option<String>,
@@ -190,10 +196,19 @@ struct Talk {
     failed: Option<Failed>,
     /// The answers or the deletion that are on their way.
     sent: Option<Sent>,
-    /// The connection was lost while they were.
-    unsure: Option<Kind>,
+    /// The connection was lost while the answers were on their way.
+    unsure: bool,
     /// So many documents were asked for since the last press.
     by_itself: u8,
+}
+
+/// What the documents that came since the last press brought.
+#[derive(Default)]
+struct News {
+    /// The questions that say something new.
+    new: Vec<QuestionId>,
+    /// An answer of the user did not fit any more.
+    lost: bool,
 }
 
 /// What of a job says that its document is another one (RP-R4).
@@ -271,9 +286,10 @@ enum Why {
     OutOfDate,
 }
 
-enum Failed {
-    Document(Why, Goal),
-    Search(String),
+/// A document that did not come.
+struct Failed {
+    why: Why,
+    goal: Goal,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -361,7 +377,7 @@ impl Reviews {
         let Some(job) = self.shown.clone() else { return Vec::new() };
         let Some(talk) = self.talks.get_mut(&job).filter(|talk| talk.takes(page, &press)) else { return Vec::new() };
         if matches!(press, Press::Later | Press::ToStatus) {
-            talk.notice = None;
+            talk.has_told();
             self.hide();
             return vec![Wants::Leave(None)];
         }
@@ -518,6 +534,7 @@ impl Talk {
             played: BTreeSet::new(),
             copied: None,
             unfolded: false,
+            news: None,
             notice: None,
             one_more: None,
             agreed: BTreeSet::new(),
@@ -528,7 +545,7 @@ impl Talk {
             search: None,
             failed: None,
             sent: None,
-            unsure: None,
+            unsure: false,
             by_itself: 0,
         }
     }

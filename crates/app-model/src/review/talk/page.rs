@@ -107,12 +107,16 @@ impl Talk {
         }
     }
 
-    /// What happened since the last press.
+    /// What happened since the last press: what changed on the disc, and after it what went wrong.
     fn notice(&self) -> Option<Notice> {
         let says = |text: String| Notice { text, again: false };
         let one_more = || self.one_more.clone().map(says);
         let unknown = || self.is_unknown().then(|| says(text::UNKNOWN_QUESTION.to_string()));
-        self.notice.clone().or_else(unknown).or_else(one_more)
+        let said = match (self.what_changed(), self.notice.clone()) {
+            (Some(changed), Some(failed)) => Some(Notice { text: followed_by(&changed, &failed.text), ..failed }),
+            (changed, failed) => failed.or(changed.map(says)),
+        };
+        said.or_else(unknown).or_else(one_more)
     }
 
     /// Whether the open question has a field of which this app knows no answer: the engine is a newer one.

@@ -61,7 +61,7 @@ impl Talk {
                 self.by_itself += u8::from(!is_pressed);
                 self.asks(Why::Wish, goal, out);
             } else {
-                self.fails(text::BUSY.to_string(), Failed::Document(Why::Wish, goal));
+                self.fails(text::BUSY.to_string(), Failed { why: Why::Wish, goal });
             }
             return None;
         }

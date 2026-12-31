@@ -4,7 +4,7 @@
 use lazymkv_core::ipc::JobSummary;
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review_doc::{HeldAs, IdentityCandidate, ReviewDoc, DOC_FORMAT, IDENTITY_ID};
-use lazymkv_core::review_flow::Flow;
+use lazymkv_core::review_flow::{Flow, QuestionId};
 use lazymkv_core::review_words;
 use serde_json::{json, Value};
 
@@ -47,6 +47,11 @@ impl Talk {
     /// The page opens, again or for the first time.
     pub(super) fn opens(&mut self, out: &mut Out) {
         self.by_itself = 0;
+        // One that has not come since the page was left may never come, and nothing else asks for it again.
+        if let Some(Document { why, turn: Turn::Out(id), .. }) = self.document {
+            out.old.insert(id);
+            self.asks(why, Goal::Stay, out);
+        }
         self.renews(out);
     }
 
@@ -66,7 +71,7 @@ impl Talk {
             self.by_itself += 1;
             self.asks(Why::Changed, Goal::Stay, out);
         } else if self.flow.is_none() {
-            self.fails(text::BUSY.to_string(), Failed::Document(Why::Changed, Goal::Stay));
+            self.fails(text::BUSY.to_string(), Failed { why: Why::Changed, goal: Goal::Stay });
         }
     }
 
@@ -98,7 +103,7 @@ impl Talk {
             };
         }
         if let Some(search) = self.search.take_if(|search| search.turn == Turn::Out(id)) {
-            return self.search_came(search, result, now_unix);
+            return self.search_came(search, result, now_unix, out);
         }
         if let Some(sent) = self.sent.take_if(|sent| sent.id == id) {
             return match result {
@@ -154,7 +159,8 @@ impl Talk {
         self.is_another |= !is_the_same;
         let renewed = flow.renew(doc);
         self.given_up = flow.wants().filter(|wish| *wish == asked.with);
-        let lost = self.changed.iter().any(|field| flow.given(field).is_none());
+        // Not each of the user's answers that is gone was lost. `core` does not name one that another answer settled.
+        let lost = self.changed.iter().any(|field| renewed.dropped.contains(field));
         if self.leads_to_the_sheet() {
             return Some(End::Sheet);
         }
@@ -170,7 +176,11 @@ impl Talk {
             Why::Wish => lost,
         };
         if is_told {
-            self.notice = Some(Notice { text: self.what_changed(new.len(), lost), again: false });
+            self.news.get_or_insert_default();
+        }
+        if let Some(news) = &mut self.news {
+            news.new.extend(new.iter().cloned());
+            news.lost |= lost;
         }
         // What was asked a second time may be another thing now.
         if !is_the_same || asked.why == Why::OutOfDate {
@@ -196,14 +206,17 @@ impl Talk {
                 self.document = Some(Document { turn: Turn::Due(now_unix + BUSY_FOR), ..asked });
                 return None;
             }
-            code if is_over(code) => return Some(End::NotNeeded),
-            _ => {}
+            code => {
+                if let Some(end) = self.ends_by(code) {
+                    return Some(end);
+                }
+            }
         }
-        let failed = Failed::Document(asked.why, asked.goal);
+        let failed = Failed { why: asked.why, goal: asked.goal };
         // Which movie it is can be asked on the open question. No other one opens, since nobody pressed anything.
         let field = refused.about.as_deref().filter(|about| self.is_on_the_page(about)).map(str::to_string);
         match (field, refused.code) {
-            (Some(field), Some(code)) if code != RefusalCode::Busy => {
+            (Some(field), Some(code)) if ![RefusalCode::Busy, RefusalCode::AnsweredAlready].contains(&code) => {
                 self.stands_at(&field, self.sentence(refused));
                 self.failed = Some(failed);
             }
@@ -212,7 +225,7 @@ impl Talk {
         None
     }
 
-    /// Something that was asked for did not come, and can be asked for again.
+    /// A document did not come, and can be asked for again.
     pub(super) fn fails(&mut self, sentence: String, failed: Failed) {
         self.notice = Some(Notice { text: sentence, again: true });
         self.failed = Some(failed);
@@ -220,10 +233,8 @@ impl Talk {
 
     /// "Try again".
     pub(super) fn tries_again(&mut self, out: &mut Out) {
-        match self.failed.take() {
-            Some(Failed::Document(why, goal)) => self.asks(why, goal, out),
-            Some(Failed::Search(query)) => self.searches(query, out),
-            None => {}
+        if let Some(Failed { why, goal }) = self.failed.take() {
+            self.asks(why, goal, out);
         }
     }
 
@@ -235,8 +246,8 @@ impl Talk {
             (Some(code), Some(flow)) => {
                 review_words::refusal(flow.doc(), code, about).unwrap_or_else(|| refused.message.clone())
             }
-            // `core` has its sentences for the document's movie or show, and there is none yet. Each code that a first
-            // `review` can bring is dealt with before.
+            // `core` has its sentences for the document's movie or show, and there is none yet. What the engine says to
+            // a first `review` is dealt with before.
             (Some(code), None) if code != RefusalCode::Other => text::BUSY.to_string(),
             _ => refused.message.clone(),
         }
@@ -250,20 +261,25 @@ impl Talk {
             Turn::Due(_) => None,
         }));
         let turn = Turn::Out(out.send("identity_search", json!({"job": self.job, "query": query})));
-        self.failed = None;
         self.settled = Some(query.clone());
         self.search = Some(Waits { query, turn, is_second: false });
     }
 
-    fn search_came(&mut self, search: Waits, result: &Result<Value, Refused>, now_unix: u64) -> Option<End> {
+    fn search_came(
+        &mut self,
+        search: Waits,
+        result: &Result<Value, Refused>,
+        now_unix: u64,
+        out: &mut Out,
+    ) -> Option<End> {
         let refused = match result {
             Ok(value) => {
                 let list = value.get("results").cloned().unwrap_or_default();
                 match serde_json::from_value::<Vec<IdentityCandidate>>(list) {
                     Ok(list) if !list.is_empty() => self.found = Some(list),
                     // The list stays as it was.
-                    Ok(_) => self.stands_at(SEARCH, found_nothing(&search.query)),
-                    Err(_) => self.stands_at(SEARCH, self.sentence(&Refused::by_code(RefusalCode::TmdbSilent))),
+                    Ok(_) => self.says_at_the_search(found_nothing(&search.query)),
+                    Err(_) => self.says_at_the_search(self.sentence(&Refused::by_code(RefusalCode::TmdbSilent))),
                 }
                 return None;
             }
@@ -273,11 +289,22 @@ impl Talk {
             Some(RefusalCode::Busy) if !search.is_second => {
                 self.search = Some(Waits { turn: Turn::Due(now_unix + BUSY_FOR), ..search });
             }
-            Some(RefusalCode::Busy) => self.fails(text::BUSY.to_string(), Failed::Search(search.query)),
-            code if is_over(code) => return Some(End::NotNeeded),
-            _ => self.stands_at(SEARCH, self.sentence(refused)),
+            Some(RefusalCode::AnsweredAlready) if self.line.end().is_none() && !self.waits() => {
+                self.asks(Why::OutOfDate, Goal::Stay, out);
+            }
+            code => match self.ends_by(code) {
+                Some(end) => return Some(end),
+                None => self.says_at_the_search(self.sentence(refused)),
+            },
         }
         None
+    }
+
+    /// What came of a search stands beside it, and nowhere if its question is not open any more.
+    fn says_at_the_search(&mut self, sentence: String) {
+        if self.at == Step::Question(QuestionId::Identity) {
+            self.stands_at(SEARCH, sentence);
+        }
     }
 
     // ---- The answers and the deletion ----
@@ -289,20 +316,16 @@ impl Talk {
 
     fn sending_refused(&mut self, sent: &Sent, refused: &Refused, out: &mut Out) -> Option<End> {
         // What the job's line said meanwhile counts now.
-        if let Some(end) = self.line.end() {
+        if let Some(end) = self.line.end().or_else(|| self.ends_by(refused.code)) {
             return Some(end);
         }
-        match refused.code {
-            Some(RefusalCode::OutOfDate) => {
-                self.closes_second(out);
-                // Answers are sent from the last page, and it is looked over again. A deletion was asked about where
-                // the user was.
-                let goal = if sent.kind == Kind::Answers { Goal::To(Step::LookItOver) } else { Goal::Stay };
-                self.asks(Why::OutOfDate, goal, out);
-                return None;
-            }
-            code if is_over(code) => return Some(End::NotNeeded),
-            _ => {}
+        if let Some(RefusalCode::OutOfDate | RefusalCode::AnsweredAlready) = refused.code {
+            self.closes_second(out);
+            // Answers are sent from the last page, and it is looked over again. A deletion was asked about where the
+            // user was.
+            let goal = if sent.kind == Kind::Answers { Goal::To(Step::LookItOver) } else { Goal::Stay };
+            self.asks(Why::OutOfDate, goal, out);
+            return None;
         }
         let sentence = self.sentence(refused);
         let place = refused.about.as_deref().filter(|_| sent.kind == Kind::Answers);
@@ -345,11 +368,10 @@ impl Talk {
         end
     }
 
-    /// The first word of an engine after a new connection. `job` is None when it does not know the job any more.
+    /// The first word of an engine after a new connection. `job` is None when it does not list the job any more. Then
+    /// nobody knows what became of it, also if the answers or the deletion were on their way (P25).
     pub(super) fn connected(&mut self, job: Option<&JobSummary>, out: &mut Out) -> Option<End> {
-        let Some(job) = job else {
-            return Some(if self.unsure.is_some() { End::Deleted } else { End::NotNeeded });
-        };
+        let Some(job) = job else { return Some(End::NotNeeded) };
         self.line = Line::of(job);
         self.seen = None;
         let end = self.ends_by_the_line();
@@ -366,8 +388,18 @@ impl Talk {
     /// How the conversation ends by what the engine says of the job. If the connection was lost while the answers were
     /// on their way, this is how it is known whether they were taken.
     fn ends_by_the_line(&mut self) -> Option<End> {
-        let answers = self.unsure.take() == Some(Kind::Answers);
+        let answers = std::mem::take(&mut self.unsure);
         self.line.end().map(|end| if answers && end == End::NotNeeded { End::Taken } else { end })
+    }
+
+    /// How the refusal `code` ends the conversation, if it does. `answered_already` does only where the job's line
+    /// agrees (P26): the engine tells of the job before it replies, and an end would throw the answers away.
+    fn ends_by(&self, code: Option<RefusalCode>) -> Option<End> {
+        match code? {
+            RefusalCode::AnsweredAlready => self.line.end(),
+            RefusalCode::NotWaiting | RefusalCode::NoJob => Some(End::NotNeeded),
+            _ => None,
+        }
     }
 
     /// The connection is gone, and with it the answers to all that was asked.
@@ -375,7 +407,7 @@ impl Talk {
         self.document = None;
         self.search = None;
         if let Some(sent) = self.sent.take() {
-            self.unsure = Some(sent.kind);
+            self.unsure = sent.kind == Kind::Answers;
         }
         if let Some(What::Delete { preview, found, .. }) = self.sure.as_mut().map(|sure| &mut sure.what) {
             if preview.take().is_some() && found.is_none() {
@@ -399,27 +431,24 @@ impl Talk {
         }
     }
 
-    /// What the page says of a document that differs from the one before it, with so many `new` questions. `lost`: an
-    /// answer of the user does not fit it.
-    fn what_changed(&self, new: usize, lost: bool) -> String {
-        match new {
+    /// What the page says of the documents that came since the last press. A question that has gone again counts no
+    /// more.
+    pub(super) fn what_changed(&self) -> Option<String> {
+        let news = self.news.as_ref()?;
+        let new = self.questions().iter().filter(|question| news.new.contains(&question.id)).count();
+        Some(match new {
             // `core`'s own sentence for it is the first half of the others.
-            0 if lost => self.sentence(&Refused::by_code(RefusalCode::OutOfDate)),
+            0 if news.lost => self.sentence(&Refused::by_code(RefusalCode::OutOfDate)),
             0 => text::CHANGED_NOTHING.to_string(),
             1 => text::CHANGED_ONE.to_string(),
             _ => filled(text::CHANGED_SOME, &[("number", &new.to_string())]),
-        }
+        })
     }
 
     /// Whether the open question has the group of `about`.
     fn is_on_the_page(&self, about: &str) -> bool {
         about == IDENTITY_ID && self.has_group(IDENTITY_ID)
     }
-}
-
-/// Whether the refusal says that there is nothing to answer any more.
-fn is_over(code: Option<RefusalCode>) -> bool {
-    matches!(code, Some(RefusalCode::AnsweredAlready | RefusalCode::NotWaiting | RefusalCode::NoJob))
 }
 
 impl Refused {

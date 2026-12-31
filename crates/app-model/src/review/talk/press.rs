@@ -33,7 +33,7 @@ impl Talk {
                 // The answers are on their way. Nothing can be changed any more.
                 return None;
             }
-            self.notice = None;
+            self.has_told();
             self.one_more = None;
         }
         let end = match press {
@@ -107,6 +107,12 @@ impl Talk {
             self.renews(out);
         }
         end
+    }
+
+    /// The user saw what the page said of the disc.
+    pub(super) fn has_told(&mut self) {
+        self.news = None;
+        self.notice = None;
     }
 
     /// Whether a button that goes on can be pressed.

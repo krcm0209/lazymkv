@@ -57,7 +57,7 @@ pub const CHANGED_SOME: &str = "Something changed on this disc. {number} questio
 pub const CHANGED_NOTHING: &str = "Something changed on this disc. Your answers still fit.";
 /// The disc was answered in this app before, and lazymkv asks about it again.
 pub const ONE_MORE: &str = "One more question about {title}.";
-/// The engine has too much to do, with [`super::BUTTON_TRY_AGAIN`].
+/// The engine has too much to do: above a question with [`super::BUTTON_TRY_AGAIN`], and at the search without it.
 pub const BUSY: &str = "lazymkv is busy at the moment.";
 /// After the status page's words for a lost connection.
 pub const ANSWERS_KEPT: &str = "Your answers are kept.";
@@ -330,7 +330,7 @@ pub const BUTTON_GO_BACK: &str = "Go back";
 pub const THANKS: &str = "Thank you. lazymkv goes on with {title}.";
 /// Its copy was deleted, here or in another place.
 pub const COPY_WAS_DELETED: &str = "The copy of {title} is deleted.";
-/// Somebody answered it in another place, or lazymkv went on without an answer.
+/// Somebody answered it in another place, lazymkv went on without an answer, or does not list it any more.
 pub const NEEDS_NO_ANSWER: &str = "{title} needs no answer any more.";
 /// The button beside it, while another disc waits.
 pub const BUTTON_NEXT_DISC: &str = "Answer the next one: {title}";

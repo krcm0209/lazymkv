@@ -61,7 +61,7 @@ pub struct ReviewPage {
     pub sign: SignText,
     /// What a screen reader reads of the sign.
     pub reads: String,
-    /// What happened since the last look, above the question.
+    /// What happened since the last press, above the question.
     pub notice: Option<Notice>,
     pub body: Body,
     /// From the left.

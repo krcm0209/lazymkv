@@ -144,6 +144,77 @@ fn a_changed_disc_keeps_what_fits() {
     assert_eq!(desk.step(), at_question(QuestionId::Collision(key(1))));
 }
 
+/// The user picks another movie. What that settles is no news of the disc.
+#[test]
+fn another_movie_is_no_news_of_the_disc() {
+    let mut desk = Desk::opens("too-short");
+    desk.choose(WHOLE_ID, "another_movie");
+    desk.next();
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    desk.ok(results(&[found(900_007, "Kettles, Again")]));
+    desk.choose(IDENTITY_ID, "movie 900007");
+    desk.next();
+    let mut doc = made_for(document("too-short"), TmdbKind::Movie, 900_007);
+    doc.points.clear();
+    desk.comes(&doc);
+    assert_eq!((desk.notice(), desk.step()), (None, Step::LookItOver));
+    assert_eq!(desk.given(WHOLE_ID), None);
+}
+
+/// Two documents come without a press between them. The page says what is new since the last press, not since the last
+/// document.
+#[test]
+fn news_stays_until_the_next_press() {
+    let one_is_new = "Something changed on this disc. 1 question is new.";
+    let answered = || {
+        let mut desk = Desk::opens("everything");
+        desk.to_the_end(&[(FOLDER_ID, "new"), (&file(1), "keep_both"), (DAMAGE_ID, "use")]);
+        desk
+    };
+    let mut other = document("everything");
+    let item = other.titles[0].items.iter_mut().find(|item| item.id == file(1)).unwrap();
+    item.file.as_mut().unwrap().bytes += 1;
+    let mut third = other.clone();
+    third.titles[0].seconds = Some(7_921);
+
+    let mut desk = answered();
+    desk.told(changes);
+    desk.comes(&other);
+    assert_eq!(desk.notice().as_deref(), Some(one_is_new));
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    desk.comes(&third);
+    assert_eq!((desk.notice().as_deref(), desk.kinds().len()), (Some(one_is_new), 3));
+    // A press takes it away.
+    desk.choose(&file(1), "keep_both");
+    assert_eq!(desk.notice(), None);
+
+    // A request that fails after it says so too.
+    let mut desk = answered();
+    desk.told(changes);
+    desk.comes(&other);
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    desk.refuses(RefusalCode::Busy, None);
+    assert_eq!(desk.notice().as_deref(), Some(one_is_new));
+    desk.wait(3);
+    desk.refuses(RefusalCode::Busy, None);
+    let notice = desk.page().notice.unwrap();
+    assert_eq!((notice.text, notice.again), (format!("{one_is_new} {BUSY}"), true));
+    // "Try again" is a press.
+    desk.press(Press::Again);
+    assert_eq!((desk.notice(), desk.kinds().len()), (None, 5));
+
+    // The question that lost its answer is gone with the next document. Then none is new, and still an answer went.
+    let mut desk = answered();
+    desk.told(changes);
+    desk.comes(&other);
+    desk.told(|job| job.title = Some("Kettles".to_string()));
+    other.points.retain(|point| point.kind != PointKind::Collision);
+    other.titles[0].items.retain(|item| item.id != file(1));
+    desk.comes(&other);
+    assert_eq!(desk.notice().as_deref(), Some("Something changed on this disc."));
+}
+
 /// Next was pressed at a question that the new document does not have. Another one opens, and nobody has seen it yet:
 /// the press was not about it, so nothing of it is taken.
 #[test]
@@ -283,8 +354,7 @@ fn an_end_that_was_not_its_own() {
     assert_eq!(open().told(|job| job.answered = true), left(no_more));
     assert_eq!(open().told(goes_on), left(no_more));
     assert_eq!(open().told(|job| job.state = State::Discarded), left(deleted));
-    let ended = [RefusalCode::AnsweredAlready, RefusalCode::NotWaiting, RefusalCode::NoJob];
-    for code in ended {
+    for code in [RefusalCode::NotWaiting, RefusalCode::NoJob] {
         let mut desk = Desk::opens("nothing-asked");
         desk.press(Press::Send);
         assert_eq!(desk.refuses(code, None), left(no_more), "{code:?}");
@@ -296,6 +366,11 @@ fn an_end_that_was_not_its_own() {
         desk.open(&document("nothing-asked"));
         assert_eq!(desk.refuses(code, None), left(no_more), "{code:?}");
     }
+    // Answered already: the engine has told of the job before it says so, also while these answers were on their way.
+    let mut desk = Desk::opens("nothing-asked");
+    desk.press(Press::Send);
+    assert_eq!(desk.told(|job| job.answered = true), []);
+    assert_eq!(desk.refuses(RefusalCode::AnsweredAlready, None), left(no_more));
     // A disc without a movie, before and after its document. A sentence begins with a large letter.
     let mut desk = Desk::with(&[document("unknown")]);
     desk.open(&document("unknown"));
@@ -322,6 +397,122 @@ fn an_end_that_was_not_its_own() {
     let mut doc = document("kettles");
     doc.held = lazymkv_core::review_doc::HeldAs::Filed;
     assert_eq!(desk.comes(&doc), left(no_more));
+}
+
+/// The engine says that the disc was answered already, and its line of the job does not say so. Whoever gave the
+/// answers here keeps them until it does.
+#[test]
+fn answered_already_is_believed_when_the_job_says_so() {
+    let said = "This disc was answered already.";
+    let no_more = "Seven Quiet Kettles needs no answer any more.";
+    let answered = || {
+        let mut desk = Desk::opens("everything");
+        desk.to_the_end(&[(FOLDER_ID, "new"), (&file(1), "keep_both"), (DAMAGE_ID, "use")]);
+        desk
+    };
+    let mut desk = answered();
+    desk.press(Press::Send);
+    assert_eq!(desk.refuses(RefusalCode::AnsweredAlready, None), []);
+    assert_eq!(desk.kinds(), ["review", "review_action", "review"]);
+    desk.comes(&a_moment_later(&document("everything")));
+    assert_eq!(desk.notice().as_deref(), Some("Something changed on this disc. Your answers still fit."));
+    assert_eq!((desk.step(), desk.given(&file(1))), (Step::LookItOver, Some(("keep_both", By::User))));
+    desk.press(Press::Send);
+    assert_eq!(desk.ok(Value::Null), left("Thank you. lazymkv goes on with Seven Quiet Kettles."));
+
+    // The document is refused the same way. The page says so, and nothing more goes out by itself.
+    for sends in [&[Press::Send][..], &[Press::Delete, Press::Sure(true)]] {
+        let mut desk = answered();
+        sends.iter().for_each(|press| assert_eq!(desk.press(press.clone()), []));
+        desk.refuses(RefusalCode::AnsweredAlready, None);
+        assert_eq!(desk.last().kind, "review");
+        assert_eq!(desk.refuses(RefusalCode::AnsweredAlready, None), []);
+        let notice = desk.page().notice.unwrap();
+        assert_eq!((notice.text.as_str(), notice.again), (said, true));
+        assert_eq!((desk.step(), desk.given(&file(1))), (Step::LookItOver, Some(("keep_both", By::User))));
+        let count = desk.kinds().len();
+        desk.wait(20);
+        assert_eq!(desk.kinds().len(), count);
+        desk.press(Press::Again);
+        assert_eq!((desk.kinds().len(), desk.last().kind), (count + 1, "review"));
+        desk.refuses(RefusalCode::AnsweredAlready, None);
+        // Then the job's line comes.
+        assert_eq!(desk.told(|job| job.answered = true), left(no_more));
+    }
+    // A search that is refused so is no end either.
+    let mut desk = Desk::opens("unknown");
+    desk.choose(IDENTITY_ID, "movie 900004");
+    desk.types(SEARCH, "Kettles");
+    desk.press(Press::Search);
+    assert_eq!(desk.refuses(RefusalCode::AnsweredAlready, None), []);
+    assert_eq!(desk.given(IDENTITY_ID), Some(("movie 900004", By::User)));
+    assert_eq!(desk.kinds(), ["review", "identity_search", "review"]);
+}
+
+/// The document never comes: "Answer later", and "Answer" again.
+#[test]
+fn a_page_that_opens_again_asks_again() {
+    let doc = document("everything");
+    let mut desk = Desk::with(&[doc.clone()]);
+    desk.open(&doc);
+    let first = desk.last().id;
+    desk.press(Press::Later);
+    desk.open(&doc);
+    assert_eq!(desk.kinds(), ["review", "review"]);
+    assert!(desk.page().notice.is_none());
+    // The first one comes after all, and nobody waits for it.
+    assert_eq!(desk.answers(first, Ok(json!(doc))), Some(vec![]));
+    assert_eq!(desk.page().body, Body::Wait);
+    desk.comes(&doc);
+    assert_eq!(desk.step(), at_question(QuestionId::Folder));
+    // A later one too, and one that was refused.
+    desk.told(changes);
+    desk.press(Press::Later);
+    desk.open(&doc);
+    assert_eq!(desk.kinds().len(), 4);
+    desk.refuses(RefusalCode::NotSaved, None);
+    assert!(desk.page().notice.unwrap().again);
+    desk.press(Press::Later);
+    desk.open(&doc);
+    assert_eq!((desk.kinds().len(), desk.notice()), (5, None));
+    desk.comes(&doc);
+    assert!(!desk.button(&Press::Next).is_off);
+}
+
+/// A search is answered when its question is not open any more.
+#[test]
+fn a_search_is_told_of_at_its_question() {
+    let gone_on = || {
+        let mut desk = Desk::opens("guessed");
+        desk.types(SEARCH, "Kettles");
+        desk.press(Press::Search);
+        desk.next();
+        assert_eq!(desk.step(), Step::LookItOver);
+        desk
+    };
+    let mut desk = gone_on();
+    let before = desk.page();
+    for _ in 0..2 {
+        desk.refuses(RefusalCode::Busy, None);
+        desk.wait(3);
+    }
+    assert_eq!((desk.page(), desk.kinds().len()), (before.clone(), 3));
+    for answer in [results(&[]), json!({"results": 7}), results(&[found(900_007, "Kettles, Again")])] {
+        let mut desk = gone_on();
+        desk.ok(answer);
+        assert_eq!(desk.page(), before_with(&desk, &before));
+    }
+    // What it found is there when the question is opened again.
+    let mut desk = gone_on();
+    desk.ok(results(&[found(900_007, "Kettles, Again")]));
+    desk.press(Press::Open(at_question(QuestionId::Identity)));
+    let list = desk.group(IDENTITY_ID).answers;
+    assert!(list.iter().any(|answer| answer.word == "movie 900007"), "{list:?}");
+}
+
+/// `page` with the number of the page of `desk`, since those of two apps say nothing of each other.
+fn before_with(desk: &Desk, page: &ReviewPage) -> ReviewPage {
+    ReviewPage { number: desk.number(), ..page.clone() }
 }
 
 #[test]
@@ -374,8 +565,10 @@ fn busy_is_asked_once_more() {
     desk.wait(3);
     assert_eq!(desk.kinds(), ["review", "identity_search", "identity_search"]);
     desk.refuses(RefusalCode::Busy, None);
-    assert_eq!((desk.notice().as_deref(), desk.asked().search.unwrap().waits), (Some(BUSY), false));
-    desk.press(Press::Again);
+    // It says so where the search is, and "Search" is the button for it.
+    let search = desk.asked().search.unwrap();
+    assert_eq!((search.said.as_deref(), search.waits, desk.page().notice), (Some(BUSY), false, None));
+    desk.press(Press::Search);
     let query = "Kettles".to_string();
     assert_eq!(desk.last().request, Request::IdentitySearch { job: JOB.into(), query });
 
@@ -497,14 +690,15 @@ fn a_loss_while_it_sends() {
     let mut desk = approval();
     goes_on(&mut desk.jobs[0]);
     assert_eq!(desk.connect(), left(thanks));
-    // Discarded, or gone.
+    // Discarded, or not listed any more.
     for lose in [approval, deletion] {
         let mut desk = lose();
         desk.jobs[0].state = State::Discarded;
         assert_eq!(desk.connect(), left(deleted));
+        // Nobody knows what became of it.
         let mut desk = lose();
         desk.jobs.clear();
-        assert_eq!(desk.connect(), left(deleted));
+        assert_eq!(desk.connect(), left("Seven Quiet Kettles needs no answer any more."));
     }
     let mut desk = deletion();
     goes_on(&mut desk.jobs[0]);
