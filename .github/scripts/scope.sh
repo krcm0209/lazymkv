@@ -165,7 +165,7 @@ selftest() {
   expect "$both" .github/workflows/release.yml
   expect "$both" .github/scripts/scope.sh
   expect "$both" docs/ci.md crates/core/src/lib.rs
-  expect "$both" docs/phase1/rust-port-tests.md scripts/engine-task.ps1
+  expect "$both" docs/phase1/rust-port-tests.md scripts/box.sh
   # Paths no rule names, as a pull request that adds them has them.
   expect "$both" crates/new-crate/src/lib.rs
   expect "$both" .github/workflows/new.yml

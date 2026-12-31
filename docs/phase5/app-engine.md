@@ -245,7 +245,8 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
   kept its last result. A job that waits for MakeMKV goes on as before.
 - A work folder with less than 100 GB (100,000,000,000 bytes) of free room gets a warning. Its row still passes.
 - There are two new rows, `drive` and `start_at_sign_in`. The second fails for everybody who has neither the engine's
-  task nor the older `lazymkv-engine`. That stays so until the installer makes the task.
+  task nor the older `lazymkv-engine`. That stays so until the installer makes the task. Since the installer's pull
+  request 5 only the task `lazymkv\engine` counts, and Setup makes it ([notes](installer.md), IN-R25).
 - After a start the engine can send one message about folders that it cannot use (below).
 - `lazymkvctl selftest [--plain] [NAME ...]` checks only the rows that are named. `--plain` prints one line for each
   row, `<name>: <sentence>`, instead of JSON. The exit code is 0 also when a row fails.
@@ -371,7 +372,7 @@ Windows' Task Scheduler:
 | EP-R15 | A row also names its computer (`host`) and the version asked for (`minimum`), beside the `code` and `free_bytes` of the design. Else a sentence would have to be cut out of `detail`. | Two keys too many. |
 | EP-R16 | Why a share did not open is asked beside `reach`, with `ShareConnector::refusal`, since about 140 places use the answer of `reach` as it is. | Two checks of one share at the same moment may show each other's word. Both are answers of the last seconds. |
 | EP-R17 | MakeMKV's open window (`makemkv_open`) and another program at its command line (`makemkv_busy`) have words of their own and fail the row, so that the set-up can say what to close. While the engine runs MakeMKV for a disc, the last word stays. `busy` is true in all three, since a waiting job goes by it. | A row fails that passed before. |
-| EP-R18 | `drive` and `start_at_sign_in` are rows of the self-test. The second accepts the older task name `lazymkv-engine`, since the installer is not there yet. | The last row fails for everybody without a task. |
+| EP-R18 | `drive` and `start_at_sign_in` are rows of the self-test. The second accepts the older task name `lazymkv-engine`, since the installer is not there yet. Since the installer's pull request 5 it does not (IN-R25). | The last row fails for everybody without a task. |
 | EP-R19 | A check of some rows keeps the others as they were, and `finished_unix` is the end of the last whole self-test. "Last check, 6:00 PM" would else be said of rows that are a day old. | – |
 | EP-R20 | `check_value` waits behind the check that runs and goes before all that wait. | While MakeMKV is checked, the answer to a folder takes up to that time. |
 | EP-R21 | A folder that is tried is not changed, except for the one small file. The self-test makes a missing work folder and `.lazymkv-partial`; a tried folder gets neither. | – |
@@ -435,7 +436,8 @@ From the plan:
 - Done: the app says `hello` and sends `ui_quit` ([notes](app-status.md)).
 - Done: it compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows
   `notice` while `messages.windows` is on ([notes](app-status.md#windows-messages)).
-- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`) and `scripts/engine-task.ps1` copies it.
+- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`), and Setup installs it. Until the installer's
+  pull request 5 the script `scripts/engine-task.ps1` copied it.
 - Done: the first real start of the app by the engine, on the owner's PC
   ([Task 15](app-status.md#task-15-the-first-try-on-a-real-pc) of that plan).
 - Not taken: a test of Windows' own message. It moved to [pull request 4](#what-pull-request-4-takes), with the set-up
@@ -492,7 +494,7 @@ And what the set-up has to know:
   and TV shows. This folder does not exist. Choose another one, or make it first." A login names the computer instead.
 
 Later: pull request 5 takes the page Help. The installer makes both tasks for real, and the row `start_at_sign_in` then
-no longer needs the older name.
+no longer needs the older name. The installer's [pull request 5](installer.md) did both.
 
 ## Known small gaps
 

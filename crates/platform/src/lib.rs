@@ -685,8 +685,8 @@ pub trait Autostart {
     /// The app's any program of the user may start; the engine's needs raised rights, and `Failed` comes without them.
     /// Ok says that the start was accepted, not that the program runs.
     fn run(&self, kind: TaskKind) -> Result<(), RunError>;
-    /// Whether the task `kind` is there and switched on; for the engine's, the older task that the set replaces counts
-    /// too. It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
+    /// Whether the task `kind` is there and switched on; the older task that the set replaces does not count (IN-R25).
+    /// It changes nothing. It may take as long as a few runs of a program, so no thread that must answer calls it.
     /// An error says that it is not known, never that the task is missing.
     /// Def: the desktop app's engine part, task 10. Use: the self-test's `start_at_sign_in`.
     fn state(&self, kind: TaskKind) -> Result<TaskState, String>;

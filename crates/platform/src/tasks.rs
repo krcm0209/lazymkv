@@ -75,7 +75,8 @@ pub struct TaskSet {
 }
 
 impl TaskSet {
-    /// The tasks of the released app, which replace the one that `scripts/engine-task.ps1` makes.
+    /// The tasks of the released app, which replace the engine's task that a developer's script made before the
+    /// installer.
     /// Def: the desktop app's shell, task 5. Use: the same, task 9.
     pub fn release() -> TaskSet {
         TaskSet {
@@ -278,8 +279,8 @@ impl TaskSet {
         format!("the folder {} in Task Scheduler is not lazymkv's own, and it holds something {held}", self.folder)
     }
 
-    /// The names under which the task `kind` may be there: the set's own, then, for the engine's only, the earlier one,
-    /// which starts no app.
+    /// The names under which `start` looks for the task `kind`: the set's own, then, for the engine's only, the
+    /// earlier one, which starts no app.
     fn names(&self, kind: TaskKind) -> impl Iterator<Item = String> {
         let earlier = self.earlier.clone().filter(|_| kind == TaskKind::Engine);
         std::iter::once(self.task(kind)).chain(earlier)
@@ -297,19 +298,18 @@ impl TaskSet {
         Err(RunError::Missing)
     }
 
-    /// How the task `kind` stands: the set's own or, for the engine's, else the earlier one. The one that is there is
-    /// then read, since only its XML says whether it is switched off. Err when that is not known: a task that no lookup
-    /// found is missing only when `look` then says that Task Scheduler answers.
+    /// How the set's own task `kind` stands; the earlier one does not count (IN-R25). The one that is there is then
+    /// read, since only its XML says whether it is switched off. Err when that is not known: a task that the lookup
+    /// did not find is missing only when `look` then says that Task Scheduler answers.
     pub(crate) fn state(&self, kind: TaskKind, call: Call, look: Look) -> Result<TaskState, String> {
-        for task in self.names(kind) {
-            if is_known(call, &task)? {
-                let xml = xml_of(call, &task).map_err(|error| format!("the task {task} could not be read: {error}"))?;
-                let never = kind == TaskKind::Engine && xml.triggers_off.is_empty();
-                return Ok(if xml.off() || never { TaskState::Off } else { TaskState::Ready });
-            }
+        let task = self.task(kind);
+        if !is_known(call, &task)? {
+            let unknown = |error| format!("it is not known whether the task {task} is there: {error}");
+            return look().map(|()| TaskState::Missing).map_err(unknown);
         }
-        let unknown = |error| format!("it is not known whether the task {} is there: {error}", self.task(kind));
-        look().map(|()| TaskState::Missing).map_err(unknown)
+        let xml = xml_of(call, &task).map_err(|error| format!("the task {task} could not be read: {error}"))?;
+        let never = kind == TaskKind::Engine && xml.triggers_off.is_empty();
+        Ok(if xml.off() || never { TaskState::Off } else { TaskState::Ready })
     }
 }
 
@@ -593,8 +593,8 @@ pub struct TaskSpec {
 /// The task `spec` in the XML of Task Scheduler (Microsoft's MS-TSCH, part 2.5, version 1.2, which Windows knows since
 /// Vista). It names UTF-16, since it is handed over as a text of Windows. The order of the elements matters inside a
 /// trigger only, where the schema has a sequence. Both tasks run in the user's own session with the highest rights, on
-/// a battery too and without the usual end after three days. The engine's is the one `scripts/engine-task.ps1`
-/// registers: 30 seconds after sign-in, priority 7, one at a time. The app's has no trigger, priority 5, which is
+/// a battery too and without the usual end after three days. The engine's starts 30 seconds after sign-in, with
+/// priority 7, one at a time. The app's has no trigger, priority 5, which is
 /// normal (Ruling SH-R5), and allows a second instance, which shows the window of the first (Ruling SH-R4). The
 /// descriptor is the one that the registration gets as well. Def: the desktop app's shell, task 5. Use:
 /// `TaskSet::install`.
@@ -1558,23 +1558,31 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_looked_up_by_its_name_and_the_engines_by_the_earlier_one_too() {
+    fn a_task_is_looked_up_by_its_own_name() {
         let engine = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
-        let (own, earlier) = (r"/Query /TN lazymkv\engine", "/Query /TN lazymkv-engine");
+        let own = r"/Query /TN lazymkv\engine";
         let calls = |scheduler: &Scheduler| scheduler.calls.borrow().clone();
 
         let both = holding(&[EARLIER, BOTH[1]], engine.as_bytes());
         assert_eq!(state(&both, TaskKind::Engine), Ok(TaskState::Ready));
         assert_eq!(calls(&both), [own.to_string(), format!("{own} /XML")]);
 
-        let older = holding(&[EARLIER], engine.as_bytes());
-        assert_eq!(state(&older, TaskKind::Engine), Ok(TaskState::Ready));
-        assert_eq!(calls(&older), [own.to_string(), earlier.to_string(), format!("{earlier} /XML")]);
-        assert_eq!(state(&older, TaskKind::App), Ok(TaskState::Missing), "the earlier task starts no app");
-
         let none = Scheduler::default();
         assert_eq!(state(&none, TaskKind::Engine), Ok(TaskState::Missing));
-        assert_eq!(calls(&none), [own, earlier, "look"], "one look, and only after both names");
+        assert_eq!(calls(&none), [own, "look"], "one look, and only after the name");
+    }
+
+    /// IN-R25: with only the older task there, the engine's task is missing, and a start still runs the older one
+    /// (SP-R4).
+    #[test]
+    fn the_earlier_task_does_not_count_and_is_still_started() {
+        let older = holding(&[EARLIER], task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() }).as_bytes());
+        assert_eq!(state(&older, TaskKind::Engine), Ok(TaskState::Missing));
+        assert_eq!(state(&older, TaskKind::App), Ok(TaskState::Missing));
+        assert!(!older.calls.borrow().iter().any(|call| call.contains(EARLIER)), "the older task was asked for");
+        let started = TaskSet::release().start(TaskKind::Engine, &|arguments| older.call(arguments));
+        assert_eq!(started, Ok(()));
+        assert_eq!(older.calls.borrow().last().map(String::as_str), Some("/Run /TN lazymkv-engine"));
     }
 
     /// The app's task has no trigger, since it starts only when asked. The engine's would never start by itself so.
@@ -1689,11 +1697,9 @@ mod tests {
     #[test]
     fn task_scheduler_itself_is_not_asked_about_a_task_that_was_found() {
         let engine = task_xml(&TaskSpec { kind: TaskKind::Engine, ..any() });
-        for name in [BOTH[1], EARLIER] {
-            let found = Scheduler { unanswered: Some("Connect failed"), ..holding(&[name], engine.as_bytes()) };
-            assert_eq!(state(&found, TaskKind::Engine), Ok(TaskState::Ready), "{name}");
-            assert!(!found.calls.borrow().contains(&"look".to_string()), "{name}");
-        }
+        let found = Scheduler { unanswered: Some("Connect failed"), ..holding(&[BOTH[1]], engine.as_bytes()) };
+        assert_eq!(state(&found, TaskKind::Engine), Ok(TaskState::Ready));
+        assert!(!found.calls.borrow().contains(&"look".to_string()));
     }
 
     #[test]

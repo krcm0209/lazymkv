@@ -140,9 +140,10 @@ dir backups
 Set-Content last-version.txt '0.1.0'
 ```
 
-4. Start the older version: `lazymkv-engine.exe` in its own `bin` folder, as in step 3 of the README's "Getting
-   started". A task in Task Scheduler starts the program that it was made for. So with a task, that version's files have
-   to be in that place first, and then `Start-ScheduledTask lazymkv-engine` starts it (`docs/phase2/engine.md`).
+4. Start the older version. If Setup installed lazymkv: remove it, answer "No" to the question about your settings, and
+   run the older version's Setup file. The older version's Setup refuses without step 3 ("lazymkv 0.2.0 was here before.
+   This is 0.1.0, and it may not be able to read your settings."). From the zip: start `lazymkv-engine.exe` in that
+   version's `bin` folder. This way back has not been tried with Setup.
 
 Good to know:
 

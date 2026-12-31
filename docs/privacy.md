@@ -164,7 +164,8 @@ the folder `backups`; the newest three copies stay.
 
 The desktop app keeps its own log in another folder, `C:\ProgramData\lazymkv-app`: when it lost the connection to the
 engine, for example, or could not open its window. The log names no film, no show and no folder. The app also remembers
-its zoom there, and that you have closed its window once. If you remove lazymkv by hand, delete that folder too.
+its zoom there, and that you have closed its window once. The uninstaller deletes it. If you remove lazymkv by hand,
+delete that folder too.
 
 ## MakeMKV
 
@@ -269,16 +270,20 @@ more, and leaves out each part in which it still finds something.
   you only try goes to the same place and is not kept.
 
 lazymkv downloads no program, no update and no model while it runs. It only
-[asks whether there is a new version](#github). Everything it needs is in the release zip, apart from MakeMKV, Java,
+[asks whether there is a new version](#github). Everything it needs is in the release, apart from MakeMKV, Java,
 and the agent program that agent mode uses.
+
+Setup and the uninstaller send nothing and download nothing. Once Setup has started lazymkv, lazymkv does what this
+page says. Setup writes a log in your temporary folder, and so does a removal that you start from Windows' list of apps.
+The log stays on this PC. It can name your account and folders.
 
 ## If you build lazymkv yourself
 
 Building is different from running. Rust's tools download the compiler and the libraries that lazymkv uses, and the
 build downloads two text recognition models from their project's storage, unless you give it copies. The workflow that
-makes the release zip runs on GitHub's machines and also downloads FFmpeg, zlib, MKVToolNix, libbluray and FreeType
-from their own sites. None of this knows anything about your discs. The tests ask no website anything, apart from a few
-that are marked to be run by hand.
+makes the release runs on GitHub's machines and also downloads FFmpeg, zlib, MKVToolNix, libbluray, FreeType and Inno
+Setup from their own sites. None of this knows anything about your discs. The tests ask no website anything, apart from
+a few that are marked to be run by hand.
 
 The developers' tool `lazymkv-dev`, and `lazymkvctl` when you point it at a recording folder, can ask TMDb again for an
 answer that is older than six months. `lazymkv-dev report replay` asks TMDb for all that a report needs. They do so only

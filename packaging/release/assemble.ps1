@@ -1,7 +1,8 @@
-# Assembles lazymkv's Windows release tree, its zip and the release assets (design parts 11.4 and 11.5, P24; notes
-# D1 and calls 6 to 8; Rulings T6-R9 and T6-R11). It follows design part 11.5's steps 2 to 6 and stops before the
-# release itself: release.yml's package job runs it after step 1's build and after its own shell steps have run the
-# release gate (step 3), and only the publish job of a v<version> tag ever makes a draft release of what it writes.
+# Assembles lazymkv's Windows release tree, its zip, its Setup file and the other release assets (design parts 11.4 and
+# 11.5, P24; notes D1 and calls 6 to 8; Rulings T6-R9 and T6-R11). It follows design part 11.5's steps 2 to 6 and stops
+# before the release itself: release.yml's package job runs it after step 1's build and after its own shell steps have
+# run the release gate (step 3), and only the publish job of a v<version> tag ever makes a draft release of what it
+# writes.
 # It calls no bash, since from PowerShell on a Windows runner that name can resolve to the Windows Subsystem for Linux.
 # Before all of the steps below it refuses a manifest that lists sources in mkvtoolnix.library_sources, since it does
 # not attach them yet (MR4-E6).
@@ -34,8 +35,9 @@
 #   6. The signing step, empty for now (design part 11.6): the release is unsigned (P15).
 #   7. Holds the whole tree to tree.ps1's list (Get-ReleaseProblem): a file that is missing, or anything that no
 #      release ships, fails the script. Then zips the tree with 7-Zip into lazymkv-<version>-windows-x64.zip (call 7),
-#      has the tree's lazymkvctl export-models write the two model files, each checked against the manifest's SHA-256,
-#      copies the other assets and writes SHA256SUMS over every file.
+#      has packaging/installer/build.ps1 make lazymkv-<version>-setup.exe from the same tree (the installer design, part
+#      4.2), has the tree's lazymkvctl export-models write the two model files, each checked against the manifest's
+#      SHA-256, copies the other assets and writes SHA256SUMS over every file.
 #
 # <version> is the lazymkv-engine package's version from cargo metadata, the workspace version. -Bin holds the five
 # release programs (target\release), -Ffmpeg the downloaded artifact ffmpeg-windows-x64, -MenuLaunch the folder that
@@ -45,11 +47,11 @@
 # name from another build, and it is never read: a build together with other packages can change the launcher's bytes,
 # so it would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied;
 # the ninth notice, the mingw-w64 runtime's, is only compared, and FFmpeg's copy is shipped. Its test programs and lists
-# never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven files of the artifact
-# lazymkv-release-dry-run. The tree, the downloads and the unpacked archives go to the folder "<Out>-work" beside it,
-# which must not exist. Where bytes matter, a native program writes its output to a file through cmd.exe and the script
-# reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native output and changes its
-# line ends.
+# never enter the tree. -Out must not exist or be empty; it ends holding exactly the twelve files of the artifact
+# lazymkv-release-dry-run. The tree, the downloads, the unpacked archives and the copy of Inno Setup go to the folder
+# "<Out>-work" beside it, which must not exist. Where bytes matter, a native program writes its output to a file through
+# cmd.exe and the script reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native
+# output and changes its line ends.
 #
 # PowerShell 7 on the hosted Windows runner only; it needs curl.exe, 7z and cargo on PATH.
 # Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -MenuLaunch <dir> -MenuRuntime <dir>
@@ -403,17 +405,20 @@ if ($headings -ne $bundledTexts.Count) { $problems += "$headings bundled heading
 if ($problems.Count -ne 0) { throw "lazymkvctl licenses from the tree: $($problems -join '; ')" }
 Write-Host "call 8: the crate notices printed once, $headings bundled headings, none for the three repository texts"
 
-# Step 6: the signing step (design part 11.6).
+# Step 6: the signing step (design part 11.6). Once there is a certificate, the tree's programs are signed here, before
+# the zip and the Setup file take them in. Setup and its uninstaller are signed while build.ps1 makes them, by Inno
+# Setup's SignTool (the installer design, part 4.2).
 Write-Host 'signing: the release is unsigned (P15)'
 
-# Step 7: the check of the whole tree, the zip, the model files, the other assets and SHA256SUMS. Nothing is written
-# into the tree after the check.
+# Step 7: the check of the whole tree, the zip, the Setup file, the model files, the other assets and SHA256SUMS.
+# Nothing is written into the tree after the check.
 $problem = Get-ReleaseProblem $tree $libblurayVersion
 if ($problem -ne '') { throw $problem }
 $zipName = "lazymkv-$version-windows-x64.zip"
 $zip = Join-Path $Out $zipName
 & 7z a -tzip $zip $tree -y
 if ($LASTEXITCODE -ne 0) { throw "7z could not write $zip (exit $LASTEXITCODE)" }
+& (Join-Path $PSScriptRoot '..\installer\build.ps1') -Tree $tree -Version $version -Out $Out -Work $work
 & (Join-Path $treeBin 'lazymkvctl.exe') export-models $Out
 if ($LASTEXITCODE -ne 0) { throw "lazymkvctl export-models exited $LASTEXITCODE" }
 foreach ($model in @('text-detection.onnx', 'text-recognition.onnx')) {
@@ -427,13 +432,13 @@ foreach ($source in $sources) {
 Copy-Bytes (Join-Path $Ffmpeg 'ffmpeg-build-settings.txt') (Join-Path $Out 'ffmpeg-build-settings.txt')
 Copy-Bytes $modelsText (Join-Path $Out 'ocrs-models.txt')
 
-[string[]]$wanted = @($zipName) + @($sources | ForEach-Object { $_.Name }) +
+[string[]]$wanted = @($zipName, "lazymkv-$version-setup.exe") + @($sources | ForEach-Object { $_.Name }) +
     @('ffmpeg-build-settings.txt', 'text-detection.onnx', 'text-recognition.onnx', 'ocrs-models.txt')
 [string[]]$names = @(Get-ChildItem -LiteralPath $Out -Force | ForEach-Object { $_.Name })
 [Array]::Sort($names, [StringComparer]::Ordinal)
 [Array]::Sort($wanted, [StringComparer]::Ordinal)
 if (($names -join '|') -ne ($wanted -join '|')) {
-    throw "$Out holds '$($names -join ', ')', not the ten assets '$($wanted -join ', ')'"
+    throw "$Out holds '$($names -join ', ')', not the eleven assets '$($wanted -join ', ')'"
 }
 $sums = ''
 foreach ($name in $names) {

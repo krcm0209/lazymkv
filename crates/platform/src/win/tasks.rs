@@ -564,12 +564,13 @@ pub(crate) mod tests {
         assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(TaskState::Off), "{}", trial.content("engine").1);
     }
 
+    /// IN-R25: a removal of the installer's own task has to show, whatever an old script left.
     #[test]
-    fn an_older_task_counts() {
+    fn an_older_task_does_not_count() {
         let trial = Trial::protected();
         trial.make_earlier();
-        assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(TaskState::Ready));
-        assert_eq!(trial.tasks.state(TaskKind::App), Ok(TaskState::Missing), "it starts no app");
+        assert_eq!(trial.tasks.state(TaskKind::Engine), Ok(TaskState::Missing));
+        assert_eq!(trial.tasks.state(TaskKind::App), Ok(TaskState::Missing));
     }
 
     /// Neither the tasks nor their folder in Task Scheduler are there, and Task Scheduler itself says that it answers.

@@ -43,7 +43,7 @@ body:
     attributes:
       label: Which lazymkv is it?
       description: You can leave this out if you attach a report, which says it.
-      placeholder: The name of the zip, or the commit you built
+      placeholder: The name of the Setup file or the zip, or the commit you built
   - type: textarea
     id: more
     attributes:
