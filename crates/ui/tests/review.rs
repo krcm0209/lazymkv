@@ -129,6 +129,36 @@ impl Opened {
         draw(&mut self.cx);
     }
 
+    /// The boxes of the text fields, each with the place of its focus ring, from the top to the bottom. The kit's own
+    /// field is only the line of text in it.
+    fn fields(&mut self) -> Vec<Edges> {
+        let (on_page, field_box) = (ElementId::from("review"), ElementId::from("box"));
+        let mut all = self.cx.update(|window, _| window.elements());
+        all.retain(|one| one.path().contains(&on_page) && one.path().last() == Some(&field_box));
+        all.iter().map(|one| edges(one.bounds())).collect()
+    }
+
+    /// The box of the text field that has the focus, which is the one with the ring.
+    fn field_at_focus(&mut self) -> Edges {
+        let ring = hsla(look(None).palette.ring);
+        let rings: Vec<Edges> = self.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let rings = window.painted_quads().into_iter().filter(|quad| quad.border_color == ring);
+            let place = rings.map(|quad| {
+                let bounds = quad.bounds;
+                [bounds.left().0, bounds.top().0, bounds.right().0, bounds.bottom().0].map(|edge| edge / scale)
+            });
+            place.collect()
+        });
+        let fields = self.fields();
+        let is_at = |ring: &Edges, field: &Edges| ring.iter().zip(field).all(|(one, other)| (one - other).abs() <= 1.0);
+        let mut found = fields.iter().filter(|field| rings.iter().any(|ring| is_at(ring, field)));
+        match (found.next(), found.next()) {
+            (Some(field), None) => *field,
+            _ => panic!("not one field with a ring that is seen: the fields {fields:?}, the rings {rings:?}"),
+        }
+    }
+
     fn focus(&mut self) -> Part {
         has_focus(&mut self.cx)
     }
@@ -443,7 +473,10 @@ fn every_state_fits_every_width(cx: &mut TestAppContext) {
                     assert!(is_in(letters, place), "{at}: {text:?} in {control:?}");
                 }
             }
-            boxes.extend(opened.cx.debug_bounds("field-box").map(edges));
+            let fields = opened.fields();
+            let expected = expected.iter().filter(|part| part[0] == "TextInput").count();
+            assert_eq!(fields.len(), expected, "{at}: {fields:?}");
+            boxes.extend(fields);
             for (index, &place) in boxes.iter().enumerate() {
                 assert!(place[0] >= 0.0 && place[2] <= width, "{at}: {place:?}");
                 let other = boxes[index + 1..].iter().find(|other| overlap(place, **other));
@@ -901,13 +934,17 @@ fn enter_that_is_held_searches_once(cx: &mut TestAppContext) {
     let search = Did::Pressed { page: played.page().number, press: Press::Search };
     // The first repeat is that of a key that was pressed down somewhere else.
     for time in ["first", "second"] {
-        played.window.cx.update(|window, cx| {
-            for is_held in [true, false, true, true] {
-                window.key_down("enter", is_held, cx);
-            }
-            window.key_up("enter", cx);
+        // How many searches each of them led to. In the app each key is an update of its own as well, at whose end the
+        // page hears of what the field told.
+        let searches = [true, false, true, true].map(|is_held| {
+            played.window.cx.update(|window, cx| window.key_down("enter", is_held, cx));
+            let told = played.window.told.did.take();
+            assert!(told.iter().all(|did| *did == search), "the {time} time: something else than a search");
+            told.len()
         });
-        assert!(played.window.told.did.take() == [search.clone()], "the {time} time");
+        played.window.cx.update(|window, cx| window.key_up("enter", cx));
+        assert_eq!(searches, [0, 1, 0, 0], "the {time} time");
+        assert!(played.window.told.did.borrow().is_empty(), "the {time} time: the key goes up");
     }
 }
 
@@ -1006,6 +1043,35 @@ fn in_a_narrow_window_a_new_question_begins_at_its_sign(cx: &mut TestAppContext)
     let [page, sign, carpet] = ["page", "sign", "carpet"].map(|name| part(&mut opened.cx, name));
     assert!(f32::from(carpet.bottom() - page.bottom()).abs() <= 1.0, "{carpet:?} in {page:?}");
     assert!(sign.top() - page.top() > px(7.0), "{sign:?} in {page:?}");
+}
+
+/// The page is hardly longer than the window, so the button that was pressed is seen from the page's top. The notice
+/// moves it out of view, and the page goes to the sign all the same.
+#[gpui_kit::test]
+fn a_notice_begins_at_the_sign_where_the_page_nearly_fits(cx: &mut TestAppContext) {
+    start(cx);
+    let page = state("which_folder");
+    let next = |opened: &mut Opened| {
+        let found = opened.controls().into_iter().find(|control| control.label() == Some(text::BUTTON_NEXT));
+        found.expect("the button that goes on").bounds()
+    };
+    // From the window's top to the lower edge of that button, while all of the page is seen.
+    let height = f32::from(next(&mut Opened::at(cx, (640.0, 3000.0), 100, page.clone())).bottom());
+    let mut opened = Opened::at(cx, (640.0, height + 10.0), 100, page.clone());
+    while opened.at_focus().1 != text::BUTTON_NEXT {
+        press(&mut opened.cx, "tab");
+    }
+    press(&mut opened.cx, "home");
+    assert!(opened.is_at_the_top());
+    let button = next(&mut opened);
+    assert!(is_in_page(&mut opened.cx, button), "{button:?}");
+    press(&mut opened.cx, "enter");
+    // Many lines, so that the page is long enough to have the sign at its top.
+    let notice = Some(Notice { text: "The kettle is still on. ".repeat(30), again: true });
+    opened.shows(Some(ReviewPage { notice, ..page }));
+    let above = part(&mut opened.cx, "sign").top() - part(&mut opened.cx, "page").top();
+    assert!((f32::from(above) - 6.0).abs() <= 1.0, "{above:?}");
+    assert_eq!(opened.at_focus().1, text::BUTTON_NEXT);
 }
 
 /// The page about a disc is a part of what waits for the user, and has no button of its own in the bar (RP-R2).
@@ -1155,20 +1221,18 @@ fn a_disc_with_thirty_tracks_can_be_walked_through(cx: &mut TestAppContext) {
             press(&mut opened.cx, "tab");
             let (role, at) = opened.at_focus();
             assert_eq!(at, expected, "{name}");
-            let bounds = if role == "TextInput" {
-                part(&mut opened.cx, "field-box")
+            let place = if role == "TextInput" {
+                opened.field_at_focus()
             } else {
                 let of_role = |role| opened.cx.update(|window, _| window.find_all_by_role(role));
                 let mut all = [Role::Button, Role::RadioButton].map(of_role).into_iter().flatten();
                 let focused = all.find(|control| control.focused() == Some(true));
-                focused.unwrap_or_else(|| panic!("{name}: {expected} is no control")).bounds()
+                edges(focused.unwrap_or_else(|| panic!("{name}: {expected} is no control")).bounds())
             };
             // An answer with much to say can be higher than this window. Its beginning is seen then.
-            let page = part(&mut opened.cx, "page");
-            let fits = bounds.size.height <= page.size.height;
-            let begins = bounds.top() >= page.top() - px(1.0) && bounds.top() < page.bottom();
-            let is_seen = if fits { is_in_page(&mut opened.cx, bounds) } else { begins };
-            assert!(is_seen, "{name}: {expected} at {bounds:?}");
+            let [_, top, _, bottom] = edges(part(&mut opened.cx, "page"));
+            let end = if place[3] - place[1] <= bottom - top { place[3] } else { place[1] };
+            assert!(place[1] >= top - 1.0 && end <= bottom + 1.0, "{name}: {expected} at {place:?}");
         }
         assert!(opened.told.did.borrow().is_empty(), "{name}");
     }
