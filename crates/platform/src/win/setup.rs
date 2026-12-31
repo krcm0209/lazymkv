@@ -39,6 +39,7 @@ use super::{
 };
 use crate::security::AppNames;
 use crate::setup::{running_among, AccountName, HeldFolder, Running, SetupPc, TaskThere, WindowsKind};
+use crate::shares::drive_letter;
 use crate::tasks::{run_as_user, TaskSet};
 use crate::{native_user_starter, Host, RunError, TaskKind, UserSpawn};
 
@@ -127,13 +128,16 @@ impl SetupPc for ThisPc {
     }
 
     /// `menu-remove` finds the folder by the same variable: it gets this program's own, or under Administrator
-    /// protection the user's (`user_start::start_lowered`).
+    /// protection the user's (`user_start::start_lowered`). The user's counts only when it begins with a drive letter,
+    /// since a raised program looks there, and that is never to be a network path.
     fn user_folder(&self) -> Option<PathBuf> {
         const LOCAL: &str = "LOCALAPPDATA";
         let local = if real_user_sid().ok()? == own_token().ok()?.user_sid {
             PathBuf::from(std::env::var_os(LOCAL)?)
         } else {
-            user_variables()?.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(LOCAL))?.1.into()
+            let (_, value) = user_variables()?.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(LOCAL))?;
+            drive_letter(&value)?;
+            value.into()
         };
         local.is_absolute().then(|| local.join("lazymkv"))
     }

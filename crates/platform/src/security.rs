@@ -176,15 +176,16 @@ pub fn user_behind<'a>(own: &'a TokenFacts, linked: Option<&'a TokenFacts>) -> &
 }
 
 /// The verdict on a process the start of SC-2 relies on, the desktop shell's or the new one: `NotTheUser` when its
-/// token's user is not `own_user_sid` or its session is not `own_session`, then `Raised` when its token is elevated.
+/// token's user is not `user_sid`, the SID of the user behind this process (`win::real_user_sid`), or its session is
+/// not `own_session`, then `Raised` when its token is elevated.
 /// Only `user_sid` and `elevated` are read of the facts. Def: the engine step's task 3. Use: `win::user_start`.
 pub fn lowered_verdict(
     peer: &TokenFacts,
     peer_session: u32,
-    own_user_sid: &str,
+    user_sid: &str,
     own_session: u32,
 ) -> Result<(), UserStartError> {
-    if peer.user_sid != own_user_sid || peer_session != own_session {
+    if peer.user_sid != user_sid || peer_session != own_session {
         Err(UserStartError::NotTheUser)
     } else if peer.elevated {
         Err(UserStartError::Raised)

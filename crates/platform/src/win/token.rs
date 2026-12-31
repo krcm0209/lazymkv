@@ -513,10 +513,14 @@ mod tests {
             panic!("Windows gave no name for the own SID");
         };
         let own = own.rsplit('\\').next().unwrap();
-        assert!(account_names().iter().any(|name| name == own), "the own account's name is not among them");
+        let names = account_names();
+        assert!(names.iter().any(|name| name == own), "the own account's name is not among them");
+        assert_eq!(names.len(), 1, "without the protection there is one name");
     }
 
-    /// AP-R1, where Administrator protection is off, as in CI. A failure does not print the SIDs.
+    /// AP-R1, where Administrator protection is off, as in CI. A failure does not print the SIDs. GitHub's PCs have a
+    /// token that is not split (docs/phase2/engine.md), so the test takes the short way there. The way over the linked
+    /// token, which an ordinary PC with UAC takes, is tried only at a real PC.
     #[test]
     fn the_user_of_a_process_without_the_protection_is_its_own() {
         assert!(real_user_sid().unwrap() == own_token().unwrap().user_sid, "another account than the process's own");

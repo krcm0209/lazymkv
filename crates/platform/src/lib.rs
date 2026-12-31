@@ -283,8 +283,8 @@ pub struct UserSpawn {
 pub enum UserStartError {
     /// No desktop shell runs, so there is no logged-on user to start the program as.
     NoDesktop,
-    /// The desktop shell's process is of another user or another session than the engine's, or the engine may not open
-    /// it.
+    /// The desktop shell's process is of another user than the one behind the engine, or of another session than the
+    /// engine's, or the engine may not open it.
     NotTheUser,
     /// The desktop shell's process has raised rights.
     Raised,
@@ -730,7 +730,8 @@ pub trait Host: Send + Sync {
     /// Copies MakeMKV's key to where MakeMKV looks when lazymkv runs it, if that is not where the user's own MakeMKV
     /// keeps it: with Windows' Administrator protection on, lazymkv runs as a hidden account. It is called before each
     /// run of MakeMKV, since the user may have typed a new key. Ok also when there is nothing to copy. An error is the
-    /// bare reason, without the key, which the caller shows to the user. Ok here, for a host that has one account.
+    /// bare reason, without the key. Only the self-test shows it; the call before a run ignores it, since MakeMKV's own
+    /// message says what is missing. Ok here, for a host that has one account.
     /// Def: Administrator protection, task 5. Use: `lazymkv_tools::makemkv`, the self-test's MakeMKV check.
     fn bring_makemkv_key(&self) -> Result<(), String> {
         Ok(())

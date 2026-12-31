@@ -527,6 +527,12 @@ mod tests {
         }
     }
 
+    /// AP-R10, where Administrator protection is off, as in CI: there is nothing to copy. A failure prints no key.
+    #[test]
+    fn without_the_protection_there_is_no_key_to_bring() {
+        assert!(WinHost::new().bring_makemkv_key().is_ok(), "bringing MakeMKV's key failed");
+    }
+
     /// `local_time`'s text back into its fields.
     fn fields(text: &str) -> SYSTEMTIME {
         let at = |from: usize, to: usize| text[from..to].parse::<u16>().unwrap();
