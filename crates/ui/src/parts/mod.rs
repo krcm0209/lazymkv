@@ -35,6 +35,7 @@ pub(crate) use button::{RING, button_row};
 pub use card::{card, paragraph};
 pub use carpet::carpet;
 pub use entry::entry;
+pub(crate) use field::typing;
 pub use field::{field, new_field};
 pub(crate) use focused::can_have_focus;
 pub use live::Live;

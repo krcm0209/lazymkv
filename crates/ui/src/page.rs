@@ -24,7 +24,7 @@ use crate::demo::Trial;
 use crate::in_view::InView;
 use crate::parts::{
     ButtonKind, GLOW_REACH, Live, Picture, RING, SCROLLBAR, Scrollbar, bar, button, button_row, can_have_focus, card,
-    carpet, checks, entry, paragraph, running, sign, steps, ticket, waiting_button,
+    carpet, checks, entry, paragraph, running, sign, steps, ticket, typing, waiting_button,
 };
 use crate::skin::{Skin, TEXT_FONT, color, rem};
 
@@ -93,10 +93,12 @@ impl MainPage {
     ) -> Self {
         let this_window = window.window_handle();
         // A key that nothing else took, also while nothing has the focus. Much of a page is text without a control, so
-        // with a large text size the keyboard could not reach it otherwise. A later control that takes one of these
-        // keys, such as a list, must stop it itself (`cx.stop_propagation()`), or the page scrolls too.
+        // with a large text size the keyboard could not reach it otherwise. A control that takes one of these keys, as
+        // the answers of a question do, stops it itself (`cx.stop_propagation()`), or the page would scroll too. What
+        // is typed into a text field cannot be told by that, since the kit's field lets some of these keys through. The
+        // space bar is none of the page's keys: it presses the button that has the focus.
         let scroll_keys = cx.observe_keystrokes(move |page, event, window, cx| {
-            let free = event.action.is_none() && !event.keystroke.modifiers.modified();
+            let free = event.action.is_none() && !event.keystroke.modifiers.modified() && !typing(event);
             if free && window.window_handle() == this_window {
                 page.scroll_by_key(&event.keystroke.key, window.rem_size(), cx);
             }
