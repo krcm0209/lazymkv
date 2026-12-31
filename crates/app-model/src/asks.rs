@@ -11,6 +11,7 @@ use lazymkv_core::record::job_id_shaped;
 use serde_json::{json, Value};
 
 use crate::checks::room;
+use crate::incoming::Refused;
 use crate::pipe::Ids;
 use crate::status::{Press, PressedDisc};
 use crate::words::{self, filled, with_detail};
@@ -139,10 +140,10 @@ impl Asks {
     }
 
     /// The engine answered the request `id`: Err is why it refused. A number that is not of here changes nothing.
-    pub fn answered(&mut self, id: u64, result: Result<Value, String>) -> Vec<Do> {
+    pub fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Vec<Do> {
         let Some(Sent { press, then_ask }) = self.sent.remove(&id) else { return Vec::new() };
         self.pending.remove(&press);
-        match (result, then_ask, press) {
+        match (result.map_err(|refused| refused.message), then_ask, press) {
             (Err(reason), ..) if reason.trim().is_empty() => vec![Do::Tell(words::REFUSED.into())],
             (Err(reason), ..) => vec![Do::Tell(with_detail(words::REFUSED, &reason))],
             // The question takes over the number of its request, which is done.
@@ -245,7 +246,7 @@ mod tests {
         }
 
         fn refused(&mut self, id: u64, reason: &str) -> Vec<Do> {
-            self.asks.answered(id, Err(reason.into()))
+            self.asks.answered(id, Err(Refused { message: reason.into(), code: None, about: None }))
         }
 
         fn pending(&self) -> Vec<Press> {

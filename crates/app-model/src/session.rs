@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::asks::{Asks, Do};
 use crate::icon::tray_view;
-use crate::incoming::Incoming;
+use crate::incoming::{Incoming, Refused};
 use crate::link::{Heard, Link, LinkCommand, LinkEvent, Linker};
 use crate::messages::{Messages, WAIT_MS};
 use crate::picture::{asks, Picture};
@@ -288,9 +288,9 @@ impl Session {
         commands
     }
 
-    fn answered(&mut self, id: u64, result: Result<Value, String>, now_unix: u64) -> Vec<Command> {
+    fn answered(&mut self, id: u64, result: Result<Value, Refused>, now_unix: u64) -> Vec<Command> {
         if self.restart == Some(id) {
-            return self.link(LinkEvent::RestartAnswer(result.map(|_| ())), now_unix);
+            return self.link(LinkEvent::RestartAnswer(result.map(|_| ()).map_err(|refused| refused.message)), now_unix);
         }
         let asked = self.asks.answered(id, result);
         self.for_page(asked)
@@ -640,7 +640,8 @@ mod tests {
     }
 
     fn answer(id: u64, result: Result<Value, &str>) -> Incoming {
-        Incoming::Answer { id, result: result.map_err(str::to_string) }
+        let refused = |message: &str| Refused { message: message.to_string(), code: None, about: None };
+        Incoming::Answer { id, result: result.map_err(refused) }
     }
 
     /// The number of a request and what the engine reads in it.
