@@ -1,4 +1,4 @@
-//! The ways of running a tool that the drivers of mkvmerge, ffprobe and ffmpeg share (design part 5.3): below normal
+//! The ways of running a tool that the drivers of ffprobe and ffmpeg share (design part 5.3): below normal
 //! priority and recorded, with the pause of S56 after a kill; under a time limit, or for as long as the work moves on.
 //! And what a finished run's errors say of a read that stopped early (FM-R9).
 
@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+pub use lazymkv_core::ffmpeg_log::mark_and_text;
 use lazymkv_core::ipc::CANCELLED;
 use lazymkv_platform::{seconds_text, Spawn};
 
@@ -128,28 +129,6 @@ const CUT_SHORT: [&str; 3] = ["Read error", "Error during demuxing", "File ended
 /// What `cut_short` gives when the errors of the run are not there to be read.
 const NO_RECORD: &str = "the record of its errors cannot be read";
 
-/// The level marks of FFmpeg's programs, all that `-loglevel` knows.
-const LEVELS: [&str; 9] = ["quiet", "panic", "fatal", "error", "warning", "info", "verbose", "debug", "trace"];
-
-/// A line that a program of FFmpeg's wrote to standard error, as its level mark and the text behind it:
-/// `[in#0/matroska,webm @ 0x77] [error] Read error` is `error` and `Read error`. The parts that wrote the line come
-/// first, each with its address, which has no `0x` on Windows. Only a mark right behind them is one, so a mark within
-/// a track's name is text. A program run without `level+` marks no line: None, and the text behind the parts.
-/// Def: FM-3. Use: FM-3, FM-4, FM-5, FM-7.
-pub fn mark_and_text(line: &str) -> (Option<&str>, &str) {
-    let mut text = line;
-    while let Some((bracket, rest)) = text.strip_prefix('[').and_then(|text| text.split_once("] ")) {
-        if LEVELS.contains(&bracket) {
-            return (Some(bracket), rest);
-        }
-        if !bracket.contains(" @ ") {
-            break;
-        }
-        text = rest;
-    }
-    (None, text)
-}
-
 /// What `<out>.stderr` says of a read that stopped early, the first of `CUT_SHORT` in it; None when it holds none of
 /// them (FM-R9). `ffprobe` and `ffmpeg` end with exit code 0 after such a read. `ffmpeg` writes one of the texts for
 /// every read error; `ffprobe` writes `Read error` for one kind only, EIO, and stops without a word for every other. So
@@ -165,16 +144,36 @@ pub fn cut_short(out: &Path) -> Option<&'static str> {
 /// `[panic]`, or one without a mark, as `ffprobe -v error` writes them. At `level+verbose` FFmpeg also prints the names
 /// of tracks and chapters, marked `[info]`. Def: FM-4. Use: FM-3, FM-4.
 pub(crate) fn cut_short_in(line: &str) -> Option<&'static str> {
-    let (mark, text) = mark_and_text(line);
-    if !matches!(mark, None | Some("error" | "fatal" | "panic")) {
-        return None;
-    }
+    let text = error_in(line)?;
     CUT_SHORT.into_iter().find(|seen| text.contains(seen))
+}
+
+/// The text of a line of errors that is marked `[error]`, `[fatal]` or `[panic]`, or not marked; None for any other.
+pub(crate) fn error_in(line: &str) -> Option<&str> {
+    let (mark, text) = mark_and_text(line);
+    matches!(mark, None | Some("error" | "fatal" | "panic")).then_some(text)
+}
+
+/// What `ffmpeg` says of a place in the rip that it cannot read. It goes on behind it and ends with exit code 0
+/// (FM-R16), so for `cut_short` it is none of the texts. Def: FM-13. Use: FM-13.
+pub const HOLE: &str = "invalid as first byte of an EBML number";
+
+/// Whether `ffmpeg` met a hole in the rip, by the text of a copy's `<out>.stderr`. Only an error counts, as in
+/// `cut_short_in`: the name of a track stands in a line marked `[info]` there. Def: FM-13. Use: FM-13.
+pub fn met_a_hole(stderr: &str) -> bool {
+    stderr.lines().filter_map(error_in).any(|text| text.contains(HOLE))
+}
+
+/// Whether `<out>.stderr` holds an error with any text. A record that is missing or cannot be read holds none that is
+/// known. Def: FM-13. Use: FM-13.
+pub(crate) fn said_an_error(out: &Path) -> bool {
+    let error = |line: &str| error_in(line).filter(|text| !text.trim().is_empty()).map(|_| "an error");
+    first_said(out, error).is_ok_and(|said| said.is_some())
 }
 
 /// What `said_in` gives for the first line of `<out>.stderr` for which it gives anything; None when it gives nothing
 /// for any line. `Err` when the record is missing or cannot be read, which says nothing of what it held. Def: FM-4.
-/// Use: FM-3, FM-4.
+/// Use: FM-3, FM-4, FM-13.
 pub(crate) fn first_said(
     out: &Path,
     said_in: impl Fn(&str) -> Option<&'static str>,
@@ -209,28 +208,6 @@ mod tests {
     use super::*;
     use crate::testutil::temp_dir;
 
-    #[test]
-    fn a_line_is_split_into_its_mark_and_its_text() {
-        for (line, mark, text) in [
-            ("[info]   Metadata:", Some("info"), "  Metadata:"),
-            ("[in#0/matroska,webm @ 0x7715014000] [error] Read error", Some("error"), "Read error"),
-            ("[in#0/matroska,webm @ 0000020c3f0a5b40] [warning] odd", Some("warning"), "odd"),
-            ("[vist#0:0/h264 @ 0x7715014000] [dec:h264 @ 0x7715014a00] [fatal] odd", Some("fatal"), "odd"),
-            ("[info]     title           : [error] odd", Some("info"), "    title           : [error] odd"),
-            ("[verbose] [error] odd", Some("verbose"), "[error] odd"),
-            // Without `level+` no line has a mark; what stands in the text is not one.
-            ("[matroska,webm @ 0x77c3038000] Read error", None, "Read error"),
-            ("Read error", None, "Read error"),
-            ("odd [error] odd", None, "odd [error] odd"),
-            ("[made up] [error] odd", None, "[made up] [error] odd"),
-            ("[verbose] ", Some("verbose"), ""),
-            ("[", None, "["),
-            ("", None, ""),
-        ] {
-            assert_eq!(mark_and_text(line), (mark, text), "{line}");
-        }
-    }
-
     /// A missing record is told apart from one in which no line says anything.
     #[test]
     fn the_first_line_that_says_something_is_found() {
@@ -247,6 +224,18 @@ mod tests {
             std::fs::write(with_suffix(&out, ".stderr"), record).unwrap();
             assert_eq!(first_said(&out, rule).unwrap(), said, "{}", String::from_utf8_lossy(record));
         }
+    }
+
+    /// A hole is told of by an error, whichever its level. A track may have the same text for its name.
+    #[test]
+    fn a_hole_is_an_error_with_its_text() {
+        let line = |mark: &str| format!("[matroska,webm @ 0x1] {mark}0x00 at pos 9 (0x9) {HOLE}\n");
+        for (mark, hole) in [("[error] ", true), ("[fatal] ", true), ("[panic] ", true), ("", true),
+            ("[warning] ", false), ("[info] ", false), ("[verbose] ", false)] {
+            assert_eq!(met_a_hole(&format!("[verbose] odd\n{}[verbose] odd\n", line(mark))), hole, "{mark}");
+        }
+        assert!(!met_a_hole("") && !met_a_hole("[error] Read error\n"));
+        assert_eq!(cut_short_in(&line("[error] ")), None, "the read went on behind it");
     }
 
     #[test]

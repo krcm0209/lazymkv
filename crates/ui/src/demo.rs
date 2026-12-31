@@ -11,12 +11,12 @@ use gpui_kit::base::Button;
 use gpui_kit::{App, Context, Div, Global, ParentElement as _, Stateful, Task, WeakEntity, Window};
 use lazymkv_app_model::link::LinkEvent;
 use lazymkv_app_model::pipe::PipeEvent;
-use lazymkv_app_model::samples::{copying_at, samples};
-use lazymkv_app_model::session::{Command, Event};
+use lazymkv_app_model::samples::{NOW, SampleClock, copying_at, samples};
+use lazymkv_app_model::session::{Command, Event, Session};
 use lazymkv_app_model::status::Status;
 use lazymkv_app_model::words::trial;
 use lazymkv_platform::security::AppNames;
-use lazymkv_platform::{TaskKind, TaskSet, TrayIcon};
+use lazymkv_platform::{TaskKind, TaskSet, TrayIcon, TrayView};
 
 use crate::MainPage;
 use crate::parts::{ButtonKind, button, button_row, card, paragraph};
@@ -134,6 +134,16 @@ impl Connection {
     pub fn status(&self) -> Status {
         let (_, status) = samples().remove(0);
         status
+    }
+
+    /// What a session says before anything happened. "Next icon" changes its picture.
+    pub fn tray(&self) -> TrayView {
+        Session::new().tray(&SampleClock, NOW)
+    }
+
+    /// No message of the trial's is about a job.
+    pub fn key_of(&self, _job: &str) -> Option<String> {
+        None
     }
 
     /// Leaves `page` as the card has it.
@@ -301,6 +311,12 @@ mod tests {
             assert_eq!(connection.on(event), []);
         }
         assert_eq!(connection.on(Event::Close), [Command::End]);
+    }
+
+    #[test]
+    fn the_trials_icon_is_ready_at_first() {
+        let first = Connection::new(|_| ()).tray();
+        assert_eq!((first.icon, first.lines), (TrayIcon::Ready, Vec::new()));
     }
 
     #[test]

@@ -43,8 +43,9 @@ pub fn group_of(row: &str) -> Option<Group> {
         "staging_root" | "tuning_root" | "movies_root" | "tv_root" => Some(Group::Folders),
         "tmdb_token" => Some(Group::MovieNames),
         "ha_webhook_url" | "webhook_url" => Some(Group::Messages),
-        "mkvmerge" | "ffprobe" | "ffmpeg" | "menu_runtime" | "menu_launcher" | "menu_access" | "menu_java"
-        | "start_at_sign_in" => Some(Group::Parts),
+        "ffprobe" | "ffmpeg" | "menu_runtime" | "menu_launcher" | "menu_access" | "menu_java" | "start_at_sign_in" => {
+            Some(Group::Parts)
+        }
         _ => None,
     }
 }

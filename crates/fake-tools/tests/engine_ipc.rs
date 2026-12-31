@@ -12,7 +12,7 @@ use common::{end_hangs_after_10_s, file_with_both_subtitles, file_with_one_subti
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
 use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
-use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, WaitReason};
+use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, Tool, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::plan::tv::{AssignedEpisode, SeasonSession};
@@ -305,7 +305,7 @@ fn settings_set_of_one_tool_path_keeps_the_others() {
     let java = h.tools().join("another-java").display().to_string();
     let result = c.ok("settings_set", json!({"tool_paths": {"java": java}}));
     assert_eq!(result["tool_paths"]["java"], json!(java));
-    for tool in ["makemkvcon", "mkvmerge", "ffprobe", "ffmpeg"] {
+    for tool in ["makemkvcon", "ffprobe", "ffmpeg"] {
         assert_eq!(result["tool_paths"][tool], before["tool_paths"][tool], "{tool}");
         assert!(before["tool_paths"][tool].is_string(), "{tool}");
     }
@@ -762,13 +762,13 @@ fn retry_with_the_library_still_unreachable_feeds_nothing() {
     assert!(h.transitions(&id).iter().any(|t| t.event == Some(Event::ShareBack)));
 }
 
-/// Review round 1, V8 (spec 10.2, S81): a job that waits for mkvmerge before its scan stays while a retry still finds
-/// none, and scans once a retry finds it.
+/// Review round 1, V8, and FM-11 (spec 10.2, S81): a job that waits for ffprobe before its scan stays while a retry
+/// still finds none, and scans once a retry finds it.
 #[test]
-fn a_job_waiting_for_mkvmerge_scans_once_a_retry_finds_it() {
+fn a_job_waiting_for_ffprobe_scans_once_a_retry_finds_it() {
     let h = stand_in(&["movie-direct"], settings());
     let stored: Value = serde_json::from_slice(&fs::read(h.data().join("settings.json")).unwrap()).unwrap();
-    let tool = std::path::PathBuf::from(stored["tool_paths"]["mkvmerge"].as_str().unwrap());
+    let tool = std::path::PathBuf::from(stored["tool_paths"]["ffprobe"].as_str().unwrap());
     let aside = tool.with_extension("aside");
     let mut c = Client::open(&h);
     c.snapshot();
@@ -785,6 +785,72 @@ fn a_job_waiting_for_mkvmerge_scans_once_a_retry_finds_it() {
     c.until_state(Some(&id), "Scanned");
     assert!(h.transitions(&id).iter().any(|t| matches!(t.event, Some(Event::ToolFound { .. }))));
     assert!(h.job_dir(&id).join("drive-list.txt").is_file());
+}
+
+/// FM-14: a job that an older version left waiting for mkvmerge before its scan. Its state does not name the tool, and
+/// the line of its journal that does names a tool lazymkv no longer knows. The line reads as one for ffprobe, and the
+/// film is filed once ffprobe is there.
+#[test]
+fn a_job_that_an_older_version_left_waiting_for_mkvmerge_goes_on() {
+    let h = stand_in(&["movie-direct"], settings());
+    let ffprobe = h.tools().join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    fs::rename(&ffprobe, ffprobe.with_extension("aside")).unwrap();
+    let id = {
+        let mut c = Client::open(&h);
+        c.snapshot();
+        h.insert("tok0", DISC_A);
+        h.deliver();
+        c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string()
+    };
+    h.settle();
+    assert_eq!(h.record(&id).state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
+    let journal = h.job_dir(&id).join("transitions.jsonl");
+    let written = fs::read_to_string(&journal).unwrap();
+    let old = written.replace(r#""tool":"ffprobe""#, r#""tool":"mkvmerge""#);
+    assert_ne!(old, written, "no line names the tool");
+    fs::write(&journal, old).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let waits = Event::ToolMissing { tool: Tool::Ffprobe };
+    assert!(h.transitions(&id).iter().any(|line| line.event.as_ref() == Some(&waits)));
+    fs::rename(ffprobe.with_extension("aside"), &ffprobe).unwrap();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Filed");
+}
+
+/// FM-14: the same of a job that waited for mkvmerge in its remux, which was mkvmerge's own step. `ffprobe`, for which
+/// the line reads, is there, but the step needs `ffmpeg` now. So the job waits until that is there too, and is filed.
+#[test]
+fn a_job_that_an_older_version_left_waiting_at_the_remux_needs_ffmpeg() {
+    let h = stand_in(&["movie-direct"], settings());
+    h.insert("tok0", DISC_A);
+    h.run_until("Remuxing");
+    let id = h.job_ids().pop().unwrap();
+    common::swap_header(&h, &id, "t00-00800");
+    let ffmpeg = h.tools().join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    fs::rename(&ffmpeg, ffmpeg.with_extension("aside")).unwrap();
+    h.restart();
+    h.wait("AwaitingTool", |h| h.state_of(&id) == "AwaitingTool");
+    h.settle();
+    let waits = h.record(&id).state;
+    let journal = h.job_dir(&id).join("transitions.jsonl");
+    let written = fs::read_to_string(&journal).unwrap();
+    let old = written.replace(r#""tool":"ffmpeg""#, r#""tool":"mkvmerge""#);
+    assert_ne!(old, written, "no line names the tool");
+    fs::write(&journal, old).unwrap();
+    h.restart();
+    let mut c = Client::open(&h);
+    c.snapshot();
+    let lines = h.transitions(&id);
+    let missing = Event::ToolMissing { tool: Tool::Ffprobe };
+    assert!(lines.iter().any(|line| line.event.as_ref() == Some(&missing)));
+    c.ok("retry", json!({"job": id}));
+    h.settle();
+    assert_eq!((h.record(&id).state, h.transitions(&id).len()), (waits, lines.len()), "it went on without ffmpeg");
+    fs::rename(ffmpeg.with_extension("aside"), &ffmpeg).unwrap();
+    c.ok("retry", json!({"job": id}));
+    c.until_state(Some(&id), "Filed");
 }
 
 /// Review round 1, V5 (RR1-8, S81): a rip waiting for the share because its title folder could not be made rips again
@@ -2292,7 +2358,7 @@ fn a_held_half_films_message_says_how_much_of_the_film_the_disc_holds() {
     let held = h.notifications().into_iter().filter(|sent| matches!(sent.event, NotifyEvent::NeedsReview { .. }));
     let held: Vec<String> = held.map(|sent| sent.message).collect();
     let told = format!(
-        "Synthetic Movie: This disc holds 1 h 59 min of a film that runs 2 h 59 min. It may be one of two discs. \
+        "Synthetic Movie: This disc holds 1 h 59 min of a movie that runs 2 h 59 min. It may be one of two discs. \
          Answer with: lazymkvctl review {id}"
     );
     assert_eq!(held, [told]);
@@ -3064,9 +3130,9 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["found"], json!("settings"));
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["makemkvcon", "makemkv_key", "drive", "mkvmerge", "ffprobe", "ffmpeg", "java", "staging_root",
-                       "tuning_root", "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url",
-                       "menu_runtime", "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
+    assert_eq!(names, ["makemkvcon", "makemkv_key", "drive", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
+                       "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
+                       "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
 }
 
@@ -3185,9 +3251,9 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
     h.host().set_optical_drives(&["tok0"]);
     let mut c = Client::open(&h);
     let at_start = c.snapshot();
-    assert_eq!(check(&at_start["selftest"], "mkvmerge")["detail"], json!("not checked since the engine started"));
+    assert_eq!(check(&at_start["selftest"], "ffprobe")["detail"], json!("not checked since the engine started"));
     let result = c.ok("run_selftest", Value::Null);
-    for (tool, version) in [("mkvmerge", "88.0"), ("ffprobe", "7.1"), ("ffmpeg", "7.1"), ("java", "21.0.2")] {
+    for (tool, version) in [("ffprobe", "7.1"), ("ffmpeg", "7.1"), ("java", "21.0.2")] {
         let found = check(&result, tool);
         assert_eq!((&found["ok"], &found["version"], &found["found"]), (&json!(true), &json!(version), &json!("settings")), "{tool}");
         assert!(found["path"].as_str().unwrap().contains(tool), "{tool}");
@@ -3201,8 +3267,8 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
     };
     // MakeMKV is asked at the start, and the listing says how it is with its key.
     assert_eq!(words(&at_start["selftest"])[..2], ["ok", "no_key"]);
-    assert_eq!(words(&at_start["selftest"])[2..], vec!["not_checked"; 17]);
-    assert_eq!(words(&result)[..7], ["ok", "no_key", "ok", "ok", "ok", "ok", "ok"]);
+    assert_eq!(words(&at_start["selftest"])[2..], vec!["not_checked"; 16]);
+    assert_eq!(words(&result)[..6], ["ok", "no_key", "ok", "ok", "ok", "ok"]);
     assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
     let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
     assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));
@@ -3234,11 +3300,13 @@ fn a_selftest_looks_for_the_drive_and_for_the_start_at_sign_in() {
     assert_eq!((start, detail), (json!("failed"), json!("no answer")));
 }
 
-/// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): mkvmerge 64.0 and ffmpeg
-/// 6.1.1 fail their checks, and ffprobe's git build, which has no release number, passes with a note.
+/// S80 as amended by call 9 of pull request 6's notes (decision E1, Ruling T6-R5): ffmpeg 6.1.1 fails its check, and
+/// a git build of ffprobe, which has no release number, passes with a note.
 #[test]
 fn a_tool_below_its_minimum_fails_its_check_and_an_unreadable_version_passes_with_a_note() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
+    let version = "ffprobe version N-121000-g0a1b2c3d4e Copyright (c) the FFmpeg developers\n";
+    fs::write(h.tools().join("ffprobe-version.txt"), version).unwrap();
     let mut c = Client::open(&h);
     c.snapshot();
     let result = c.ok("run_selftest", Value::Null);
@@ -3246,8 +3314,6 @@ fn a_tool_below_its_minimum_fails_its_check_and_an_unreadable_version_passes_wit
         let f = check(&result, tool);
         (f["ok"].clone(), f["detail"].clone(), f["version"].clone())
     };
-    assert_eq!(seen("mkvmerge"), (json!(false),
-        json!("mkvmerge is version 64.0, below the minimum 65.0"), json!("64.0")));
     assert_eq!(seen("ffprobe"), (json!(true),
         json!("ffprobe N-121000-g0a1b2c3d4e; the version could not be judged against the minimum 7.0"),
         json!("N-121000-g0a1b2c3d4e")));
@@ -3256,15 +3322,15 @@ fn a_tool_below_its_minimum_fails_its_check_and_an_unreadable_version_passes_wit
 }
 
 /// The review of pull request #21 (X3): a found tool whose version run did not complete fails its check with no
-/// version, its path and place kept. mkvmerge prints its version line and then hangs, so the header limit, 10 s here,
+/// version, its path and place kept. ffprobe prints its version line and then hangs, so the header limit, 10 s here,
 /// kills it and the line it printed is not reported; java's path names a file that is not a program,
 /// so it cannot start. This test takes more than 10 s.
 #[test]
 fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     let h = stand_in(&[DISC_A], settings());
     end_hangs_after_10_s(&h);
-    fs::write(h.tools().join("mkvmerge.json"),
-        r#"{"responses":[{"args_contain":["--version"],"stdout":"mkvmerge-version.txt","hang_after_line":1}]}"#)
+    fs::write(h.tools().join("ffprobe.json"),
+        r#"{"responses":[{"args_contain":["-version"],"stdout":"ffprobe-version.txt","hang_after_line":1}]}"#)
         .unwrap();
     let java = h.tools().join(format!("not-a-program{}", std::env::consts::EXE_SUFFIX));
     fs::write(&java, "not a program\n").unwrap();
@@ -3275,9 +3341,9 @@ fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     let started = Instant::now();
     let result = c.ok("run_selftest", Value::Null);
     assert!(started.elapsed() >= Duration::from_secs(10), "{:?}", started.elapsed());
-    let mkvmerge = check(&result, "mkvmerge");
-    assert_eq!((&mkvmerge["ok"], &mkvmerge["detail"], &mkvmerge["version"], &mkvmerge["found"]), (&json!(false),
-        &json!("mkvmerge did not finish its version run within the header limit and was killed"), &Value::Null,
+    let ffprobe = check(&result, "ffprobe");
+    assert_eq!((&ffprobe["ok"], &ffprobe["detail"], &ffprobe["version"], &ffprobe["found"]), (&json!(false),
+        &json!("ffprobe did not finish its version run within the header limit and was killed"), &Value::Null,
         &json!("settings")));
     let java_check = check(&result, "java");
     assert_eq!((&java_check["ok"], &java_check["version"], &java_check["path"], &java_check["found"]),
@@ -3286,22 +3352,23 @@ fn a_tool_whose_version_run_did_not_complete_fails_its_check() {
     assert!(detail.starts_with("java could not run: ") && detail.ends_with("; no scan yet"), "{detail}");
 }
 
-/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, mkvmerge 64.0
-/// holds the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
+/// T35-R20: a tool below its minimum holds a job as a missing one does. With the same two scenarios, ffprobe 6.1 holds
+/// the job before its scan in AwaitingTool, returning to Fingerprinted, with sentence 16 as its message.
 #[test]
 fn a_job_is_held_for_a_tool_below_its_minimum() {
     let h = stand_in(&["movie-direct", "movie-direct-old-tools"], settings());
     let mut c = Client::open(&h);
     c.snapshot();
     let result = c.ok("run_selftest", Value::Null);
-    assert_eq!((&check(&result, "mkvmerge")["ok"], &check(&result, "ffmpeg")["ok"]), (&json!(false), &json!(false)));
+    let ok = ["ffprobe", "ffmpeg"].map(|tool| check(&result, tool)["ok"].clone());
+    assert_eq!(ok, [json!(false), json!(false)]);
     h.insert("tok0", DISC_A);
     h.deliver();
     let id = c.until_state(None, "AwaitingTool")["id"].as_str().unwrap().to_string();
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Fingerprinted) });
-    assert_eq!(record.message.as_deref(), Some("mkvmerge is version 64.0, below the minimum 65.0"));
+    assert_eq!(record.message.as_deref(), Some("ffprobe is version 6.1, below the minimum 7.0"));
     assert!(!h.job_dir(&id).join("scan.txt").exists(), "a scan ran");
     let scans = h.spawns().into_iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--messages=-stdout"));
     assert_eq!(scans.count(), 0, "a scan ran");
@@ -3324,11 +3391,11 @@ fn the_selftest_java_check_reports_the_last_scans_java_use() {
 
 /// Ruling R26.c1 (design part 3.7): the MakeMKV check holds the disc-phase token while its listing runs, so a disc
 /// that arrives then waits in the token's queue, and its job's RunScan lists the drives only after the check's
-/// listing ended. mkvmerge stays set because RunScan needs it (spec 10.2; review round 1, V8), so the self-test's one
-/// stand-in beside the job's is `mkvmerge --version`; the other tools are unset.
+/// listing ended. ffprobe stays set because RunScan needs it (spec 10.2; review round 1, V8; FM-11), so the self-test's
+/// one stand-in beside the job's is `ffprobe -version`; the other tools are unset.
 #[test]
 fn a_makemkv_check_holds_the_disc_phase_token_until_its_listing_ends() {
-    let unset = json!({"ffprobe": null, "ffmpeg": null, "java": null});
+    let unset = json!({"ffmpeg": null, "java": null});
     let h = stand_in(&["movie-direct"], json!({"keep_tuning_evidence": false, "drive_settle_s": 0,
                                               "drive_ready_timeout_s": 1, "tool_paths": unset}));
     let mut c = Client::open(&h);
@@ -3437,7 +3504,7 @@ fn a_hanging_start_check_ends_at_the_header_limit_and_the_engine_serves() {
 /// as in `a_makemkv_check_holds_the_disc_phase_token_until_its_listing_ends`. This test takes more than 10 s.
 #[test]
 fn a_hanging_self_test_listing_frees_the_disc_phase_token_at_the_limit() {
-    let unset = json!({"ffprobe": null, "ffmpeg": null, "java": null});
+    let unset = json!({"ffmpeg": null, "java": null});
     let h = stand_in(&[DISC_A], json!({"keep_tuning_evidence": false, "drive_settle_s": 0,
                                        "drive_ready_timeout_s": 1, "tool_paths": unset}));
     end_hangs_after_10_s(&h);
@@ -3651,8 +3718,9 @@ fn test_message_sends_one_message_and_says_what_each_channel_did() {
     assert_eq!(posts.iter().map(|(url, _, _)| url.as_str()).collect::<Vec<_>>(), [HA_URL]);
     let mut body: Value = serde_json::from_slice(&posts[0].2).unwrap();
     assert!(body.as_object_mut().unwrap().remove("time").is_some_and(|time| time.is_u64()));
+    let told = "This is a test message from lazymkv. If you can read it, messages reach you here.";
     assert_eq!(body, json!({"event": "test", "job_id": null, "fingerprint": null, "title": null, "drive": null,
-        "message": "This is a test message from lazymkv. If you can read it, messages reach you here."}));
+        "message": told, "plain": {"about": "lazymkv", "said": told}}));
     assert!(!h.engine_log().contains("was not delivered"), "{}", h.engine_log());
 
     h.secrets().set("webhook_url", HOOK_URL).unwrap();

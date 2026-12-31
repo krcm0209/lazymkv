@@ -15,7 +15,7 @@ use gpui_kit::{
 use lazymkv_app_model::focus::{Place, item, place_after, places};
 use lazymkv_app_model::layout;
 use lazymkv_app_model::pages::Page;
-use lazymkv_app_model::status::{Body, Card, Entry, PageButton, Press, Status, news};
+use lazymkv_app_model::status::{Body, Card, Entry, PageButton, Press, Shown, Status};
 use lazymkv_app_model::window_buttons::size_at;
 use lazymkv_app_model::words;
 
@@ -57,12 +57,8 @@ const NAME_MARGIN: f32 = 15.96;
 /// What the window shows.
 pub struct MainPage {
     page: Page,
-    status: Status,
-    /// The status page as it was last drawn, once it has changed since then.
-    replaced: Option<Status>,
-    /// What a screen reader is told by itself of the status page. Empty until that changes for the first time: whoever
-    /// opens the window reads the page.
-    heard: SharedString,
+    /// The status page, and what a screen reader is told by itself of it.
+    shown: Shown,
     /// Hears of a press on a button of the status page.
     on_press: Rc<dyn Fn(Press)>,
     /// Of the pages' buttons, in the order of `Page::ALL`. The kit's button would make its own for the place where it
@@ -108,9 +104,7 @@ impl MainPage {
         let scroll = ScrollHandle::new();
         MainPage {
             page: Page::Status,
-            status,
-            replaced: None,
-            heard: SharedString::default(),
+            shown: Shown::new(status),
             on_press: Rc::new(on_press),
             focus: Page::ALL.map(|_| cx.focus_handle()),
             places: BTreeMap::new(),
@@ -129,21 +123,15 @@ impl MainPage {
 
     /// Shows `status` on the status page. One that is equal to what is there draws nothing.
     pub fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        if status == self.status {
-            return;
+        if self.shown.show(status) {
+            cx.notify();
         }
-        if let Some(news) = news(&self.status, &status, &self.heard) {
-            self.heard = news.into();
-        }
-        let before = mem::replace(&mut self.status, status);
-        self.replaced.get_or_insert(before);
-        cx.notify();
     }
 
     /// Shows the status page at the entry or the ticket with this key, which gets the focus and the focus ring, also
     /// for whoever uses the mouse. When there is none, the page is shown from its top.
     pub fn lead_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(place) = item(&self.status, key) else {
+        let Some(place) = item(self.shown.status(), key) else {
             return self.show(Page::Status, cx);
         };
         let focus = self.places.entry(place.clone()).or_insert_with(|| cx.focus_handle()).clone();
@@ -160,21 +148,21 @@ impl MainPage {
         cx.notify();
     }
 
-    /// Gives every part of the status page that can have the focus its handle. When the part that had the focus is
-    /// gone, another one gets it, and this is true.
+    /// The page is drawn: takes the news since the last drawing, and gives every part of the status page that can have
+    /// the focus its handle. When the part that had the focus is gone, another one gets it, and this is true.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let had = self.places.iter().find(|(_, focus)| focus.is_focused(window)).map(|(place, _)| place.clone());
         let mut before = mem::take(&mut self.places);
-        for place in places(&self.status) {
+        for place in places(self.shown.status()) {
             let focus = before.remove(&place).unwrap_or_else(|| cx.focus_handle());
             self.places.insert(place, focus);
         }
         let has_focus = |place: &Place| self.places.get(place).is_some_and(|focus| focus.is_focused(window));
         self.led_to = self.led_to.take().filter(has_focus);
-        let (Some(replaced), Some(had)) = (self.replaced.take(), had) else {
+        let (Some(replaced), Some(had)) = (self.shown.draw(), had) else {
             return false;
         };
-        let has = place_after(&had, &replaced, &self.status);
+        let has = place_after(&had, &replaced, self.shown.status());
         if has != had {
             self.places[&has].focus(window, cx);
         }
@@ -216,7 +204,7 @@ impl MainPage {
         }
         // The buttons keep the mouse from the bar behind them, or Windows would move the window by them.
         let ways = self.ways(skin, cx).into_iter().map(|button| button.occlude()).collect();
-        let runs = layout::running_in_bar(width).then(|| running(self.status.running, skin));
+        let runs = layout::running_in_bar(width).then(|| running(self.shown.status().running, skin));
         let row = row.pr(rem(beside_the_buttons(width, side, skin.factor()))).child(at_both_ends(ways, runs));
         bar(BAR, row, skin, window).debug_selector(|| "bar".into())
     }
@@ -262,7 +250,7 @@ impl MainPage {
     /// Whether the name, the line below a page's name and the carpet are dark, as the sign is while lazymkv does not
     /// run. In a contrast theme they have no light that could go out.
     fn lights_out(&self, skin: &Skin) -> bool {
-        skin.look.decorated && !self.status.sign.lit
+        skin.look.decorated && !self.shown.status().sign.lit
     }
 
     /// The name: its picture, with the letters on the page's left line and the glow around them, or plain letters in a
@@ -306,7 +294,8 @@ impl MainPage {
             .pb(rem(30.0));
         match self.page {
             Page::Status => {
-                let shown = self.status.cards.iter().map(|card| self.card(card, skin, window)).collect::<Vec<_>>();
+                let shown = self.shown.status().cards.iter().map(|card| self.card(card, skin, window));
+                let shown = shown.collect::<Vec<_>>();
                 let main = main.child(self.sign(skin, window));
                 let main = main.children((!shown.is_empty()).then(|| cards(beside, shown)));
                 #[cfg(feature = "demo")]
@@ -322,7 +311,7 @@ impl MainPage {
 
     /// The sign. It has the focus when what had it is gone with all the cards that there were.
     fn sign(&self, skin: &Skin, window: &Window) -> Stateful<Div> {
-        let Status { sign: text, digits, bulbs, note, .. } = &self.status;
+        let Status { sign: text, digits, bulbs, note, .. } = self.shown.status();
         let group = div().id("the-sign").role(Role::Group).aria_label(SharedString::from(&text.title));
         self.with_focus(&Place::Sign, group, SIGN_CORNER, skin, window).child(sign(
             text,
@@ -455,7 +444,7 @@ impl Render for MainPage {
             .child(self.bar(width, side, &skin, window, cx))
             .child(page.child(Scrollbar::new(&self.scroll, &skin)))
             // On every page and in no part that scrolls, since a screen reader may skip what is scrolled out of view.
-            .child(Live::unseen("said", self.heard.clone()))
+            .child(Live::unseen("said", self.shown.said().to_owned()))
     }
 }
 

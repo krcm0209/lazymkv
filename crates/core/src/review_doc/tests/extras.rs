@@ -222,7 +222,7 @@ fn a_film_that_is_too_short_lists_an_extra_that_is_long_enough_to_be_it() {
     assert_eq!((long.role.as_str(), long.items[0].stands.as_str(), long.items.len()), ("extra", "extra", 1));
     assert_eq!(doc.not_ripped, 0);
     let text = render(&doc);
-    assert!(text.contains("Another title on this disc is long enough to be the film."), "{text}");
+    assert!(text.contains("Another title on this disc is long enough to be the movie."), "{text}");
     assert!(!text.contains(review_tv::REMEMBER_THE_FILM), "{text}");
     assert!(text.contains("   title t01-00803   3:00:00   4 chapters   1.0 GB   an extra\n"), "{text}");
     let given = [("t00-00801 title", "not_wanted"), ("t01-00803 title", "feature")];

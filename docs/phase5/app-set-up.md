@@ -74,7 +74,8 @@ The owner reads these before the merge. The sentences of the page itself come wi
 | the key's line, no key | MakeMKV has no key yet. DVDs work without one. A Blu-ray needs a key or MakeMKV's free trial. The trial lasts 30 days. MakeMKV offers it once, when you open a Blu-ray in its window. |
 | the key's line, the trial is over | MakeMKV's free trial is over. Get a key. Then open MakeMKV, choose Help, then Register, and paste it. Then close MakeMKV. |
 | the key's line, a key that is not accepted | MakeMKV does not accept its key. Open MakeMKV, choose Help, then Register, and paste a new key. Then close MakeMKV. |
-| a disc that waits for MakeMKV, on the phone and on its row | MakeMKV has no key yet, its key or free trial has run out, or it is too old. On the ripping PC, open MakeMKV. Choose Help, then Register, and paste a key, or start the free trial by opening a Blu-ray there. If MakeMKV is too old, install the newest one. Then close MakeMKV and choose Try again on the status page, or run lazymkvctl retry {job}. |
+| a disc that waits for MakeMKV, in the app | MakeMKV has no key yet, its key or free trial has run out, or it is too old. Open MakeMKV. Choose Help, then Register, and paste a key, or start the free trial by opening a Blu-ray there. If MakeMKV is too old, install the newest one. Then close MakeMKV and choose Try again. |
+| the same, on the phone | MakeMKV has no key yet, its key or free trial has run out, or it is too old. On the ripping PC, open MakeMKV. Choose Help, then Register, and paste a key, or start the free trial by opening a Blu-ray there. If MakeMKV is too old, install the newest one. Then close MakeMKV and choose Try again on the status page, or run lazymkvctl retry {job}. |
 | `store-secret`, in the list of commands | store a key or a password that lazymkv could not (run without administrator rights) |
 | `store-secret`, asking | Your TMDb key (not shown): / Address of the webhook in Home Assistant (not shown): / Web address (not shown): |
 | `store-secret`, done | Stored. Go back to lazymkv and choose Check again. |
@@ -98,7 +99,7 @@ The owner has not ruled on these.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
-| SU-E1 | Task 1 was built on main and last, not on top of krcm0209/lazymkv#157. So this pull request shows its own changes only. | One merge with small conflicts. |
+| SU-E1 | Task 1 was built on main and last, not on top of krcm0209/lazymkv#157. So this pull request shows its own changes only. Main was taken in once, after krcm0209/lazymkv#156 and krcm0209/lazymkv#157. | One merge with small conflicts. |
 | SU-E2 | `core` also exports `stands_alone`, so that `lazymkvctl` and the app share the rule for "every" and "none". | Nothing. |
 | SU-E3 | A typed `store-secret` that can store nothing says where it can, for Windows' error 1312 and for an entry that Windows took and did not keep. The engine's answer to `secret set` names `store-secret` in the first case. Else the last way out ends without a next step. | Two sentences. |
 | SU-E4 | `store-secret` asks in the app's words ("Your TMDb key"), not with the secret's name (`tmdb_token`). | Nothing. |
@@ -109,7 +110,7 @@ The owner has not ruled on these.
 | SU-E9 | A key that was taken away and a trial that ended wake no waiting disc. | One condition. |
 | SU-E10 | After a start of the engine the first look at the key is no change. Else every start would scan a waiting disc again. So a key that was entered while the engine did not run, or while MakeMKV's window was open at its start, wakes a disc by itself only if MakeMKV's version or message at the listing changed with it. "Try again" wakes it in any case. | The hash would have to be kept in a file. |
 | SU-E11 | A listing that was cut short is not looked at for the key or the trial. | – |
-| SU-E12 | The message of a disc that waits for MakeMKV is new. It said "MakeMKV's key has run out", which is wrong for somebody who never had one, and "I go on by myself after that", which is not always so (SU-E10). It is one text for the phone and the app. | One text, or two after krcm0209/lazymkv#157. |
+| SU-E12 | The message of a disc that waits for MakeMKV is new. It said "MakeMKV's key has run out", which is wrong for somebody who never had one, and "I go on by myself after that", which is not always so (SU-E10). The app's text has no command, since the button "Try again" stands beside it. | Two texts. |
 | SU-E13 | Spaces and tabs around a key or an address that somebody types or pastes into `store-secret` are removed. A share's name and password stay as typed. | One line. |
 
 ## What CI showed
@@ -134,10 +135,9 @@ engine's own pipe, which now shares its making with this one, passed its tests a
 
 ## Before the merge
 
-1. krcm0209/lazymkv#157 is merged first. It changes other lines of the same files.
-2. The sitting, and what it changes in the table and the sentences above.
-3. The owner reads the new sentences.
-4. A look at the newest statement of Adoptium, whose Java the page on Java names. Its build systems were broken into on
+1. The sitting, and what it changes in the table and the sentences above.
+2. The owner reads the new sentences.
+3. A look at the newest statement of Adoptium, whose Java the page on Java names. Its build systems were broken into on
    2026-12-24, and on 2026-12-30 it was still looking into it. It had found no changed release file.
 
 ## What others take
@@ -155,9 +155,6 @@ these points for the page:
   with the full path of the program.
 - The helper's reason comes from a program with ordinary rights. The page may show it, and nothing logs it.
 - The sentences "changed from somewhere else" and "no longer possible" are still in `lazymkvctl` (`keep_cmd.rs`).
-
-**krcm0209/lazymkv#157, the messages:** its text for the app and its text for the phone can differ. The message of a
-disc that waits for MakeMKV holds a command, so there it becomes two.
 
 **krcm0209/lazymkv#163, Administrator protection:** whichever is merged second takes the other in.
 

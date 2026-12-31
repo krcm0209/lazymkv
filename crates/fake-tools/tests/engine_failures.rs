@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::{
-    dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point, limits,
-    lose_at_spawn, Client, WAIT,
+    change_answer, dropping_the_first_kept, file_with_both_subtitles, filed_with_both_subtitles, floor, held_point,
+    limits, lose_at_spawn, Client, WAIT,
 };
 use lazymkv_core::ipc::Reply;
 use lazymkv_core::job::{Event, Failure, FailureClass, Held, NotifyEvent, OutputCause, State, WaitReason};
@@ -25,8 +25,8 @@ use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTE
 use lazymkv_platform::fakes::StallGate;
 use lazymkv_platform::Reach;
 use lazymkv_tools::makemkv::LISTING_SILENT;
-use lazymkv_tools::mkvmerge::STALLED;
-use lazymkv_tools::Limits;
+use lazymkv_tools::track_copy::COPY_STALLED;
+use lazymkv_tools::{ceiling_passed, Limits};
 use serde_json::{json, Value};
 
 /// The share limit these tests give the engine: short, so no test meets the real 30 s.
@@ -469,12 +469,38 @@ fn fails_as_unknown(h: &Harness, c: &mut Client, from: State, message: &str) -> 
 fn a_remux_that_stalls_with_the_library_share_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["--gui-mode"]);
+    let loss = lose_at_spawn(&h, &common::REMUX);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("{STALLED}; {}", unanswered(&library));
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
     let failed = Event::RemuxFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+}
+
+/// FM-R13: `ffmpeg` says every two seconds how far it is, also while the share takes nothing. So a copy whose file does
+/// not grow is killed though its lines keep coming, and then the library root is asked.
+#[test]
+fn a_copy_that_stands_still_waits_for_the_share() {
+    let (h, mut c) = watched_over(&[], limits(|limits| limits.no_line = floor()));
+    // One block every 100 ms, for half as long again as the limit.
+    let count = 30 * ci_factor() as usize;
+    let block = "bitrate=N/A\ntotal_size=500\nout_time=N/A\nprogress=continue\n";
+    fs::write(h.tools().join("still.txt"), block.repeat(count)).unwrap();
+    let pauses: Vec<Value> = (1..count).map(|at| json!({"after_line": at * 4, "ms": 100})).collect();
+    change_answer(&h, "ffmpeg-files.json", &common::REMUX, |remux| {
+        remux["stdout"] = json!("still.txt");
+        remux["pauses"] = json!(pauses);
+        remux["hang_after_line"] = json!(count * 4);
+    });
+    let library = root(h.library());
+    let loss = lose_at_spawn(&h, &common::REMUX);
+    insert(&h);
+    loss.lose(&h, &library);
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
+    let failed = Event::RemuxFailed { failure: SHARE_LOST };
+    let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+    let said = fs::read_to_string(h.job_dir(&id).join("t00-00800").join("remux-ffmpeg.txt")).unwrap();
+    assert!((1..count * 4).contains(&said.lines().count()), "the lines had ended before the copy was killed");
 }
 
 /// T35-R14: the same stalled remux with both shares answering fails as Unknown with sentence 11 alone.
@@ -482,37 +508,186 @@ fn a_remux_that_stalls_with_the_library_share_lost_waits_in_awaiting_share() {
 fn a_remux_that_stalls_with_the_shares_healthy_fails_as_unknown() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     insert(&h);
-    fails_as_unknown(&h, &mut c, State::Remuxing, STALLED);
+    fails_as_unknown(&h, &mut c, State::Remuxing, COPY_STALLED);
 }
 
-/// T35-R10, T35-R14: step 10's extraction killed without a progress line while the staging share stops answering
-/// waits in AwaitingShare to return to Inspecting. Only the first `.mks` extraction hangs, and it is the only one: the
-/// step ends at its failure.
+/// FM-R14, T35-R14: step 10's subtitle copy has the ceiling of a packet listing, the longer of `exit_wait_min` and the
+/// title's length. A copy killed there while the staging share stops answering waits in AwaitingShare to return to
+/// Inspecting. In the scan that the step reads the film's two hours are made one second, or the test would last as
+/// long.
 #[test]
-fn an_extraction_that_stalls_with_staging_lost_waits_in_awaiting_share() {
+fn a_subtitle_copy_past_its_ceiling_with_staging_lost_waits_in_awaiting_share() {
     let variants = ["movie-direct-two-subs", "movie-direct-two-subs-extract-hang"];
-    let (h, mut c) = watched_over(&variants, limits(|limits| limits.no_line = floor()));
+    let (h, mut c) = watched_over(&variants, limits(|limits| limits.exit_wait = floor()));
+    let scan = h.job_dir(&format!("{}-1", h.fingerprint("movie-direct").to_ascii_lowercase())).join("scan.txt");
+    h.on_spawn(&["-show_streams"], move || {
+        let text = fs::read_to_string(&scan).unwrap();
+        assert!(text.contains(r#"TINFO:0,9,0,"1:59:10""#), "{text}");
+        fs::write(&scan, text.replace(r#"TINFO:0,9,0,"1:59:10""#, r#"TINFO:0,9,0,"0:00:01""#)).unwrap();
+    });
     let staging = root(h.staging());
-    let loss = lose_at_spawn(&h, &["--gui-mode", ".mks"]);
+    let loss = lose_at_spawn(&h, &["pipe:1", ".mks"]);
     insert(&h);
     loss.lose(&h, &staging);
-    let message = format!("{STALLED}; {}", unanswered(&staging));
+    let message = format!("{}; {}", ceiling_passed(Path::new("ffmpeg"), floor()), unanswered(&staging));
     let failed = Event::DecisionFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Inspecting, failed, &message);
 }
 
-/// T35-R14: the `mkvmerge -J` of the partial file fails while the library share stops answering, so VerifyFile in
+/// FM-R9: `ffmpeg` ends with 0 after a read error in the middle of the rip, and its file and its report look whole. The
+/// decision fails, or waits for the share while staging does not answer, and nothing of the half file is read.
+#[test]
+fn subtitles_cut_short_decide_nothing() {
+    let nothing_is_read = |h: &Harness| {
+        let reads = h.spawns().into_iter().filter(|spawn| {
+            let is_reader = spawn.program.file_stem().is_some_and(|stem| stem == "lazymkv-ocr");
+            is_reader || spawn.args.iter().any(|arg| arg == "-select_streams")
+        });
+        assert_eq!(reads.map(|spawn| spawn.args).collect::<Vec<_>>(), Vec::<Vec<String>>::new());
+    };
+    let cut_short = || {
+        let (h, c) = watched_over(&["movie-direct-two-subs"], limits(|_| {}));
+        let path = h.tools().join("evidence-report.txt");
+        let report = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("[in#0/matroska,webm @ 0x1] [error] Read error\n{report}")).unwrap();
+        (h, c)
+    };
+    let said = "ffmpeg could not read the rip to its end (Read error)";
+
+    let (h, mut c) = cut_short();
+    insert(&h);
+    fails_as_unknown(&h, &mut c, State::Inspecting, said);
+    nothing_is_read(&h);
+
+    let (h, mut c) = cut_short();
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &["pipe:1", ".mks"]);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let failed = Event::DecisionFailed { failure: SHARE_LOST };
+    let message = format!("{said}; {}", unanswered(&staging));
+    waits_for_the_share(&h, &mut c, State::Inspecting, failed, &message);
+    nothing_is_read(&h);
+}
+
+/// T35-R14: the read of the partial file's header fails while the library share stops answering, so VerifyFile in
 /// Remuxing waits in AwaitingShare to return to Remuxing (ruling T35-E10's scenario).
 #[test]
 fn a_partial_files_check_with_the_library_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-partial-ident-error", limits(|_| {}));
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["-J", ".partial"]);
+    let loss = lose_at_spawn(&h, &common::FILE_HEADER);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("mkvmerge -J exited with code 2; {}", unanswered(&library));
+    let message = format!("the finished file: ffprobe exited with code 1; {}", unanswered(&library));
     let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
     waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
+}
+
+/// FM-R9, FM-R18: `ffprobe` ends with 0 after a read error in the middle of a file. A piece that was listed so far is
+/// a failed read, never a difference. It is the rip's or the finished file's, so the staging root or the library root
+/// is asked, and that one alone: the job waits for that share, and fails while it answers, whatever the other one does.
+/// The rip's file name may hold the disc's name, so the sentence does not.
+#[test]
+fn a_listing_cut_short_waits_for_the_share() {
+    for (needles, file) in [(common::RIP_LISTED, "the rip"), (common::FILE_LISTED, "the finished file")] {
+        let cut_short = || {
+            let (h, c) = watched_over(&[], limits(|_| {}));
+            fs::write(h.tools().join("read-error.txt"), "[matroska,webm @ 0x1] Read error\n").unwrap();
+            // Fewer packets than the other file's: this must not count.
+            let packets = fs::read_to_string(h.tools().join("packets.csv")).unwrap();
+            let cut: Vec<&str> = packets.lines().filter(|line| !line.starts_with("1,0,")).collect();
+            fs::write(h.tools().join("cut.csv"), cut.join("\n")).unwrap();
+            let answer = json!({"args_contain": needles, "stdout": "cut.csv", "stderr": "read-error.txt"});
+            common::answer_first(&h, "ffprobe-files.json", answer);
+            (h, c)
+        };
+        let said = format!("ffprobe could not read {file} to its end (Read error)");
+
+        let (h, mut c) = cut_short();
+        insert(&h);
+        fails_as_unknown(&h, &mut c, State::Remuxing, &said);
+
+        let of_the_rip = needles == common::RIP_LISTED;
+        let (h, mut c) = cut_short();
+        let other = root(if of_the_rip { h.library() } else { h.staging() });
+        let loss = lose_at_spawn(&h, &needles);
+        insert(&h);
+        loss.lose(&h, &other);
+        fails_as_unknown(&h, &mut c, State::Remuxing, &said);
+
+        let (h, mut c) = cut_short();
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &needles);
+        insert(&h);
+        loss.lose(&h, &lost);
+        let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+        let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{said}; {}", unanswered(&lost)));
+        assert!(films_under(h.library()).is_empty());
+        h.shares().set_reach(&lost, Reach::Reachable);
+        retried_to_filed(&h, &id);
+        assert_eq!(common::remuxes_run(&h).len(), 2, "the film is copied again");
+    }
+}
+
+/// FM-R20: a difference may be the work of a share that went away, the rip's as well as the library's. So both are
+/// asked before the job fails for it.
+#[test]
+fn a_difference_while_a_share_is_lost_waits() {
+    for of_the_rip in [true, false] {
+        let (h, mut c) = watched("movie-direct-copy-differs", limits(|_| {}));
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &common::FILE_LISTED);
+        insert(&h);
+        loss.lose(&h, &lost);
+        let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+        let difference = "the finished file differs from the rip: track 2 (audio): the packets at 0:00:00 differ";
+        waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{difference}; {}", unanswered(&lost)));
+    }
+}
+
+/// FM-R16: a hole that FFmpeg met in the rip is a failed read of the rip, so the staging root is asked.
+#[test]
+fn a_hole_in_the_rip_with_staging_lost_waits_in_awaiting_share() {
+    let (h, mut c) = watched_over(&[], limits(|_| {}));
+    let path = h.tools().join("copy-report.txt");
+    let hole = "[matroska,webm @ 0x1] [error] 0x00 at pos 9 (0x9) invalid as first byte of an EBML number";
+    fs::write(&path, format!("{hole}\n{}", fs::read_to_string(&path).unwrap())).unwrap();
+    let staging = root(h.staging());
+    let loss = lose_at_spawn(&h, &common::FILE_HEADER);
+    insert(&h);
+    loss.lose(&h, &staging);
+    let updates = updates_until_any(&mut c, &["AwaitingShare", "Failed", "Filed"]);
+    let id = id_of(&updates[0]);
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Remuxing) });
+    let message = record.message.unwrap();
+    assert!(message.starts_with("ffmpeg could not read a part of the rip ("), "{message}");
+    assert!(message.ends_with(&unanswered(&staging)), "{message}");
+}
+
+/// FM-R35: a rip that lacks something by MakeMKV's numbers may have been cut short by its share, so the staging root is
+/// asked, and that one alone: the job fails while it answers, whatever the library's does.
+#[test]
+fn a_rip_that_lacks_a_part_asks_for_the_staging_share() {
+    let said = "the rip lacks a part of track 1 (video): MakeMKV wrote 1001 packets, ffmpeg could read 1000; the rip \
+                lacks a part of track 2 (audio): MakeMKV wrote 1001 packets, ffmpeg could read 1000. Retry copies the \
+                same rip once more: if the numbers stay the same, the disc has to be ripped again";
+    for of_the_rip in [true, false] {
+        let (h, mut c) = watched_over(&[], limits(|_| {}));
+        common::with_makemkvs_numbers(&h, common::RAW_HEADER, 1001, 4_000_000);
+        let lost = root(if of_the_rip { h.staging() } else { h.library() });
+        let loss = lose_at_spawn(&h, &common::FILE_HEADER);
+        insert(&h);
+        loss.lose(&h, &lost);
+        if of_the_rip {
+            let failed = Event::FileVerifyFailed { failure: SHARE_LOST };
+            waits_for_the_share(&h, &mut c, State::Remuxing, failed, &format!("{said}; {}", unanswered(&lost)));
+        } else {
+            fails_as_unknown(&h, &mut c, State::Remuxing, said);
+        }
+    }
 }
 
 /// T35-R14: a probe that fails while the staging share stops answering waits in AwaitingShare to return to Inspecting.
@@ -533,7 +708,7 @@ fn a_probe_that_fails_with_staging_lost_waits_in_awaiting_share() {
 fn a_remux_error_with_the_shares_healthy_still_fails_as_unknown() {
     let (h, mut c) = watched("movie-direct-remux-error", limits(|_| {}));
     insert(&h);
-    let id = fails_as_unknown(&h, &mut c, State::Remuxing, "mkvmerge exited with code 2");
+    let id = fails_as_unknown(&h, &mut c, State::Remuxing, "ffmpeg exited with code 1");
     let unknown = Failure { class: FailureClass::Unknown, output: None };
     assert_eq!(last_event(&h, &id), Some(Event::RemuxFailed { failure: unknown }));
 }
@@ -541,13 +716,13 @@ fn a_remux_error_with_the_shares_healthy_still_fails_as_unknown() {
 /// T35-R14 (ruling T35-E10): the title's own header read in Ripping fails while the staging share stops answering, so
 /// the rip waits in AwaitingShare to return to Ripping; no verification failure is counted and no disc is ejected.
 #[test]
-fn an_ident_that_fails_in_ripping_with_staging_lost_waits_in_awaiting_share() {
+fn a_header_read_that_fails_in_ripping_with_staging_lost_waits_in_awaiting_share() {
     let (h, mut c) = watched("movie-direct-ident-error", limits(|_| {}));
     let staging = root(h.staging());
-    let loss = lose_at_spawn(&h, &["-J", "title_t00.mkv"]);
+    let loss = lose_at_spawn(&h, &["stream_disposition", "title_t00.mkv"]);
     insert(&h);
     loss.lose(&h, &staging);
-    let message = format!("mkvmerge -J exited with code 2; {}", unanswered(&staging));
+    let message = format!("ffprobe exited with code 1; {}", unanswered(&staging));
     let failed = Event::TitleRipFailed { failure: SHARE_LOST };
     let id = waits_for_the_share(&h, &mut c, State::Ripping, failed, &message);
     assert_eq!(h.record(&id).titles[0].verify_failures, 0);
@@ -1108,26 +1283,26 @@ fn a_timed_check_that_panics_still_arms_the_next_check() {
     assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
 }
 
-/// T35-R20: an ffprobe below its minimum lets the disc phase finish: the title is ripped, the disc is ejected, and the
-/// job waits in AwaitingTool to return to Inspecting with sentence 16 for ffprobe.
+/// T35-R20: an ffmpeg below its minimum lets the disc phase finish: the title is ripped, the disc is ejected, and the
+/// job waits in AwaitingTool to return to Inspecting with sentence 16 for ffmpeg.
 #[test]
-fn an_old_ffprobe_lets_the_disc_phase_finish_and_holds_the_file_phase() {
-    let (h, mut c) = watched("movie-direct-old-ffprobe", limits(|_| {}));
+fn an_old_ffmpeg_lets_the_disc_phase_finish_and_holds_the_file_phase() {
+    let (h, mut c) = watched_over(&["movie-direct-two-audio", "movie-direct-old-ffmpeg"], limits(|_| {}));
     insert(&h);
     let id = id_of(&updates_until(&mut c, "AwaitingTool")[0]);
     h.settle();
     let record = h.record(&id);
     assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Inspecting) });
-    assert_eq!(record.message.as_deref(), Some("ffprobe is version 6.1, below the minimum 7.0"));
+    assert_eq!(record.message.as_deref(), Some("ffmpeg is version 6.1, below the minimum 7.0"));
     assert!(h.transitions(&id).iter().any(|line| line.new.as_str() == "Ejected"), "the disc was not ejected");
-    assert!(h.job_dir(&id).join("ffprobe-version.txt").is_file(), "the version run was not recorded");
+    assert!(h.job_dir(&id).join("ffmpeg-version.txt").is_file(), "the version run was not recorded");
 }
 
 /// T35-R20: a tool whose version cannot be read is not below its minimum, so it holds no job.
 #[test]
 fn a_tool_whose_version_cannot_be_read_holds_no_job() {
     let (h, mut c) = watched_over(&[], limits(|_| {}));
-    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+    for tool in ["ffprobe", "ffmpeg"] {
         fs::write(h.tools().join(format!("{tool}-version.txt")), "a made-up build with no version line\n").unwrap();
     }
     insert(&h);
@@ -1135,23 +1310,23 @@ fn a_tool_whose_version_cannot_be_read_holds_no_job() {
     assert_eq!(updates.last().unwrap()["state"]["state"], json!("Filed"), "{updates:?}");
 }
 
-/// The version runs among the harness's spawns, as (tool, count), for the three judged tools.
+/// The version runs among the harness's spawns, as (tool, count), for the two judged tools.
 fn version_runs(h: &Harness) -> Vec<(String, usize)> {
     let spawns = h.spawns();
-    ["mkvmerge", "ffprobe", "ffmpeg"]
+    ["ffprobe", "ffmpeg"]
         .into_iter()
         .map(|tool| {
             let runs = spawns.iter().filter(|spawn| {
                 spawn.program.file_stem().is_some_and(|stem| stem == tool)
-                    && spawn.args.iter().any(|arg| arg == "--version" || arg == "-version")
+                    && spawn.args.iter().any(|arg| arg == "-version")
             });
             (tool.to_string(), runs.count())
         })
         .collect()
 }
 
-/// T35-R20: a tool file is judged once per engine run. Two jobs run every step that needs a judged tool, and the
-/// spawns hold one version run per tool.
+/// T35-R20: a tool file is judged once per engine run. Two jobs run every step of a film that needs a judged tool, and
+/// the spawns hold one version run of each.
 #[test]
 fn a_tool_is_judged_once_per_engine_run() {
     let (h, mut c) = watched_over(&["movie-direct-two-audio"], limits(|_| {}));
@@ -1165,8 +1340,8 @@ fn a_tool_is_judged_once_per_engine_run() {
     insert(&h);
     let second = id.replace("-1", "-2");
     c.until_state(Some(&second), "Filed");
-    let once = ["mkvmerge", "ffprobe", "ffmpeg"].map(|tool| (tool.to_string(), 1)).to_vec();
-    assert_eq!(version_runs(&h), once);
+    let judged = [("ffprobe", 1), ("ffmpeg", 1)].map(|(tool, runs)| (tool.to_string(), runs));
+    assert_eq!(version_runs(&h), judged);
 }
 
 /// T35-R20: a job held for a tool below its minimum returns once a check finds the tool new enough. The tool file is
@@ -1184,7 +1359,7 @@ fn the_check_returns_a_held_job_once_the_tool_is_new_enough() {
     h.settle();
     assert_eq!(h.transitions(&id).len(), lines, "a retry returned the job while the tool was still too old");
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/movie-direct");
-    for tool in ["mkvmerge", "ffprobe", "ffmpeg"] {
+    for tool in ["ffprobe", "ffmpeg"] {
         let name = format!("{tool}-version.txt");
         fs::copy(base.join(&name), h.tools().join(&name)).unwrap();
     }
@@ -1885,14 +2060,17 @@ fn a_job_short_of_room_with_nothing_to_delete_returns_by_itself_when_room_appear
     assert_eq!(events_of(&h, &id), expected);
 }
 
-/// Adds, after the hanging `--gui-mode` response of the harness's `mkvmerge.json`, the same response without the hang,
-/// so the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
+/// Adds, after the hanging answer to a remux in the harness's `ffmpeg-files.json`, the same answer without the hang, so
+/// the first remux hangs and every later one runs as the base scenario's does. The stand-in hands out matching
 /// responses one per run, in file order.
 fn the_remux_hangs_once(h: &Harness) {
-    change_responses(h, "mkvmerge.json", |responses| {
+    change_responses(h, "ffmpeg-files.json", |responses| {
         let at = responses.iter().position(|response| response.get("hang_after_line").is_some()).unwrap();
         let mut healthy = responses[at].clone();
-        healthy.as_object_mut().unwrap().remove("hang_after_line");
+        let healthy_answer = healthy.as_object_mut().unwrap();
+        healthy_answer.remove("hang_after_line");
+        let created = healthy_answer.remove("creates_first").unwrap();
+        healthy_answer.insert("creates".to_string(), created);
         responses.insert(at + 1, healthy);
     });
 }
@@ -1905,10 +2083,10 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
     let (h, mut c) = watched("movie-direct-remux-hang", limits(|limits| limits.no_line = floor()));
     the_remux_hangs_once(&h);
     let library = root(h.library());
-    let loss = lose_at_spawn(&h, &["--gui-mode"]);
+    let loss = lose_at_spawn(&h, &common::REMUX);
     insert(&h);
     loss.lose(&h, &library);
-    let message = format!("{STALLED}; {}", unanswered(&library));
+    let message = format!("{COPY_STALLED}; {}", unanswered(&library));
     let failed = Event::RemuxFailed { failure: SHARE_LOST };
     let id = waits_for_the_share(&h, &mut c, State::Remuxing, failed, &message);
     assert_eq!(h.timers().pending(), vec![SHARE_CHECK_MINUTES]);
@@ -1918,8 +2096,7 @@ fn a_stalled_remux_files_once_the_library_share_is_back_with_no_command() {
     h.settle();
     assert_eq!(h.state_of(&id), "Filed");
     assert_eq!(films_under(h.library()), vec![final_of(&h, &id)]);
-    let remuxes = h.spawns().iter().filter(|spawn| spawn.args.iter().any(|arg| arg == "--gui-mode")).count();
-    assert_eq!(remuxes, 2);
+    assert_eq!(common::remuxes_run(&h).len(), 2);
     let expected = [
         NotifyEvent::DiscDone,
         NotifyEvent::Waiting { reason: WaitReason::Share },

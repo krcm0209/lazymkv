@@ -309,7 +309,7 @@ fn say(out: &mut dyn Write, keep: &Keep, days: u32) {
 fn say_news(out: &mut dyn Write, keep: &Keep) {
     if let Some(news) = keep.news() {
         let _ = writeln!(out);
-        print_wrapped(out, news.text());
+        print_wrapped(out, &news.text());
     }
 }
 

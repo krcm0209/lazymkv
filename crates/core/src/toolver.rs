@@ -1,14 +1,9 @@
-//! The minimum versions of MKVToolNix and FFmpeg that the self-test judges a found tool against (design part 11.1,
+//! The minimum version of FFmpeg that the self-test judges a found tool against (design part 11.1,
 //! spec 13; Rulings K10, K11, T6-R4; call 9 of pull request 6's notes), and the reader of the release number a tool
 //! prints. Pure: no I/O (input and output). Def: T6-2. Use: T6-2.
 
 use crate::job::Tool;
 use crate::settings::version_part;
-
-/// The minimum MKVToolNix for a copy the user supplies (design part 11.1, Ruling K10): 65.0, whose spellings
-/// `--default-track-flag` and `--forced-display-flag` step 13 uses. A constant, not a setting (call 9).
-/// Def: T6-2. Use: T6-2.
-pub const MKVTOOLNIX_MIN: &str = "65.0";
 
 /// The minimum FFmpeg for a copy the user supplies (design part 11.1, Ruling K11): 7.0, whose
 /// `-/filter_complex graph.txt` step 10a's level pass uses. A constant, not a setting (call 9).
@@ -18,12 +13,11 @@ pub const FFMPEG_MIN: &str = "7.0";
 /// The largest first number a release number may have; a larger one is a dated git build (Ruling T6-R4).
 const LAST_RELEASE: u32 = 999;
 
-/// The minimum version `tool` is judged against in the self-test (design part 11.1, call 9): `MKVTOOLNIX_MIN` for
-/// mkvmerge, `FFMPEG_MIN` for ffprobe and ffmpeg, None for makemkvcon (its own check) and java (not judged).
+/// The minimum version `tool` is judged against in the self-test (design part 11.1, call 9): `FFMPEG_MIN` for ffprobe
+/// and ffmpeg, None for makemkvcon (its own check) and java (not judged).
 /// Def: T6-2. Use: T6-2.
 pub fn minimum(tool: Tool) -> Option<&'static str> {
     match tool {
-        Tool::Mkvmerge => Some(MKVTOOLNIX_MIN),
         Tool::Ffprobe | Tool::Ffmpeg => Some(FFMPEG_MIN),
         Tool::Makemkvcon | Tool::Java => None,
     }
@@ -106,16 +100,13 @@ mod tests {
 
     #[test]
     fn a_version_stands_at_least_below_or_unreadable_against_its_minimum() {
-        assert_eq!(standing("65.0", MKVTOOLNIX_MIN), Standing::AtLeast);
-        assert_eq!(standing("64.0", MKVTOOLNIX_MIN), Standing::Below);
         assert_eq!(standing("7.0", FFMPEG_MIN), Standing::AtLeast);
         assert_eq!(standing("6.1.1-3ubuntu5", FFMPEG_MIN), Standing::Below);
         assert_eq!(standing("N-121000-g5d8a9d5e3b", FFMPEG_MIN), Standing::Unreadable);
     }
 
     #[test]
-    fn only_mkvmerge_ffprobe_and_ffmpeg_have_a_minimum() {
-        assert_eq!(minimum(Tool::Mkvmerge), Some("65.0"));
+    fn only_ffprobe_and_ffmpeg_have_a_minimum() {
         assert_eq!((minimum(Tool::Ffprobe), minimum(Tool::Ffmpeg)), (Some("7.0"), Some("7.0")));
         assert_eq!((minimum(Tool::Java), minimum(Tool::Makemkvcon)), (None, None));
     }

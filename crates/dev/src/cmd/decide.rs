@@ -5,18 +5,18 @@
 //! event threshold, is phase 1's; the three replay flags are phase 2's; `--menu MAP` is menu maps increment 3's;
 //! `--overrides FILE` is phase 3's): the first
 //! form of the design spec's phase 1 command that reads a recording and prints its decisions.
-//! For one rip label it prints one JSON document, `DecideDoc`: `reconcile` (the scan's streams against
-//! mkvmerge.json, spec 3.3), `audio` (the content rule over every audio-levels-20ms-* folder of the label, or why a
-//! folder was skipped), `subtitles` (the text rule over the title's OCR text, or why it was skipped) and `reviews`
-//! (the review reasons of the audio verdicts and the subtitle decisions; the reconciler raises none). No Python had
-//! this command: each section is a function an earlier task ported (reconcile; results and folder_json; subs_run
-//! and subs_json), run on the inputs spec 3.3's `recording` derives (the title and the selection from the rip's
-//! summary, the selection from the profile's file name split on '\'). Exit 0; 1 when a reconcile verdict is no; 2
-//! for an argument error, an unreadable scan.txt or mkvmerge.json, a label that is not a rip label, or a library root
-//! in the settings file that is not absolute; 3 when a slug is given and the evidence clone is absent; 3 when a
-//! TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN unset, or the fetch
-//! failed; design part 8.4, K15); an engine job folder is read as it is. A level folder or OCR text that is absent
-//! never changes the exit code: its section says why it was skipped.
+//! For one rip label it prints one JSON document, `DecideDoc`: `reconcile` (the scan's streams against the rip's
+//! header, header.json or mkvmerge.json, spec 3.3), `audio` (the content rule over every audio-levels-20ms-* folder
+//! of the label, or why a folder was skipped), `subtitles` (the text rule over the title's OCR text, or why it was
+//! skipped) and `reviews` (the review reasons of the audio verdicts and the subtitle decisions; the reconciler raises
+//! none). No Python had this command: each section is a function an earlier task ported (reconcile; results and
+//! folder_json; subs_run and subs_json), run on the inputs spec 3.3's `recording` derives (the title and the
+//! selection from the rip's summary, the selection from the profile's file name split on '\'). Exit 0; 1 when a
+//! reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or header, a label that is not a rip
+//! label, or a library root in the settings file that is not absolute; 3 when a slug is given and the evidence clone
+//! is absent; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN
+//! unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A level folder or OCR
+//! text that is absent never changes the exit code: its section says why it was skipped.
 //!
 //! Phase 1 (RP14, design spec 6.4 step 11) appends two sections after `reviews` and leaves the six above, and their
 //! goldens, byte-identical: `plan`, the document `lazymkv-dev plan` prints for the recording (`cmd::plan::plan_doc`
@@ -81,7 +81,8 @@ use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbRecord};
 use lazymkv_core::menu::{self, AudioRole, DiscId, Identity, MenuBlock, MenuMap, OffDecisions, Playlist, RolesBlock};
 use lazymkv_core::plan::movie::LibraryFacts;
 use lazymkv_core::plan::{Plan, PlannedTitle};
-use lazymkv_core::recording::files::{rip_label, FfprobeStreams, MkvmergeIdent, OcrSummary, Selection, SubsIndexEntry};
+use lazymkv_core::recording::files::{rip_label, FfprobeStreams, FileHeader, OcrSummary, Selection, SubsIndexEntry};
+use lazymkv_core::recording::header::read_header;
 use lazymkv_core::recording::{py_repr_str, read_json, read_text, text_mode, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::reconcile::{reconcile, Report, RipLog, RIP_LOG_NAMES};
 use lazymkv_core::remembered::{self, AudioOverride, SubtitleOverride};
@@ -125,7 +126,7 @@ pub const FLAGS: [&str; 14] = [
 ];
 /// What -h prints after the usage line.
 const HELP: &str = "
-One JSON document for one rip label (port spec 3.4): reconcile (the scan's streams against mkvmerge.json, with
+One JSON document for one rip label (port spec 3.4): reconcile (the scan's streams against the rip's header, with
 the title and the selection from the rip's summary), audio (the content rule over every audio-levels-20ms-*
 folder of the label, or why a folder was skipped), subtitles (the text rule over the title's OCR text, or why it
 was skipped), reviews (the review reasons they raise), plan (lazymkv-dev plan's document for the recording) and
@@ -136,7 +137,7 @@ became of each measuring pass, whose results are read only when it is due.
 arguments:
   slug                  a recording: a folder under the evidence clone, or a recording folder's path
   label                 a rip label of the recording: a folder with an ok rip-summary.json or
-                        extract-summary.json and an mkvmerge.json
+                        extract-summary.json and a header.json or mkvmerge.json
   --rec DIR             the rip label folder itself, instead of slug and label (no evidence check)
   --text DIR            the OCR text: DIR/<slug>/<label>/subs-ocr/sub-<n>.ocr.jsonl, else DIR/sub-<n>.ocr.jsonl
                         (default: LAZYMKV_OCR_TEXT)
@@ -166,15 +167,15 @@ arguments:
                         question about it (default: a folder with lazymkv's own name)
   --evidence DIR        the evidence clone (default: LAZYMKV_EVIDENCE, else corpus/owner)
 
-exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt or
+exit status: 0; 1 when a reconcile verdict is no; 2 for an argument error, an unreadable scan.txt, header.json or
 mkvmerge.json, a label that is not a rip label, a review file or a folder file that cannot be read or is refused, a
 menu map that cannot be read or does not pass the format's rules, a menu-off.tsv beside it that cannot be read or
-parsed, or a library root in the settings file that is not absolute (a map never changes the exit code otherwise: with a
-meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence clone is
-not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again (TMDB_TOKEN
-unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file that is
-missing, of another format or holds anything but sessions changes no exit code: the plan section is skipped, naming
-the file.
+parsed, or a library root in the settings file that is not absolute (a map never changes the exit code otherwise:
+with a meta.json that cannot be read the menu key says so and decide exits as without a map); 3 when the evidence
+clone is not there; 3 when a TMDb copy of the folder is more than six months old and cannot be fetched again
+(TMDB_TOKEN unset, or the fetch failed; design part 8.4, K15); an engine job folder is read as it is. A sessions file
+that is missing, of another format or holds anything but sessions changes no exit code: the plan section is skipped,
+naming the file.
 ";
 /// The level folders of a label: the folders the tuning harness measures. Py: audio_dataset.find_folders' glob.
 const LEVEL_FOLDERS: &str = "audio-levels-20ms-*";
@@ -288,7 +289,7 @@ pub struct MenuInput {
 pub struct DecisionDoc {
     /// The planned title's key (spec 5), `PlannedTitle.key`.
     pub title_key: String,
-    /// `verify::verify_rip` of the label's mkvmerge.json against the scan's title, with the rip log.
+    /// `verify::verify_rip` of the label's header against the scan's title, with the rip log.
     pub verify: VerifyReport,
     pub facts: FactsSummary,
     pub decision: FileDecision,
@@ -353,7 +354,7 @@ pub fn subtitle_reviews(subs: &SubsJson) -> Vec<&'static str> {
     }
 }
 
-/// The rip's MakeMKV log as decide reads it (the first of `RIP_LOG_NAMES` beside mkvmerge.json, UTF-8 with
+/// The rip's MakeMKV log as decide reads it (the first of `RIP_LOG_NAMES` beside the header, UTF-8 with
 /// invalid bytes replaced, `text_mode` applied) and its path as printed. K5. Def: T19. Use: T19, T24.
 #[derive(Clone, Debug)]
 pub struct RipLogText {
@@ -399,8 +400,8 @@ pub struct DecideInputs {
     pub selection: Selection,
     /// <slug>/scan.txt, read as UTF-8 with invalid bytes replaced.
     pub scan: Scan,
-    /// <label>/mkvmerge.json.
-    pub ident: MkvmergeIdent,
+    /// <label>/header.json, else <label>/mkvmerge.json.
+    pub ident: FileHeader,
     pub rip_log: Option<RipLogText>,
     pub reconcile: Report,
     pub audio: Vec<AudioEntry>,
@@ -445,11 +446,11 @@ pub struct EngineDecideDoc {
     pub lazymkv_version: String,
 }
 
-/// decide's readers (spec 3.4, RP14, K5). They read the rip label, the scan, mkvmerge.json and the rip log, and run
+/// decide's readers (spec 3.4, RP14, K5). They read the rip label, the scan, the header and the rip log, and run
 /// reconcile; each failure is Refused { code: 2 }. Then come the audio and subtitle sections, `plan_doc` with
 /// `options` (its refusal held as `PlanEntry::Skipped`), the recorded answers, and the file facts. The rip label
 /// (rip_label, which also refuses a folder named golden) gives the title and the selection; `selection` overrides the
-/// profile's, and a negative title is one the scan lacks. scan.txt, mkvmerge.json and the rip log are read as
+/// profile's, and a negative title is one the scan lacks. scan.txt, the header and the rip log are read as
 /// compare_tracks.main reads them. `text` is taken against ctx.cwd when relative, and so are the files of `options`.
 /// The library roots of `options.settings` are checked first, before the rip label (`check_library_roots`, design part
 /// 9.5, OR13), `answers` are `replay_answers`: the recording's, with `--tmdb-record`'s record in place of tmdb.json's,
@@ -497,7 +498,7 @@ pub fn read_without_sections(
     let selection = selection.unwrap_or(rip.selection);
     let title = u32::try_from(rip.title).map_err(|_| refused(format!("{}{}", NO_SUCH_TITLE, rip.title)))?;
     let scan = read_scan_in(tree, &rec.dir.join("scan.txt"), Encoding::Utf8, Errors::Replace).map_err(refused)?;
-    let ident = read_ident(tree, &label_dir.join("mkvmerge.json")).map_err(refused)?;
+    let ident = read_header(tree, &label_dir).map_err(refused)?;
     let rip_log = read_rip_log(tree, &label_dir)
         .map_err(refused)?
         .map(|(path, text)| RipLogText { shown: tree.display(&path), text });
@@ -754,13 +755,6 @@ pub fn read_work_folder(ctx: &Ctx, path: &Path) -> Result<WorkFolder, Refused> {
     }
     folder.using.iter().chain(folder.seasons.values()).try_for_each(|name| usable(name)).map_err(refused)?;
     Ok(folder)
-}
-
-/// mkvmerge.json: Err is the read or decode text, or "<shown>: <serde_json's message>" when it is not the JSON
-/// compare_tracks reads (as Task 3's command words it).
-fn read_ident(tree: &dyn Tree, path: &PathKey) -> Result<MkvmergeIdent, String> {
-    let text = read_text(tree, path, Encoding::Utf8Sig, Errors::Strict)?;
-    serde_json::from_str(&text).map_err(|error| format!("{}: {}", tree.display(path), error))
 }
 
 /// Every audio-levels-20ms-* folder of the label in PathKey order, as audio_dataset.measure reads them: a folder
@@ -1063,7 +1057,7 @@ struct ContentVerdicts {
 /// The file phase of one rip label (RP14, spec 6.4 step 11), as phase 2's engine runs it after a Direct rip, rendered
 /// from the read inputs (K5): it reads no file. The label's title (`doc.reconcile.title`, with the selection decide
 /// used) must be one of `plan`'s titles (Err "the plan does not include title <n> (planned: <titles>)"). The scan
-/// (`inputs.scan`) is typed (`disc::disc`) and the rip's mkvmerge.json (`inputs.ident`) is verified against the scan's
+/// (`inputs.scan`) is typed (`disc::disc`) and the rip's header (`inputs.ident`) is verified against the scan's
 /// title with the rip log (`verify::verify_rip`, spec 6.2 step 7), whose pairs map every file track onto its scan
 /// stream. The title is narrowed to the selected streams (`verify::rip_title`, the one copy `retune --subtitles`
 /// shares), so a rip with the eng selection is decided over the streams it holds. The facts of `inputs.file`, each
@@ -1314,7 +1308,7 @@ pub(crate) fn gathered<'a>(
 /// What the file's own statistics say of its tracks, by scan stream: the format and the counts of the sound tracks, and
 /// how many events each subtitle track has (the what-to-keep design, part 10.2).
 fn counts_by_stream(
-    ident: &MkvmergeIdent,
+    ident: &FileHeader,
     title: &Title,
     report: &VerifyReport,
 ) -> (FileTracks, BTreeMap<u32, Option<usize>>) {
@@ -1475,7 +1469,7 @@ fn planned_title(plan: &Plan, number: u32) -> Result<&PlannedTitle, String> {
     })
 }
 
-/// The rip's MakeMKV log and its path: the first of RIP_LOG_NAMES beside mkvmerge.json, read as compare_tracks.main
+/// The rip's MakeMKV log and its path: the first of RIP_LOG_NAMES beside the header, read as compare_tracks.main
 /// reads it (UTF-8, invalid bytes replaced, newlines as text mode gives them); None when the label has neither.
 fn read_rip_log(tree: &dyn Tree, label_dir: &PathKey) -> Result<Option<(PathKey, String)>, String> {
     match RIP_LOG_NAMES.iter().map(|name| label_dir.join(name)).find(|path| tree.exists(path)) {
@@ -1696,7 +1690,7 @@ mod tests {
     use lazymkv_core::settings::Settings;
     use lazymkv_core::subtitle::text::{Class, Decision, Role, SubsStreamJson};
     use lazymkv_core::testsupport::{
-        commentary, level_file_text, programme, raw_file_text, scan_text, search_json, tmdb_movie_json,
+        commentary, header_json, level_file_text, programme, raw_file_text, scan_text, search_json, tmdb_movie_json,
     };
     use lazymkv_core::tracks::audio::{Alignment, AudioDrop};
     use lazymkv_core::tracks::subtitle::SubtitleDrop;
@@ -1780,7 +1774,7 @@ SINFO:0,4,6,0,"PGS"
 
     /// The reconcile report decide must give for the recording: reconcile() itself over the same inputs.
     fn expected_reconcile(rip_shown: &str, selection: Selection) -> Report {
-        let ident: MkvmergeIdent = serde_json::from_value(ident_json()).unwrap();
+        let ident: FileHeader = serde_json::from_value(ident_json()).unwrap();
         let rip = RipLog { shown: rip_shown.to_string(), text: RIP };
         reconcile(&parse(SCAN), 0, &ident, selection, Some(rip)).unwrap()
     }
@@ -2233,7 +2227,7 @@ SINFO:0,4,6,0,"PGS"
         write(&root.join("recs/disc-a/failed/mkvmerge.json"), ident_json().to_string());
         let cases = [
             ("golden", "golden: the folder name golden is reserved for goldens; it is not a rip label"),
-            ("no-file", "no-file: no mkvmerge.json"),
+            ("no-file", "no-file: no header.json or mkvmerge.json"),
             ("failed", "failed: no rip-summary.json or extract-summary.json saying ok"),
             ("nowhere", "nowhere: no rip-summary.json or extract-summary.json saying ok"),
         ];
@@ -2246,6 +2240,24 @@ SINFO:0,4,6,0,"PGS"
                 name
             );
         }
+    }
+
+    #[test]
+    fn a_rip_with_ffprobes_header_is_decided_as_one_with_mkvmerges() {
+        let tmp = Scratch::new("new-header");
+        let root = tmp.0.clone();
+        let label = recording(&root);
+        let old = run_in(&root, &["recs/disc-a", "eng-only"]);
+        assert_eq!((old.0, old.2.as_str()), (0, ""));
+        write(&label.join("header.json"), header_json(&ident_json().to_string()));
+        fs::remove_file(label.join("mkvmerge.json")).unwrap();
+        assert_eq!(run_in(&root, &["recs/disc-a", "eng-only"]), old);
+        // A new header that cannot be read is said to be so; an old one beside it does not stand in.
+        write(&label.join("header.json"), "{}");
+        write(&label.join("mkvmerge.json"), ident_json().to_string());
+        let (code, _, err) = run_in(&root, &["recs/disc-a", "eng-only"]);
+        let why = "lazymkv-dev decide: error: recs/disc-a/eng-only/header.json: the header holds no chapter list\n";
+        assert_eq!((code, err.as_str()), (2, why));
     }
 
     #[test]

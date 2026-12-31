@@ -11,8 +11,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use common::{
-    answer_number, change_answer, floor, hold_without_watchdogs, job_log, job_of, limits, lose_at_spawn, put, rips,
-    run_job, seen, times, title, wait_taken, with_pace, Client, ProbeHold, WAIT,
+    answer_number, change_answer, floor, header_answer, hold_without_watchdogs, job_log, job_of, limits, lose_at_spawn,
+    put, rips, run_job, seen, times, title, wait_taken, with_pace, Client, ProbeHold, WAIT,
 };
 use lazymkv_core::ipc::Notification;
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, WaitReason};
@@ -289,7 +289,7 @@ fn a_film_that_cannot_be_read_is_tried_once_and_ejected() {
 fn a_title_kept_after_two_failed_checks_gives_the_others_their_second_try() {
     let h = tv(|_| {});
     spoil(h.tools(), &[(KEYS[0], Bad::Fails), (KEYS[2], Bad::Fails)]);
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t01.mkv"], |ident| ident["stdout"] = json!("ident-44.json"));
+    header_answer(&h, "title_t01.mkv", |header| header["stdout"] = json!("header-44.json"));
     let id = run_job(&h, "tok0", DISC);
     assert_eq!(rips(&h), [KEYS[0], KEYS[1], KEYS[1], KEYS[2], KEYS[0], KEYS[2]]);
     let record = h.record(&id);
@@ -468,18 +468,18 @@ fn a_disc_routed_as_its_job_starts_to_wait_starts_the_count_again() {
     assert_eq!((record.titles[0].read_failures, record.unread), (0, true));
 }
 
-/// PU5-R10 at the check of another title: `mkvmerge` cannot read the header of the second title's rip, which alone
+/// PU5-R10 at the check of another title: `ffprobe` cannot read the header of the second title's rip, which alone
 /// would fail the job as Unknown. The class stays the one its disc resumes, the message says both things, and the disc
 /// stays in.
 #[test]
 fn a_check_that_fails_after_an_unreadable_title_leaves_the_job_resumable() {
     let h = tv(|_| {});
     spoil(h.tools(), &[(KEYS[0], Bad::Fails)]);
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t01.mkv"], |ident| ident["exit_code"] = json!(2));
+    header_answer(&h, "title_t01.mkv", |header| header["exit_code"] = json!(1));
     let id = run_job(&h, "tok0", DISC);
     let record = h.record(&id);
     assert_eq!(record.state, unread(), "{:?}", record.message);
-    assert_eq!(record.message, Some(format!("mkvmerge -J exited with code 2; {T00_UNREAD}")));
+    assert_eq!(record.message, Some(format!("ffprobe exited with code 1; {T00_UNREAD}")));
     assert_eq!(rips(&h), KEYS[..2]);
     assert_eq!(h.ejector().calls(), Vec::<String>::new());
 }
@@ -725,9 +725,9 @@ fn a_cancel_and_a_retry_keep_the_count() {
 #[test]
 fn a_title_that_failed_its_check_and_then_cannot_be_read_keeps_both_counts() {
     let h = tv(|_| {});
-    change_answer(&h, "mkvmerge.json", &["-J", "title_t00.mkv"], |ident| ident["stdout"] = json!("ident-88.json"));
+    header_answer(&h, "title_t00.mkv", |header| header["stdout"] = json!("header-88.json"));
     let (spoiled, restored) = (h.tools().to_path_buf(), h.tools().to_path_buf());
-    h.on_spawn(&["-J", "title_t00.mkv"], move || spoil(&spoiled, &[(KEYS[0], Bad::Fails)]));
+    h.on_spawn(&["stream_disposition", "title_t00.mkv"], move || spoil(&spoiled, &[(KEYS[0], Bad::Fails)]));
     h.on_spawn(&["mkv", "disc:0", KEYS[2]], move || spoil(&restored, &[]));
     h.insert("tok0", DISC);
     let id = job_of(&h, DISC);

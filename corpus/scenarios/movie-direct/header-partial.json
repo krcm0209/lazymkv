@@ -1,0 +1,4 @@
+{"streams":[
+ {"index":0,"codec_name":"h264","profile":"High","codec_type":"video","disposition":{"default":1,"original":0,"comment":0,"forced":0,"hearing_impaired":0,"visual_impaired":0}},
+ {"index":1,"codec_name":"dts","profile":"DTS-HD MA","codec_type":"audio","channels":6,"disposition":{"default":1,"original":1,"comment":0,"forced":0,"hearing_impaired":0,"visual_impaired":0},"tags":{"language":"eng","title":"DTS-HD MA 5.1"}}],
+"chapters":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":6},{"id":7},{"id":8},{"id":9},{"id":10},{"id":11},{"id":12}],"format":{"duration":"7150.000000"}}

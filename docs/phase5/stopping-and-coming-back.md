@@ -50,8 +50,8 @@ Task Manager ends a program with 1, so an engine that a person ends there stays 
 
 **The message.** An engine that follows a crash sends `engine_restarted`, with no job and no disc: "lazymkv stopped by
 itself and was started again. A disc in work repeats the step it was at. If this happens often, please report it." The
-webhooks that are on get it at once. The desktop app gets it as a `notice` after the `ok` of its first `hello`. It is
-kept in memory only.
+webhooks that are on get it at once. The desktop app gets it as a `notice` after the `ok` of the first `hello` that an
+app of the engine's own version says ([SP-E96](app-status.md#rulings)). It is kept in memory only.
 
 **"End" in Task Scheduler** ends only the program that the task started, which is the watcher. The engine goes on
 without one, so a running rip is not lost. `lazymkvctl stop` is the way to stop lazymkv.
@@ -122,7 +122,7 @@ These were made while it was built. **The owner has not ruled on WR-E1 to WR-E11
 |---|---|---|
 | WR-E1 | A watched engine turns off, for its own process, the window that Windows Error Reporting can show after a crash (`WerSetFlags` with `WER_FAULT_REPORTING_NO_UI`). Such a window could hold the dead engine until someone answers it. `SEM_NOGPFAULTERRORBOX` is not used: with it Windows Error Reporting is not called at all, child programs inherit it, and it does not cover Rust's abort. Not tried on a desktop. | No window tells of a crashed engine, or one still holds it and no new one starts. |
 | WR-E2 | A `shutdown` that arrives after a failed part has ended the engine's loop is not taken: the client reads `stopping` with `restart` and no `ok`, and the watcher starts the engine again. | Whoever wants the stop asks again, as Setup will have to. |
-| WR-E3 | The kept message goes to the first app that says `hello`, and is lost if that connection ends at that moment. The webhooks and `engine.log` have it. | A user without webhooks misses one message. |
+| WR-E3 | The kept message goes to the first app that says `hello` (since 2026-12-30 only to one of the engine's own version, [SP-E96](app-status.md#rulings)), and is lost if that connection ends at that moment. The webhooks and `engine.log` have it. | A user without webhooks misses one message. |
 | WR-E4 | An event of a step that could not be saved, which a timer would try again, is lost by a waiting stop as by a plain one. A stop that waited for it might never come. | The job repeats that step after the start. |
 | WR-E5 | Whether an asker is still there is asked of the engine's list of clients after each message, not only heard from the client's own thread: a client that takes no more lines is closed without such a word. | A stop is taken back that somebody still wanted. |
 | WR-E6 | `kept-answers.json` is read, deleted and only then decoded, so a damaged file is deleted too. Each answer carries its job's `updated_unix` and is dropped when the job has another one at the start, so none counts twice. | An answer is dropped that could still have counted, and is given again by hand. |
@@ -166,6 +166,6 @@ says that none runs, and one starts right after.
 |---|---|
 | Pull request 3, the version notice | `send_and_keep` for `new_version`. It does not send to an app that is already connected, so `new_version` goes there as other notices do ([notes](version-notice.md)) |
 | Pull request 4, `setup stop` | `wait` over a connection that it holds and reads, so that the wait ends when Setup ends. It waits until **both** processes of `lazymkv-engine.exe` have ended, since the watcher keeps the file open too. If the engine's whole process crashes while a stop waits, it is started again, unless the watcher gives up, so Setup asks the new engine again, as after WR-E2. An engine whose owner thread fails while a stop waits is not started again, since the stop was asked for: the connection closes without an `ok`, and both processes end. Setup takes that as stopped. When another part of the engine fails then, the engine answers the stop with `ok` and ends, and it is not started again either. "No engine is running" means nothing while the watcher's process is alive, since a new engine can start within seconds |
-| The app's status page | It starts no dead engine by itself, waits up to 30 seconds, and gets `engine_restarted` as a `notice` after its `hello`. While a stop waits, the expected times of a job whose next step is held go on as if it were about to start; the page may say that lazymkv is about to stop. Its pull request puts `lazymkv.exe` into the release, so the second start in `smoke.ps1` then starts the desktop app too, and its clean-up must end the app |
+| The app's status page | It starts no dead engine by itself, waits up to 30 seconds, and gets `engine_restarted` as a `notice` after its `hello`. While a stop waits, the expected times of a job whose next step is held go on as if it were about to start; the page may say that lazymkv is about to stop. Its pull request put `lazymkv.exe` into the release, so the second start in `smoke.ps1` starts the desktop app too, and its clean-up ends it |
 
 `smoke.ps1` run on a PC with stored notification addresses sends the real message about a restart.

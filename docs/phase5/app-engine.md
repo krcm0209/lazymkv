@@ -7,7 +7,8 @@ design", the [plan](../superpowers/plans/2026-12-28-tray-app-engine.md) is "the 
 
 The engine now tells a connected program what the desktop app has to show, and starts the app and keeps it running. Each
 check of the self-test says its result in one word, with a plain sentence for it, and a value can be tried before it is
-saved. The app itself does not talk to the engine yet, and no release carries it.
+saved. The app itself did not talk to the engine yet, and no release carried it; [pull request 3](app-status.md) brought
+both.
 
 ## What the engine sends and answers
 
@@ -15,11 +16,11 @@ The protocol's version stays 1. Fields were added; none was renamed, moved or ta
 
 | What | What it holds now |
 |---|---|
-| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
-| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state |
+| `snapshot` | as before, and two new keys: `engine` (`version`, `started_unix`) and `drives`, every optical drive with `drive`, `name`, `state` (`empty`, `reading`, `disc`) and `label`. Since 2026-12-30 a drive can have `in_line` too ([below](#where-a-disc-is)). `keep_open` and `discs_waiting` come from the [questions on what to keep](what-to-keep.md). Since 2026-12-29 also `new_version`, the number of a newer lazymkv or `null` ([notes](version-notice.md)) |
+| a job's summary | `filed_unix`, when it was filed, or `null`. `sentence`, the text of the message about a job that waits, is held or failed; `null` in every other state. Since 2026-12-30 `plain` beside it: the same message in its parts, left out in every other state ([below](#a-message-in-its-parts)). Since the same day `disc`, where the job's disc is ([below](#where-a-disc-is)) |
 | `overview` | new: the snapshot without its jobs, so with `keep_open` and `discs_waiting`. It is sent when something in it changed, at most once a second. A new client and a stop do not wait for the second. No second `snapshot` comes on a connection |
-| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Only `engine_restarted`, and `new_version` while the app is not connected, go to the desktop app alone, after its `hello` |
-| `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known |
+| `notice` | new: the object that the webhooks get, sent to every client for each notification, whatever the settings say. Since 2026-12-30 with `plain`, the message in its parts ([below](#a-message-in-its-parts)). Only `engine_restarted`, and `new_version` and `new_question` while no app of the engine's own version is connected, go to the desktop app alone: to the first one that says `hello` with that version ([SP-E93 and SP-E96](app-status.md#rulings)) |
+| `progress` | `overall`, how far the whole disc is. It is there while a title is ripped or a disc is copied and the sizes are known. Since 2026-12-30 nothing is sent while MakeMKV opens the disc for the first title. For a later one a `progress` with the `fraction` 0.0 comes when its rip begins, and to a client that connects during the opening right after its snapshot ([SP-E110 and SP-E111](app-status.md#rulings)) |
 | `stopping` | new: `reason` is `stop`, `restart` or `update`. It is the last line before a connection ends because the engine stops. A client that connects while the engine stops gets this line alone, with the same `reason`, and then the end; its requests are not read. In the last moment before the pipe closes, the end can still come without the line. Windows ending the engine at sign-out sends none |
 | `shutdown` | takes an optional `reason`. `lazymkvctl stop --for restart` or `--for update` sets it. Since 2026-12-29 also an optional `wait`, which `lazymkvctl stop --wait` sets: the engine stops once no step runs ([notes](stopping-and-coming-back.md)) |
 | `hello` | new: `client` and `version`. The reply holds the engine's `version` and `started_unix`. A client that says `app` is taken for the desktop app |
@@ -36,7 +37,7 @@ waits for something else, it comes back with that reason. The one message about 
 
 **Channel switches.** The new setting `messages` has `windows`, `home_assistant` and `webhook`, all on. A webhook that
 is off is not called, keeps its address, and passes its row of the self-test with `switched off; it sends nothing`.
-The engine shows no Windows message itself; the app will, while `messages.windows` is on. An older engine does not
+The engine shows no Windows message itself; the app does, while `messages.windows` is on. An older engine does not
 read a `settings.json` that has this key. A `lazymkvctl` from before this change cannot run `keep` against this engine:
 it says that the engine's snapshot is not one it reads, and ends with exit code 4. Both are installed together.
 
@@ -58,6 +59,55 @@ the reason to `start-refused.json` there. The next start that succeeds removes t
 `lazymkvctl` adds the reason as a second line. The exit code is as before. It looks only in the default data folder, so
 after a refused start with `--data` it shows no second line.
 
+### Where a disc is
+
+Added 2026-12-30 (SP-E80 in [the notes on the status page](app-status.md)). Before, a client had to guess from the order
+of the messages whose disc a drive holds.
+
+| Field | What it says |
+|---|---|
+| `disc` of a job's summary | `in`: the job has its disc in a drive. `in_line`: its disc is in a drive and waits there for its turn, and the job goes on by itself. Left out while its disc is in no drive |
+| `in_line` of a drive | `true` while the disc in it waits for its turn, with a job or without one. Left out else |
+
+- A disc waits for its turn behind the disc in work. It can also wait for a check of MakeMKV, or because lazymkv is
+  about to stop.
+- The engine works on one disc at a time. A disc that has no job yet gets one when its turn comes, so until then only
+  its drive tells of it. So it is with the disc of a failed copy: it gets a new job. Only one that could not be read goes
+  on with its old job.
+- While `disc` is `in_line`, `drive` of the summary is the drive in which the disc waits. That can be another one than
+  before. The job's record has the new drive from its turn on.
+- A job has `in` until the engine's own opening of the drive has ended, also when the drive reports the disc gone a
+  moment before.
+- `job_update` is sent when the place changes, also when nothing else of the job does. It goes out at once, and the
+  `overview` with the drive up to a second later.
+- After an engine start a disc whose copy is done can be in another drive than the one it was copied in. `drive` then
+  names the drive that holds it, and the job's record keeps the old one.
+- `plain` of a failed copy asks for the disc only while `disc` is left out. Two sentences are exceptions. After a read
+  error it always says to clean the disc and put it in again, and for a drive of another region to put the disc in again
+  after the change.
+
+### A message in its parts
+
+Added 2026-12-30 with the desktop app's status page. The text of a message has a command to type and technical details
+in it. Beside a button both are in the way, so `notice`, the webhooks and a job's summary have the same message once
+more, in `plain`:
+
+| Key | What it holds | Example |
+|---|---|---|
+| `about` | the title. Without a sure one the disc's own name, or its drive. `lazymkv` in a message about no disc | `The Paper Lighthouse`, `The disc "PAPER LIGHTHOUSE"`, `The disc in drive E` |
+| `said` | the sentence without `about`, a command, a path or the details. Its first letter is large, but for the name lazymkv | `Something went wrong, and this disc is not filed.` |
+| `details` | the technical text after "Details:". Left out when there is none | the text of the tool that failed |
+
+- `message` and `sentence` keep the whole text, letter for letter, but for one word: "movie" stands where "film" stood.
+- Of `filed`, `said` leaves out the file or the folder, and how many files there are: `It is in the library, with 3
+  extras.` Windows shows it in a corner of the screen, where a path tells nobody anything (SP-E92).
+- Of `folders_closed`, `engine_restarted`, `new_version`, `new_question` and `test`, `said` is all of the text but its
+  command and its details.
+- `said` of a failed copy asks for the disc only while the disc is in no drive, with [two
+  exceptions](#where-a-disc-is). The whole text always has a command that needs the disc.
+- An engine from before this change sends no `plain`. A client then shows the whole text.
+- [All sentences without their command](app-status-words.md#what-lazymkv-says-about-a-disc) are listed for the app.
+
 ## The checks
 
 Everything here can be seen in `lazymkvctl`. A client that ignores the new keys works as before.
@@ -73,22 +123,23 @@ Everything here can be seen in `lazymkvctl`. A client that ignores the new keys 
 | `make_folder` | `path`. It makes one folder, only if the one above it is there. One that is there already is fine | `ok` with the row `folder`, only to the client that asked | only a payload that does not fit: what is in the way of the folder is in the row |
 | `secret_stored` | `name` of a secret that another program has stored itself, as the helper with ordinary rights will | `ok`; the next `overview` lists the secret as set | `moon is not a secret name (design part 9.4)`; `nothing is stored under the name tmdb_token`; for a webhook `webhook_url is stored, but the value must be an http or https URL with a host` |
 | `folders_closed` | – | a new event for the webhooks and `notice`, with `folders`, such as `["movies_root", "tv_root"]`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null` | – |
-| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news | nothing |
-| `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until the app's first `hello` ([notes](stopping-and-coming-back.md)) | – |
-| `new_version` | – | added 2026-12-29: an event for the webhooks and `notice` when a newer lazymkv is out, once for each version, with `version`, such as `0.2.0`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. While the app is not connected, the `notice` is kept until its next `hello` ([notes](version-notice.md)) | – |
+| `new_question` | nothing | added 2026-12-29 (what to keep's pull request 6): an event for the webhooks and `notice` with the news on a question of a newer lazymkv, sent once. `job_id`, `fingerprint`, `title` and `drive` are `null`. `snapshot` and `overview` carry the same text as `keep_news` while it is news. Since 2026-12-30 the `notice` is kept while no app of the engine's own version is connected, until one says `hello`, and dropped when `keep_news` says something else by then: the engine mostly tells it as it starts, before the app is there | nothing |
+| `engine_restarted` | – | added 2026-12-29: an event for the webhooks and `notice`, after the engine ended by itself and was started again, with the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. The `notice` is kept until an app of the engine's own version says `hello` ([SP-E96](app-status.md#rulings), [notes](stopping-and-coming-back.md)) | – |
+| `new_version` | – | added 2026-12-29: an event for the webhooks and `notice` when a newer lazymkv is out, once for each version, with `version`, such as `0.2.0`, and the message. `job_id`, `fingerprint`, `title` and `drive` are `null`. While no app of the engine's own version is connected, the `notice` is kept until one says `hello` ([notes](version-notice.md)) | – |
 
 ### The rows and their words
 
-These are the nineteen rows in their order. Each can also have `ok`, `not_checked` (it has not run since the engine
-started) and, when the engine stops during the check, `cancelled`. Only `drive` is never `cancelled` in a self-test. An
-address that is switched off keeps `switched_off`.
+These are the eighteen rows in their order. Until 2026-12-30 there was one for `mkvmerge` (krcm0209/lazymkv#156) and
+none for MakeMKV's key. Each can also have `ok`, `not_checked` (it has not run since the engine started) and, when the
+engine stops during the check, `cancelled`. Only `drive` is never `cancelled` in a self-test. An address that is
+switched off keeps `switched_off`.
 
 | Row | What it looks at | Its other words |
 |---|---|---|
 | `makemkvcon` | MakeMKV is there, new enough and free, and still works | `not_found`, `not_run`, `below_minimum`, `outdated`, `makemkv_open`, `makemkv_busy` |
 | `makemkv_key` | whether MakeMKV has a key or its free trial runs, and what it says about them when it lists the drives | `no_key`, `trial`, `trial_over`, `licence_refused` |
 | `drive` | Windows has a disc drive that MakeMKV lists too. While MakeMKV gave no whole list, Windows' list alone counts | `no_drive`, `drive_unseen` |
-| `mkvmerge`, `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
+| `ffprobe`, `ffmpeg` | the programs that come with lazymkv | `not_found`, `not_run`, `below_minimum`. `failed` in their place when `tool_paths` names the program |
 | `java` | a Java that MakeMKV can use | `not_found`, `not_run` |
 | `staging_root` | the folder for work in progress | `not_set`, `not_a_path`, `missing`, `no_answer`, `asks_login`, `login_refused`, `login_blocked`, `other_login`, `session_login`, `no_access`, `no_write`, `little_room`, `inside_lazymkv`, `holds_lazymkv`, `failed` |
 | `tuning_root`, `movies_root`, `tv_root` | the other three folders | the same without `little_room` |
@@ -150,7 +201,7 @@ number that the sentence needs, `check_text` gives the engine's own text, `detai
 | | `ok`, more | {n} drives found. |
 | | `no_drive` | No disc drive found. Plug it in, wait a moment, then choose Check again. |
 | | `drive_unseen` | Windows sees the drive, but MakeMKV does not. Restart the PC, then choose Check again. |
-| `mkvmerge`, `ffprobe`, `ffmpeg` | `ok` | Ready. |
+| `ffprobe`, `ffmpeg` | `ok` | Ready. |
 | | `not_found`, `not_run`, `below_minimum` | A part of lazymkv is missing. Install lazymkv again. Your settings stay. |
 | `java` | `ok` | Java {n} is installed. |
 | | `not_found` | Not installed. On some discs MakeMKV uses it to tell the real movie from copies made to mislead. |
@@ -372,7 +423,7 @@ Windows' Task Scheduler:
 | EP-E16 | A disc that starts or stops waiting, and a change of the open questions, go out as `overview`. The second `snapshot` of KP3-R7 is gone: no command of `lazymkvctl` needs it, and one change should not come twice. `lazymkvctl watch` prints every line, so it now shows the `overview` there. | A program that reads only `snapshot` hears of it when it connects again. |
 | EP-E17 | A change of the settings takes every disc off the list whose reason it settles, not only those that waited for the answers. Else the `overview` would show the finished set-up beside a disc that waits for it. | A disc that also waits for something else is off the list until the engine has read it again. |
 | EP-E18 | The sentences of the design's pictures hold where the plan's table had others. `not_a_path`, `overlaps`, room below 2 GB, TMDb's other answers, a share's `missing` and `no_access`, and a Java that does not start got clearer texts. The owner reads all of them before pull requests 3 and 4 are merged (TO-6). | A text in one file. |
-| EP-E19 | An `mkvmerge`, `ffprobe` or `ffmpeg` that `tool_paths` names and that is missing, broken or too old is `failed`, since installing lazymkv again would not help. | The user reads the engine's `detail`. |
+| EP-E19 | An `ffprobe` or `ffmpeg` that `tool_paths` names and that is missing, broken or too old is `failed`, since installing lazymkv again would not help. | The user reads the engine's `detail`. |
 | EP-E20 | Error 5 of a share's login is `no_access`, not a wrong password, as Microsoft documents it. A login that was refused is not tried again by itself. After an error 5, or one of the errors of `login_blocked` (EP-E35), each check asks once more, since somebody may have put the account right; so does the second look after a start. After a wrong name or password (86, 1272, 1326) no check asks again until the stored login changes, since that could lock the account. | A server that answers 5 to a wrong password gets the wrong sentence. |
 | EP-E21 | The row `drive` counts only drives that MakeMKV lists too, when its list ended whole, since Windows also calls a mounted image a drive. | Without a whole list a mounted image counts. |
 | EP-E22 | `no_task` is said only if Task Scheduler itself answers. An answer that cannot be read is `failed`. The engine's own task is asked first: if it is there and off, the row is `task_off`, also while the older one is on. | A task that the engine may not see reads as missing. |
@@ -386,7 +437,7 @@ Windows' Task Scheduler:
 | EP-E30 | Closed is what does not open or takes no file. Little room and `session_login` are not closed. | The user hears of a login that is gone only after the next restart. |
 | EP-E31 | The second look asks only the folders that were closed, with the settings of its own time, and counts only a folder that the settings still have at its end. | A folder that closes between the two looks is not in the message. |
 | EP-E32 | A stop does not wait for a folder. The row in work and those after it are `cancelled`; those that are done keep their word. | One more thread for each check. |
-| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. | In these three cases the page and the message say it differently. |
+| EP-E33 | A job's `sentence` is made by the function that makes its message. The two can differ in three cases, told in [the engine's notes](../phase2/engine.md) at S84: a file that is already there, or a library folder that is gone, at filing, a lookup that is still open an hour later for another reason, and a library folder that was set after the message. `plain` comes from the same call and differs in the same cases, and when the disc of a failed copy came out or went in after the message. | In these three cases the page and the message say it differently. |
 | EP-E34 | The message about closed folders has words of its own for a login, and ends with `lazymkvctl share-login` and the share. The form's sentences say "this folder" and "here", which mean nothing on a phone. The command comes last and without a full stop, so that it can be copied. | Five more sentences to keep in step with the form's. |
 | EP-E35 | A login that Windows does not take says the true reason. `login_blocked` is new, for an account that is known and can't be used now: errors 1327 to 1331, 1385, 1793, 1907 and 1909. "Did not accept this name and password" would make people try again, and lock it for longer. `no_answer` is said only for errors that mean it: 51, 53, 59, 64, 121, 1203, 1222, 1231, 1232, 1236, 1256 and 1460. Any other error is `failed` and shows Windows' text. This holds for a tried login and for the stored one; the first look at a share stays as it was. | An error that belongs to a word reads in Windows' own words until it is added. |
 | EP-E36 | A TMDb key with a line break or another control character is `key_refused`, and TMDb is not asked, since no request can carry it. Nothing is cut off: what was tried must be what is saved. | Nothing: the sentence says to copy the key again. |
@@ -397,13 +448,15 @@ Windows' Task Scheduler:
 
 From the plan:
 
-- The app says `hello` and sends `ui_quit`.
-- It compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows `notice`
-  while `messages.windows` is on.
-- `lazymkv.exe` goes into the release, `packaging/release/tree.ps1` and `scripts/engine-task.ps1`.
-- The first real start of the app by the engine is looked at on the owner's PC.
-- A test of Windows' own message. The plain sentence for a disc that waits, is held or failed is in its job's summary
-  (`sentence`), and `test_message` tests the webhooks.
+- Done: the app says `hello` and sends `ui_quit` ([notes](app-status.md)).
+- Done: it compares the versions, ends itself at `stopping` with `update`, reads `start-refused.json`, and shows
+  `notice` while `messages.windows` is on ([notes](app-status.md#windows-messages)).
+- Done: `lazymkv.exe` is in the release (`packaging/release/tree.ps1`) and `scripts/engine-task.ps1` copies it.
+- Done: the first real start of the app by the engine, on the owner's PC
+  ([Task 15](app-status.md#task-15-the-first-try-on-a-real-pc) of that plan).
+- Not taken: a test of Windows' own message. It moved to [pull request 4](#what-pull-request-4-takes), with the set-up
+  (SP-E97). `test_message` tests the webhooks only. The plain sentence for a disc that waits, is held or failed is in
+  its job's summary (`plain`).
 
 And what the app has to know:
 
@@ -421,7 +474,7 @@ And what the app has to know:
 - For a disc that waits and is already in the drive when the engine starts, the message goes out before the engine
   accepts a program. The app never gets that `notice`; it sees the disc only in `discs_waiting` of the snapshot.
 - The message about a disc that waits for the answers ends with `Answer with: lazymkvctl keep ask`. The app
-  gets that text as `notice`.
+  gets that text as `notice`, and without the command in the `plain` of it.
 - An app that needs more than 10 seconds from its start until it holds its mutex is started again, so the first real
   start is to be timed.
 - After a folder was changed while a check looked at it, the self-test holds the old folder's row until that row is
@@ -440,6 +493,7 @@ From the plan:
 - MakeMKV's five messages about its key and the words for them. They share `licence_refused` now. "MakeMKV accepts its
   key." becomes a line of its own. (Done 2026-12-30: the row `makemkv_key`.)
 - Whether the wait for `check_value` is felt (EP-R20): it waits its turn behind the check that runs.
+- A test of Windows' own message, from pull request 3.
 
 And what the set-up has to know:
 
