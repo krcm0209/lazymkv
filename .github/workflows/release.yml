@@ -33,8 +33,10 @@ name: Release
 # for the next job alone and in no release.
 #
 # The install job tries the Setup file with packaging/installer/install-test.ps1, each part of that script on a fresh
-# Windows of its own and all at the same time: it installs, updates with the second Setup file, and brings about each
-# failure and each refusal. Setup's logs are uploaded as lazymkv-install-<part>, also after a failure.
+# Windows of its own and all at the same time: it installs, updates with the second Setup file, removes, and brings
+# about each failure and each refusal, all of that silently. The part window presses the buttons of Setup's windows
+# while lazymkv works on a disc. The logs of Setup and the uninstaller, and pictures of the screen, are uploaded as
+# lazymkv-install-<part>, also after a failure.
 #
 # The publish job runs only for a pushed v* tag, never for a run started by hand, even on a tag ref. It alone has
 # contents: write; GH_TOKEN is set on its last step only, and its checkout keeps no credentials. It runs gate.sh
@@ -371,7 +373,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Setup on a Windows that has never had lazymkv. The parts are install-test.ps1's.
+  # Setup and the uninstaller on a Windows that has never had lazymkv. The parts are install-test.ps1's.
   install:
     name: the Setup file (${{ matrix.part }})
     needs: package
@@ -380,7 +382,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [update, refused]
+        part: [update, refused, window]
     steps:
       - uses: actions/checkout@v4
 
@@ -410,7 +412,7 @@ jobs:
           $script = Join-Path $env:GITHUB_WORKSPACE 'packaging\installer\install-test.ps1'
           & $script -Setup $files[0] -Update $files[1] -Part $env:PART -Out (Join-Path $env:RUNNER_TEMP 'install-test')
 
-      - name: Upload Setup's logs
+      - name: Upload the logs and the pictures
         if: always()
         uses: actions/upload-artifact@v4
         with:

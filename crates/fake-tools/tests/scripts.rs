@@ -1613,7 +1613,9 @@ fn the_release_workflow_runs_each_part_of_the_install_test() {
         .find_map(|line| line.strip_prefix(set)?.strip_suffix(")][string]$Part,"))
         .expect("install-test.ps1 names its parts in the ValidateSet of -Part");
     let known: Vec<&str> = known.split(", ").map(|part| part.trim_matches('\'')).collect();
-    assert!(known.contains(&"update") && known.contains(&"refused"), "{known:?}");
+    for part in ["update", "refused", "window"] {
+        assert!(known.contains(&part), "install-test.ps1 has no part {part}: {known:?}");
+    }
     for part in &known {
         let runs = format!("'{part}' {{ Test-");
         assert!(script.iter().any(|line| line.starts_with(&runs)), "install-test.ps1 knows {part} and does not run it");

@@ -12,6 +12,11 @@
 #             time Setup must end with 7 and change nothing: the same engine answers, and each file is as it was, the
 #             settings too. The removal with /ALL must do the same with 1 while the engine works on a disc, and when a
 #             program of lazymkv is missing. At the end Setup repairs lazymkv, and that removal leaves nothing.
+#   window    Setup with its window while the engine works on a disc. The test presses its buttons: "Not now" and "Wait"
+#             in the box that asks, and "Not now" while Setup waits. In that wait a second Setup and the uninstaller
+#             must refuse, the program behind the window is ended from outside, and the disc's step ends, once alone and
+#             once in the moment of "Not now". Until it ends the same engine must work on, and nothing may be changed.
+#             All of it runs with an odd name of the temporary folder.
 #
 # It changes the PC for good: it installs lazymkv, writes into its data folder, makes tasks in Task Scheduler and stores
 # made-up passwords, and a part that fails leaves all that behind. So it runs on a hosted runner of GitHub alone, with
@@ -19,19 +24,21 @@
 #
 # -Setup is the release's Setup file, lazymkv-<version>-setup.exe, with the release's zip beside it. -Update is a second
 # one of the same version, which build.ps1 made from the same tree and a list of retired files with the one line
-# bin\retired-test.txt. -Out gets the log of each run of the two, 01-setup.log, 02-remove.log and so on, and lazymkv's
-# own logs as they are before each removal, with that removal's number, and at the end.
-# After a failure the script prints what is needed to understand it: the last log of Setup or the uninstaller, the
-# program's files, the tasks, the programs that run, lazymkv's data folders with their owners, and the ends of lazymkv's
-# logs. Then it fails.
+# bin\retired-test.txt. -Out gets the log of each run of the two, 01-setup.log, 02-remove.log and so on, pictures of the
+# screen with the number of the run, and lazymkv's own logs as they are before each removal, with that removal's number,
+# and at the end.
+# After a failure the script prints what is needed to understand it: the last log of Setup or the uninstaller, all
+# windows on the screen with their texts, the program's files, the tasks, the programs that run, lazymkv's data folders
+# with their owners, and the ends of lazymkv's logs. It takes a picture of the screen, NN-failure.png, and fails.
 #
-# PowerShell 7 on Windows. Nothing here names a tool of the release: they come from tree.ps1's list.
-# Usage: install-test.ps1 -Setup <exe> -Update <exe> -Part update|refused -Out <dir>
+# PowerShell 7 on Windows, for the part window with a desktop, which a hosted runner has. Nothing here names a tool of
+# the release: they come from tree.ps1's list.
+# Usage: install-test.ps1 -Setup <exe> -Update <exe> -Part update|refused|window -Out <dir>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [Parameter(Mandatory = $true)][string]$Update,
-    [Parameter(Mandatory = $true)][ValidateSet('update', 'refused')][string]$Part,
+    [Parameter(Mandatory = $true)][ValidateSet('update', 'refused', 'window')][string]$Part,
     [Parameter(Mandatory = $true)][string]$Out
 )
 
@@ -46,16 +53,28 @@ $ctl = Join-Path $app 'bin\lazymkvctl.exe'
 $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'lazymkv'
 $appData = "$data-app"
 $settings = Join-Path $data 'settings.json'
+$engineLog = Join-Path $data 'engine.log'
 $menuEntry = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'lazymkv.lnk'
 $listEntry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\lazymkv_is1'
 # The test's own files. The busy job names this folder.
 $ci = 'C:\lazymkv-ci'
+# A temporary folder with a space and a letter outside ASCII in its name.
+$oddTemp = Join-Path $ci "J$([char]0xFC)rgen und Anna"
 # The ID of the busy job.
 $job = '0000000000000000000000000000c1c1-1'
+# What Setup's windows say: the box while lazymkv works on a disc, the window that waits for it, the page after "Not
+# now", and the last page.
+$question = 'lazymkv is working on a disc. It can finish the step it is at, and the update follows by itself. ' +
+    'That can take an hour or more. Nothing is lost.'
+$waiting = 'lazymkv finishes the step it is at. Then the update goes on by itself. You can use this PC meanwhile.'
+$nothing = 'Nothing was changed, and lazymkv goes on with the disc. Run this file again at any time.'
+$lastPage = 'lazymkv is installed. You find it in the Start menu and as an icon beside the clock.'
 # How many times Setup or the uninstaller ran, the log of the last time, and whether that is printed already.
 $script:runs = 0
 $script:log = ''
 $script:shown = $true
+# Setup or the uninstaller while it is open with a window: its process and its log.
+$script:open = $null
 $script:step = 0
 # Whether the step that runs is one that can't be tried here.
 $script:leftOut = $false
@@ -157,26 +176,32 @@ function Write-LastLog {
     }
 }
 
-# Runs Setup or the uninstaller, $Exe, silently and 10 minutes at most, with the switches $More after the usual ones,
-# and gives its exit code. The name of its log has the number of the run and $Name.
-function Invoke-Silent([string]$Exe, [string]$Name, [string[]]$More) {
+# Starts Setup or the uninstaller, $Exe, with a log and the switches $Switches, and gives its process. The name of the
+# log has the number of the run and $Name.
+function Start-Logged([string]$Exe, [string]$Name, [string[]]$Switches = @()) {
     $script:runs++
     $script:log = Join-Path $Out ('{0:d2}-{1}.log' -f $script:runs, $Name)
     $script:shown = $false
-    $switches = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$($script:log)`"") + $More
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Exe
-    $info.Arguments = $switches -join ' '
+    $info.Arguments = (@("/LOG=`"$($script:log)`"") + $Switches) -join ' '
     # So it gets this script's environment, with the TEMP that a step may have set.
     $info.UseShellExecute = $false
+    return [System.Diagnostics.Process]::Start($info)
+}
+
+# Runs Setup or the uninstaller, $Exe, silently and 10 minutes at most, with the switches $More after the usual ones,
+# and gives its exit code. $Name as for Start-Logged.
+function Invoke-Silent([string]$Exe, [string]$Name, [string[]]$More) {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $process = [System.Diagnostics.Process]::Start($info)
+    $process = Start-Logged $Exe $Name (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $More)
+    $ran = "$Exe $($process.StartInfo.Arguments)"
     if (-not $process.WaitForExit(600000)) {
         $process.Kill($true)
         Write-LastLog
-        throw "$Exe $($info.Arguments) did not end within 10 minutes"
+        throw "$ran did not end within 10 minutes"
     }
-    Write-Host "  $Exe $($info.Arguments) ended with $($process.ExitCode) after $([int]$clock.Elapsed.TotalSeconds) s"
+    Write-Host "  $ran ended with $($process.ExitCode) after $([int]$clock.Elapsed.TotalSeconds) s"
     return $process.ExitCode
 }
 
@@ -196,13 +221,10 @@ function Invoke-Setup([string]$Exe, [int]$Code, [string[]]$More = @()) {
     return Get-LastLog $ended $Code
 }
 
-# Runs the installed uninstaller with the switches $More, and gives its log. Another exit code than $Code is a failure.
 # The uninstaller works in a copy of itself, _unins.tmp. After a removal that copy goes on when the code is there
 # already: it deletes the last file and folders, writes the log, and until its end Setup would find lazymkv's removal
 # open. So everything waits for it, 60 seconds at most.
-function Invoke-Remove([int]$Code, [string[]]$More = @()) {
-    Save-Logs ('{0:d2}-' -f ($script:runs + 1))
-    $ended = Invoke-Silent (Join-Path $app 'unins000.exe') 'remove' $More
+function Wait-Remover {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while (@(Get-CimInstance -ClassName Win32_Process -Filter "Name = '_unins.tmp'").Count -ne 0) {
         if ($clock.Elapsed.TotalSeconds -ge 60) {
@@ -211,6 +233,13 @@ function Invoke-Remove([int]$Code, [string[]]$More = @()) {
         }
         Start-Sleep -Milliseconds 200
     }
+}
+
+# Runs the installed uninstaller with the switches $More, and gives its log. Another exit code than $Code is a failure.
+function Invoke-Remove([int]$Code, [string[]]$More = @()) {
+    Save-Logs ('{0:d2}-' -f ($script:runs + 1))
+    $ended = Invoke-Silent (Join-Path $app 'unins000.exe') 'remove' $More
+    Wait-Remover
     $text = Get-LastLog $ended $Code
     # What lazymkv's own programs said to it. A later step can fail over what one of them left.
     foreach ($line in $text.Split("`n")) {
@@ -478,6 +507,307 @@ function Assert-JobGoesOn([scriptblock]$Run) {
     Write-Host "  the job is as it was: $after"
 }
 
+# Every program of the part gets $oddTemp as its temporary folder from here on.
+function Set-OddTemp {
+    [void][IO.Directory]::CreateDirectory($oddTemp)
+    $env:TMP = $oddTemp
+    $env:TEMP = $oddTemp
+}
+
+# Loads what the functions for windows need, once.
+function Initialize-Windows {
+    if ($null -ne ('InstallTest.User32' -as [type])) { return }
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    Add-Type -Namespace InstallTest -Name User32 -MemberDefinition @'
+public delegate bool Each(IntPtr window, IntPtr extra);
+
+[DllImport("user32.dll")]
+public static extern bool EnumWindows(Each what, IntPtr extra);
+[DllImport("user32.dll")]
+public static extern bool EnumChildWindows(IntPtr parent, Each what, IntPtr extra);
+[DllImport("user32.dll")]
+public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool IsWindowEnabled(IntPtr window);
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")]
+public static extern IntPtr GetAncestor(IntPtr window, uint which);
+[DllImport("user32.dll")]
+public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeoutW(
+    IntPtr window, uint message, IntPtr size, System.Text.StringBuilder text, uint how, uint limit, out IntPtr answer);
+
+// The windows of all programs that are on the screen, without the parts in them.
+public static IntPtr[] SeenWindows() {
+    var windows = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((window, extra) => {
+        if (IsWindowVisible(window)) { windows.Add(window); }
+        return true;
+    }, IntPtr.Zero);
+    return windows.ToArray();
+}
+
+// The parts of a window that are windows themselves and are seen, also those in other parts.
+public static IntPtr[] PartsOf(IntPtr window) {
+    var parts = new System.Collections.Generic.List<IntPtr>();
+    EnumChildWindows(window, (part, extra) => {
+        if (IsWindowVisible(part)) { parts.Add(part); }
+        return true;
+    }, IntPtr.Zero);
+    return parts.ToArray();
+}
+
+public static int ProcessOf(IntPtr window) {
+    uint process;
+    GetWindowThreadProcessId(window, out process);
+    return (int)process;
+}
+
+public static string ClassOf(IntPtr window) {
+    var name = new System.Text.StringBuilder(256);
+    GetClassNameW(window, name, name.Capacity);
+    return name.ToString();
+}
+
+// The text of a window or of a part (WM_GETTEXT), or null when it does not answer within 2 s or is gone.
+public static string TextOf(IntPtr window) {
+    var text = new System.Text.StringBuilder(4096);
+    IntPtr length;
+    IntPtr size = (IntPtr)text.Capacity;
+    IntPtr done = SendMessageTimeoutW(window, 0x0D, size, text, 2, 2000, out length); // SMTO_ABORTIFHUNG
+    return done == IntPtr.Zero ? null : text.ToString();
+}
+
+// Presses a button as a click does (BM_CLICK), and does not wait until its program has dealt with it. The button's
+// window comes to the front before, since the press can be lost in one that is not active. False when it is gone.
+public static bool Press(IntPtr button) {
+    SetForegroundWindow(GetAncestor(button, 2)); // GA_ROOT
+    return PostMessageW(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
+}
+'@
+}
+
+# Asks $Is again and again until it says yes, for up to $Seconds. Where it throws, that is the reason for a no.
+function Wait-Until([string]$What, [scriptblock]$Is, [int]$Seconds = 60) {
+    $waited = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $why = ''
+        try { if (& $Is) { return } } catch { $why = ": $($_.Exception.Message)" }
+        if ($waited.Elapsed.TotalSeconds -ge $Seconds) { throw "$What did not come within $Seconds s$why" }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+# Setup's file and the uninstaller do their work in a second program, a .tmp file, which has the windows and runs the
+# script. This is its process number, or nothing when it does not run.
+function Get-InnerProgram {
+    $filter = "ParentProcessId = $($script:open.Process.Id) AND Name LIKE '%.tmp'"
+    foreach ($process in @(Get-CimInstance -ClassName Win32_Process -Filter $filter)) { [int]$process.ProcessId }
+}
+
+# The windows of the open program that can be used now. Behind a box that waits for an answer the others can't.
+function Get-OpenWindows {
+    if ($null -eq $script:open) { throw 'neither Setup nor the uninstaller is open' }
+    $numbers = @($script:open.Process.Id) + @(Get-InnerProgram)
+    foreach ($window in [InstallTest.User32]::SeenWindows()) {
+        if ($numbers -notcontains [InstallTest.User32]::ProcessOf($window)) { continue }
+        if ([InstallTest.User32]::IsWindowEnabled($window)) { $window }
+    }
+}
+
+function Get-Text([IntPtr]$Window) {
+    $text = [InstallTest.User32]::TextOf($Window)
+    if ($null -eq $text) { throw "a window of the kind $([InstallTest.User32]::ClassOf($Window)) does not answer" }
+    return $text
+}
+
+# What a box of Windows' own draws itself, as UI Automation has it: its texts are no windows. Nothing for any other
+# window. In Setup's own every text is one.
+function Get-Drawn([IntPtr]$Window) {
+    if ([InstallTest.User32]::ClassOf($Window) -cne '#32770') { return }
+    $box = [Windows.Automation.AutomationElement]::FromHandle($Window)
+    $all = [Windows.Automation.Condition]::TrueCondition
+    return @($box.FindAll([Windows.Automation.TreeScope]::Descendants, $all))
+}
+
+# Each text in the windows of the open program that can be used now.
+function Read-Window {
+    foreach ($window in Get-OpenWindows) {
+        foreach ($part in @($window) + [InstallTest.User32]::PartsOf($window)) {
+            $text = Get-Text $part
+            if ($text) { $text }
+        }
+        foreach ($element in Get-Drawn $window) {
+            $text = $element.Current.Name
+            if ($text) { $text }
+        }
+    }
+}
+
+# The buttons of the open program that can be pressed now, by their names.
+function Get-Buttons {
+    $buttons = @{}
+    foreach ($window in Get-OpenWindows) {
+        foreach ($part in [InstallTest.User32]::PartsOf($window)) {
+            if ([InstallTest.User32]::ClassOf($part) -notmatch 'button\z') { continue }
+            # & stands before the letter that is underlined.
+            if ([InstallTest.User32]::IsWindowEnabled($part)) { $buttons[(Get-Text $part).Replace('&', '')] = $part }
+        }
+        foreach ($element in Get-Drawn $window) {
+            $name = [string]$element.Current.Name
+            $button = $element.Current.ControlType -eq [Windows.Automation.ControlType]::Button
+            if ($button -and $element.Current.IsEnabled -and -not $buttons.ContainsKey($name)) {
+                $buttons[$name] = $element
+            }
+        }
+    }
+    return $buttons
+}
+
+# Presses what Get-Buttons gave. False when it is gone.
+function Invoke-Press($Button) {
+    if ($null -eq $Button) { return $false }
+    if ($Button -is [IntPtr]) { return [InstallTest.User32]::Press($Button) }
+    $Button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    return $true
+}
+
+# Starts Setup or the uninstaller, $Exe, with its window, and waits for that 60 seconds at most, as all functions for
+# windows do. A failure ends in Write-State, which prints the windows and takes a picture.
+function Start-Window([string]$Exe) {
+    $name = 'setup'
+    if ((Split-Path -Leaf $Exe) -like 'unins*') { $name = 'remove' }
+    $process = Start-Logged $Exe $name
+    $script:open = @{ Process = $process; Log = $script:log }
+    Write-Host "  $Exe $($process.StartInfo.Arguments) is open as process $($process.Id)"
+    Wait-Until "a window of $Exe" { @(Get-OpenWindows).Count -ne 0 }
+}
+
+# Waits until the open program shows $Text.
+function Wait-Window([string]$Text) {
+    Wait-Until "a window with the text '$Text'" {
+        $there = @(Read-Window)
+        if (@($there | Where-Object { $_.Contains($Text) }).Count -eq 0) { throw "it shows '$($there -join "', '")'" }
+        $true
+    }
+    Write-Host "  a window says: $Text"
+}
+
+# Waits until each button of $Wanted can be pressed.
+function Wait-Buttons([string[]]$Wanted) {
+    Wait-Until "the buttons '$($Wanted -join "' and '")'" {
+        $there = Get-Buttons
+        if (@($Wanted | Where-Object { -not $there.ContainsKey($_) }).Count -ne 0) {
+            throw "it has the buttons '$(@($there.Keys) -join "', '")'"
+        }
+        $true
+    }
+    Write-Host "  it has the buttons: $($Wanted -join ', ')"
+}
+
+function Push-Button([string]$Name) {
+    Wait-Buttons @($Name)
+    $button = (Get-Buttons)[$Name]
+    if (-not (Invoke-Press $button)) { throw "the button $Name was gone before it was pressed" }
+    Write-Host "  pressed: $Name"
+}
+
+# Takes a picture of the whole screen for the job's artifact. Its name has the number of the run and $Name. That there
+# is none is only told.
+function Save-Picture([string]$Name) {
+    try {
+        Initialize-Windows
+        # A new window can still be fading in.
+        Start-Sleep -Milliseconds 500
+        $file = '{0:d2}-{1}.png' -f $script:runs, $Name
+        $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+        $picture = New-Object System.Drawing.Bitmap -ArgumentList $screen.Width, $screen.Height
+        try {
+            $graphics = [Drawing.Graphics]::FromImage($picture)
+            try { $graphics.CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size) }
+            finally { $graphics.Dispose() }
+            $picture.Save((Join-Path $Out $file), [Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $picture.Dispose()
+        }
+        Write-Host "  a picture of the screen: $file"
+    } catch {
+        Write-Host "  no picture of the screen: $($_.Exception.Message)"
+    }
+}
+
+# Waits until the open program has ended, and gives its log. Another exit code than $Code is a failure.
+function Wait-End([int]$Code) {
+    $process = $script:open.Process
+    $script:log = $script:open.Log
+    $script:shown = $false
+    if (-not $process.WaitForExit(60000)) { throw "process $($process.Id) still runs after 60 s" }
+    $script:open = $null
+    Wait-Remover
+    Write-Host "  process $($process.Id) ended with $($process.ExitCode)"
+    return Get-LastLog $process.ExitCode $Code
+}
+
+# Ends the open program with all that it started. Only a failure leaves it open.
+function Stop-Open {
+    if ($null -eq $script:open) { return }
+    try { $script:open.Process.Kill($true) } catch { Write-Host "it could not be ended: $($_.Exception.Message)" }
+}
+
+# How many lines engine.log has now. Those that come after them are the new ones.
+function Get-EngineLogEnd {
+    return @(Get-Content -LiteralPath $engineLog -Encoding UTF8).Count
+}
+
+# Whether engine.log has $Sentence in a line after its first $End ones.
+function Test-EngineSaid([string]$Sentence, [int]$End) {
+    $new = @(Get-Content -LiteralPath $engineLog -Encoding UTF8 | Select-Object -Skip $End)
+    return @($new | Where-Object { $_.Contains($Sentence) }).Count -ne 0
+}
+
+# Opens Setup and presses Install, while the engine works on a disc. Setup must then ask what to do.
+function Open-Box {
+    Start-Window $Setup
+    Push-Button 'Install'
+    Wait-Window $question
+    Wait-Buttons @('Wait', 'Not now')
+}
+
+# The same, and then "Wait", until Setup waits and the engine knows it. Gives where engine.log ended before that.
+function Open-Waiting {
+    Open-Box
+    $end = Get-EngineLogEnd
+    Push-Button 'Wait'
+    Wait-Window $waiting
+    Wait-Buttons @('Not now')
+    Wait-Until 'the line of a stop that waits in engine.log' {
+        Test-EngineSaid "a stop waits for the running steps of $job" $end
+    }
+    Write-Host '  engine.log says that a stop waits'
+    return $end
+}
+
+# What must be as it was where Setup changed nothing, one line each: the engine, its job, the settings and the files.
+function Get-Whole {
+    "the engine: $(Get-Engine)"
+    "the job: $(Get-BusyJob)"
+    "the settings: $(Get-Sha256Of $settings)"
+    Get-Snapshot
+}
+
+function Assert-AsBefore([string[]]$Before) {
+    $different = @(Compare-Object $Before @(Get-Whole) -CaseSensitive)
+    foreach ($row in $different) { Write-Host "  $($row.SideIndicator) $($row.InputObject)" }
+    if ($different.Count -ne 0) { throw 'not everything is as it was: <= is how it was, => how it is' }
+    Write-Host '  the same engine works on, and the files and the settings are as they were'
+}
+
 function Test-Update {
     $last = Join-Path $data 'last-version.txt'
     $backups = Join-Path $data 'backups'
@@ -580,6 +910,8 @@ function Test-Update {
     $theirs = @((Join-Path $app 'bin\theirs.txt'), (Join-Path $data 'theirs.txt'))
     foreach ($file in $theirs) { [IO.File]::WriteAllText($file, 'a file of somebody else') }
     Set-Owner $theirs[1]
+    # So it is /ALL that deletes them, and nothing before it.
+    Assert-Stored 'lazymkv:' 2
     [void](Invoke-Remove 0 @('/ALL'))
     Assert-NothingLeft @($appData)
     Assert-Holds $app @('bin', 'bin\theirs.txt')
@@ -633,19 +965,16 @@ function Test-Refused {
     Assert-JobGoesOn { Assert-Refused $busy }
 
     Write-Step 'The same with a space and a letter outside ASCII in the name of the temporary folder'
-    $odd = Join-Path $ci "J$([char]0xFC)rgen und Anna"
-    [void][IO.Directory]::CreateDirectory($odd)
     $usual = @($env:TMP, $env:TEMP)
     try {
-        $env:TMP = $odd
-        $env:TEMP = $odd
+        Set-OddTemp
         Assert-JobGoesOn { Assert-Refused $busy }
     } finally {
         $env:TMP = $usual[0]
         $env:TEMP = $usual[1]
     }
     # Setup writes where it made its own temporary folder, so this step has tried what it is for.
-    Assert-Said ([IO.File]::ReadAllText($script:log)) "temporary directory: $odd\"
+    Assert-Said ([IO.File]::ReadAllText($script:log)) "temporary directory: $oddTemp\"
 
     Write-Step 'The removal while the engine works on a disc'
     Assert-JobGoesOn { Assert-NotRemoved $busy }
@@ -666,10 +995,147 @@ function Test-Refused {
     Assert-Removed $true
 }
 
+function Test-Window {
+    Initialize-Windows
+    Set-OddTemp
+    $takenBack = 'the stop was taken back'
+
+    Write-Step 'Setup with its window while the engine works on a disc'
+    [void](Invoke-Setup $Setup 0)
+    Set-Setting
+    Start-BusyJob
+    $before = @(Get-Whole)
+    Open-Box
+    if ((Get-Buttons).ContainsKey('Stop now')) { throw 'Setup offers to give up the disc, which only the removal does' }
+    Save-Picture 'box'
+
+    Write-Step '"Not now" in the box'
+    Push-Button 'Not now'
+    Wait-Window $nothing
+    Save-Picture 'not-now'
+    Push-Button 'Cancel'
+    # Setup writes where it made its own temporary folder, so this part runs with the odd one.
+    Assert-Said (Wait-End 7) "temporary directory: $oddTemp\"
+    Assert-AsBefore $before
+
+    Write-Step 'Setup again, and "Wait"'
+    $end = Open-Waiting
+    Save-Picture 'waiting'
+
+    Write-Step 'A second Setup and the uninstaller while the first Setup waits'
+    if ((Invoke-Silent $Setup 'setup' @('/SP-')) -eq 0) { throw 'a second Setup ran beside the first' }
+    $code = Invoke-Silent (Join-Path $app 'unins000.exe') 'remove' @()
+    Wait-Remover
+    if ($code -eq 0) { throw 'the uninstaller ran beside Setup' }
+    Wait-Window $waiting
+    Wait-Buttons @('Not now')
+    if (Test-EngineSaid $takenBack $end) { throw 'the first Setup does not wait any more: its stop was taken back' }
+
+    Write-Step '"Not now" while Setup waits'
+    Push-Button 'Not now'
+    Wait-Until 'the line of a stop taken back in engine.log' { Test-EngineSaid $takenBack $end }
+    Wait-Window $nothing
+    Push-Button 'Cancel'
+    [void](Wait-End 7)
+    Assert-AsBefore $before
+
+    Write-Step "The program that runs Setup's script is ended while it waits"
+    $end = Open-Waiting
+    $inner = @(Get-InnerProgram)
+    if ($inner.Count -ne 1) { throw "Setup runs $($inner.Count) programs of the kind .tmp, not one" }
+    $waiters = "Name = 'lazymkvctl.exe'"
+    if (@(Get-CimInstance -ClassName Win32_Process -Filter $waiters).Count -eq 0) { throw 'no lazymkvctl.exe waits' }
+    Stop-Process -Id $inner[0] -Force
+    Wait-Until 'the end of lazymkvctl.exe, and the line of a stop taken back in engine.log,' -Seconds 10 -Is {
+        $left = @(Get-CimInstance -ClassName Win32_Process -Filter $waiters).Count
+        if ($left -ne 0) { throw "$left lazymkvctl.exe still run" }
+        Test-EngineSaid $takenBack $end
+    }
+    Write-Host '  no lazymkvctl.exe runs, and engine.log says that the stop was taken back'
+    if (-not $script:open.Process.WaitForExit(60000)) { throw "Setup's file still runs 60 s after its second program" }
+    Write-Host "  Setup's file ended with $($script:open.Process.ExitCode)"
+    $script:open = $null
+    Assert-AsBefore $before
+
+    Write-Step "The disc's step ends while Setup waits"
+    [void](Open-Waiting)
+    [void](Invoke-Ctl "cancel $job")
+    Wait-Window $lastPage
+    Save-Picture 'last-page'
+    Push-Button 'Finish'
+    [void](Wait-End 0)
+    Assert-Installed
+
+    Write-Step '"Not now" in the moment in which the step ends'
+    Start-BusyJob
+    [void](Open-Waiting)
+    $button = (Get-Buttons)['Not now']
+    [void](Invoke-Ctl "cancel $job")
+    $pressed = Invoke-Press $button
+    $way = @{ Text = '' }
+    Wait-Until 'the last page, or the one that says that nothing was changed,' {
+        $there = @(Read-Window)
+        foreach ($text in @($lastPage, $nothing)) {
+            if (@($there | Where-Object { $_.Contains($text) }).Count -ne 0) { $way.Text = $text }
+        }
+        if ($way.Text -eq '') { throw "it shows '$($there -join "', '")'" }
+        $true
+    }
+    Write-Host "  the button was there for the press: $pressed. Setup says: $($way.Text)"
+    if ($way.Text -ceq $nothing) {
+        Push-Button 'Cancel'
+        [void](Wait-End 7)
+    } else {
+        Push-Button 'Finish'
+        [void](Wait-End 0)
+    }
+    Wait-Until 'the answer of an engine' { [void](Get-EngineStart); $true }
+    Write-Host "  $(Get-Engine)"
+}
+
+# Every window on the screen with its class, its title and its program, and below it what is in it: 80 lines at most.
+function Get-Screen {
+    Initialize-Windows
+    foreach ($window in [InstallTest.User32]::SeenWindows()) {
+        $number = [InstallTest.User32]::ProcessOf($window)
+        $program = (Get-Process -Id $number -ErrorAction SilentlyContinue).ProcessName
+        $state = ''
+        if (-not [InstallTest.User32]::IsWindowEnabled($window)) { $state = ', behind a box' }
+        $title = [InstallTest.User32]::TextOf($window)
+        "$([InstallTest.User32]::ClassOf($window)) '$title' of $program ($number)$state"
+        try {
+            $parts = @(foreach ($part in [InstallTest.User32]::PartsOf($window)) {
+                $state = ''
+                if (-not [InstallTest.User32]::IsWindowEnabled($part)) { $state = ', turned off' }
+                "    $([InstallTest.User32]::ClassOf($part)) '$(Get-Text $part)'$state"
+            })
+            $parts += @(foreach ($element in Get-Drawn $window) {
+                "    drawn: $($element.Current.ControlType.ProgrammaticName) '$($element.Current.Name)'"
+            })
+            $parts | Select-Object -First 80
+        } catch {
+            "    what is in it could not be read: $($_.Exception.Message)"
+        }
+    }
+}
+
 # What a reader needs to understand a failure from the job's log alone. No look that fails hides another.
 function Write-State {
+    Save-Picture 'failure'
     Write-LastLog
     $looks = [ordered]@{
+        'the windows on the screen' = { Get-Screen }
+        'the log of the open Setup or uninstaller' = {
+            if ($null -eq $script:open) { 'none is open'; return }
+            if ($script:open.Log -ceq $script:log) { 'it is the one above'; return }
+            Get-Content -LiteralPath $script:open.Log -Encoding UTF8
+        }
+        'what lazymkvctl wrote for Setup' = {
+            foreach ($file in @(Get-ChildItem -LiteralPath $ci -Recurse -File -Force -Filter 'stop-*')) {
+                "$($file.FullName):"
+                try { [IO.File]::ReadAllText($file.FullName) } catch { "could not be read: $($_.Exception.Message)" }
+            }
+        }
         "the files in $app" = {
             Get-ChildItem -LiteralPath $app -Recurse -File -Force | ForEach-Object {
                 "$($_.FullName.Substring($app.Length + 1)) $($_.Length) $($_.LastWriteTimeUtc.ToString('s'))"
@@ -705,7 +1171,7 @@ function Write-State {
 
 # The logs of lazymkv that are there.
 function Get-Logs {
-    $files = @((Join-Path $data 'engine.log'), (Join-Path $data 'start-refused.json'), (Join-Path $appData 'app.log'),
+    $files = @($engineLog, (Join-Path $data 'start-refused.json'), (Join-Path $appData 'app.log'),
         (Join-Path $data "jobs\$job\job.log"))
     return @($files | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
 }
@@ -741,6 +1207,7 @@ try {
     switch ($Part) {
         'update' { Test-Update }
         'refused' { Test-Refused }
+        'window' { Test-Window }
         default { throw "no part is called $Part" }
     }
     Complete-Step
@@ -750,5 +1217,6 @@ try {
     Write-State
     throw
 } finally {
+    Stop-Open
     Save-Logs
 }
