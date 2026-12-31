@@ -8,6 +8,8 @@
 //! `packaging/release/archive.ps1` is parsed on Windows, and its download function is called there with made-up files.
 //! `packaging/release/tree.ps1`, what a release tree holds, is parsed on Windows, and its functions are called there;
 //! the runtime file's text it writes, `packaging/release/fixtures/runtime.json`, is read on every system.
+//! `packaging/release/earlier.ps1`, which holds `packaging/release/retired.txt` against the earlier releases, is
+//! parsed on Windows, and the two functions it judges with, which `tree.ps1` has, are called there.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
 //! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
 //! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes before
@@ -136,7 +138,7 @@ fn define_and_call(path: &Path, functions: &[&str], call: &str) -> String {
 #[cfg(windows)]
 #[test]
 fn the_release_scripts_parse_without_errors() {
-    for name in ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1"] {
+    for name in ["assemble.ps1", "smoke.ps1", "archive.ps1", "tree.ps1", "earlier.ps1"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\packaging\release").join(name);
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert!(text.is_ascii(), "{name}: PowerShell 5.1 reads a file with no byte order mark in the system code page");
@@ -906,6 +908,106 @@ fn the_tree_check_finds_a_missing_and_an_extra_file() {
         redacted(&output)
     );
     assert!(!folder.exists(), "the call left {}", redacted(&folder.display().to_string()));
+}
+
+/// `Get-RetiredProblem` names the first line of `retired.txt` that today's release ships, or else the first file of an
+/// earlier release that is neither in today's nor in `retired.txt`. Letter case is ignored, as Windows ignores it.
+#[cfg(windows)]
+#[test]
+fn a_file_that_a_release_no_longer_has_must_be_named() {
+    // $Retired, $Today, $Earlier and what is printed.
+    let cases = [
+        ("@()", r"@('bin\a.exe')", r"@('bin\a.exe')", ""),
+        (
+            "@()",
+            r"@('bin\a.exe')",
+            r"@('bin\a.exe', 'bin\b.exe')",
+            r"an earlier release had bin\b.exe, which is neither in this one nor in retired.txt",
+        ),
+        (r"@('bin\b.exe')", r"@('bin\a.exe')", r"@('bin\a.exe', 'bin\b.exe')", ""),
+        (r"@('bin\b.exe')", r"@('bin\a.exe')", r"@('bin\B.exe')", ""),
+        (r"@('bin\A.exe')", r"@('bin\a.exe')", "@()", r"retired.txt names bin\A.exe, which this release ships"),
+    ];
+    // Numbered, since an answer may be empty and `define_and_call` trims what is printed.
+    let call = cases
+        .iter()
+        .enumerate()
+        .map(|(n, (retired, today, earlier, _))| {
+            format!("'{n}:' + (Get-RetiredProblem {retired} {today} {earlier})")
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let output = define_and_call(&release_file("tree.ps1"), &["Get-RetiredProblem"], &call);
+    let expected: Vec<String> = cases.iter().enumerate().map(|(n, case)| format!("{n}:{}", case.3)).collect();
+    assert_eq!(output.lines().map(str::trim).collect::<Vec<_>>(), expected);
+}
+
+/// `Get-Retired` gives the lines of a good file, empty ones left out, and refuses a line that is not a plain path
+/// below one of the release's four folders, or one that stands there twice.
+#[cfg(windows)]
+#[test]
+fn a_line_that_is_no_plain_path_is_refused() {
+    let refused = [
+        r"bin\*.dll",
+        r"bin\a?.exe",
+        "bin/a.exe",
+        r"..\a.exe",
+        r"bin\..\..\a.exe",
+        r"C:\a.exe",
+        r"bin\a.exe:stream",
+        "bin\\\"a.exe\"",
+        "a.exe",
+        r"other\a.exe",
+        "bin\\a.exe ",
+        " bin\\a.exe",
+        r"{app}\a.exe",
+        r"bin\{app}.exe",
+        r"bin\",
+        r"bin\\a.exe",
+        r"bin\.\a.exe",
+        "bin\\a.exe\t",
+        "bin\\a.exe\r\nbin\\a.exe",
+        "bin\\a.exe\r\nbin\\A.exe",
+    ];
+    let folder = std::env::temp_dir().join(unique("lazymkv-retired"));
+    fs::create_dir_all(&folder).expect("the folder is made");
+    for (n, line) in refused.iter().enumerate() {
+        fs::write(folder.join(n.to_string()), format!("{line}\r\n")).expect("the list is written");
+    }
+    fs::write(folder.join("good"), "bin\\old.exe\r\n\r\nlicenses\\Old Font-OFL.txt\r\n").expect("the list is written");
+    fs::write(folder.join("none"), "").expect("the list is written");
+    let call = format!(
+        "$folder = '{folder}'\r\n\
+         'good:' + (@(Get-Retired \"$folder\\good\") -join '|')\r\n\
+         'none:' + @(Get-Retired \"$folder\\none\").Count\r\n\
+         foreach ($n in 0..{last}) {{\r\n\
+             try {{ Get-Retired \"$folder\\$n\" | Out-Null; \"${{n}}:accepted\" }}\r\n\
+             catch {{ \"${{n}}:\" + ($_.Exception.Message -like 'retired.txt*') }}\r\n\
+         }}",
+        folder = quoted(&folder),
+        last = refused.len() - 1,
+    );
+    let printed = define_and_call(&release_file("tree.ps1"), &["Get-Retired"], &call);
+    let _ = fs::remove_dir_all(&folder);
+    let mut expected = vec![r"good:bin\old.exe|licenses\Old Font-OFL.txt".to_owned(), "none:0".to_owned()];
+    expected.extend((0..refused.len()).map(|n| format!("{n}:True")));
+    assert_eq!(printed.lines().map(str::trim).collect::<Vec<_>>(), expected, "{refused:?}");
+}
+
+/// The release's package job holds `retired.txt` against the earlier releases before it assembles this one, so that
+/// no file a release had is left on a PC by an update. Textual, on every system.
+#[test]
+fn the_release_job_looks_at_the_earlier_releases() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let package = job(&release, "package");
+    let at = |part: &str| -> usize {
+        package.iter().position(|line| line.contains(part)).unwrap_or_else(|| panic!("the job has no {part}"))
+    };
+    assert!(at(r"run: .\packaging\release\earlier.ps1") < at("& $script -Bin "), "it runs after the assembly");
+    for name in ["earlier.ps1", "retired.txt"] {
+        assert!(release_file(name).is_file(), "{name}");
+    }
 }
 
 /// Whether `line` holds the variable `name` (written with its `$`), not followed by a further letter, digit or

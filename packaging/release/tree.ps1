@@ -1,6 +1,7 @@
 # What a release tree holds, and the text of its menu-runtime\runtime.json (notes of release step 4, MR4-R3 and
 # MR4-R7 to MR4-R9). It is for assemble.ps1: the runtime file it writes, and the list it holds the whole tree to, both
-# ways, before it makes the zip.
+# ways, before it makes the zip. The list's history is here too, for earlier.ps1: retired.txt names the files that an
+# earlier release had and this one does not, which Setup deletes at an update.
 #
 #   Get-RuntimeNames <version>          the menu runtime's three files, for libbluray's version, written with /.
 #   Get-RuntimeText <version> <hashes>  the text of runtime.json: <hashes> are the three files' SHA-256 (Secure Hash
@@ -8,6 +9,11 @@
 #   Get-ReleaseFiles <version>          the tree's 36 files, for libbluray's version, written with \, in ordinal order.
 #   Get-ReleaseProblem <tree> <version> '' when the folder <tree> holds those files and nothing else; otherwise the
 #                                       first file it lacks, or else the first thing in it that no release ships.
+#   Get-Retired <file>                  the lines of retired.txt, empty ones left out; fails on a line that is no plain
+#                                       path below a release's folder.
+#   Get-RetiredProblem <retired> <today> <earlier>
+#                                       '' when <retired> names no file of <today> and every file of <earlier> is in
+#                                       one of the two; otherwise the first that is not so.
 #
 # It only defines functions: it sets no preference and runs nothing when dot-sourced, and each function takes what it
 # needs as parameters. It parses under Windows PowerShell 5.1 as well as PowerShell 7.
@@ -115,4 +121,35 @@ function Get-ReleaseProblem([string]$Tree, [string]$Version) {
     if ($extra.Count -eq 0) { return '' }
     $extra.Sort([StringComparer]::Ordinal)
     return "the release tree holds $($extra[0]), which no release ships"
+}
+
+# The files of retired.txt, in its order, without empty lines. Setup deletes what a line names, so each must be a plain
+# path to one file below bin\, resources\, menu-runtime\ or licenses\, in printable ASCII, and stand there once.
+function Get-Retired([string]$File) {
+    $seen = @()
+    foreach ($line in @(Get-Content -LiteralPath $File -ErrorAction Stop)) {
+        if ($line.Length -eq 0) { continue }
+        if ($line -notmatch '\A(bin|resources|menu-runtime|licenses)\\' -or $line -match '[*?/:"{]|\.\.|[^ -~]' -or
+            $line -match '\A | \z|\\\\|\\\.?\z|\\\.\\') {
+            throw "retired.txt has '$line', which is not a plain path below a folder of the release"
+        }
+        # -contains ignores letter case, as Windows does.
+        if ($seen -contains $line) { throw "retired.txt names $line twice" }
+        $seen += $line
+    }
+    return $seen
+}
+
+# The first problem of retired.txt's lines $Retired, or '': one that names a file of this release ($Today), or else a
+# file of an earlier one ($Earlier) that is neither in this one nor among the lines. -contains ignores letter case.
+function Get-RetiredProblem([string[]]$Retired, [string[]]$Today, [string[]]$Earlier) {
+    foreach ($file in $Retired) {
+        if ($Today -contains $file) { return "retired.txt names $file, which this release ships" }
+    }
+    foreach ($file in $Earlier) {
+        if ($Today -notcontains $file -and $Retired -notcontains $file) {
+            return "an earlier release had $file, which is neither in this one nor in retired.txt"
+        }
+    }
+    return ''
 }

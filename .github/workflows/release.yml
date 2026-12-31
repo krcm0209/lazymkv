@@ -14,11 +14,12 @@ name: Release
 # runtime; its artifact menu-runtime-windows-x64 feeds the package job too. menu-launch.yml is not called: it calls the
 # same workflow, and one run cannot upload the same artifact name twice (MR4-R6). The package job follows design part
 # 11.5's steps on windows-latest: it first builds the menu launcher, alone, with packaging/menu-launch/build.sh
-# (MR4-R4); step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu tool's two programs (lazymkv-menu
-# and lazymkv-menu-run) with --locked --release, with the OCR (optical character recognition) model cache restored as
-# in ffmpeg.yml; bash steps then check that the inputs' digest computed here equals each artifact's
-# inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three files
-# must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
+# (MR4-R4); before all that it runs packaging/release/earlier.ps1, which fails when a file of an earlier release is
+# missing from packaging/release/retired.txt. Step 1 then builds lazymkv-engine, lazymkv-ocr, lazymkvctl and the menu
+# tool's two programs (lazymkv-menu and lazymkv-menu-run) with --locked --release, with the OCR (optical character
+# recognition) model cache restored as in ffmpeg.yml; bash steps then check that the inputs' digest computed here
+# equals each artifact's inputs-sha256.txt (T6-R6), and run step 3: FFmpeg's two programs and the menu runtime's three
+# files must have the SHA-256 (Secure Hash Algorithm 256) values the manifest records, and each of the three parts (the
 # FFmpeg build, the menu runtime, the launcher) that is not verified on the target machine is written as a warning.
 # packaging/release/assemble.ps1 runs steps 2 and 4 to 6 and writes the zip and the assets;
 # packaging/release/smoke.ps1 extracts the zip into a folder only SYSTEM and Administrators can write, asks the shipped
@@ -153,6 +154,13 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      # IN-R17: an update leaves a file of an earlier release on a PC unless packaging/release/retired.txt names it. The
+      # script fetches the v* tags itself, since the checkout has none. When it fails for a file that neither this
+      # release nor the list has, add the line it names to packaging/release/retired.txt.
+      - name: No file of an earlier release is forgotten
+        shell: pwsh
+        run: .\packaging\release\earlier.ps1
 
       - name: Install the pinned toolchain
         run: |
