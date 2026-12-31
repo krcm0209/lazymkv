@@ -1574,7 +1574,9 @@ fn set_ups() -> Vec<SetUp> {
 
 /// `filed` foresees what the decision makes of the answers, each one alone and each two together, or says nothing: only
 /// where a track without an answer hangs on them, and everywhere else there is a list. Which track plays first may stay
-/// open for the subtitles, and for sound after an answer about the one that did.
+/// open for the subtitles, and for sound after an answer about the one that did. For sound it stays open too where a
+/// special track had the place and answers put others before it: two that are newly kept as the movie's own, or one that
+/// is special as well. No set-up here has that, but `a_special_track_that_plays_first_is_marked`.
 #[test]
 fn filed_is_what_the_decision_makes_of_the_answers() {
     let words = |tracks: &[(String, bool, Option<String>)]| -> Vec<(String, Option<String>)> {
@@ -1645,6 +1647,12 @@ fn a_special_track_that_plays_first_is_marked() {
     assert_eq!(first(&[]), Some(4));
     // An answer that says the same again changes nothing.
     assert_eq!(first(&[("audio 4", "commentary"), ("audio 6", "as_it_is")]), Some(4));
+    // Nor does one that moves no track: a commentary in German is left out as before.
+    assert_eq!(first(&[("audio 5", "commentary")]), Some(4));
+    // Another special track goes, and the one that has the place is still the first.
+    assert_eq!(first(&[("audio 6", "drop")]), Some(4));
+    // A track that is a commentary too now stands before it.
+    assert_eq!(first(&[("audio 2", "commentary")]), None);
     // The movie's own sound goes before it. Of two such tracks only lazymkv can tell which one plays first.
     assert_eq!(first(&[("audio 2", "default")]), Some(2));
     assert_eq!(first(&[("audio 2", "keep")]), Some(2));

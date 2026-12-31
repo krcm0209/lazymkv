@@ -549,8 +549,9 @@ fn first_sound<'a, 'b>(tracks: &[Judged], kept: &'b [Judged<'a>]) -> Option<&'b 
 }
 
 /// The same where a special track had the place, which it has only for want of the movie's own sound
-/// (`review_doc::first_sound`). It keeps the place while no answer about sound says something new, and gives it to a
-/// track that the user keeps as the movie's own. Of several such ones nobody knows here which one that is.
+/// (`review_doc::first_sound`). It keeps the place while no answer about sound says something new, and also after one
+/// that keeps none of the movie's own sound and leaves this track the first one. It gives the place to a track that the
+/// user keeps as the movie's own. Of several such ones nobody knows here which one that is.
 fn first_beside_a_special<'a, 'b>(tracks: &[Judged], kept: &'b [Judged<'a>]) -> Option<&'b Judged<'a>> {
     let mut sound = tracks.iter().filter(|each| each.track.kind == StreamKind::Audio);
     let special = sound.clone().find(|each| each.track.first && !each.was_own())?;
@@ -558,7 +559,10 @@ fn first_beside_a_special<'a, 'b>(tracks: &[Judged], kept: &'b [Judged<'a>]) -> 
         return kept.iter().find(|each| each.stream() == special.stream());
     }
     let mut own = kept.iter().filter(|each| each.is_own());
-    own.next().filter(|_| own.next().is_none())
+    match own.next() {
+        Some(only) => own.next().is_none().then_some(only),
+        None => kept.first().filter(|first| first.stream() == special.stream() && !first.is_changed()),
+    }
 }
 
 /// The one that the decision has the player turn on, while nothing that this hangs on changed: the sound that plays
