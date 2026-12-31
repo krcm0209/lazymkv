@@ -421,6 +421,10 @@ struct SharesState {
     stalls: BTreeMap<String, Gate>,
     /// Each root whose bounded listings `stall_listings` holds, with its gate. Def: whole-branch review B1.
     listing_stalls: BTreeMap<String, Gate>,
+    /// Each root whose bounded deletions `stall_deletions` holds, with its gate. Def: T35-R36.
+    deletion_stalls: BTreeMap<String, Gate>,
+    /// The `before_deleting` calls of each folder, counted at entry, before a stall. Def: T35-R36.
+    deletions: BTreeMap<PathBuf, usize>,
     /// The `before_listing` calls of each folder, counted at entry, before a stall. Def: LF-T3.
     listings: BTreeMap<PathBuf, usize>,
     access: BTreeMap<String, &'static str>,
@@ -530,6 +534,21 @@ impl FakeShares {
         let gate = Gate::default();
         lock(&self.state).listing_stalls.insert(root.to_string(), Arc::clone(&gate));
         StallGate { gate }
+    }
+
+    /// Makes every bounded deletion of a folder under `root` (`before_deleting`) block until the returned gate is
+    /// released or dropped, while everything else of `root` still answers, as a share does that holds one file. A
+    /// later `stall_deletions` of the same root puts a new gate in place. Def: T35-R36. Use: the same.
+    pub fn stall_deletions(&self, root: &str) -> StallGate {
+        let gate = Gate::default();
+        lock(&self.state).deletion_stalls.insert(root.to_string(), Arc::clone(&gate));
+        StallGate { gate }
+    }
+
+    /// How many times `before_deleting(dir)` was called for exactly this folder, each counted as the call came in,
+    /// before a stall held it. Def: T35-R36. Use: the same.
+    pub fn deletions(&self, dir: &Path) -> usize {
+        lock(&self.state).deletions.get(dir).copied().unwrap_or(0)
     }
 
     /// Sets what `access(root)` reports (design part 7.1's job.log line); while `set_reach(root, Unreachable(..))`
@@ -765,6 +784,15 @@ impl ShareConnector for FakeShares {
         let gate = lock(&self.state).listing_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| {
             Arc::clone(gate)
         });
+        wait_open(gate);
+    }
+
+    fn before_deleting(&self, dir: &Path) {
+        let gate = {
+            let mut state = lock(&self.state);
+            *state.deletions.entry(dir.to_path_buf()).or_default() += 1;
+            state.deletion_stalls.iter().find(|(root, _)| dir.starts_with(root)).map(|(_, gate)| Arc::clone(gate))
+        };
         wait_open(gate);
     }
 }
@@ -1135,6 +1163,10 @@ pub struct FakePc {
     pub at: Vec<(Duration, Running)>,
     /// Which run once the engine's task was started, the moments counted from there. Err when it does not start.
     pub start: Result<Vec<(Duration, Running)>, String>,
+    /// How many of the first starts Windows takes and does nothing with, as for a task whose program still runs.
+    pub ignored_starts: u32,
+    /// How often the engine's task was started.
+    pub engine_starts: Cell<u32>,
     /// Why Windows does not say what runs.
     pub no_list: Option<String>,
     /// What `close_app` answers.
@@ -1218,6 +1250,8 @@ impl FakePc {
             watched: RefCell::default(),
             no_watch: None,
             clock: Cell::default(),
+            ignored_starts: 0,
+            engine_starts: Cell::default(),
             engine_started: Cell::default(),
             app_told: Cell::default(),
             real: None,
@@ -1409,7 +1443,11 @@ impl SetupPc for FakePc {
 
     fn start_engine(&self) -> Result<(), String> {
         self.start.as_ref().map_err(String::clone)?;
-        self.engine_started.set(Some(self.now()));
+        let earlier = self.engine_starts.replace(self.engine_starts.get() + 1);
+        // A start of a task that already started does nothing.
+        if earlier >= self.ignored_starts && self.engine_started.get().is_none() {
+            self.engine_started.set(Some(self.now()));
+        }
         Ok(())
     }
 

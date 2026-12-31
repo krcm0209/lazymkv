@@ -42,6 +42,12 @@ lazymkv never updates itself. It asks GitHub once a day whether a new version is
 you use it. Without either, look at `new_version` in `lazymkvctl status`, or choose "Watch", "Custom" and "Releases" on
 the repository's page.
 
+## Setup
+
+Setup and the uninstaller run with administrator rights. Before Setup changes anything it refuses when an ordinary
+program can change the program's folder or the data folder, when lazymkv's tasks belong to another account, and when
+another account gave the password than the one that is signed in. It installs into `C:\Program Files\lazymkv` only.
+
 ## What counts
 
 Above all:
@@ -52,7 +58,9 @@ Above all:
 - a token, a webhook's address, a password or a MakeMKV key gets into a log, a message, a
   [problem report](docs/privacy.md#a-problem-report) or a request to the wrong place;
 - something is sent that [What leaves your PC](docs/privacy.md) does not name;
-- a file in a release is not what this repository builds.
+- a file in a release is not what this repository builds;
+- Setup or the uninstaller changes or deletes a file that lazymkv did not make, or does for an ordinary program what it
+  could not do itself.
 
 These are known, and no report is needed:
 

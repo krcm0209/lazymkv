@@ -155,7 +155,7 @@ fn of_job<'a>(view: &View<'a>, job: &'a KnownJob) -> Option<(Entry, bool)> {
         state => {
             let reason = wait_reason(state)?;
             let again = button(words::BUTTON_TRY_AGAIN, Press::TryAgain(id.clone()), true);
-            (waiting_for(waits_for(reason)), vec![again], !comes_by_itself(reason))
+            (waiting_for(waits_for(job, reason)), vec![again], !comes_by_itself(reason))
         }
     };
     let said = told.map_or(own_words, str::to_string);

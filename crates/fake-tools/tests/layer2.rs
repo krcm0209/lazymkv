@@ -70,6 +70,7 @@ impl Env {
             host: FakeHost::new("2026-10-23", 1_800_000_000),
             limits: Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
                 exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10),
+                kill_wait: Duration::from_secs(60),
                 stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20,
                 read_errors: Duration::from_secs(60) },
             cancel: CancelToken::default(),

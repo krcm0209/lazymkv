@@ -873,8 +873,9 @@ fn one_packet_list_passes_every_piece() {
     scratch.write("tools/rip.mkv", b"rip");
     let host = FakeHost::new("2026-10-23", 1_800_000_000);
     let limits = Limits { header: Duration::from_secs(120), scan: Duration::from_secs(60),
-        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10), stall: Duration::from_secs(60),
-        no_line: Duration::from_secs(60), read_error_rate: 20, read_errors: Duration::from_secs(60) };
+        exit_wait: Duration::from_secs(60), after_kill: Duration::from_millis(10), kill_wait: Duration::from_secs(60),
+        stall: Duration::from_secs(60), no_line: Duration::from_secs(60), read_error_rate: 20,
+        read_errors: Duration::from_secs(60) };
     let (on_output, on_progress) = (|_: OutputStream, _: &str| {}, |_: f64| {});
     let ctx = ToolCtx { guard: &BusyRetry(StdProcessGuard), host: &host, limits: &limits,
         cancel: CancelToken::default(), on_output: &on_output, on_progress: &on_progress };

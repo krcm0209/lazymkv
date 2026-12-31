@@ -760,6 +760,7 @@ mod tests {
             scan: second,
             exit_wait: second,
             after_kill: second,
+            kill_wait: second,
             stall: second,
             no_line: second,
             read_error_rate: 20,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use lazymkv_core::check_text::CheckCode;
 use lazymkv_core::ipc::DriveState::{Disc, Empty, Reading};
-use lazymkv_core::ipc::{DiscPlace, DiscWaiting, JobSummary, Plain, CANCELLED};
+use lazymkv_core::ipc::{DiscPlace, DiscWaiting, JobSummary, Plain, CANCELLED, MAKEMKV_RUNS, MAKEMKV_STAYS};
 use lazymkv_core::job::{FailureClass, Held, NotifyEvent};
 use lazymkv_core::keep::{Keep, KeepOrLeave, Key, Scope};
 use lazymkv_core::plan::Mode;
@@ -213,6 +213,13 @@ fn every_state_has_its_sign() {
             assert_eq!(sign(&page), expected, "{state:?}, disc in: {disc_in}");
             assert!(page.sign.lit && page.digits.lit);
         }
+    }
+
+    // T35-R33: this program is there, and it does not end.
+    for why in [format!("{MAKEMKV_RUNS}: makemkvcon64.exe"), format!("made up; {MAKEMKV_STAYS}")] {
+        let runs = |job: &mut JobSummary| job.message = Some(why.clone());
+        let page = in_state(State::AwaitingTool { return_to: back() }, false, runs).page();
+        assert_eq!(sign(&page), waiting("Waiting for MakeMKV")[1], "{why}");
     }
 
     let stopped = |job: &mut JobSummary| job.message = Some(CANCELLED.into());

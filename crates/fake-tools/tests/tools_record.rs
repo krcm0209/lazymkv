@@ -4,7 +4,7 @@
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::settings::Settings;
 use lazymkv_core::testsupport::{Scratch, ScratchExt};
-use lazymkv_engine::testkit::BusyRetry;
+use lazymkv_engine::testkit::{ci_factor, BusyRetry, Stuck};
 use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::{GuardedChild, KillHandle, ProcessGuard, Spawn, StdProcessGuard};
 use lazymkv_tools::{run_kept, run_recorded, with_suffix, CancelToken, Keep, LineAction, Limits, RunResult, ToolCtx};
@@ -441,4 +441,98 @@ fn busy_retry_starts_a_spawn_refused_as_busy_again_and_gives_up_after_twenty_tri
             Err(error) => assert!(busy >= 20 && error.kind() == io::ErrorKind::ExecutableFileBusy, "{busy}: {error}"),
         }
     }
+}
+
+/// How long a run of a tool that cannot be ended may take in these tests before it counts as one that never returns.
+const ENDLESS: Duration = Duration::from_secs(10);
+
+/// What `run_kept` returned for a tool that cannot be ended, or that it did not return within `ENDLESS`. The tool
+/// prints `first` and then nothing more; the run has `limit` and `cancel`, and `on_line` for each line.
+fn run_stuck(
+    name: &str,
+    keep: Keep,
+    limit: Option<Duration>,
+    cancel: CancelToken,
+    mut on_line: impl FnMut(&str) -> LineAction + Send + 'static,
+) -> Result<std::thread::Result<io::Result<RunResult>>, String> {
+    let dir = Scratch::new(name);
+    let tool = stand_in(&dir, r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","hang_after_line":1}]}"#);
+    dir.write("out.txt", "first\nnever\n");
+    let stuck = Stuck::default();
+    let guard = stuck.guard(BusyRetry(StdProcessGuard));
+    let (sender, receiver) = mpsc::channel();
+    // The call runs on its own thread so that a run that never returns fails the test instead of hanging it.
+    std::thread::spawn(move || {
+        let host = FakeHost::new("2026-10-23", NOW);
+        let limits = Limits { kill_wait: Duration::from_millis(300), ..Limits::from_settings(&Settings::default()) };
+        let ctx = ToolCtx {
+            guard: &guard,
+            host: &host,
+            limits: &limits,
+            cancel,
+            on_output: &|_: OutputStream, _: &str| {},
+            on_progress: &|_: f64| {},
+        };
+        let spawn = Spawn { program: tool, args: vec!["info".to_string()], ..Spawn::default() };
+        let out = dir.0.join("rip.txt");
+        let ran = catch_unwind(AssertUnwindSafe(|| run_kept(&ctx, &spawn, &out, keep, limit, &mut on_line)));
+        let _ = sender.send(ran);
+    });
+    let ran = receiver.recv_timeout(ENDLESS * ci_factor()).map_err(|_| "the run did not return".to_string());
+    assert!(stuck.killed(), "the tool was not killed");
+    stuck.free();
+    ran
+}
+
+/// T35-R31: a tool that Windows cannot end does not hold its run for ever, whichever way the run was ended and whatever
+/// it keeps. The run says that the tool is left running.
+#[test]
+fn a_run_that_is_ended_returns_though_its_tool_does_not_end() {
+    for keep in [Keep::All, Keep::ErrorsOnly] {
+        let short = Some(Duration::from_millis(200));
+        let late = run_stuck("rec-stuck-limit", keep, short, CancelToken::default(), |_| LineAction::Continue);
+        let token = CancelToken::default();
+        let trigger = token.clone();
+        let cancelled = run_stuck("rec-stuck-cancel", keep, None, token, move |_| {
+            trigger.cancel();
+            LineAction::Continue
+        });
+        let killed = run_stuck("rec-stuck-line", keep, None, CancelToken::default(), |_| LineAction::Kill);
+        for (ran, timed_out, was_cancelled) in [(late, true, false), (cancelled, false, true), (killed, false, false)] {
+            let run = ran.expect("returns").expect("no panic").expect("a run");
+            assert_eq!((run.timed_out, run.cancelled, run.left_running), (timed_out, was_cancelled, true), "{keep:?}");
+            assert_eq!((run.exit_code, run.lines), (None, 1), "{keep:?}");
+        }
+    }
+}
+
+/// T35-R31: a panic of the line callback goes on to the caller though the tool does not end.
+#[test]
+fn a_panic_reaches_the_caller_though_the_tool_does_not_end() {
+    let ran = run_stuck("rec-stuck-panic", Keep::All, None, CancelToken::default(), |_| panic!("the callback failed"));
+    assert!(ran.expect("returns").is_err());
+}
+
+/// T35-R31: the wait after a kill bounds no run that nobody ends, however long its tool says nothing.
+#[test]
+fn a_run_that_nobody_ends_lasts_as_long_as_its_tool() {
+    let dir = Scratch::new("rec-slow");
+    let scenario =
+        r#"{"responses":[{"args_contain":["info"],"stdout":"out.txt","pauses":[{"after_line":1,"ms":1500}]}]}"#;
+    let tool = stand_in(&dir, scenario);
+    dir.write("out.txt", "first\nlast\n");
+    let host = FakeHost::new("2026-10-23", NOW);
+    let limits = Limits { kill_wait: Duration::from_millis(1), ..Limits::from_settings(&Settings::default()) };
+    let ctx = ToolCtx {
+        guard: &BusyRetry(StdProcessGuard),
+        host: &host,
+        limits: &limits,
+        cancel: CancelToken::default(),
+        on_output: &|_: OutputStream, _: &str| {},
+        on_progress: &|_: f64| {},
+    };
+    let args = ["info".to_string()];
+    let run = run_recorded(&ctx, &tool, &args, &dir.0.join("scan.txt"), BACKSTOP, false, &mut |_| LineAction::Continue)
+        .unwrap();
+    assert_eq!((run.exit_code, run.lines, run.left_running), (Some(0), 2, false));
 }

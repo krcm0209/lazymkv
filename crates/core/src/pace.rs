@@ -243,7 +243,7 @@ pub enum Wait {
     Network,
     /// An answer about the title.
     Lookup,
-    /// A program that is missing.
+    /// A program that is missing, or a `makemkvcon` that has not ended.
     Tool,
     /// The user's answers.
     Answers,
@@ -619,7 +619,7 @@ pub fn sentence(expected: &Expected, now_unix: u64, local: &dyn Fn(u64) -> Strin
                 Wait::Makemkv => "MakeMKV: its licence or its version.",
                 Wait::Network => "the internet: the disc needs a key.",
                 Wait::Lookup => "an answer about its title.",
-                Wait::Tool => "a program that is missing.",
+                Wait::Tool => "a program that is missing or still busy.",
                 Wait::Answers => "your answers.",
                 Wait::Disc => "the disc in the drive.",
                 Wait::OwnDisc => "its disc: put it in again.",
