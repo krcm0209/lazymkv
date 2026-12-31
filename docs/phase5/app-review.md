@@ -63,8 +63,8 @@ since a share that sleeps can take half a minute to answer, and each thread tell
 that never began.
 
 **What the window does for the page.** It plays, shows a folder, copies the path, and opens the browser for "Look it
-up". The status page has the line of thanks above its cards, with the button for the next disc. The button "Choose a
-folder for movies" does nothing yet: the set-up has no page to open.
+up". The status page has the line of thanks above its cards, with the button for the next disc. Where no folder is set
+for movies, the last page says so and has no button for it, since the set-up has no page to open yet (RP-E78).
 
 **The way to the page.** "Answer" on the status page, "Answer the next one" beside the line of thanks, and a click on a
 message about a disc all lead the same way, that of `Event::OpenReview`. The page opens for a movie that asks something
@@ -97,11 +97,13 @@ next drawing `settle` puts both into effect.
 | a control that had the focus is gone | the sign | to the sign, if that control was seen |
 | anything else | stays | only so far that what has the focus stays in view, if it was seen |
 
-The sign is a new part for each question, so a screen reader reads it also when it had the focus already.
+Without a movie to pick from, the search field stands for that group (RP-E79). A file that could not be opened is no
+such problem (RP-E81). The sign is a new part for each question, so a screen reader reads it also when it had the focus
+already.
 
 **What a screen reader hears by itself** is one text outside of what scrolls: a new notice, a new problem at an answer,
-or that a search found nothing. It is said once. While it is said, the group itself does not have the problem as its
-description too.
+or what the search has to say, as that nothing was found. It is said once. While it is said, the group itself, or the
+search field, does not have it as its description too.
 
 **Wide and narrow.** The list of the questions stands at the left from 980 px on, and two tracks stand beside each other
 from 1150 px on. Both are widths at 100%, so larger letters count as a narrower window.
@@ -124,8 +126,9 @@ the browser and the clipboard. A test has stand-ins there, which start nothing.
    the movie is added to what is sent, after a copy of the whole disc. A deletion goes out by the yes to its own
    question.
 4. **An answer is never dropped without a word.** Where a new document takes an answer of the user away, the page says
-   that something changed until a press on that very page. There are two exceptions: RP-E19, and an answer that goes
-   when the page gives way to the status page, since the disc is a show now (RP-E62).
+   that something changed until a press on that very page. There are two exceptions: RP-E19, and the answers of a page
+   that gives way, since the disc is a show now or the user went on with one (RP-E62). A show that is only picked never
+   ends the page (RP-E77).
 5. **The page ends only by what the engine says of the job, or by its own request.** That is the job's line, a list
    without the job after a new connection, or the answer to a request of the page. A page about a show gives way to the
    text window where a press waits for that, and else to the status page (RP-E62). "Answer later" and "Back to the
@@ -280,7 +283,7 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E45.** "Theatrical Cut" is not among the usual names while another video is chosen as the movie. Such a version
   would get the movie's own file name.
 - **RP-E46.** Where no folder is set for movies, the sentence about that stands without "Before that:", since no
-  question leads to it.
+  question leads to it. It has no button yet (RP-E78).
 - **RP-E47.** A yes to "Replace it" is for the file that the page showed. Neither the job's line nor the document's
   stamp tells when another file has its place: two discs can hold the same movie. So a page with a file in the way is
   opened with a new document, and a press that sends such answers asks for one more. If that one is the same, the
@@ -305,8 +308,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   starts it anew, and what becomes of the first one is not said any more. If the share comes back after that, both can
   still open. Each start has a number, which its answer brings back, so Play and the folder of one track never take each
   other's.
-- **RP-E51.** Under a pressed Play the page always says "If Windows asks which app to use, choose your video player."
-  Windows asks where no program is set for `.mkv`, and the app does not look whether one is.
+- **RP-E51.** Under a pressed Play the page says "If Windows asks which app to use, choose your video player." Windows
+  asks where no program is set for `.mkv`, and the app does not look whether one is. So the sentence always stands
+  there, but for a file that could not be opened (RP-E80).
 - **RP-E52.** "Show it in its folder" stays as it is, though Explorer does not mark the file in a folder that it shows
   for the first time. The button promises the folder, and the right one opens. Each video has a folder of its own among
   the unfinished copies, so normally that one file is all there is in it, and a mark would add little. What was tried is
@@ -339,19 +343,21 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   over: the status page stays, and nothing opens with the next connection. A page that is open already asks for its
   document again then, and that opens no text window either (RP-E62).
 - **RP-E59.** "Answer" or a message about the disc whose page is open changes nothing on it: the question, a second
-  question, what was typed, the focus and the place all stay.
+  question, what was typed, the focus and the place all stay. If the app has asked for a document by itself at that
+  moment, whoever clicked waits for it from then on (RP-E62).
 - **RP-E60.** What counts for a message is whether its disc asks something at the moment of the click, whatever the
   message said. A disc that asks nothing leads to what the status page has of it, as before this page was there.
 - **RP-E61.** The two seconds of SP-E70 hold for what opens a text window, and count from the moment in which it opens.
   The page about a movie can be opened again at once.
 - **RP-E62.** A text window opens only as the answer to a press that waits for it: "Answer", also the one for the next
-  disc, a message, "Try again", Next and the other ways forward on the page. The app also asks for a document by itself:
-  after the job changed, after a new connection, or when an answer was refused because the disc had changed. If that
-  document is a show's, the status page opens, where "Answer" stands, and no text window. That can be hours after the
-  last press. The page does not say why it went, since there is no sentence for it. A show that is only picked in the
-  list is an answer like any other on that page. It stays picked when the document comes again, and is asked for once
-  Next is pressed. A movie that is picked still goes along with a document that the app asks for by itself: nothing
-  opens for it.
+  disc, a click on a message, "Try again", Next and the other ways forward on the page. **A document belongs to the
+  press that waits for it until the user does something else: then one for what is only picked is called off, and any
+  other counts as one that the app asked for by itself.** Something else is an answer, a typed text, "Search", a way
+  back, "Keep it" or "Go back", and "Answer later". Play, and folding a list out, are not. What becomes of a document
+  that was called off is not said, and the next Next asks anew. The app asks for a document by itself after the job
+  changed, after a new connection, or when an answer was refused because the disc had changed. If one that nobody waits
+  for is a show's, the status page opens, where "Answer" stands, and no text window. That can be hours after the last
+  press. The page does not say why it went, since there is no sentence for it.
 
 **The page in the window**
 
@@ -388,6 +394,24 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E76.** In a contrast theme selected letters in a field stand on Windows' highlight at 40%, since the toolkit
   can't give them a color of their own. They stay readable. All other colors of the page are Windows' own there, as they
   are.
+
+**After the last reviews**
+
+- **RP-E77.** What is only picked in the list, a movie or a show, does not go to the engine before Next or another way
+  forward is pressed. It stays picked when a document comes that the app asked for by itself. Before, this held for a
+  show alone, and a picked movie went along with such a document, so the page could move on for a movie that was only
+  clicked. The price is that after Next the engine is asked once more.
+- **RP-E78.** "Choose a folder for movies" is not drawn before the set-up has the page that it opens (RP-R23). A button
+  that does nothing is worse than none. The sentence "There is no folder for movies yet." stands.
+- **RP-E79.** Where there is no movie to pick from, the list is left out, with its frame. What would be said there is
+  said at the search, which is all that there is to answer with: Next leads to its field, and what the engine refuses
+  about the movie stands there too.
+- **RP-E80.** Where the app could not open the file, or its folder, only the path stands under Play, with "Copy" and
+  "Show it in its folder". The sentence about Windows' question and "Did the video not open? The file is here:" are left
+  out: Windows did not take the file, and it may not be there at all. That lasts until the next try. An answer takes
+  "lazymkv could not open the file." away and does not bring the two back.
+- **RP-E81.** Next leads the focus only to what lacks an answer. "lazymkv could not open the file." lacks none. "Keep
+  it" and "Go back" lead to the sign, whatever stands at an answer.
 
 ### Sentences that differ from the plan
 
@@ -440,8 +464,11 @@ tests on Ubuntu, 9,809 on Windows and 199 of the app. A pull request has no macO
 
 ### The second half
 
-**On a Mac.** `app-model` at 15a1553c: 600 tests in the library, 1 for the lock file, 15 for the pipe. All passed. The
+**On a Mac.** `app-model` at eca12e75: 608 tests in the library, 1 for the lock file, 15 for the pipe. All passed. The
 half of `platform` for Windows and all of `ui` were type-checked only, `ui` against stand-ins for its toolkit.
+`nothing_goes_wrong_by_chance` now holds the text window as well (RP-E62, RP-E77): that one opens only for a press that
+waits, that a document which was called off changes nothing, and that nothing is asked for that was only picked. It
+failed before the change that made this so.
 
 **By CI.** `ui` is built, tested and drawn on Windows. The tests of a change mostly went there before the change, to see
 them fail.
@@ -474,6 +501,9 @@ What only a real PC can show. It is asked for by name, with Narrator on.
 
 - **Play and "Show it in its folder" from the app itself,** which has raised rights: do the player and the folder open,
   and do they come to the front?
+- **"Look it up" from the app itself:** does the browser open with the user's ordinary rights, and does it come to the
+  front?
+- **Play where only lazymkv has the login to the share:** what does Windows ask or say, and what does the page say then?
 - **Explorer's processes:** do they stay after the windows are closed? Task Manager shows them.
 - **"Copy"** with Windows' clipboard history on, and over Remote Desktop: is "Copied" said, and is the path there?
 - **A click on a message** about a disc that asks something, with the window closed, minimized, and behind others: does
@@ -549,6 +579,9 @@ the real disc.
   (RP-E71). Any other text can be.
 - A search that found something is not said to a screen reader by itself. The movies stand above the field, and there is
   no sentence for it.
+- A notice that answers a press may not come into view where another page came between the press and the notice. A
+  screen reader says it all the same.
+- The text fields of each disc are kept until the window is closed, also after the page of that disc has ended.
 - In a line that is read from the right, a word that is wider than the line is still broken by the toolkit.
 - The Arabic and Japanese lines in the sample `tracks` are there for the pictures. Today's engine does not send such
   lines.
@@ -580,7 +613,7 @@ the real disc.
 
 `Command::Review` never holds a request, the text window or the way back to the status; the session has those already.
 Two buttons of the last page are not among `buttons`. "Go to the question" is `Press::Open` with the place in
-`Last.missing`, "Choose a folder for movies" is `Press::ToFolders`.
+`Last.missing`, "Choose a folder for movies" is `Press::ToFolders`, and is not drawn yet (RP-E78).
 
 **What pull request 3 takes**
 
@@ -591,8 +624,11 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 - A sentence for the status page where a page went there by itself because its disc is a show now. Nothing says why
   today (RP-E62).
 
-**What waits for the set-up's page.** "Choose a folder for movies" does nothing until there is a folder step to lead to
-(RP-R23). The parts `answers`, `step_list` and `field` know nothing of a review, so that page can have them too.
+**What waits for the set-up's page.** "Choose a folder for movies" is not drawn until there is a folder step to lead to
+(RP-R23, RP-E78). `Lacks.folders` says where it belongs, and `Press::ToFolders` and `Wants::ToFolders` are there. That
+pull request draws the button in `missing` in `parts/blocks.rs`, opens the step in `fulfill` in `app.rs`, and changes
+`change_leads_to_its_question` and `told_of_the_end` in the tests of `ui`. The parts `answers`, `step_list` and `field`
+know nothing of a review, so that page can have them too.
 
 **For the messages that stay in Windows' list.** A click on one goes through the shell as `Event::OpenAt(job)`, with the
 job's ID and nothing else, and not straight into the session as `Event::OpenReview`. The shell opens the window or
