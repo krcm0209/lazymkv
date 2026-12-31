@@ -566,7 +566,7 @@ stands. Where one ruling amends another, it is marked. The owner has ruled on T3
   `movie-direct-partial-ident-error`, with made-up values, that fails the `-J` of the `.partial`. The Ripping twin is
   `movie-direct-ident-error` with staging lost, in `engine_failures.rs`. The header-limit test stays as it is and gains
   no twin, so no new test waits 10 s. Why: the scenario the plan named fails the title's ident in Ripping, not the
-  partial's. If wrong: none the owner sees.
+  partial's. If wrong: none the owner sees. Since 2026-12-30 both scenarios fail `ffprobe`'s header read in its place.
 - **T35-E11 (how a tool's version is remembered).** The memory of judged tool files is one value shared by the steps
   and the re-check. A step judges a file once per engine run. A re-check of a job that waits for a tool runs the
   version again on its own thread and replaces the memory's entry, so a newer tool is seen at the next check; one that
@@ -1159,7 +1159,8 @@ New files:
 - `crates/ctl/src/review_cmd/`: the seven files of Task 1.
 - The scenario folders `movie-direct-rip-stall`, `movie-direct-read-errors`, `movie-direct-write-error`,
   `movie-direct-two-subs-extract-hang`, `movie-direct-partial-ident-error`, `movie-direct-old-ffprobe` and
-  `movie-direct-old-ffmpeg` under `corpus/scenarios/`. Every value in them is made up.
+  `movie-direct-old-ffmpeg` under `corpus/scenarios/`. Every value in them is made up. Since 2026-12-30
+  `movie-direct-old-ffprobe` is gone, and `mkvmerge_ffprobe_driver.rs`, named below, is `ffprobe_driver.rs`.
 
 New tests were also added to `engine_ipc.rs`, `engine_restart.rs`, `engine_review.rs`, `ctl_engine.rs`,
 `makemkv_driver.rs`, `mkvmerge_ffprobe_driver.rs`, `ffmpeg_driver.rs` and `replay.rs` under `crates/fake-tools/tests/`,

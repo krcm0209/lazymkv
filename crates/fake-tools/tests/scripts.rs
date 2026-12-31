@@ -21,6 +21,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use lazymkv_core::check_text::CHECK_ROWS;
 use lazymkv_platform::security::{folder_sddl, run_folder_sddl};
 use lazymkv_tools::menu_run::runtime::{parse_runtime_file, Layout};
 
@@ -1345,6 +1346,22 @@ fn audio_levels_takes_its_two_roots_only_when_given() {
 /// A file under `packaging/release`.
 fn release_file(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("packaging").join("release").join(name)
+}
+
+/// The release's smoke test asks for rows of the self-test by name. A name the engine no longer gives would fail the
+/// release's dry run, on Windows, and no test of ours runs that script. Read on every system, as text.
+#[test]
+fn every_row_the_smoke_test_looks_for_is_one_of_the_self_tests() {
+    let text = fs::read_to_string(release_file("smoke.ps1")).expect("smoke.ps1");
+    let rows: Vec<&str> = code_lines(&text)
+        .into_iter()
+        .filter_map(|line| line.split_once("[pscustomobject]@{ Name = '"))
+        .filter_map(|(_, rest)| rest.split_once('\'').map(|(name, _)| name))
+        .collect();
+    assert!(rows.contains(&"ffprobe") && rows.contains(&"menu_java"), "{rows:?}");
+    for row in rows {
+        assert!(CHECK_ROWS.contains(&row), "the self-test has no row {row}");
+    }
 }
 
 /// MR4-R7: the runtime file's text for made-up values, which the writer's test below compares byte for byte: line

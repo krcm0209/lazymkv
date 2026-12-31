@@ -1083,21 +1083,21 @@ fn remux_bytes(key: &str) -> Vec<u8> {
     format!("lazymkv-remux {key}").into_bytes()
 }
 
-/// The stand-in mkvmerge's remux made to write each title's own bytes (`remux_bytes`) in place of the one placeholder
+/// The stand-in ffmpeg's remux made to write each title's own bytes (`remux_bytes`) in place of the one placeholder
 /// file, so a test can tell which title's file is at a path. Every other answer of the scenario stays.
 fn remux_by_title(h: &Harness) {
-    let path = h.tools().join("mkvmerge.json");
+    let path = h.tools().join("ffmpeg-files.json");
     let mut scenario: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let responses = scenario["responses"].as_array_mut().unwrap();
-    let remux = |response: &Value| response["args_contain"] == json!(["--gui-mode", "-o"]);
+    let remux = |response: &Value| response["args_contain"] == json!(common::REMUX);
     let at = responses.iter().position(remux).expect("the scenario's remux answer");
     let generic = responses.remove(at);
     for (n, key) in KEYS.iter().enumerate() {
         let file = format!("remux-{key}.mkv");
         fs::write(h.tools().join(&file), remux_bytes(key)).unwrap();
         let mut answer = generic.clone();
-        answer["args_contain"] = json!(["--gui-mode", "-o", key]);
-        answer["creates"] = json!([{"arg_after": "-o", "copy_from": file}]);
+        answer["args_contain"] = json!(common::remux_of(key));
+        answer["creates"][0]["copy_from"] = json!(file);
         responses.insert(at + n, answer);
     }
     fs::write(&path, scenario.to_string()).unwrap();

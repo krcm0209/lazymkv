@@ -10,18 +10,18 @@
 # an earlier start on this machine was refused), since an engine already running would answer this script's status and
 # selftest and be stopped by its stop, then starts bin\lazymkv-engine.exe --data <Data> hidden
 # with its standard error to a file, waits up to 60 s for bin\lazymkvctl.exe status to answer, runs bin\lazymkvctl.exe
-# selftest and reads its JSON (JavaScript Object Notation). mkvmerge, ffprobe and ffmpeg must each be ok, found in
-# resources, at the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
+# selftest and reads its JSON (JavaScript Object Notation). ffprobe and ffmpeg must each be ok, found in resources, at
+# the expected version; MakeMKV is not required, so the self-test as a whole need not pass. Four rows are
 # about agent mode's menu runtime, each of which must be there once. -Data is fresh, so agent mode is off and these rows
 # pass either way; what they found is read (MR4-R12): menu_runtime must have found resources, have the tree's own
 # menu-runtime\runtime.json as its path (compared as full paths, ignoring case) and the detail "agent mode is off;
 # found, files unchanged", and menu_launcher the detail "agent mode is off; beside the engine". menu_access and
 # menu_java are printed and not judged. When a row misses, the access lists of the tree's tools, of bin\ and the menu
-# launcher and of menu-runtime\ are printed. The expected versions are -Mkvmerge and -Ffmpeg when given; when one is
-# not, the script reads it from the manifest one folder up, mkvtoolnix.version or ffmpeg.version of
-# packaging\tools.json, before it extracts the zip, and fails like any other failure if the manifest is missing, cannot
-# be read or has no such version (the review of pull request #21 (X7)). It prints each expected version and where it
-# came from. Then bin\lazymkvctl.exe stop, a wait of up to 30 s for the engine to exit, and a kill if it has not.
+# launcher and of menu-runtime\ are printed. The expected version is -Ffmpeg when given; when it is not, the script
+# reads it from the manifest one folder up, ffmpeg.version of packaging\tools.json, before it extracts the zip, and
+# fails like any other failure if the manifest is missing, cannot be read or has no such version (the review of pull
+# request #21 (X7)). It prints the expected version and where it came from. Then bin\lazymkvctl.exe stop, a wait of up
+# to 30 s for the engine to exit, and a kill if it has not.
 #
 # Then the watcher (the installer design, part 6.2): the engine is started once more, with --no-window, so the process
 # that was started watches a second lazymkv-engine.exe, its child, which is the engine. Once status answers, that child
@@ -53,14 +53,13 @@
 # For Windows PowerShell 5.1 (the mini PC, Task 6) and PowerShell 7 (release.yml's package job), run elevated.
 # -Root and -Data must not exist; their parent folders must.
 # Usage: powershell -NoProfile -File packaging/release/smoke.ps1 -Zip <file> -Root <folder> -Data <folder>
-#            [-Mkvmerge <version>] [-Ffmpeg <version>]
-# Either version, when left out, is the manifest's (packaging\tools.json, one folder up from this script).
+#            [-Ffmpeg <version>]
+# The version, when left out, is the manifest's (packaging\tools.json, one folder up from this script).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Zip,
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Data,
-    [string]$Mkvmerge = '',
     [string]$Ffmpeg = ''
 )
 
@@ -216,28 +215,20 @@ try {
     # From here on -Data and the standard error file are this run's, so the cleanup may remove them.
     $mayRemove = $true
 
-    # The expected versions: a value given on the command line wins and then needs no manifest; otherwise the manifest
+    # The expected version: a value given on the command line wins and then needs no manifest; otherwise the manifest
     # one folder up from this script gives it (the review of pull request #21 (X7)). Only its name is printed.
     $manifestName = 'packaging\tools.json'
     $manifest = $null
-    if ($Mkvmerge -eq '' -or $Ffmpeg -eq '') {
+    if ($Ffmpeg -eq '') {
         $manifestPath = Join-Path $PSScriptRoot '..\tools.json'
         if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-            throw "the manifest $manifestName is missing, and -Mkvmerge or -Ffmpeg was not given"
+            throw "the manifest $manifestName is missing, and -Ffmpeg was not given"
         }
         try {
             $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
         } catch {
-            throw "the manifest $manifestName cannot be read or is not JSON, and -Mkvmerge or -Ffmpeg was not given"
+            throw "the manifest $manifestName cannot be read or is not JSON, and -Ffmpeg was not given"
         }
-    }
-    $mkvmergeFrom = 'the command line'
-    if ($Mkvmerge -eq '') {
-        if ($null -ne $manifest -and $null -ne $manifest.mkvtoolnix -and $manifest.mkvtoolnix.version -is [string]) {
-            $Mkvmerge = $manifest.mkvtoolnix.version
-        }
-        if ($Mkvmerge -eq '') { throw "the manifest $manifestName has no mkvtoolnix.version" }
-        $mkvmergeFrom = "the manifest $manifestName"
     }
     $ffmpegFrom = 'the command line'
     if ($Ffmpeg -eq '') {
@@ -247,7 +238,6 @@ try {
         if ($Ffmpeg -eq '') { throw "the manifest $manifestName has no ffmpeg.version" }
         $ffmpegFrom = "the manifest $manifestName"
     }
-    Write-Line "expected mkvmerge version $Mkvmerge (from $mkvmergeFrom)"
     Write-Line "expected ffprobe and ffmpeg version $Ffmpeg (from $ffmpegFrom)"
 
     Expand-Archive -LiteralPath $Zip -DestinationPath $Root
@@ -334,7 +324,6 @@ try {
     if ($selftest.Code -ne 0) { throw "lazymkvctl selftest exited $($selftest.Code): $($selftest.Err.Trim())" }
     $checks = @(($selftest.Out | ConvertFrom-Json).checks)
     $expected = @(
-        [pscustomobject]@{ Name = 'mkvmerge'; Version = $Mkvmerge },
         [pscustomobject]@{ Name = 'ffprobe'; Version = $Ffmpeg },
         [pscustomobject]@{ Name = 'ffmpeg'; Version = $Ffmpeg }
     )

@@ -420,7 +420,7 @@ pub fn object_audio(ffprobe_profile: Option<&str>) -> Option<ObjectAudio> {
 /// the recordings are HEVC, DTS-HD Master Audio, DTS, AC-3, HDMV PGS, MPEG-1/2, VobSub, SubRip/SRT and AVC, and
 /// TrueHD Atmos on that one rip, and AC-3 Dolby Surround EX on those four; the others are mkvmerge's documented
 /// spellings, not yet seen. DTS:X, which rides on DTS-HD MA, is still unseen. Spec 6.2 step 7.
-pub fn mkvmerge_names(codec: &Codec) -> &'static [&'static str] {
+pub fn file_codec_names(codec: &Codec) -> &'static [&'static str] {
     match codec.family {
         Family::Hevc => &["HEVC/H.265/MPEG-H"],
         Family::Avc => &["AVC/H.264/MPEG-4p10"],
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(codec("A_DTS", "DTS Express", ""), expected);
         assert_eq!(tier(Family::DtsExpress, None), Some(Tier::OtherLossy));
         assert_eq!(tier(Family::DtsExpress, Some(1500)), Some(Tier::OtherLossy));
-        assert_eq!(mkvmerge_names(&expected), ["DTS Express"]);
+        assert_eq!(file_codec_names(&expected), ["DTS Express"]);
         assert_eq!(output_codec("DTS-HD LBR").family, Family::DtsExpress);
     }
 
@@ -925,8 +925,8 @@ mod tests {
     }
 
     #[test]
-    fn mkvmerge_names_are_the_ones_6_2_step_7_records_for_every_family() {
-        let names = |family: Family| mkvmerge_names(&Codec { family, display: String::new(), object: None, lossless: false });
+    fn file_codec_names_are_the_ones_6_2_step_7_records_for_every_family() {
+        let names = |family: Family| file_codec_names(&Codec { family, display: String::new(), object: None, lossless: false });
         assert_eq!(names(Family::Hevc), ["HEVC/H.265/MPEG-H"]);
         assert_eq!(names(Family::Avc), ["AVC/H.264/MPEG-4p10"]);
         assert_eq!(names(Family::Mpeg2), ["MPEG-1/2"]);
@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(output_codec("DD").family, Family::Ac3);
         assert_eq!(output_codec("E-AC3").family, Family::Eac3);
         assert_eq!(output_codec("Text").family, Family::ClosedCaptions);
-        assert_eq!(mkvmerge_names(&output_codec("Text")), ["SubRip/SRT"]);
+        assert_eq!(file_codec_names(&output_codec("Text")), ["SubRip/SRT"]);
         assert_eq!(output_codec("FLAC"), known(Family::Flac, "FLAC", None, true));
         // An attribute 5 spelling still resolves; a value neither knows is Unknown, named by itself.
         assert_eq!(output_codec("A_FLAC").family, Family::Flac);
@@ -976,7 +976,7 @@ mod tests {
             ("S_VOBSUB", "", "Dvd Subtitles", "VobSub"),
             ("S_CC608/DVD", "CC", "Closed Captions", "SubRip/SRT"),
         ] {
-            assert!(mkvmerge_names(&codec(id, short, long)).contains(&written), "{id} {short} {long}");
+            assert!(file_codec_names(&codec(id, short, long)).contains(&written), "{id} {short} {long}");
         }
     }
 }

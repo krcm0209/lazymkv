@@ -1,9 +1,9 @@
-//! Layer 2 of the tests (design part 12.1, G1; calls 20 and 24; T5-R49): the real mkvmerge, ffprobe and ffmpeg on
-//! short Matroska files made during the test, from ffmpeg's lavfi sources (libavfilter's virtual input) or from
-//! `core::testsupport::mks`, through the drivers the engine uses. Each tool comes from LAZYMKV_TEST_MKVMERGE,
-//! LAZYMKV_TEST_FFPROBE or LAZYMKV_TEST_FFMPEG, else the first match on PATH, and ffmpeg and ffprobe must be FFmpeg
-//! 7.0 or later (K11). Without a tool, or with an older FFmpeg, a test prints `skipped: <reason>` and passes; on CI
-//! (`CI` set), where every runner installs the three, it fails instead, so a green run proves that layer 2 ran. Every
+//! Layer 2 of the tests (design part 12.1, G1; calls 20 and 24; T5-R49): the real ffprobe and ffmpeg on short
+//! Matroska files made during the test, from ffmpeg's lavfi sources (libavfilter's virtual input) or from
+//! `core::testsupport::mks`, through the drivers the engine uses. Each tool comes from LAZYMKV_TEST_FFPROBE or
+//! LAZYMKV_TEST_FFMPEG, else the first match on PATH, and both must be FFmpeg 7.0 or later (K11). Without a tool, or
+//! with an older FFmpeg, a test prints `skipped: <reason>` and passes; on CI (`CI` set), where every runner installs
+//! both, it fails instead, so a green run proves that layer 2 ran. Every
 //! file is made up: block shapes, test pictures and sine tones, no byte of the evidence clone (RP21). The lavfi input
 //! files are made by the FFmpeg LAZYMKV_TEST_FFMPEG_FULL names when it is set, else by the ffmpeg under test (T6-R8).
 //! The tests of FFmpeg's copy and of the quick check (FM-R6 to FM-R20) come last, from `Copying` on.
@@ -22,7 +22,7 @@ use lazymkv_core::audio::pass::{
 use lazymkv_core::disc::StreamKind;
 use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::job::Tool;
-use lazymkv_core::recording::files::{MkvTrack, MkvmergeIdent, PacketsFile};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack, PacketsFile};
 use lazymkv_core::subtitle::bitmap::mkv::read_stream;
 use lazymkv_core::subtitle::bitmap::CODEC_PGS;
 use lazymkv_core::testsupport::mks::{mks, pgs_display_set, MksBlock, MksEncoding, MksShape, MksTrack};
@@ -35,17 +35,16 @@ use lazymkv_platform::fakes::FakeHost;
 use lazymkv_platform::StdProcessGuard;
 use lazymkv_tools::ffmpeg::{progress_args, progress_fraction, PROGRESS_FILE};
 use lazymkv_tools::{
-    copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, extract, extract_args,
-    final_args, header, ident, layouts_args, packets, packets_args, piece_args, piece_differences, pieces, probe,
-    proxy_check_args, read_piece, remux, remux_args, run_ffmpeg, streamhash_args, track_hash_args, with_suffix,
-    CancelToken, Limits, Piece, ToolCtx, TrackPair,
+    copy_counts, copy_final, copy_subtitles, count_differences, evidence_args, exe_name, final_args, header,
+    layouts_args, miscounted, packets, packets_args, piece_args, piece_differences, pieces, probe, proxy_check_args,
+    read_piece, run_ffmpeg, streamhash_args, track_hash_args, CancelToken, HeaderError, Limits, Piece, Side, ToolCtx,
+    TrackCount, TrackPair,
 };
 use serde_json::json;
 
 /// The ceiling of every ffmpeg-suite run here, far above what the three-second made-up files take (T35-R11).
 const CEILING: Duration = Duration::from_secs(600);
-/// Layer 2's three tools, each with the variable that names it (design part 12.1).
-const MKVMERGE: (&str, Tool) = ("LAZYMKV_TEST_MKVMERGE", Tool::Mkvmerge);
+/// Layer 2's two tools, each with the variable that names it (design part 12.1).
 const FFPROBE: (&str, Tool) = ("LAZYMKV_TEST_FFPROBE", Tool::Ffprobe);
 const FFMPEG: (&str, Tool) = ("LAZYMKV_TEST_FFMPEG", Tool::Ffmpeg);
 
@@ -60,7 +59,7 @@ const MONO: &str = "aevalsrc=0.1*sin(2*PI*500*t):c=mono:s=48000:d=3";
 
 
 /// What the tests hand a driver: a fake host, the give-up bounds and a cancel token, as
-/// `mkvmerge_ffprobe_driver.rs` builds them. The guard is `StdProcessGuard` itself, since a real tool is not a freshly
+/// `ffprobe_driver.rs` builds them. The guard is `StdProcessGuard` itself, since a real tool is not a freshly
 /// copied stand-in and has nothing to retry. The progress fraction is ignored but in `run_telling`. The 120 s header
 /// bound is a give-up bound, not a wait, so it does not scale by `ci_factor()`.
 struct Env { host: FakeHost, limits: Limits, cancel: CancelToken }
@@ -164,7 +163,7 @@ fn real_tool(var: &str, tool: Tool) -> Result<PathBuf, String> {
 }
 
 /// Prints `skipped: <reason>` and passes; on CI (`CI` set, as GitHub Actions sets it), where every runner installs
-/// the three tools, fails instead, so a green run proves that layer 2 ran.
+/// both tools, fails instead, so a green run proves that layer 2 ran.
 fn skip_or_fail(reason: &str) {
     if std::env::var_os("CI").is_some() {
         panic!("layer 2 must run on CI (call 20, T5-R49): {reason}");
@@ -242,57 +241,6 @@ fn assert_progress_reached_the_end(work: &Path) {
         .any(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()));
     assert!(timed, "no time in the progress file: {text}");
     assert_eq!(progress_fraction(&text, 3), Some(1.0), "{text}");
-}
-
-#[test]
-fn real_mkvmerge_keeps_zlib_on_a_pgs_track_and_ffprobe_lists_its_inflated_sizes() {
-    let Some(tools) = real_tools(&[MKVMERGE, FFPROBE]) else { return };
-    let (mkvmerge, ffprobe) = (&tools[0], &tools[1]);
-    let scratch = Scratch::new("layer2-zlib");
-    let env = Env::new();
-    let palette = [(1u8, [235u8, 128, 128, 255])];
-    // Tall rectangles, so the four events inflate to about 22 KB: mkvmerge pads even a tiny file with about 5 KB of
-    // EBML void elements, so events smaller than that could never show a file smaller than its inflated events.
-    let payloads: Vec<Vec<u8>> = (0..4u32)
-        .map(|k| pgs_display_set((1920, 1080), &[(0, 10, 10, 1900 - 100 * k, 800 + 80 * k, 1)], &palette))
-        .collect();
-    let sizes: Vec<u64> = payloads.iter().map(|p| p.len() as u64).collect();
-    assert!(sizes.windows(2).all(|w| w[0] != w[1]), "the four made-up events need four sizes: {sizes:?}");
-    // The raw file stores the PGS track plain, so any zlib in the evidence file is mkvmerge's own default (K1).
-    let track = MksTrack { number: 1, kind: 17, codec_id: CODEC_PGS.to_string(), codec_private: Vec::new(),
-        language: "eng".to_string(), encoding: MksEncoding::None };
-    let times = [1_000i64, 2_500, 4_000, 61_103];
-    let blocks: Vec<MksBlock> = times.iter().zip(&payloads).map(|(t, p)| MksBlock::new(1, *t, p.clone())).collect();
-    let raw = scratch.write_path("raw.mks", mks(&[track], &blocks, &MksShape::default()));
-    let job = scratch.0.join("job/t00");
-    std::fs::create_dir_all(job.join("subs")).unwrap();
-    let identified = env.run(|ctx| ident(ctx, mkvmerge, &raw, &job.join("mkvmerge.json"))).unwrap().unwrap();
-    let kinds: Vec<(i64, &str, &str)> =
-        identified.tracks.iter().map(|t| (t.id, t.r#type.as_str(), t.codec.as_str())).collect();
-    assert_eq!(kinds, [(0, "subtitles", "HDMV PGS")]);
-    let evidence = scratch.0.join("staging/j/evidence/t00.mks");
-    std::fs::create_dir_all(evidence.parent().unwrap()).unwrap();
-    let args = extract_args(&evidence, &[0], &raw);
-    assert_eq!(env.run(|ctx| extract(ctx, mkvmerge, &args, &job.join("evidence-mkvmerge.txt"))).unwrap(), Ok(()));
-    let bytes = std::fs::read(&evidence).unwrap();
-    let inflated: u64 = sizes.iter().sum();
-    assert!((bytes.len() as u64) < inflated,
-        "mkvmerge wrote {} bytes for {inflated} bytes of events, so it did not compress the PGS track (K1)", bytes.len());
-    let stream = read_stream(&bytes, 0).unwrap();
-    let by_reader: Vec<(i64, u64)> = stream.blocks.iter().map(|b| ((b.pts * 1000.0).round() as i64, b.size)).collect();
-    let made: Vec<(i64, u64)> = times.iter().copied().zip(sizes.iter().copied()).collect();
-    assert_eq!(by_reader, made, "mkvmerge kept each event's time and bytes");
-    let listing = job.join("subs/sub-0.packets.json");
-    assert_eq!(env.run(|ctx| packets(ctx, ffprobe, &packets_args(0, &evidence), &listing, CEILING)).unwrap(), Ok(()));
-    let listed: PacketsFile = serde_json::from_slice(&std::fs::read(&listing).unwrap()).unwrap();
-    let by_ffprobe: Vec<(i64, u64)> = listed
-        .packets()
-        .iter()
-        .map(|p| ((text(&p.pts_time).parse::<f64>().unwrap() * 1000.0).round() as i64, text(&p.size).parse().unwrap()))
-        .collect();
-    assert_eq!(by_ffprobe, by_reader,
-        "call 24: this runner's ffprobe lists other (pts ms, size) pairs than the reader over mkvmerge's file; stop and give the owner both lists");
-    println!("cross-check over mkvmerge's file: {} packets, sizes {sizes:?}, equal in number, order and size", by_reader.len());
 }
 
 #[test]
@@ -432,88 +380,6 @@ fn real_ffmpeg_streamhash_pass_lists_every_audio_stream() {
 }
 
 #[test]
-fn real_mkvmerge_identifies_and_remuxes_a_lavfi_file() {
-    let Some(tools) = real_tools(&[MKVMERGE, FFMPEG]) else { return };
-    let (mkvmerge, ffmpeg) = (&tools[0], &tools[1]);
-    let scratch = Scratch::new("layer2-remux");
-    let env = Env::new();
-    let Some(source) = generator(ffmpeg) else { return };
-    let raw = lavfi_mkv(&source, &scratch.0, &[(SURROUND, "spa"), (STEREO, "eng")]);
-    let job = scratch.0.join("job/t00");
-    std::fs::create_dir_all(&job).unwrap();
-    let identified = env.run(|ctx| ident(ctx, mkvmerge, &raw, &job.join("mkvmerge.json"))).unwrap().unwrap();
-    let tracks: Vec<serde_json::Value> = identified
-        .tracks
-        .iter()
-        .map(|t| json!({"id": t.id, "type": t.r#type, "language": t.properties.get("language"),
-            "channels": t.properties.get("audio_channels")}))
-        .collect();
-    assert_eq!(tracks, [
-        json!({"id": 0, "type": "video", "language": "und", "channels": null}),
-        json!({"id": 1, "type": "audio", "language": "spa", "channels": 6}),
-        json!({"id": 2, "type": "audio", "language": "eng", "channels": 2}),
-    ]);
-    let seconds = identified.container.properties.duration as f64 / 1e9;
-    assert!((2.9..=3.1).contains(&seconds), "{seconds} s");
-    // The layout puts the English stereo first and the Spanish 5.1 second, so the remux reorders the tracks.
-    let track = |stream: u32, kind: StreamKind, language: Option<&str>, name: Option<&str>, default: bool, original: bool| {
-        OutputTrack { stream, kind, language: language.map(String::from), name: name.map(String::from), default,
-            forced: false, hearing_impaired: false, original, commentary: false, visual_impaired: false }
-    };
-    let layout = Layout {
-        tracks: vec![
-            track(0, StreamKind::Video, None, None, true, false),
-            // Each sound track has one of the two sound flags, so that the real program proves both options, and that
-            // the names of the two properties are right: `verify` reads an absent one as no.
-            OutputTrack {
-                visual_impaired: true,
-                ..track(2, StreamKind::Audio, Some("eng"), Some("Stereo"), true, false)
-            },
-            OutputTrack {
-                commentary: true,
-                ..track(1, StreamKind::Audio, Some("spa"), Some("Surround 5.1"), false, true)
-            },
-        ],
-        chapters_kept: true,
-    };
-    let staged = VerifyReport { duration_ok: true, expected_seconds: seconds, file_seconds: seconds, chapters_ok: true,
-        scan_chapters: 0, file_chapters: 0, tracks_ok: true, pairs: vec![(0, Some(0)), (1, Some(1)), (2, Some(2))],
-        extra_tracks: Vec::new(), unknown_removed: Vec::new(), mismatches: Vec::new(), unchecked: Vec::new(),
-        read_errors: Vec::new(), ok: true };
-    let partial = scratch.0.join("lib/.lazymkv-partial/t00.mkv.partial");
-    std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
-    let args = remux_args(&partial, &layout, &staged, &raw).unwrap();
-    assert_eq!(env.run(|ctx| remux(ctx, mkvmerge, &args, &job.join("remux-mkvmerge.txt"))).unwrap(), Ok(()));
-    let out = env.run(|ctx| ident(ctx, mkvmerge, &partial, &job.join("final-mkvmerge.json"))).unwrap().unwrap();
-    let facts: Vec<serde_json::Value> = out
-        .tracks
-        .iter()
-        .map(|t| {
-            let p = |key: &str| t.properties.get(key).cloned();
-            json!({"id": t.id, "type": t.r#type, "language": p("language"), "name": p("track_name"),
-                "default": p("default_track"), "forced": p("forced_track"),
-                "hearing_impaired": p("flag_hearing_impaired"), "original": p("flag_original"),
-                "commentary": p("flag_commentary").unwrap_or(json!(false)),
-                "visual_impaired": p("flag_visual_impaired").unwrap_or(json!(false)),
-                "channels": p("audio_channels")})
-        })
-        .collect();
-    assert_eq!(facts, [
-        json!({"id": 0, "type": "video", "language": "und", "name": null, "default": true, "forced": false,
-            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": false,
-            "channels": null}),
-        json!({"id": 1, "type": "audio", "language": "eng", "name": "Stereo", "default": true, "forced": false,
-            "hearing_impaired": false, "original": false, "commentary": false, "visual_impaired": true,
-            "channels": 2}),
-        json!({"id": 2, "type": "audio", "language": "spa", "name": "Surround 5.1", "default": false, "forced": false,
-            "hearing_impaired": false, "original": true, "commentary": true, "visual_impaired": false,
-            "channels": 6}),
-    ]);
-    let final_seconds = out.container.properties.duration as f64 / 1e9;
-    assert!((2.9..=3.1).contains(&final_seconds), "{final_seconds} s");
-}
-
-#[test]
 fn the_layer_2_skip_reads_ffmpegs_version_and_skips_below_7_0() {
     assert_eq!(below_7_0("ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers"),
         Some("ffmpeg version 6.1.1-3ubuntu5 is below FFmpeg 7.0, layer 2's minimum (K11)".to_string()));
@@ -534,58 +400,6 @@ fn the_layer_2_skip_reads_ffmpegs_version_and_skips_below_7_0() {
         Some(format!("ffmpeg version 2026-10-01-git-0a1b2c3d4e {no_number}")));
     assert_eq!(below_7_0("   "),
         Some("-version printed nothing, so layer 2 cannot tell that it is FFmpeg 7.0 or later (K11)".to_string()));
-}
-
-/// Fix-after's replacing rename on real files (phase 3 design, parts 7 and 14.1; ruling T33-R5): the real mkvmerge
-/// remuxes one lavfi file twice, first with both audio tracks to the final path, as the first filing leaves it, then
-/// with the English one only to a partial file beside it, as a re-filing does; `rename_replacing` puts the second in
-/// place of the first, so the final path holds one audio track and no partial file is left.
-#[test]
-fn real_mkvmerge_writes_a_second_remux_that_replaces_the_first() {
-    let Some(tools) = real_tools(&[MKVMERGE, FFMPEG]) else { return };
-    let (mkvmerge, ffmpeg) = (&tools[0], &tools[1]);
-    let scratch = Scratch::new("layer2-replace");
-    let env = Env::new();
-    let Some(source) = generator(ffmpeg) else { return };
-    let raw = lavfi_mkv(&source, &scratch.0, &[(SURROUND, "spa"), (STEREO, "eng")]);
-    let job = scratch.0.join("job/t00");
-    std::fs::create_dir_all(&job).unwrap();
-    let identified = env.run(|ctx| ident(ctx, mkvmerge, &raw, &job.join("mkvmerge.json"))).unwrap().unwrap();
-    let seconds = identified.container.properties.duration as f64 / 1e9;
-    let staged = VerifyReport { duration_ok: true, expected_seconds: seconds, file_seconds: seconds, chapters_ok: true,
-        scan_chapters: 0, file_chapters: 0, tracks_ok: true, pairs: vec![(0, Some(0)), (1, Some(1)), (2, Some(2))],
-        extra_tracks: Vec::new(), unknown_removed: Vec::new(), mismatches: Vec::new(), unchecked: Vec::new(),
-        read_errors: Vec::new(), ok: true };
-    let track = |stream: u32, kind: StreamKind, language: Option<&str>, default: bool| OutputTrack {
-        stream, kind, language: language.map(String::from), name: None, default, forced: false,
-        hearing_impaired: false, original: false, commentary: false, visual_impaired: false,
-    };
-    let video = track(0, StreamKind::Video, None, true);
-    let english = track(2, StreamKind::Audio, Some("eng"), true);
-    let spanish = track(1, StreamKind::Audio, Some("spa"), false);
-    let both = Layout { tracks: vec![video.clone(), english.clone(), spanish], chapters_kept: true };
-    let one = Layout { tracks: vec![video, english], chapters_kept: true };
-    // The audio tracks of the file at `path`, as (type, language), read with the real mkvmerge -J.
-    let audio_of = |path: &Path, out: &str| -> Vec<(String, Option<serde_json::Value>)> {
-        let found = env.run(|ctx| ident(ctx, mkvmerge, path, &job.join(out))).unwrap().unwrap();
-        found.tracks.iter().filter(|t| t.r#type == "audio")
-            .map(|t| (t.r#type.clone(), t.properties.get("language").cloned())).collect()
-    };
-    let folder = scratch.0.join("lib/Synthetic Movie (2001)");
-    std::fs::create_dir_all(&folder).unwrap();
-    let target = folder.join("Synthetic Movie (2001) - 1080p.mkv");
-    let first = remux_args(&target, &both, &staged, &raw).unwrap();
-    assert_eq!(env.run(|ctx| remux(ctx, mkvmerge, &first, &job.join("remux-1-mkvmerge.txt"))).unwrap(), Ok(()));
-    assert_eq!(audio_of(&target, "first-mkvmerge.json").len(), 2, "the first remux keeps both audio tracks");
-    let partial = folder.join("Synthetic Movie (2001) - 1080p.mkv.partial");
-    let second = remux_args(&partial, &one, &staged, &raw).unwrap();
-    assert_eq!(env.run(|ctx| remux(ctx, mkvmerge, &second, &job.join("remux-2-mkvmerge.txt"))).unwrap(), Ok(()));
-    assert_eq!(audio_of(&partial, "partial-mkvmerge.json").len(), 1, "the second remux keeps one audio track");
-    lazymkv_platform::rename_replacing(&partial, &target).unwrap();
-    assert_eq!(audio_of(&target, "final-mkvmerge.json"), [("audio".to_string(), Some(json!("eng")))]);
-    assert!(!partial.exists(), "no partial file is left");
-    let names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(names, [target.file_name().unwrap().to_os_string()]);
 }
 
 /// A rip and its copies in one test: the programs under test, the FFmpeg that makes the rip, and the test's folder.
@@ -686,22 +500,12 @@ impl Copying {
         String::from_utf8(output.stdout).unwrap().lines().filter_map(packet).collect()
     }
 
-    /// What there is to say of a piece whose reading into `out` failed. A second read tells whether the file is at
-    /// fault or only that one read: on 2026-12-30 one of 24 runs on Windows found no picture, and nothing said why.
-    fn read_again(&self, file: &Path, piece: Piece, seconds: u64, out: &Path) -> String {
-        let errors = read(&with_suffix(out, ".stderr"));
-        let packets = self.listed(file, piece, seconds.try_into().unwrap());
-        let (bytes, pictures) = (std::fs::metadata(file).unwrap().len(), Copying::picture_times(&packets).len());
-        let all = packets.len();
-        format!("its errors: {errors:?}; read again, the {bytes} bytes give {all} packets, {pictures} of them pictures")
-    }
-
     /// The times of the pictures among `packets`, in the order they are stored in.
     fn picture_times(packets: &[Listed]) -> Vec<i64> {
         packets.iter().filter(|p| p.track == 0).map(|p| p.time.unwrap()).collect()
     }
 
-    fn header(&self, file: &Path) -> MkvmergeIdent {
+    fn header(&self, file: &Path) -> FileHeader {
         self.env.run(|ctx| header(ctx, &self.ffprobe, file, &self.path("header.json"))).unwrap().unwrap()
     }
 
@@ -731,23 +535,29 @@ impl Copying {
         (copied.unwrap(), told.into_inner().unwrap())
     }
 
-    /// What the counts of the last copy say against the finished file.
+    /// What the counts of the last copy say against the finished file and the rip.
     fn counted(&self, raw: &Path, pairs: &[TrackPair]) -> Vec<String> {
-        count_differences(pairs, &self.header(raw), &copy_counts(&read(&self.path("copy.txt.stderr"))))
+        count_differences(pairs, &self.header(raw), &copy_counts(&read(&self.path("copy.txt.stderr")))).all()
     }
 
-    /// What the pieces of a film of `seconds` say against the finished file.
+    /// What the pieces of a film of `seconds` say against the finished file, that of the last copy. The lists of a film
+    /// that is compared whole also hold as many packets as FFmpeg read and wrote (FM-R34).
     fn compared(&self, raw: &Path, pairs: &[TrackPair], seconds: u64) -> Vec<String> {
+        let counts = copy_counts(&read(&self.path("copy.txt.stderr")));
         let mut said = Vec::new();
-        for piece in pieces(seconds) {
-            let list = |file: &Path, tracks: Vec<u32>| {
+        for piece in pieces(seconds, pairs) {
+            let list = |file: &Path, side: Side| {
+                let tracks: Vec<(u32, StreamKind)> = pairs.iter().map(|pair| pair.on(side)).collect();
                 let out = self.path("piece.txt");
                 let run = |ctx: &ToolCtx| read_piece(ctx, &self.ffprobe, file, *piece, seconds, &tracks, &out);
-                let listing = self.env.run(run).unwrap();
-                listing.unwrap_or_else(|why| panic!("{why}; {}", self.read_again(file, *piece, seconds, &out)))
+                self.env.run(run).unwrap().unwrap()
             };
-            let rip = list(raw, pairs.iter().map(|pair| pair.rip).collect());
-            let finished = list(&self.path("film.mkv.partial"), pairs.iter().map(|pair| pair.finished).collect());
+            let rip = list(raw, Side::Rip);
+            let finished = list(&self.path("film.mkv.partial"), Side::Finished);
+            if *piece == Piece::Whole {
+                let lists = [(Side::Rip, &rip), (Side::Finished, &finished)];
+                said.extend(lists.into_iter().filter_map(|(side, list)| miscounted(pairs, side, list, &counts)));
+            }
             said.extend(piece_differences(pairs, *piece, seconds, &rip, &finished));
         }
         said
@@ -812,7 +622,7 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
     ];
     let raw = copying.film(3, 25, &own.map(String::from));
     // The number, the codec, the language, the name, the marks and the channels of each track.
-    let facts = |header: &MkvmergeIdent| -> Vec<serde_json::Value> {
+    let facts = |header: &FileHeader| -> Vec<serde_json::Value> {
         let fact = |track: &MkvTrack| {
             let marks: Vec<&str> = ["default_track", "forced_track", "flag_hearing_impaired", "flag_original",
                 "flag_commentary", "flag_visual_impaired"]
@@ -852,6 +662,14 @@ fn real_ffmpeg_writes_the_layout_and_ffprobe_reads_it_back() {
     assert_eq!(finished.chapters.iter().map(|edition| edition.num_entries).collect::<Vec<_>>(), [3]);
     let seconds = finished.container.properties.duration as f64 / 1e9;
     assert!((seconds - 3.0).abs() <= 2.0, "{seconds} s");
+
+    // FM-R27: of a file that is none of its kinds it says so, whatever the exit code would mean.
+    for (name, bytes) in [("text.mkv", &b"no film"[..]), ("empty.mkv", b"")] {
+        let file = copying.path(name);
+        std::fs::write(&file, bytes).unwrap();
+        let read = copying.env.run(|ctx| header(ctx, &copying.ffprobe, &file, &copying.path("odd.json"))).unwrap();
+        assert!(matches!(read, Err(HeaderError::Unreadable(_))), "{name}: {read:?}");
+    }
 }
 
 /// FM-R7: FFmpeg writes over what a broken-off copy left, and tells its progress up to the end (FM-R11).
@@ -951,6 +769,31 @@ fn real_ffmpegs_subtitle_file_reads_as_the_source() {
     }
 }
 
+/// Step 10's file of two empty tracks: FFmpeg says that they hold nothing, and the file still reads as one with these
+/// two tracks. `ffprobe` refuses a file without a block, so the engine goes by FFmpeg's word.
+#[test]
+fn real_ffmpeg_says_that_subtitle_tracks_are_empty() {
+    let Some(copying) = Copying::new("layer2-empty-subtitles") else { return };
+    let track = |number: u64| MksTrack { number, kind: 17, codec_id: CODEC_PGS.to_string(), codec_private: Vec::new(),
+        language: "eng".to_string(), encoding: MksEncoding::Zlib };
+    let picture = pgs_display_set((1920, 1080), &[(0, 10, 10, 600, 80, 1)], &[(1u8, [235u8, 128, 128, 255])]);
+    let blocks = [MksBlock::new(2, 1_000, picture)];
+    let raw = copying.scratch.write_path("raw.mkv", mks(&[1, 2, 3].map(track), &blocks, &MksShape::default()));
+    let evidence = copying.path("t00.mks");
+    let args = evidence_args(&evidence, &[0, 2], &raw);
+    let copied = copying.env.run(|ctx| copy_subtitles(ctx, &copying.ffmpeg, &args, CEILING, &copying.path("copy.txt")));
+    assert_eq!(copied.unwrap(), Ok(()));
+    let counts = copy_counts(&read(&copying.path("copy.txt.stderr")));
+    let nothing = TrackCount { packets: 0, bytes: 0 };
+    assert_eq!((counts.read.get(&0), counts.read.get(&2)), (Some(&nothing), Some(&nothing)));
+    assert_eq!(counts.written, BTreeMap::from([(0, nothing), (1, nothing)]));
+    let written = std::fs::read(&evidence).unwrap();
+    for n in 0..2 {
+        let found = read_stream(&written, n).unwrap();
+        assert_eq!((found.codec_id.as_str(), found.blocks.len()), (CODEC_PGS, 0), "track {n}");
+    }
+}
+
 /// A made-up rip with one VC-1 track, as Matroska holds it from a disc: under the codec of Windows' video files, with
 /// `WVC1` and the disc's two headers in its private data. One picture for each of `times`, in milliseconds, in that
 /// order; its bytes are no real picture.
@@ -1005,6 +848,61 @@ fn real_ffmpeg_copies_vc1_by_the_stored_times() {
     assert!(copied.as_ref().is_err_and(|why| says_a_time_changed(why)), "{copied:?}");
 }
 
+/// FM-R26: an extra keeps every track of its rip, also one with two kinds of picture. MPEG-2 pictures that are not
+/// stored as they are shown need the filter, VC-1 ones must not have it, and both keep their times. A full FFmpeg finds
+/// the order of decoding by itself, so its decoders are shut out here, as in `the_check_sees_what_changed`.
+#[test]
+fn real_ffmpeg_copies_two_kinds_of_picture() {
+    let Some(copying) = Copying::new("layer2-two-pictures") else { return };
+    copying.film(3, 25, &[]);
+    copying.scratch.write_path("vc1.mkv", vc1_film(&[0, 42, 83, 125, 167, 209, 250]));
+    let both = ["-v", "error", "-nostdin", "-y", "-i", "raw.mkv", "-fflags", "+noparse", "-i", "vc1.mkv", "-map", "0",
+        "-map", "1", "-c", "copy", "-copyts", "both.mkv"];
+    let output = Command::new(&copying.full).current_dir(&copying.scratch.0).args(both).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let raw = copying.path("both.mkv");
+    let vc1 = TEXT + 1;
+    let codecs: Vec<String> = copying.header(&raw).tracks.into_iter().map(|track| track.codec).collect();
+    assert_eq!((codecs[0].as_str(), codecs[vc1 as usize].as_str()), ("MPEG-1/2", "VC-1"));
+    assert!(!Copying::picture_times(&copying.listed(&raw, Piece::Whole, 3)).is_sorted());
+    for order in [[0, 1, vc1], [vc1, 1, 0]] {
+        let kind = |stream: u32| if stream == 1 { StreamKind::Audio } else { StreamKind::Video };
+        let layout = Layout { tracks: order.map(|stream| plain(stream, kind(stream))).to_vec(), chapters_kept: true };
+        let mut args = copying.args(&raw, &layout);
+        let input = args.iter().position(|arg| arg == "-i").unwrap();
+        args.splice(input..input, ["-codec_whitelist", "none"].map(String::from));
+        assert_eq!(copying.copy(&raw, &args).0, Ok(()), "{order:?}");
+        assert_eq!(copying.counted(&raw, &pairs(&layout)), NONE, "{order:?}");
+        assert_eq!(copying.compared(&raw, &pairs(&layout), 3), NONE, "{order:?}");
+    }
+}
+
+/// FM-R26: an extra of sound alone, with a text beside it. The quick check asks for pictures, so the packets of the
+/// whole files are compared here.
+#[test]
+fn real_ffmpeg_copies_a_title_without_pictures() {
+    let Some(copying) = Copying::new("layer2-sound-alone") else { return };
+    let raw = copying.film(3, 25, &["-vn".to_string()]);
+    let kinds: Vec<String> = copying.header(&raw).tracks.into_iter().map(|track| track.r#type).collect();
+    assert_eq!(kinds, ["audio", "audio", "audio", "subtitles"]);
+    let tracks = vec![plain(1, StreamKind::Audio), plain(0, StreamKind::Audio), plain(3, StreamKind::Subtitles)];
+    let layout = Layout { tracks, chapters_kept: true };
+    assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
+    assert_eq!(copying.counted(&raw, &pairs(&layout)), NONE);
+    let finished = copying.path("film.mkv.partial");
+    let packets = |file: &Path, track: u32| {
+        let of_the_track = copying.listed(file, Piece::Whole, 3).into_iter().filter(|p| p.track == track);
+        of_the_track.map(|p| (p.time, p.size, p.starts)).collect::<Vec<_>>()
+    };
+    for pair in pairs(&layout) {
+        let wanted = packets(&raw, pair.rip);
+        assert!(!wanted.is_empty(), "track {} of the rip has no packets", pair.rip);
+        assert_eq!(packets(&finished, pair.finished), wanted, "track {} of the rip", pair.rip);
+    }
+    // FM-R33: it is compared whole, also when it is as long as a film.
+    assert_eq!(copying.compared(&raw, &pairs(&layout), 300), NONE);
+}
+
 /// Whether the sentence of a failed copy names one of FFmpeg's two texts about times (FM-R17). The exit code before it
 /// is another one on Windows.
 fn says_a_time_changed(why: &str) -> bool {
@@ -1020,7 +918,7 @@ fn real_ffprobe_reads_the_same_pieces_of_both_files() {
     let layout = swapped();
     assert_eq!(copying.copy(&raw, &copying.args(&raw, &layout)).0, Ok(()));
     assert_eq!(copying.compared(&raw, &pairs(&layout), 300), NONE);
-    assert_eq!(pieces(300), [Piece::Start, Piece::Middle, Piece::End]);
+    assert_eq!(pieces(300, &pairs(&layout)), [Piece::Start, Piece::Middle, Piece::End]);
     // Where the first and the last picture of each piece may lie, and the part that is compared, in seconds.
     for (piece, first, last, part) in [
         (Piece::Start, 0..=0, 50..=61, 0..50),
@@ -1049,7 +947,7 @@ fn the_check_sees_what_changed() {
     let layout = swapped();
     let pairs = pairs(&layout);
     let good = copying.args(&raw, &layout);
-    let filter = good.iter().position(|arg| arg == "-bsf:v").unwrap();
+    let filter = good.iter().position(|arg| arg == "-bsf:v:0").unwrap();
 
     let mut short = good.clone();
     short.splice(good.len() - 1..good.len() - 1, ["-t", "2"].map(String::from));

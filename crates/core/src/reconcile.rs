@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::lang::norm_lang;
-use crate::recording::files::{MkvmergeIdent, Selection};
+use crate::recording::files::{FileHeader, Selection};
 use crate::recording::{py_fixed, py_isdigit, py_int, py_repr, py_repr_str, py_str, text_mode};
 use crate::robot::{duration_seconds, int_attr, parse, Attrs, Scan};
 
@@ -15,7 +15,7 @@ use crate::robot::{duration_seconds, int_attr, parse, Attrs, Scan};
 pub const TYPE: [(&str, &str); 3] = [("Video", "video"), ("Audio", "audio"), ("Subtitles", "subtitles")];
 /// The duration check's symmetric tolerance in seconds, for every format. Py: DURATION_TOLERANCE_S.
 pub const DURATION_TOLERANCE_S: i64 = 2;
-/// MakeMKV's log of the call that wrote the file, looked for beside mkvmerge.json in this order. Py: RIP_LOG_NAMES.
+/// MakeMKV's log of the call that wrote the file, looked for beside the rip's header in this order. Py: RIP_LOG_NAMES.
 pub const RIP_LOG_NAMES: [&str; 2] = ["rip.txt", "extract.txt"];
 
 /// A stream the scan predicts in the file. Field names and value types are the Python row's (reconcile.json).
@@ -167,7 +167,7 @@ pub fn without_removed(rows: &[ExpectedRow], removed: &BTreeSet<i64>) -> (Vec<Ex
 
 /// The file's tracks. Err when a track's language property is not a string (the Python crashed on it).
 /// Py: file_rows.
-pub fn file_rows(ident: &MkvmergeIdent) -> Result<Vec<FileRow>, String> {
+pub fn file_rows(ident: &FileHeader) -> Result<Vec<FileRow>, String> {
     let mut rows = Vec::new();
     for t in &ident.tracks {
         let language = match t.properties.get("language") {
@@ -216,7 +216,7 @@ pub fn same_track(w: &ExpectedRow, g: &FileRow) -> bool {
 
 /// The yes/no answers and the numbers behind them, computed in the Python's order. Nothing passes on empty input.
 /// Err (exit 2) when attribute 8 is not an int or attribute 9 is not "H:MM:SS" (the Python crashed). Py: checks.
-pub fn checks(want: &[ExpectedRow], got: &[FileRow], title: &Attrs, ident: &MkvmergeIdent) -> Result<(Verdicts, Numbers), String> {
+pub fn checks(want: &[ExpectedRow], got: &[FileRow], title: &Attrs, ident: &FileHeader) -> Result<(Verdicts, Numbers), String> {
     let scan_chapters = int_attr(title, 8).map_err(|e| format!("the title's chapter count (attribute 8): {e}"))?;
     let file_chapters: i64 = ident.chapters.iter().map(|c| c.num_entries).sum();
     let duration = title.get(&9).map_or("0:00:00", String::as_str);
@@ -314,7 +314,7 @@ pub struct Report {
 pub fn reconcile(
     scan: &Scan,
     title: u32,
-    ident: &MkvmergeIdent,
+    ident: &FileHeader,
     selection: Selection,
     rip: Option<RipLog<'_>>,
 ) -> Result<Report, String> {
@@ -480,7 +480,7 @@ SINFO:3,7,41,0,"S_VOBSUB"
 
     /// A stand-in for `mkvmerge -J`: tracks are (type, language, audio channels or None); no chapter entry when
     /// `chapters` is 0. Py: ident(tracks, chapters=2, seconds=600) (callers pass the Python's defaults explicitly).
-    fn ident(tracks: &[(&str, &str, Option<i64>)], chapters: i64, seconds: i64) -> MkvmergeIdent {
+    fn ident(tracks: &[(&str, &str, Option<i64>)], chapters: i64, seconds: i64) -> FileHeader {
         let tracks: Vec<serde_json::Value> = tracks
             .iter()
             .enumerate()
@@ -661,7 +661,7 @@ SINFO:0,3,28,0,"eng"
     fn a_language_property_that_is_not_a_string_is_an_error() {
         // The Python crashed on these (`.lower()` of an int; the table's `:<4` of None); exit 2 in the Rust.
         for (language, shown) in [(json!(5), "5"), (json!(null), "None")] {
-            let file: MkvmergeIdent = serde_json::from_value(json!({
+            let file: FileHeader = serde_json::from_value(json!({
                 "tracks": [{"id": 0, "type": "audio", "codec": "x", "properties": {"language": language}}]
             }))
             .unwrap();
@@ -728,7 +728,7 @@ SINFO:0,1,6,0,"PGS"
     #[test]
     fn the_report_lines_are_the_pythons() {
         let scan = parse(SCAN_B);
-        let ident: MkvmergeIdent = serde_json::from_str(IDENT_B).unwrap();
+        let ident: FileHeader = serde_json::from_str(IDENT_B).unwrap();
         let report = reconcile(&scan, 3, &ident, Selection::Eng, None).unwrap();
         assert_eq!(report_lines(&report), REPORT_B);
         assert_eq!(report.exit_code, 1);
@@ -783,7 +783,7 @@ SINFO:0,1,6,0,"PGS"
     fn the_report_serialises_with_the_pythons_keys_in_order() {
         // reconcile.json (Task 14) and decide's "reconcile" (Task 13) are this serde form.
         let scan = parse(SCAN_B);
-        let ident: MkvmergeIdent = serde_json::from_str(IDENT_B).unwrap();
+        let ident: FileHeader = serde_json::from_str(IDENT_B).unwrap();
         let report = reconcile(&scan, 3, &ident, Selection::Eng, None).unwrap();
         let value = serde_json::to_value(&report).unwrap();
         let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<String>>();

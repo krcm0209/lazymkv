@@ -21,7 +21,7 @@ const DISC: &str = "movie-direct";
 const KEY: &str = "t00-00800";
 /// The recordings of a rip and of a remux in the job folder, as job.log names their runs.
 const RIP: &str = "rip.txt";
-const REMUX: &str = "remux-mkvmerge.txt";
+const REMUX: &str = "remux-ffmpeg.txt";
 const NONE_YET: &str = "No estimate yet.";
 
 /// A harness on movie-direct with `variants` over it, whose hanging runs go on until the engine stops.

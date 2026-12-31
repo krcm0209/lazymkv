@@ -87,39 +87,39 @@ fn run_in(tool: &Path, fake_dir: Option<&Path>, args: &[&str]) -> Output {
     retry_busy(|| command.output()).unwrap()
 }
 
-const REMUX: &str = r#"{"responses":[{"args_contain":["--gui-mode","-o"],"stdout":"remux.txt",
-    "creates":[{"arg_after":"-o","copy_from":"placeholder.mkv"}]}]}"#;
+const COPY: &str = r#"{"responses":[{"args_contain":["-f","matroska"],"stdout":"copy.txt",
+    "creates":[{"arg_after":"matroska","copy_from":"placeholder.mkv"}]}]}"#;
 
 #[test]
-fn the_file_after_dash_o_is_created() {
+fn the_file_after_the_named_argument_is_created() {
     let dir = Scratch::new("fake-o");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", REMUX);
-    dir.write("remux.txt", "#GUI#progress 45%\n#GUI#progress 100%\n");
+    let tool = stand_in(&dir.0, "ffmpeg");
+    dir.write("ffmpeg.json", COPY);
+    dir.write("copy.txt", "total_size=45\ntotal_size=100\n");
     dir.write("placeholder.mkv", b"0123456789abcdef");
     let partial = dir.0.join("lib/.lazymkv-partial/abc-1-t00-00800.mkv.partial");
     fs::create_dir_all(partial.parent().unwrap()).unwrap();
 
-    let remux = run_in(&tool, None, &["--gui-mode", "-o", partial.to_str().unwrap(), "--language", "1:eng", "raw.mkv"]);
+    let copy = run_in(&tool, None, &["-i", "raw.mkv", "-f", "matroska", partial.to_str().unwrap()]);
 
-    assert_eq!(remux.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&remux.stdout), "#GUI#progress 45%\n#GUI#progress 100%\n");
+    assert_eq!(copy.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&copy.stdout), "total_size=45\ntotal_size=100\n");
     assert_eq!(fs::read(&partial).unwrap(), b"0123456789abcdef");
 }
 
 #[test]
-fn the_file_after_dash_o_needs_its_folder_to_exist() {
+fn the_file_after_the_named_argument_needs_its_folder_to_exist() {
     let dir = Scratch::new("fake-o-missing");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", REMUX);
-    dir.write("remux.txt", "#GUI#progress 100%\n");
+    let tool = stand_in(&dir.0, "ffmpeg");
+    dir.write("ffmpeg.json", COPY);
+    dir.write("copy.txt", "total_size=100\n");
     dir.write("placeholder.mkv", b"0123456789abcdef");
     let partial = dir.0.join("lib/.lazymkv-partial/abc-1-t00-00800.mkv.partial");
 
-    let remux = run_in(&tool, None, &["--gui-mode", "-o", partial.to_str().unwrap(), "raw.mkv"]);
+    let copy = run_in(&tool, None, &["-i", "raw.mkv", "-f", "matroska", partial.to_str().unwrap()]);
 
-    assert_eq!(remux.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&remux.stderr).contains("does not exist"));
+    assert_eq!(copy.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&copy.stderr).contains("does not exist"));
     assert!(!partial.parent().unwrap().exists());
 }
 
@@ -151,54 +151,77 @@ fn a_directory_counted_from_the_end_survives_an_added_flag() {
 #[test]
 fn stderr_is_replayed_from_its_file() {
     let dir = Scratch::new("fake-stderr");
-    let tool = stand_in(&dir.0, "mkvmerge");
+    let tool = stand_in(&dir.0, "ffprobe");
     dir.write(
-        "mkvmerge.json",
-        r#"{"responses":[{"args_contain":["-J"],"stdout":"ident.json","stderr":"warn.txt",
+        "ffprobe.json",
+        r#"{"responses":[{"args_contain":["-show_streams"],"stdout":"streams.json","stderr":"warn.txt",
             "stderr_timing":"warn.txt.timing.jsonl","exit_code":1}]}"#,
     );
-    dir.write("ident.json", "{\"tracks\":[]}\n");
+    dir.write("streams.json", "{\"streams\":[]}\n");
     dir.write("warn.txt", "Warning: x\nWarning: y\n");
     dir.write("warn.txt.timing.jsonl", "{\"n\":0,\"t_ms\":5}\n{\"n\":1,\"t_ms\":9}\n");
 
-    let ident = run_in(&tool, None, &["-J", "a.mkv"]);
+    let probe = run_in(&tool, None, &["-show_streams", "a.mkv"]);
 
-    assert_eq!(ident.status.code(), Some(1));
-    assert_eq!(ident.stdout, b"{\"tracks\":[]}\n");
-    assert_eq!(ident.stderr, b"Warning: x\nWarning: y\n");
+    assert_eq!(probe.status.code(), Some(1));
+    assert_eq!(probe.stdout, b"{\"streams\":[]}\n");
+    assert_eq!(probe.stderr, b"Warning: x\nWarning: y\n");
 }
 
 #[test]
 fn the_same_arguments_get_the_next_response_by_a_counter_in_the_scenario_folder() {
     let dir = Scratch::new("fake-count");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", r#"{"responses":[{"args_contain":["-J"],"exit_code":1},{"args_contain":["-J"],"exit_code":0}]}"#);
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe.json", r#"{"responses":[
+        {"args_contain":["-show_streams"],"exit_code":1},{"args_contain":["-show_streams"],"exit_code":0}]}"#);
 
-    let codes: Vec<_> = (0..3).map(|_| run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code()).collect();
+    let list = |_| run_in(&tool, None, &["-show_streams", "title_t00.mkv"]).status.code();
+    let codes: Vec<_> = (0..3).map(list).collect();
 
     assert_eq!(codes, [Some(1), Some(0), Some(0)]);
     assert_eq!(counts(&dir), serde_json::json!({"0": 3}));
 }
 
-/// The counts in `dir`'s mkvmerge.calls.json, whose end is filled up with spaces.
+/// The counts in `dir`'s ffprobe.calls.json, whose end is filled up with spaces.
 fn counts(dir: &Scratch) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(dir.0.join("mkvmerge.calls.json")).unwrap()).unwrap()
+    serde_json::from_slice(&fs::read(dir.0.join("ffprobe.calls.json")).unwrap()).unwrap()
 }
 
-const IDENTIFY: &str = r#"{"responses":[{"args_contain":["-J"]}]}"#;
+const LISTING: &str = r#"{"responses":[{"args_contain":["-show_streams"]}]}"#;
+
+/// FM-R29: a stand-in with both answer files. `<tool>-files.json` is asked first and counts its own runs.
+#[test]
+fn a_stand_in_reads_both_of_its_answer_files() {
+    let dir = Scratch::new("fake-two-files");
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe-files.json", r#"{"responses":[
+        {"args_contain":["header"],"stdout":"first.txt"},{"args_contain":["header"],"stdout":"second.txt"}]}"#);
+    dir.write("ffprobe.json", r#"{"responses":[
+        {"args_contain":["header"],"stdout":"never.txt"},{"args_contain":["probe"],"stdout":"probe.txt"}]}"#);
+    for name in ["first", "second", "probe", "never"] {
+        dir.write(&format!("{name}.txt"), name);
+    }
+    let said = |arg: &str| {
+        let run = run_in(&tool, None, &[arg]);
+        assert_eq!(run.status.code(), Some(0), "{arg}: {}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let answers = ["header", "probe", "header", "header"].map(said);
+    assert_eq!(answers, ["first", "probe", "second", "second"]);
+}
 
 /// A stand-in killed after it made the counter file and before it wrote it has counted no run, so the next run must
 /// count from there. It ended with exit code 2 and no output, which a job reports as a failed run of the tool.
 #[test]
 fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
     let dir = Scratch::new("fake-count-empty");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", IDENTIFY);
-    dir.write("mkvmerge.calls.json", "");
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe.json", LISTING);
+    dir.write("ffprobe.calls.json", "");
 
-    let ident = run_in(&tool, None, &["-J", "title_t00.mkv"]);
+    let listed = run_in(&tool, None, &["-show_streams", "title_t00.mkv"]);
 
-    assert_eq!((ident.status.code(), String::from_utf8_lossy(&ident.stderr).as_ref()), (Some(0), ""));
+    assert_eq!((listed.status.code(), String::from_utf8_lossy(&listed.stderr).as_ref()), (Some(0), ""));
     assert_eq!(counts(&dir), serde_json::json!({"0": 1}));
 }
 
@@ -209,11 +232,11 @@ fn a_counter_left_empty_by_a_killed_run_counts_as_no_run() {
 #[test]
 fn the_counter_is_whole_at_every_moment_of_a_later_run() {
     let dir = Scratch::new("fake-count-whole");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", IDENTIFY);
-    let calls = dir.0.join("mkvmerge.calls.json");
-    let identify = || assert_eq!(run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code(), Some(0));
-    identify();
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe.json", LISTING);
+    let calls = dir.0.join("ffprobe.calls.json");
+    let list = || assert_eq!(run_in(&tool, None, &["-show_streams", "title_t00.mkv"]).status.code(), Some(0));
+    list();
     let size = || fs::metadata(&calls).unwrap().len();
     let mut sizes = BTreeSet::from([size()]);
     let done = AtomicBool::new(false);
@@ -231,7 +254,7 @@ fn the_counter_is_whole_at_every_moment_of_a_later_run() {
             broken
         });
         (0..60).for_each(|_| {
-            identify();
+            list();
             sizes.insert(size());
         });
         done.store(true, Ordering::SeqCst);
@@ -247,14 +270,14 @@ fn the_counter_is_whole_at_every_moment_of_a_later_run() {
 #[test]
 fn runs_at_the_same_time_are_all_counted() {
     let dir = Scratch::new("fake-count-overlap");
-    let tool = stand_in(&dir.0, "mkvmerge");
-    dir.write("mkvmerge.json", IDENTIFY);
+    let tool = stand_in(&dir.0, "ffprobe");
+    dir.write("ffprobe.json", LISTING);
 
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 for _ in 0..15 {
-                    assert_eq!(run_in(&tool, None, &["-J", "title_t00.mkv"]).status.code(), Some(0));
+                    assert_eq!(run_in(&tool, None, &["-show_streams", "title_t00.mkv"]).status.code(), Some(0));
                 }
             });
         }
