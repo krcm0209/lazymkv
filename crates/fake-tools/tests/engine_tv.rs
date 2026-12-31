@@ -622,14 +622,16 @@ fn a_discard_while_a_newer_rip_is_past_the_gate_leaves_its_episodes() {
     assert_eq!(h.state_of(&first), "Failed", "{:?}", h.record(&first).message);
     let fingerprint = h.fingerprint(DISC);
     assert_eq!(held_episodes(&h, &fingerprint), [1, 2, 3, 4], "a failed job keeps its entries");
-    let remux = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season/mkvmerge.json");
-    fs::copy(remux, h.tools().join("mkvmerge.json")).unwrap();
+    let season = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/scenarios/tv-mapped-season");
+    for answers in ["ffprobe-files.json", "ffmpeg-files.json"] {
+        fs::copy(season.join(answers), h.tools().join(answers)).unwrap();
+    }
     let second = format!("{}-2", fingerprint.to_ascii_lowercase());
     let (let_go, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let at_remux = Arc::new(AtomicBool::new(false));
     let (entered, cap) = (Arc::clone(&at_remux), Duration::from_secs(60) * ci_factor());
-    h.on_spawn(&["--gui-mode", &second], move || {
+    h.on_spawn(&common::remux_of(&second), move || {
         if !entered.swap(true, Ordering::SeqCst) {
             let _ = held.lock().unwrap().recv_timeout(cap);
         }

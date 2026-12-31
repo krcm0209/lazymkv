@@ -21,9 +21,11 @@ pub enum Call {
 /// What one line tells the driver at once (design part 5.3). Def: T5. Use: T13.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineEvent {
-    /// A `PRGV` line: the share of the work done, `total / max`. `moved` is true when its three numbers differ from
-    /// the `PRGV` line before it, and for the first one (T35-R5). Def: T5; T35 adds `moved`. Use: T13, T35.
-    Progress { fraction: f64, moved: bool },
+    /// A `PRGV` line: the share of the running operation that is done, `total / max`. `gets_ready` is true while that
+    /// operation is one of `GETTING_READY`, so the share is none of the work that the call is for. `moved` is true when
+    /// its three numbers differ from the `PRGV` line before it, and for the first one (T35-R5). Def: T5; T35 adds
+    /// `moved`. Use: T13, T35.
+    Progress { fraction: f64, gets_ready: bool, moved: bool },
     /// A `MSG:2003` line: MakeMKV printed a read error. One per line. Def: T35. Use: T35.
     ReadError,
     /// The index guard failed at the saving message (spec 6.2 step 6).
@@ -95,6 +97,12 @@ pub const MESSAGE_CLASSES: [(u32, FailureClass); 5] = [
     (5095, FailureClass::Licence),
 ];
 
+/// The codes of the operations, each named by a `PRGT` line, in which a call only gets ready: "Scanning CD-ROM devices"
+/// (5018), "Opening Blu-ray disc" (3404) and "Opening DVD disc" (3100). `PRGV` counts from nothing in each operation of
+/// a call. Every other operation counts as the work itself, so that a MakeMKV with other numbers still shows how far
+/// it is.
+const GETTING_READY: [u32; 3] = [5018, 3404, 3100];
+
 /// The message that the drive's region does not match the disc's. It has no row in `MESSAGE_CLASSES`: MakeMKV prints
 /// it also for discs it then reads (`RunSummary::region_mismatch`).
 pub const REGION_MISMATCH: u32 = 3032;
@@ -128,6 +136,8 @@ pub struct LineReader {
     /// The DVD title number the guard read from the line it trusts.
     recorded: Option<u32>,
     verdict_fixed: bool,
+    /// The newest `PRGT` line named one of `GETTING_READY`.
+    gets_ready: bool,
     /// The three numbers of the last `PRGV` line read, to tell whether the next one moved (T35-R5).
     last_progress: Option<[u64; 3]>,
 }
@@ -146,6 +156,7 @@ impl LineReader {
             counted: 0,
             recorded: None,
             verdict_fixed: false,
+            gets_ready: false,
             last_progress: None,
         }
     }
@@ -167,6 +178,11 @@ impl LineReader {
             }
             "TCOUNT" => {
                 self.summary.scan_complete = self.seen_5011;
+                Vec::new()
+            }
+            "PRGT" => {
+                let code = split_fields(rest).first().and_then(|code| code.parse().ok());
+                self.gets_ready = code.is_some_and(|code: u32| GETTING_READY.contains(&code));
                 Vec::new()
             }
             "PRGV" => self.on_progress(rest).into_iter().collect(),
@@ -199,7 +215,8 @@ impl LineReader {
         let moved = self.last_progress != Some(numbers);
         self.last_progress = Some(numbers);
         let [_, total, max] = numbers;
-        (max > 0).then(|| LineEvent::Progress { fraction: total as f64 / max as f64, moved })
+        let gets_ready = self.gets_ready;
+        (max > 0).then(|| LineEvent::Progress { fraction: total as f64 / max as f64, gets_ready, moved })
     }
 
     /// One `MSG` line, by its code. A code not named here has no effect (PIPE-14: `5010` on the drive listing among
@@ -451,8 +468,8 @@ mod tests {
         assert_eq!(
             copy_events,
             [
-                LineEvent::Progress { fraction: 0.2, moved: true },
-                LineEvent::Progress { fraction: 0.2, moved: false },
+                LineEvent::Progress { fraction: 0.2, gets_ready: false, moved: true },
+                LineEvent::Progress { fraction: 0.2, gets_ready: false, moved: false },
                 LineEvent::ReadError,
             ]
         );
@@ -742,7 +759,87 @@ mod tests {
     #[test]
     fn prgv_gives_total_over_max() {
         let (events, _) = read(rip_file(0), &["PRGV:10,32768,65536", "PRGV:0,0,0", "PRGV:x,1,2"]);
-        assert_eq!(events, vec![LineEvent::Progress { fraction: 0.5, moved: true }]);
+        assert_eq!(events, vec![LineEvent::Progress { fraction: 0.5, gets_ready: false, moved: true }]);
+    }
+
+    /// The lines of one call that works through `operations`: before each its `PRGT` line and a `PRGC` line, then
+    /// `PRGV` lines with these totals of 100.
+    fn operations(operations: &[(&str, &[u64])]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (named, totals) in operations {
+            lines.extend([named.to_string(), "PRGC:3400,0,\"Processing AV clips\"".to_string()]);
+            lines.extend(totals.iter().map(|total| format!("PRGV:0,{total},100")));
+        }
+        lines
+    }
+
+    /// Each `Progress` of `lines` as its share, whether the call only gets ready, and whether it moved.
+    fn shares(call: Call, lines: &[String]) -> Vec<(f64, bool, bool)> {
+        let share = |event| match event {
+            LineEvent::Progress { fraction, gets_ready, moved } => (fraction, gets_ready, moved),
+            other => panic!("expected Progress, got {other:?}"),
+        };
+        read(call, lines).0.into_iter().map(share).collect()
+    }
+
+    const LOOKS_FOR_DRIVES: &str = "PRGT:5018,0,\"Scanning CD-ROM devices\"";
+    const OPENS_A_BLU_RAY: &str = "PRGT:3404,0,\"Opening Blu-ray disc\"";
+    const OPENS_A_DVD: &str = "PRGT:3100,0,\"Opening DVD disc\"";
+    const SAVES: &str = "PRGT:5024,0,\"Saving all titles to MKV files\"";
+    const COPIES: &str = "PRGT:5047,0,\"Copying all files\"";
+
+    #[test]
+    fn a_rip_gets_ready_until_it_saves_whatever_the_disc() {
+        for opens in [OPENS_A_BLU_RAY, OPENS_A_DVD] {
+            let lines =
+                operations(&[(LOOKS_FOR_DRIVES, &[0, 100, 0]), (opens, &[0, 14, 14, 97]), (SAVES, &[0, 0, 1, 100])]);
+            assert_eq!(
+                shares(rip_file(0), &lines),
+                [
+                    (0.0, true, true),
+                    (1.0, true, true),
+                    (0.0, true, true),
+                    (0.0, true, false),
+                    (0.14, true, true),
+                    (0.14, true, false),
+                    (0.97, true, true),
+                    (0.0, false, true),
+                    (0.0, false, false),
+                    (0.01, false, true),
+                    (1.0, false, true),
+                ],
+                "{opens}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_whole_disc_copy_gets_ready_until_it_copies() {
+        let lines = operations(&[(LOOKS_FOR_DRIVES, &[100]), (OPENS_A_BLU_RAY, &[20]), (COPIES, &[0, 50])]);
+        let expected = [(1.0, true, true), (0.2, true, true), (0.0, false, true), (0.5, false, true)];
+        assert_eq!(shares(Call::Backup, &lines), expected);
+    }
+
+    /// A MakeMKV that gives its operations other numbers must still show how far it is.
+    #[test]
+    fn an_operation_with_an_unknown_code_is_the_work_itself() {
+        let lines = operations(&[(LOOKS_FOR_DRIVES, &[100]), ("PRGT:9999,0,\"Something new\"", &[0, 30])]);
+        let expected = [(1.0, true, true), (0.0, false, true), (0.3, false, true)];
+        assert_eq!(shares(rip_file(0), &lines), expected);
+    }
+
+    #[test]
+    fn progress_without_an_operation_is_the_work_itself() {
+        let lines = ["PRGC:5018,0,\"Scanning CD-ROM devices\"".to_string(), "PRGV:0,30,100".to_string()];
+        assert_eq!(shares(rip_file(0), &lines), [(0.3, false, true)]);
+    }
+
+    #[test]
+    fn an_operation_that_does_not_read_is_the_work_itself() {
+        for broken in ["PRGT:", "PRGT:x,0,\"Opening Blu-ray disc\"", "PRGT:-3404,0,\"Opening Blu-ray disc\""] {
+            let lines = operations(&[(OPENS_A_BLU_RAY, &[20]), (broken, &[30])]);
+            assert_eq!(shares(rip_file(0), &lines), [(0.2, true, true), (0.3, false, true)], "{broken}");
+        }
     }
 
     #[test]
@@ -782,7 +879,7 @@ mod tests {
     #[test]
     fn a_prgv_line_with_the_numbers_of_the_one_before_has_not_moved() {
         let (events, _) = read(rip_file(0), &["PRGV:1,2,10", "PRGV:1,2,10", "PRGV:2,2,10"]);
-        let progress = |moved| LineEvent::Progress { fraction: 0.2, moved };
+        let progress = |moved| LineEvent::Progress { fraction: 0.2, gets_ready: false, moved };
         assert_eq!(events, vec![progress(true), progress(false), progress(true)]);
     }
 

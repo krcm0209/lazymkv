@@ -10,7 +10,8 @@ mod news;
 mod sign;
 mod waiting;
 
-pub use news::news;
+pub use news::{news, Shown};
+pub(crate) use waiting::followed_by;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -147,7 +148,7 @@ pub struct Card {
     pub id: &'static str,
     /// The heading.
     pub heading: String,
-    /// The card needs the user, and has the pink frame.
+    /// The card has the pink frame: one of its entries [calls](Entry::calls) (SP-E102).
     pub calls: bool,
     /// What is in it.
     pub body: Body,
@@ -167,7 +168,8 @@ pub enum Body {
     Steps {
         /// The steps in their order.
         rows: [StepRow; 4],
-        /// A line for each other disc in work, then one for each disc that waits in another drive until that is done.
+        /// A line for each other disc in work, then one for each disc that waits in its drive until that is done. Not
+        /// for the one that came into the drive of a copied disc, while the sign tells of it.
         also: Vec<String>,
         /// The button that stops the copy.
         button: Option<PageButton>,
@@ -181,7 +183,7 @@ pub enum Body {
     },
     /// What waits for the user.
     Entries {
-        /// The jobs and discs, the oldest first, then the settings, then the checks. Never empty.
+        /// The jobs and discs, the oldest first, then the settings, then the checks, then a new question. Never empty.
         entries: Vec<Entry>,
         /// The line below them.
         below: Option<String>,
@@ -234,10 +236,13 @@ pub struct Entry {
     pub title: String,
     /// What there is to say.
     pub said: String,
-    /// The technical part, for whoever opens it. The engine does not send it apart yet.
+    /// The technical part, for whoever wants to know more.
     pub details: Option<String>,
     /// What the user can do.
     pub buttons: Vec<PageButton>,
+    /// The user is called to it. Not to a disc that was answered (SP-E85), and not to an earlier try of a disc that was
+    /// put in again (SP-E103). `said` tells of either.
+    pub calls: bool,
 }
 
 /// A movie or a show's episodes that lazymkv filed.
@@ -297,7 +302,7 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
             let view = View { picture, overview, pending, clock };
             let work = view.in_work();
             let front = sign::live(&view, &work);
-            let cards = vec![cards::first(&view, &work, front.shows_work), waiting::card(&view), cards::done(&view)];
+            let cards = vec![cards::first(&view, &work, &front), waiting::card(&view), cards::done(&view)];
             (front, cards)
         }
         // Between the connection and the first snapshot nothing is known yet.
@@ -308,21 +313,86 @@ pub fn status(link: &Link, picture: &Picture, pending: &BTreeSet<Press>, clock: 
     let problem = rows.iter().any(|check| title_of_problem(check).is_some());
     let verdict = if problem { Verdict::Problem } else { Verdict::Ok };
     let checked = Checked { times: picture.checks_ended(), verdict };
-    let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _ } = front;
-    Status { sign, digits, bulbs, note, cards, running, said, about, checked }
+    let sign::Front { sign, digits, bulbs, note, running, said, about, shows_work: _, in_line: _ } = front;
+    Status { sign, digits, bulbs, note, cards, running, said: said.in_words(), about, checked }
+}
+
+/// A title, and what there is to say of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Told {
+    pub(crate) title: String,
+    pub(crate) state: String,
+}
+
+impl Told {
+    pub(crate) fn of(title: &str, state: &str) -> Told {
+        Told { title: title.into(), state: state.into() }
+    }
+
+    fn in_words(&self) -> String {
+        words::filled(words::NEW_STATE, &[("title", &self.title), ("state", &self.state)])
+    }
+}
+
+/// The page in one look, for the icon beside the clock ([`crate::icon`]).
+pub(crate) struct Glance {
+    /// The first disc in work. It is left out where it is the one that needs somebody.
+    pub(crate) work: Option<Told>,
+    /// When the disc of `work` comes out.
+    pub(crate) disc_out: Option<String>,
+    /// The title of the first thing in "Waiting for you" that a person has to act on.
+    pub(crate) needs_you: Option<String>,
+    /// What the sign tells of while no disc is in work; None without a disc.
+    pub(crate) sign: Option<Told>,
+    /// The set-up is not finished, so no disc starts.
+    pub(crate) set_up_open: bool,
+}
+
+/// What the icon has to know of the page of a connected app; None until the engine has told what it has.
+pub(crate) fn glance(picture: &Picture, clock: &dyn Clock, now_unix: u64) -> Option<Glance> {
+    // The icon has no button.
+    let pending = BTreeSet::new();
+    let clock = Now { clock, unix: now_unix };
+    let view = View { picture, overview: picture.overview()?, pending: Pending(&pending), clock };
+    let (needs_you, calls) = waiting::needs_you(&view).unzip();
+    let mut work = view.in_work();
+    work.retain(|work| match (work, calls.flatten()) {
+        (Work::Disc(job) | Work::Copy(job), Some(calls)) => job.summary.id != calls.summary.id,
+        _ => true,
+    });
+    let (work, disc_out) = sign::of_work(&view, &work).unzip();
+    let sign = sign::of_no_work(&view).filter(|_| work.is_none());
+    Some(Glance { work, disc_out: disc_out.flatten(), needs_you, sign, set_up_open: view.set_up_open() })
 }
 
 /// What a question before a press says about its disc.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PressedDisc {
-    /// What the question calls it: the same as the entry with the button (SP-E56), or "your disc" within a sentence
-    /// (SP-E39).
+    /// What the question calls it: the same as the entry with the button (SP-E56). Within a sentence a disc without a
+    /// title is "your disc" (SP-E39), or "the disc …" where the engine has a name for it.
     pub title: String,
     /// It is a show's, so the question speaks of episodes and not of a movie (SP-E34).
     pub show: bool,
     /// The movie or the episodes are in the library already, from an earlier copy of the disc or an earlier filing of
     /// this one. The library keeps them when this copy is deleted (SP-E40).
     pub in_library: bool,
+}
+
+/// The key of what the page `status`, which was made of `picture`, has of `job`: its entry, or the entry of its disc
+/// where no job's state tells of that one, else its ticket. None when it has none of them, as of a disc that is copied:
+/// the sign tells of that.
+pub fn key_of(job: &str, status: &Status, picture: &Picture) -> Option<String> {
+    let bodies = || status.cards.iter().map(|card| &card.body);
+    let is_entry = |key: &String| {
+        bodies().any(|body| matches!(body, Body::Entries { entries, .. } if entries.iter().any(|it| it.key == *key)))
+    };
+    let is_ticket = |key: &String| {
+        bodies().any(|body| matches!(body, Body::Tickets(tickets) if tickets.iter().any(|it| it.key == *key)))
+    };
+    let asides = picture.aside().iter().filter(|aside| aside.job.as_deref() == Some(job));
+    let of_its_disc = asides.map(|aside| waiting::key_of_aside(&aside.drive));
+    let own = || Some(job.to_string());
+    own().into_iter().chain(of_its_disc).find(is_entry).or_else(|| own().filter(is_ticket))
 }
 
 /// The disc that `press` is about, for [`crate::asks::Asks::press`]. All empty for a press that is about no job.
@@ -339,12 +409,27 @@ pub fn disc_of(press: &Press, picture: &Picture) -> PressedDisc {
         None => aside().and_then(|aside| title_of_aside(picture, aside)),
     };
     let filed = job.and_then(|job| picture.jobs().find(|other| was_filed(other) && of_one_disc(job, other)));
+    // Only the engine's own name of a disc without a sure title can change its first letter.
+    let named = match job {
+        Some(job) => engines_name(job).filter(|_| own_title(job).is_none()),
+        None => aside().filter(|aside| visible(aside.title.as_deref()).is_none()).and_then(engines_name_of_aside),
+    };
     let title = title.map(|short| waiting::title_beside(press, picture).unwrap_or_else(|| short.into()));
+    let within = |title: String| if named == Some(title.as_str()) { within_a_sentence(title) } else { title };
     PressedDisc {
-        title: title.unwrap_or_else(|| words::ASK_YOUR_DISC.into()),
+        title: title.map_or_else(|| words::ASK_YOUR_DISC.into(), within),
         // A new copy can fail before lazymkv knows its episodes; the job that filed the disc knows them.
         show: job.into_iter().chain(filed).any(|job| cards::is_show(&job.summary)),
         in_library: filed.is_some(),
+    }
+}
+
+/// `name`, by which the engine calls a disc without a sure title, within a sentence: "The disc …" has a small letter
+/// there.
+fn within_a_sentence(name: String) -> String {
+    match name.strip_prefix("The disc ") {
+        Some(rest) => format!("the disc {rest}"),
+        None => name,
     }
 }
 
@@ -374,10 +459,11 @@ impl<'a> View<'a> {
         let picture = self.picture;
         let since = |job: &KnownJob| (job.since, job.summary.created_unix);
         let with_disc = |job: &&KnownJob| job.summary.state.is_disc_phase() && picture.disc_in(job);
-        // Only a drive with a new disc reads, so a job that waits or failed has nothing to do with it.
+        // The last overview can still call a drive reading whose disc has its place by now.
         let told_of = |drive: &DriveSummary| {
             picture.jobs().filter(with_disc).any(|job| job.summary.drive == drive.drive)
                 || picture.aside().iter().any(|aside| aside.drive == drive.drive)
+                || picture.in_line().iter().any(|waits| waits.drive == drive.drive)
         };
         let reading = self.overview.drives.iter().filter(|drive| drive.state == DriveState::Reading);
         let mut reading: Vec<&DriveSummary> = reading.filter(|drive| !told_of(drive)).collect();
@@ -406,6 +492,12 @@ impl<'a> View<'a> {
     /// What the page calls the disc of `job`.
     fn title(&self, job: &'a KnownJob) -> &'a str {
         title_of(self.picture, job).unwrap_or(words::YOUR_DISC)
+    }
+
+    /// What the page calls the disc in `drive`. One that waits in line can have a job already, and then its title.
+    fn title_in_drive(&self, drive: &str) -> &'a str {
+        let of_job = self.picture.job_in_line(drive).and_then(own_title);
+        of_job.or_else(|| self.label(drive)).unwrap_or(words::YOUR_DISC)
     }
 
     /// What the page calls the disc that `aside` tells of.
@@ -442,39 +534,70 @@ fn of_one_disc(job: &KnownJob, other: &KnownJob) -> bool {
     job.id == other.id || !job.fingerprint.is_empty() && job.fingerprint == other.fingerprint
 }
 
+/// Whether the disc of `job`, which failed or was stopped, was put in again after it: the engine made a younger job for
+/// it then, and leaves this one as it is (SP-E103).
+fn is_earlier_try(job: &KnownJob, picture: &Picture) -> bool {
+    let failed = matches!(job.summary.state, State::Failed { .. });
+    let mut younger = picture.jobs().skip_while(|other| other.summary.id != job.summary.id).skip(1);
+    failed && younger.any(|other| of_one_disc(job, other))
+}
+
 /// The name of the disc in the drive `id`.
 fn label_in<'a>(picture: &'a Picture, id: &str) -> Option<&'a str> {
     let drive = picture.overview()?.drives.iter().find(|drive| drive.drive == id)?;
-    drive.label.as_deref().filter(|label| !label.trim().is_empty())
+    visible(drive.label.as_deref())
 }
 
-/// The title of the disc of `job`. One that lazymkv is not sure of is not shown: the disc's own name stands in its
-/// place, and there is None when that is not known either. Of a filed job it is the title it was filed under.
+/// `text`, None when there is nothing to see in it.
+fn visible(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.trim().is_empty())
+}
+
+/// The title of the disc of `job`. One that lazymkv is not sure of is not shown: what the engine calls the disc in its
+/// message stands in its place, or without a message the disc's own name, and there is None when that is not known
+/// either. Of a filed job it is the title it was filed under.
 fn title_of<'a>(picture: &'a Picture, job: &'a KnownJob) -> Option<&'a str> {
-    let label = || label_in(picture, &job.summary.drive).filter(|_| picture.disc_in(job));
-    own_title(job).or_else(label)
+    called_by_engine(job).or_else(|| label_of(picture, job))
+}
+
+/// The title of `job`, or what the engine calls its disc in the message on its state.
+fn called_by_engine(job: &KnownJob) -> Option<&str> {
+    own_title(job).or_else(|| engines_name(job))
+}
+
+/// What the message on the state of `job` is about: the title, or without a sure one what the engine calls the disc.
+fn engines_name(job: &KnownJob) -> Option<&str> {
+    visible(job.summary.plain.as_ref().map(|plain| plain.about.as_str()))
+}
+
+/// The own name of the disc of `job`, while it is in its drive.
+fn label_of<'a>(picture: &'a Picture, job: &KnownJob) -> Option<&'a str> {
+    label_in(picture, &job.summary.drive).filter(|_| picture.disc_in(job))
 }
 
 /// The title that the engine gave `job`, None while it is not sure of it.
 fn own_title(job: &KnownJob) -> Option<&str> {
     let filed = matches!(job.summary.state, State::Filed);
-    let title = if filed { job.summary.title.as_deref() } else { sure_title(&job.summary) };
-    title.filter(|title| !title.trim().is_empty())
+    visible(if filed { job.summary.title.as_deref() } else { sure_title(&job.summary) })
 }
 
 /// The show of `job` with the episodes on its disc, None where the page does not show the show's title either.
 fn title_with_episodes(job: &KnownJob) -> Option<&str> {
-    let episodes = job.summary.episodes.as_deref().filter(|episodes| !episodes.trim().is_empty());
-    own_title(job).and(episodes)
+    own_title(job).and(visible(job.summary.episodes.as_deref()))
 }
 
-/// The same for the disc that `aside` tells of: the title of its job, or what the engine's message says.
+/// The same for the disc that `aside` tells of: the title of its job, or what the engine's message says. A disc that
+/// lazymkv does not take has only its own name: the engine's message calls it by its drive.
 fn title_of_aside<'a>(picture: &'a Picture, aside: &'a Aside) -> Option<&'a str> {
-    if let Some(job) = aside.job.as_ref().and_then(|id| job_of(picture, id)) {
-        return title_of(picture, job);
-    }
-    let title = aside.title.as_deref().filter(|title| !title.trim().is_empty());
-    title.or_else(|| label_in(picture, &aside.drive))
+    let job = aside.job.as_ref().and_then(|id| job_of(picture, id));
+    let title = job.map_or(visible(aside.title.as_deref()), called_by_engine);
+    let label = || job.map_or_else(|| label_in(picture, &aside.drive), |job| label_of(picture, job));
+    title.or_else(|| engines_name_of_aside(aside)).or_else(label)
+}
+
+/// What the message behind `aside` is about, None for a disc that lazymkv does not take.
+fn engines_name_of_aside(aside: &Aside) -> Option<&str> {
+    visible(aside.about.as_deref()).filter(|_| aside.kind != AsideKind::NotCopied)
 }
 
 /// Whether the disc of `job` is still read, and not copied yet.

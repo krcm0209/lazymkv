@@ -146,8 +146,5 @@ while this was built. Nothing here was tried on the mini PC or with a real disc.
   sound tracks of the movie's own and simpler copies kept. Older than this work.
 - The number that a left-out sound track would get can be one too small when a commentary and its simpler copy are both
   kept.
-- "Answered. It goes on in a moment." is the app's sentence for an answered disc (RC-14 of the design). It is not
-  built yet. The wait can be long while another disc is worked on, so the words go to the owner with the second half's
-  list.
 - A `lazymkvctl` of this version with an older engine ends when TMDb does not answer a search, where it would ask again.
   Both are installed together.

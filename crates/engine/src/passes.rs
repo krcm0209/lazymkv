@@ -71,14 +71,18 @@ pub(crate) fn runs(passes: Option<&PassesFile>, evidence: bool, audio: bool, tod
 }
 
 impl Runs {
-    /// Whether these runs start `tool` (KP4-R8). Step 10 also needs the reader, which is no `Tool`.
+    /// Whether these runs start `tool` (KP4-R8). `ffmpeg` copies the subtitles out for step 10, so it is needed where
+    /// no pass over the sound is due too (FM-12). Step 10 also needs the reader, which is no `Tool`.
     pub(crate) fn need(&self, tool: Tool) -> bool {
         match tool {
             Tool::Ffmpeg => {
-                matches!(self.audio, AudioRun::Evidence { .. } | AudioRun::Levels { .. } | AudioRun::Hashes { .. })
+                self.step10
+                    || matches!(
+                        self.audio,
+                        AudioRun::Evidence { .. } | AudioRun::Levels { .. } | AudioRun::Hashes { .. }
+                    )
             }
             Tool::Ffprobe => self.step10 || matches!(self.audio, AudioRun::Evidence { .. }),
-            Tool::Mkvmerge => self.step10,
             _ => false,
         }
     }
@@ -149,14 +153,14 @@ mod tests {
 
     #[test]
     fn what_runs_follows_the_table() {
-        const TOOLS: [Tool; 3] = [Tool::Ffmpeg, Tool::Ffprobe, Tool::Mkvmerge];
+        const TOOLS: [Tool; 2] = [Tool::Ffmpeg, Tool::Ffprobe];
         for today in [false, true] {
             // A job from before the choices: today's runs.
             for (evidence, audio, expected, tools) in [
-                (true, true, AudioRun::Evidence { asked: None }, [true, true, today]),
-                (false, true, AudioRun::Hashes { staged: true }, [true, today, today]),
-                (true, false, AudioRun::NoAudio, [false, today, today]),
-                (false, false, AudioRun::NoAudio, [false, today, today]),
+                (true, true, AudioRun::Evidence { asked: None }, [true, true]),
+                (false, true, AudioRun::Hashes { staged: true }, [true, today]),
+                (true, false, AudioRun::NoAudio, [today, today]),
+                (false, false, AudioRun::NoAudio, [today, today]),
             ] {
                 let made = runs(None, evidence, audio, today);
                 assert_eq!(made, Runs { step10: today, audio: expected }, "{evidence} {audio}");
@@ -181,7 +185,8 @@ mod tests {
                     };
                     let made = runs(Some(&passes), false, true, today);
                     assert_eq!(made, Runs { step10: subtitles, audio: expected }, "{case}");
-                    let tools = [levels || checksums, subtitles, subtitles];
+                    // FFmpeg copies the subtitles out, so it is needed where they are all that is due.
+                    let tools = [levels || checksums || subtitles, subtitles];
                     assert_eq!(TOOLS.map(|tool| made.need(tool)), tools, "{case}");
                     assert_eq!(made.staged(), subtitles, "{case}");
                     let made = runs(Some(&passes), false, false, today);

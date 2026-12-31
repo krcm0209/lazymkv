@@ -1,0 +1,15 @@
+[in#0/matroska,webm @ 0x1] [verbose] Input file #0 (title_t00.mkv):
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:0 (video): 2 packets read (8000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:1 (audio): 2 packets read (8000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:2 (audio): 2 packets read (8000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:3 (audio): 2 packets read (8000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:4 (subtitle): 2 packets read (8000 bytes); 
+[in#0/matroska,webm @ 0x1] [verbose]   Input stream #0:5 (subtitle): 2 packets read (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose] Output file #0 (title.partial):
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:0 (video): 2 packets muxed (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:1 (audio): 2 packets muxed (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:2 (audio): 2 packets muxed (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:3 (audio): 2 packets muxed (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:4 (subtitle): 2 packets muxed (8000 bytes); 
+[out#0/matroska @ 0x2] [verbose]   Output stream #0:5 (subtitle): 2 packets muxed (8000 bytes); 
+[verbose] Exiting with exit code 0

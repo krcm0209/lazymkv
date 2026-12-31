@@ -4,6 +4,7 @@
 //! `win::tray` makes the Windows calls. No sentence is written here: every word comes from the caller.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Which of the four pictures the icon has (the desktop app's design, part 10). Def: the desktop app's shell, task 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +47,8 @@ pub struct TrayMessage {
 pub enum TrayEvent {
     /// The icon was clicked or chosen by a key, or "open" was chosen in its menu.
     Open,
-    /// A message was clicked, with the tag of the last message Windows took. Windows queues a message that comes while
-    /// another is on the screen, so the click can mean the earlier one; `NIN_BALLOONSHOW` (0x402) would tell which one
-    /// came on. Nothing depends on the tag yet, so that is settled once a tag selects a job (Ruling SH-E9).
+    /// A message was clicked, with the tag of the one that came on the screen last, or of the last one Windows took
+    /// when it does not say which came on (Rulings SH-E9 and SP-R28; `MessageTags`).
     MessageClicked(String),
     /// "Close" was chosen in the icon's menu. The icon stays until the `Tray` is dropped.
     CloseAsked,
@@ -165,6 +165,8 @@ pub fn pick_icon(ico: &[u8], size: u32) -> Option<&[u8]> {
 const SELECT: u32 = 0x400;
 /// `NIN_KEYSELECT`: the icon was chosen with the space bar or Enter.
 const KEY_SELECT: u32 = 0x401;
+/// `NIN_BALLOONSHOW`: a message came on the screen.
+const MESSAGE_SHOW: u32 = 0x402;
 /// `WM_CONTEXTMENU`: the icon's menu was asked for, with the mouse or a key.
 const CONTEXT_MENU: u32 = 0x07B;
 /// `NIN_BALLOONUSERCLICK`: a message was clicked.
@@ -179,6 +181,8 @@ pub enum TrayClick {
     Menu,
     /// A message was clicked.
     Message,
+    /// A message came on the screen. Nothing is asked for, but a click then means this one.
+    MessageShown,
     /// Nothing, such as for a move of the mouse.
     Nothing,
 }
@@ -190,6 +194,7 @@ pub fn tray_click(code: u32) -> TrayClick {
         SELECT | KEY_SELECT => TrayClick::Open,
         CONTEXT_MENU => TrayClick::Menu,
         MESSAGE_CLICK => TrayClick::Message,
+        MESSAGE_SHOW => TrayClick::MessageShown,
         _ => TrayClick::Nothing,
     }
 }
@@ -291,6 +296,69 @@ impl TrayGiven {
     pub(crate) fn lines(&self) -> Vec<String> {
         self.view.lines.clone()
     }
+}
+
+/// The longest time that Windows leaves one message on the screen, by its own settings: five minutes. A tag that waited
+/// longer than that is taken for one that never came on.
+const LONGEST_SHOWN: Duration = Duration::from_secs(5 * 60);
+
+/// How many tags wait at most.
+const MOST_TAGS: usize = 20;
+
+/// Which message a click means (Rulings SH-E9 and SP-R28). Windows shows one message after the other. It says that one
+/// came on the screen and that one was clicked, and never which. So the tags wait in the order in which the taskbar
+/// took their messages, and each one that comes on takes the oldest.
+///
+/// The taskbar also takes a message that it then never shows, as while the user has messages switched off. The tag of
+/// such a one would stand before all later ones, and each click would mean a wrong disc. So it is dropped after
+/// `LONGEST_SHOWN`. Only a message that comes on within that time after such a one still gets its tag.
+/// Def: the desktop app's status page, task 12. Use: the same, `win::tray`.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct MessageTags {
+    /// Those whose message did not come on yet, oldest first, each with when the taskbar was given it.
+    waiting: VecDeque<(String, Instant)>,
+    /// The one whose message came on last, and when.
+    came_on: Option<(String, Instant)>,
+    /// The one of the last message that the taskbar was given.
+    last: Option<String>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl MessageTags {
+    /// The taskbar gets the message with `tag`.
+    pub(crate) fn given(&mut self, tag: &str, now: Instant) {
+        if self.waiting.len() == MOST_TAGS {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((tag.to_string(), now));
+        self.last = Some(tag.to_string());
+    }
+
+    /// A message came on the screen. When no tag waits, this changes nothing.
+    pub(crate) fn came_on(&mut self, now: Instant) {
+        while self.waiting.pop_front_if(|(_, given)| is_over(*given, now)).is_some() {}
+        if let Some((tag, _)) = self.waiting.pop_front() {
+            self.came_on = Some((tag, now));
+        }
+    }
+
+    /// The tag of the message that a click means: the one on the screen, or the last one when none can be there. None
+    /// when there was no message.
+    pub(crate) fn clicked(&self, now: Instant) -> Option<String> {
+        let on_the_screen = self.came_on.as_ref().filter(|(_, since)| !is_over(*since, now));
+        on_the_screen.map(|(tag, _)| tag).or(self.last.as_ref()).cloned()
+    }
+
+    /// The icon is not in the taskbar any more, and its messages went with it.
+    pub(crate) fn forget(&mut self) {
+        *self = MessageTags::default();
+    }
+}
+
+/// Whether what began at `since` is over by `now`, however long Windows shows a message.
+fn is_over(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) > LONGEST_SHOWN
 }
 
 #[cfg(test)]
@@ -402,7 +470,93 @@ mod tests {
         assert_eq!(tray_click(0x401), TrayClick::Open);
         assert_eq!(tray_click(0x07B), TrayClick::Menu);
         assert_eq!(tray_click(0x405), TrayClick::Message);
+        assert_eq!(tray_click(0x402), TrayClick::MessageShown);
         assert_eq!(tray_click(0x200), TrayClick::Nothing);
+    }
+
+    /// `seconds` after the test began.
+    fn after(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
+    fn some(tag: &str) -> Option<String> {
+        Some(tag.into())
+    }
+
+    /// SP-R28: Windows shows one message after the other, and a click comes without a name.
+    #[test]
+    fn a_click_means_the_message_that_came_on_last() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        tags.given("a", start);
+        tags.given("b", after(start, 1));
+        tags.came_on(after(start, 1));
+        assert_eq!(tags.clicked(after(start, 3)), some("a"));
+        tags.came_on(after(start, 6));
+        assert_eq!(tags.clicked(after(start, 8)), some("b"));
+        // Nothing waits, so such a word names no other one.
+        tags.came_on(after(start, 9));
+        assert_eq!(tags.clicked(after(start, 9)), some("b"));
+    }
+
+    #[test]
+    fn a_click_without_a_word_before_it_means_the_last_message() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        tags.came_on(start);
+        assert_eq!(tags.clicked(start), None);
+        tags.given("a", start);
+        tags.given("b", after(start, 1));
+        assert_eq!(tags.clicked(after(start, 2)), some("b"));
+    }
+
+    /// Windows takes a message also while the user has messages switched off, and then never shows it.
+    #[test]
+    fn a_message_that_never_came_on_does_not_take_the_place_of_a_later_one() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        tags.given("a", start);
+        tags.given("b", after(start, 200));
+        // They are switched on again.
+        tags.given("c", after(start, 501));
+        tags.came_on(after(start, 501));
+        assert_eq!(tags.clicked(after(start, 503)), some("c"));
+    }
+
+    /// Such as from Windows' list of past messages, while new ones do not come on the screen.
+    #[test]
+    fn a_message_that_came_on_long_ago_gives_way_to_the_last_one() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        tags.given("a", start);
+        tags.came_on(start);
+        assert_eq!(tags.clicked(after(start, 3600)), some("a"));
+        tags.given("b", after(start, 3600));
+        assert_eq!(tags.clicked(after(start, 3601)), some("b"));
+    }
+
+    #[test]
+    fn at_most_twenty_tags_wait() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        for number in 0..25 {
+            tags.given(&number.to_string(), start);
+        }
+        tags.came_on(start);
+        assert_eq!(tags.clicked(start), some("5"));
+        for _ in 0..19 {
+            tags.came_on(start);
+        }
+        assert_eq!(tags.clicked(start), some("24"));
+    }
+
+    /// The taskbar that had them is gone, or the icon was taken out of it.
+    #[test]
+    fn an_icon_added_afresh_has_no_tags() {
+        let (mut tags, start) = (MessageTags::default(), Instant::now());
+        tags.given("a", start);
+        tags.came_on(start);
+        tags.given("b", start);
+        tags.forget();
+        assert_eq!(tags.clicked(start), None);
+        tags.given("c", start);
+        tags.came_on(start);
+        assert_eq!(tags.clicked(start), some("c"));
     }
 
     /// A screen left of or above the main one has negative places.

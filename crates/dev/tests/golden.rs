@@ -9,7 +9,7 @@ use std::path::Path;
 
 use lazymkv_core::audio::dataset::{harness, HarnessInput, Overrides, BASELINE_FILE};
 use lazymkv_core::audio::labels::exp13_requirements;
-use lazymkv_core::testsupport::{commentary, level_file_text, programme, Scratch};
+use lazymkv_core::testsupport::{commentary, header_json, level_file_text, programme, Scratch};
 use lazymkv_dev::cmd::golden::{check, summary, write, Comparison, Outcome};
 use lazymkv_dev::evidence::{default_spec, ocr_text_dir, repo_root, resolve_evidence, skip, Ctx, DiskTree, EVIDENCE_SHOWN};
 use lazymkv_dev::pyjson::write_snapshot;
@@ -143,6 +143,20 @@ fn not_covered(name: &str) -> Comparison {
 
 fn passed(name: &str) -> Comparison {
     Comparison { name: name.to_string(), outcome: Outcome::Pass }
+}
+
+/// A label with `ffprobe`'s header.json in place of mkvmerge.json is checked against the same goldens (FM-9).
+#[test]
+fn a_rip_with_ffprobes_header_gives_the_same_reconcile_golden() {
+    let dir = TempDir::new("new-header");
+    let root = dir.0.as_path();
+    recording(root, false);
+    let ctx = ctx();
+    write(&ctx, root, None).unwrap();
+    put(root, "disc-a/all-tracks/header.json", header_json(MKVMERGE));
+    fs::remove_file(root.join("disc-a/all-tracks/mkvmerge.json")).unwrap();
+    let comparisons = check(&ctx, root, None);
+    assert!(comparisons.contains(&passed("disc-a/golden/all-tracks/reconcile.json")), "{comparisons:?}");
 }
 
 #[test]

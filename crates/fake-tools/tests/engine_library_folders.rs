@@ -387,7 +387,7 @@ fn a_folder_renamed_during_the_remux_is_asked_about_again() {
     let h = movies_with(&[], &[BY_HAND, NO_YEAR]);
     let id = held_for_the_folder(&h);
     let (from, to) = (h.library().join(BY_HAND), h.library().join(RENAMED));
-    h.on_spawn(&["-J", ".partial"], move || fs::rename(&from, &to).unwrap());
+    h.on_spawn(&common::FILE_HEADER, move || fs::rename(&from, &to).unwrap());
     approve_using(&h, &id, BY_HAND);
     wait_held_at_filing(&h, &id);
     let record = h.record(&id);
@@ -1155,7 +1155,7 @@ fn a_disc_that_was_answered_already_keeps_its_own_answer() {
     let h = two_discs_and_a_folder(|answer| answer);
     let (first, second) = (held_for_the_folder(&h), second_held_for_the_folder(&h));
     let namers = format!("{SHOW} {{tmdb-900201}}");
-    let hold = common::ProbeHold::on(&h, &["-J", ".partial"]);
+    let hold = common::ProbeHold::on(&h, &common::FILE_HEADER);
     approve_using(&h, &first, SHOW);
     assert!(hold.wait_reached(), "the first disc's partial file is never checked");
     approve(&h, &second, json!({"folder": "new"}));

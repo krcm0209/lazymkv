@@ -149,7 +149,8 @@ pub(crate) fn holds_slot(state: &State) -> bool {
 /// Whether a job in `state` may still run a disc-phase step, so the drive its disc is noted in becomes its record's
 /// drive (review round 1, V2): a disc-phase state, or a waiting state that returns to one. The drive listing that picks
 /// `makemkvcon`'s `disc:` index, the Eject and the ejecting mark read the record's drive; a file-phase job keeps the
-/// drive it ripped in, which its notifications and summary name. Def: PR #6 review (V2). Use: owner.rs.
+/// drive it ripped in, which its notifications name. Its summary names the drive that its disc is in, while it is in
+/// one (`Owner::place_of`). Def: PR #6 review (V2). Use: owner.rs.
 pub(crate) fn reads_drive(state: &State) -> bool {
     match state {
         State::AwaitingShare { return_to }

@@ -15,8 +15,8 @@ use super::{
 use crate::audio::labels::{auto, load_fitted, open_for_change, FORMAT};
 use crate::audio::measures::{Constants, Measures, Num};
 use crate::audio::rule::AnalyseFn;
-use crate::recording::{MemTree, Ordered, PathKey};
-use crate::testsupport::{disc_d_files, entry, probe_streams_json, programme, with};
+use crate::recording::{read_text, Encoding, Errors, MemTree, Ordered, PathKey};
+use crate::testsupport::{disc_d_files, entry, header_json, probe_streams_json, programme, with};
 
 /// The Python test's probe_file(): an ffprobe-streams.json with a video stream and the given audio streams
 /// (codec, profile, channels, language), numbered from 1.
@@ -204,6 +204,14 @@ fn args_without_a_probe_take_a_rip_of_the_same_title_and_size_or_say_how_to_prob
         {"id": 1, "type": "audio", "codec": "DTS-HD Master Audio", "properties": {"audio_channels": 6, "language": "eng"}},
         {"id": 2, "type": "audio", "codec": "DTS", "properties": {"audio_channels": 6, "language": "eng"}}]})).unwrap());
     assert!(jobs(&tree, "some-film", "extract")[0].ends_with("-Main 1 -Cand 2"));
+    // The same title with `ffprobe`'s header: the same lines, which name that file as their source.
+    let old = read_text(&tree, &PathKey::new("some-film/extract/mkvmerge.json"), Encoding::Utf8, Errors::Strict);
+    tree.insert_file("some-film/new/header.json", header_json(&old.unwrap()));
+    // Neither label's name occurs in the lines but as the label.
+    let lines = |label: &str| levels_args(&tree, &slug, label).unwrap().join("\n").replace(label, "LABEL");
+    let new = lines("new");
+    assert!(new.contains("(from header.json (track IDs:"), "{new}");
+    assert_eq!(new.replace("from header.json (", "from mkvmerge.json ("), lines("extract"));
 }
 
 #[test]
@@ -276,7 +284,7 @@ fn args_lines_are_the_pythons_line_for_line() {
     assert_eq!(levels_args(&tree, &slug, "dub-first").unwrap(), strings(DUB_FIRST));
     assert_eq!(levels_args(&tree, &slug, "und-main").unwrap(), strings(UND_MAIN));
     assert_eq!(levels_args(&tree, &slug, "silent").unwrap_err(), concat!(
-        "some-film/silent: no ffprobe-streams.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\n",
+        "some-film/silent: no ffprobe-streams.json, header.json or mkvmerge.json, and no other rip of the same title with the same size has one. Probe the rip first, then run args again:\n",
         "scripts/phase0/job.sh probe-title.ps1 probe-silent -Slug some-film -Label silent -SkipRemux\n",
         "scripts/phase0/wait.sh probe-silent",
     ));

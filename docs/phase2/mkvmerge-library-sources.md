@@ -27,6 +27,10 @@ assembly attaches them. **All of it but the publish job ran in CI on 2026-12-28,
 tests ran later the same day and passed. The test package was looked at file by file. There is no tag and no release.
 See "What was not proven" and "The first run in CI".
 
+Since krcm0209/lazymkv#156, merged on 2026-12-30, lazymkv no longer runs `mkvmerge.exe`: FFmpeg does its work
+([ffmpeg-replaces-mkvmerge.md](ffmpeg-replaces-mkvmerge.md)). The release still ships the program, so its sources still
+belong to it. krcm0209/lazymkv#166 is to take the program out, and then this work is not needed.
+
 ## What was built
 
 | Part | Where | What it is |
@@ -242,7 +246,7 @@ The sentences of `libraries.sh check` are in the next section, with what to do a
 | | `gh release create ended with status <n>. If it left a draft, delete the draft by hand; this job deletes nothing.` | |
 
 The four of the publish job begin with `::error::`, which makes them annotations on GitHub. The assembly's two older
-sentences now count one file more: `not the nineteen files` and `not the eleven assets`.
+sentences now count one file more: `not the twenty-three files` and `not the eleven assets`.
 
 ## The next change of the MKVToolNix pin
 

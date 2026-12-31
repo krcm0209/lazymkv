@@ -36,14 +36,18 @@ To run the tests on all three systems for a branch, macOS included, start the **
 - **A few tests read more when the private evidence repository is there.** CI does not have it and skips them, so the
   list is right for CI and says nothing about a run on a developer's machine.
 - **The rules have a self-test.** The guard job runs it on every change. It also fails when a crate has no job that
-  tests it, and when the app is built from a crate that `app.yml`'s paths lack.
+  tests it, when the app is built from a crate that `app.yml`'s paths lack, and when `app-start.ps1` does not start the
+  shipped app as the engine starts it.
 
 `app.yml` keeps a list of paths, since the app is built from few of them. Its job deletes everything else first, so it
 fails when the list is too short.
 
 The other workflows run for these reasons:
 
-- **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print.
+- **`release.yml`** runs for the crates and the packaging, because its scripts read what the programs print. The desktop
+  app is in the release, so a change of it runs the dry run too, and its `app` job builds it once more. The trial run of
+  the zip fails when the engine does not start the app. The zip is unpacked directly below `%ProgramFiles%` for that,
+  since the engine starts no app from below a folder that an ordinary program could change.
 - **`ffmpeg.yml` and `menu-runtime.yml`** run on their own only on `main`. On a pull request the Release dry run calls
   them, and a second run beside it would check nothing more.
 - **`mkvmerge-libraries.yml`** is called by the Release dry run too. On its own it runs only on `main`, where it saves
@@ -108,6 +112,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
   downloads that `mkvmerge-libraries.yml` makes, the sources of the libraries inside `mkvmerge.exe` and MKVToolNix's
   own two files, about 400 MB: each is compared with its SHA-256 value in `packaging/tools.json` before it is used. The
   next part is about the kept downloads.
+- **The Release dry run of a pull request reads the app's cache too**, which `app.yml` saves, so that the desktop app is
+  not built from nothing there. A run for a `v*` tag and a run started by hand do not read it: what a release holds of
+  the app is compiled in the run that makes it.
 - **When a saved build is gone**, pull requests build FFmpeg and the menu runtime twice again. That costs minutes and
   nothing else. Starting the **FFmpeg** and **Menu runtime** workflows by hand on `main` saves them again.
 

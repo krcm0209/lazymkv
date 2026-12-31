@@ -15,7 +15,7 @@ use crate::tracks::subtitle::{language_of, place_of, SubtitleDecision};
 use crate::tracks::{SoundKind, SubtitleRole};
 use crate::verify::VerifyReport;
 
-/// One track of the final file (spec 8.10), with the values `mkvmerge` writes for it.
+/// One track of the final file (spec 8.10), with the values that the remux writes for it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutputTrack {
     /// The scan stream (0-based, within the title) the track comes from.
@@ -127,7 +127,7 @@ pub fn layout(
 }
 
 /// Every stream of `title` that has a track in `staged.pairs` (KP6-R13) and is no copy, and the title's chapters: an
-/// extra's layout. MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `remux_args`
+/// extra's layout. MakeMKV leaves out a subtitle stream for forced parts that turns out to be empty, and `final_args`
 /// refuses a stream without a track. The tracks keep the scan's order and their language tags and get no names. The
 /// first picture and the first sound play, a sound that is a copy by the track that stays for it; `forced` is set on a
 /// subtitle track the disc marks as forced only. The streams of `copies` are left out (`keep::repeats::copies`). Def:

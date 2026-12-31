@@ -15,7 +15,8 @@ use crate::lookup::discdb::{parse_dischash, parse_discid, DiscDbRecord};
 use crate::lookup::name::disc_name;
 use crate::lookup::Kind;
 use crate::plan::kind::{candidate_filter, disc_kind, groups, KindSource};
-use crate::recording::files::{rip_label, MkvmergeIdent, Tmdb};
+use crate::recording::files::{rip_label, Tmdb};
+use crate::recording::header::read_header;
 use crate::recording::{read_json, read_text, Encoding, Errors, PathKey, Tree};
 use crate::reconcile::RIP_LOG_NAMES;
 use crate::review::ReviewReason;
@@ -533,7 +534,7 @@ fn read_rip(
     let title = typed.title(number)?.clone();
     let selection = selected_streams(scan, number, rip.selection)?;
     let folder = dir.join(label);
-    let ident: MkvmergeIdent = read_json(evidence, &folder.join("mkvmerge.json"))?;
+    let ident = read_header(evidence, &folder)?;
     let log_path = RIP_LOG_NAMES.iter().map(|name| folder.join(name)).find(|path| evidence.is_file(path));
     let rip_log = match &log_path {
         Some(path) => Some(read_text(evidence, path, Encoding::Utf8Sig, Errors::Replace)?),

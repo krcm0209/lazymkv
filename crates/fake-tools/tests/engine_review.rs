@@ -86,7 +86,7 @@ fn assert_dropped_by_review(h: &Harness, id: &str, stream: u32) {
 }
 
 /// The design's ending for this pull request: from the disc's insertion to Filed, through the engine's `review` and
-/// `review_action`. The answer is built from an item of the engine's own document, and the stand-in mkvmerge is asked
+/// `review_action`. The answer is built from an item of the engine's own document, and the stand-in ffmpeg is asked
 /// to keep one subtitle track of the two.
 #[test]
 fn a_job_held_with_two_english_subtitle_tracks_is_reviewed_and_filed_with_one() {
@@ -171,7 +171,7 @@ fn a_second_review_changes_one_track_and_keeps_the_other_answer() {
     common::file_with_one_subtitle(&h, &id);
     // The file comes back once the remux has made its partial file, before the rename.
     let late = target.clone();
-    h.on_spawn(&["-J", ".partial"], move || {
+    h.on_spawn(&common::FILE_HEADER, move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"late").unwrap();
     });
@@ -316,7 +316,7 @@ fn an_answer_to_an_old_sheet_is_refused_and_nothing_is_saved() {
     fs::remove_file(&target).unwrap();
     common::file_with_both_subtitles(&h, &id);
     let late = target.clone();
-    h.on_spawn(&["-J", ".partial"], move || {
+    h.on_spawn(&common::FILE_HEADER, move || {
         fs::create_dir_all(late.parent().unwrap()).unwrap();
         fs::write(&late, b"late").unwrap();
     });
@@ -505,7 +505,7 @@ fn an_answer_that_waited_for_tmdb_is_refused_once_the_job_went_on() {
     let mut late = Correction::new();
     fs::remove_file(&late.target).unwrap();
     common::file_with_one_subtitle(&late.h, &late.id);
-    let work = common::ProbeHold::on(&late.h, &["--track-order", &late.id]);
+    let work = common::ProbeHold::on(&late.h, &common::remux_of(&late.id));
     late.slot.release();
     assert!(work.wait_reached(), "the job never went on");
     late.assert_refused();
@@ -814,6 +814,11 @@ fn a_question_that_names_no_track_is_not_asked_at_the_next_rip() {
         for packets in ["packets-s0.json", "packets-s1.json"] {
             fs::write(h.tools().join(packets), no_line).unwrap();
         }
+        // What the copy says it wrote is what the listings hold, or the job fails there.
+        let path = h.tools().join("evidence-report.txt");
+        let report = fs::read_to_string(&path).unwrap();
+        assert_eq!(report.matches(": 3 packets ").count(), 4, "{report}");
+        fs::write(&path, report.replace(": 3 packets ", ": 1 packets ")).unwrap();
         let fingerprint = h.fingerprint("movie-direct");
         let [first, second] = [1, 2].map(|n| format!("{}-{n}", fingerprint.to_ascii_lowercase()));
         let decided = |id: &str| h.record(id).titles[0].decision.clone().unwrap();
@@ -876,12 +881,12 @@ fn harness_with_two_sounds(first: Option<&str>) -> Harness {
     probed["streams"][1]["tags"] = first.map_or(json!({}), |code| json!({"language": code}));
     probed["streams"].as_array_mut().unwrap().push(second);
     fs::write(h.tools().join("ffprobe-streams.json"), probed.to_string()).unwrap();
-    let mut ident = json_file(&h.tools().join("ident-raw.json"));
+    let mut ident = common::ident_of(&h.tools().join(common::RAW_HEADER));
     let mut second = ident["tracks"][1].clone();
     (second["id"], second["properties"]["language"]) = (json!(2), json!("ger"));
     ident["tracks"][1]["properties"]["language"] = json!(first.unwrap_or("und"));
     ident["tracks"].as_array_mut().unwrap().push(second);
-    fs::write(h.tools().join("ident-raw.json"), ident.to_string()).unwrap();
+    common::write_header(&h, common::RAW_HEADER, &ident);
     let hashes = "0,a,MD5=0f343b0931126a20f133d67c2b018a3b\n1,a,MD5=1f343b0931126a20f133d67c2b018a3b\n";
     fs::write(h.tools().join("streamhash-1.txt"), hashes).unwrap();
     h
