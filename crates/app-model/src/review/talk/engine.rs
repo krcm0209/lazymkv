@@ -8,7 +8,6 @@ use lazymkv_core::review_flow::{Flow, QuestionId};
 use lazymkv_core::review_words;
 use serde_json::{json, Value};
 
-use super::gate::has_picked_a_show;
 use super::{
     Comes, Document, End, Failed, Goal, Kind, Line, Out, Sent, Step, Talk, Turn, Waits, What, Why, BY_ITSELF,
 };
@@ -50,7 +49,6 @@ impl Talk {
     /// The page opens, again or for the first time.
     pub(super) fn opens(&mut self, out: &mut Out) {
         self.by_itself = 0;
-        self.is_awaited = true;
         // One that has not come since the page was left may never come, and nothing else asks for it again.
         if let Some(Document { why, turn: Turn::Out(id), .. }) = self.document {
             out.old.insert(id);
@@ -61,6 +59,12 @@ impl Talk {
         if self.has_a_file_in_the_way() && !self.waits() && !out.away {
             self.asks(Why::Changed, Goal::Stay, out);
         }
+        self.awaits();
+    }
+
+    /// A press waits from now on for the document that is on its way, if one is.
+    pub(super) fn awaits(&mut self) {
+        self.document.iter_mut().for_each(|document| document.is_awaited = true);
     }
 
     fn has_a_file_in_the_way(&self) -> bool {
@@ -82,7 +86,6 @@ impl Talk {
         }
         if self.by_itself < BY_ITSELF {
             self.by_itself += 1;
-            self.is_awaited = false;
             self.asks(Why::Changed, Goal::Stay, out);
         } else if self.flow.is_none() && !self.has_unknown_document() {
             self.fails(text::BUSY.to_string(), Failed { why: Why::Changed, goal: Goal::Stay });
@@ -94,20 +97,20 @@ impl Talk {
         self.notice.as_ref().is_some_and(|notice| notice.text == text::UNKNOWN_QUESTION)
     }
 
-    /// Asks for the document that the answers so far want. `goal` is where the press wants to go once it is there. A
-    /// show that is picked and that no way forward was pressed for is not asked for: its document would end the page.
-    /// Whoever calls this has said in `is_awaited` whether a press waits for it.
+    /// Asks for a document. `goal` is where the press wants to go once it is there, and only on a way forward it is
+    /// the document that the answers want: a movie or show that is only picked is an answer on the page and no more, so
+    /// the one in hand is asked for again (RP-E62). Nobody waits for it, until [`awaits`](Talk::awaits) says so.
     pub(super) fn asks(&mut self, why: Why, goal: Goal, out: &mut Out) {
-        let is_way_on = why == Why::Wish || goal != Goal::Stay;
-        let of_now = |flow: &Flow| {
-            let wish = flow.wants().filter(|_| is_way_on || !has_picked_a_show(flow));
-            wish.unwrap_or_else(|| flow.asked().clone())
-        };
+        let is_way_on = goal != Goal::Stay;
+        // The user went on to something else since the answers wanted it.
+        let why = if why == Why::Wish && !is_way_on { Why::Changed } else { why };
+        let of_now = |flow: &Flow| flow.wants().filter(|_| is_way_on).unwrap_or_else(|| flow.asked().clone());
         let with = self.flow.as_ref().map(of_now).unwrap_or_default();
         let mut payload = json!(with);
         payload["job"] = json!(self.job);
         let turn = Turn::Out(out.send("review", payload));
-        self.document = Some(Document { with, why, goal, line: self.line.clone(), turn, is_second: false });
+        let line = self.line.clone();
+        self.document = Some(Document { with, why, goal, is_awaited: false, line, turn, is_second: false });
         self.failed = None;
         // What was said of the last try is not true any more.
         self.notice = self.notice.take().filter(|notice| !notice.again && notice.text != text::UNKNOWN_QUESTION);
@@ -154,7 +157,10 @@ impl Talk {
             return Some(End::NotNeeded);
         }
         self.seen = Some(asked.line.clone());
-        let end = if self.flow.is_none() { self.begins(doc) } else { self.goes_on_with(doc, asked, out) };
+        let end = match self.flow {
+            None => self.begins(doc, asked.is_awaited),
+            Some(_) => self.goes_on_with(doc, asked, out),
+        };
         if end.is_none() {
             // The job may have changed again since the document was asked for.
             self.follows(out);
@@ -163,9 +169,9 @@ impl Talk {
     }
 
     /// The first document.
-    fn begins(&mut self, doc: ReviewDoc) -> Option<End> {
+    fn begins(&mut self, doc: ReviewDoc, is_awaited: bool) -> Option<End> {
         if doc.tv {
-            return Some(self.ends_as_a_show());
+            return Some(End::of_a_show(is_awaited));
         }
         let flow = Flow::new(doc);
         let first = flow.questions().into_iter().next();
@@ -187,8 +193,8 @@ impl Talk {
         self.given_up = flow.wants().filter(|wish| *wish == asked.with);
         // Not each of the user's answers that is gone was lost. `core` does not name one that another answer settled.
         let lost = self.changed.iter().any(|field| renewed.dropped.contains(field));
-        if self.leads_to_the_sheet(&asked.with) {
-            return Some(self.ends_as_a_show());
+        if self.ends_with_a_show(&asked.with) {
+            return Some(End::of_a_show(asked.is_awaited));
         }
         let new = renewed.new;
         self.fresh.extend(new.iter().cloned());
@@ -220,6 +226,7 @@ impl Talk {
             Goal::Send if !is_the_same => Goal::To(Step::LookItOver),
             goal => goal,
         };
+        let comes = if asked.is_awaited { Comes::Waited } else { Comes::ByItself };
         let first = new.first().cloned().map(Step::Question);
         let is_new_here = new.iter().any(|id| self.at == Step::Question(id.clone()));
         match (asked.why, first) {
@@ -232,7 +239,7 @@ impl Talk {
             // The press was not about the question that opened in place of the one that is gone.
             _ if is_gone || self.sure.is_some() => {}
             (Why::LastLook, None) if !is_told => return self.passes(goal, Comes::Looked, out),
-            _ => return self.passes(goal, Comes::Waited, out),
+            _ => return self.passes(goal, comes, out),
         }
         None
     }
@@ -271,8 +278,8 @@ impl Talk {
     /// "Try again".
     pub(super) fn tries_again(&mut self, out: &mut Out) {
         if let Some(Failed { why, goal }) = self.failed.take() {
-            self.is_awaited = true;
             self.asks(why, goal, out);
+            self.awaits();
         }
     }
 
@@ -328,7 +335,6 @@ impl Talk {
                 self.search = Some(Waits { turn: Turn::Due(now_unix + BUSY_FOR), ..search });
             }
             Some(RefusalCode::AnsweredAlready) if self.line.end().is_none() && !self.waits() => {
-                self.is_awaited = false;
                 self.asks(Why::OutOfDate, Goal::Stay, out);
             }
             code => match self.ends_by(code) {
@@ -363,7 +369,6 @@ impl Talk {
             // Answers are sent from the last page, and it is looked over again. A deletion was asked about where the
             // user was.
             let goal = if sent.kind == Kind::Answers { Goal::To(Step::LookItOver) } else { Goal::Stay };
-            self.is_awaited = false;
             self.asks(Why::OutOfDate, goal, out);
             return None;
         }
@@ -463,9 +468,11 @@ impl Talk {
         let is_due = |turn: &Turn| matches!(turn, Turn::Due(at) if !is_soon.contains(at)) && !out.away;
         let document = self.document.take_if(|document| is_due(&document.turn));
         let search = self.search.take_if(|search| is_due(&search.turn));
-        if let Some(Document { why, goal, .. }) = document {
+        if let Some(Document { why, goal, is_awaited, .. }) = document {
             self.asks(why, goal, out);
-            self.document.iter_mut().for_each(|document| document.is_second = true);
+            self.document.iter_mut().for_each(|document| {
+                (document.is_awaited, document.is_second) = (is_awaited, true);
+            });
         }
         if let Some(Waits { query, .. }) = search {
             self.searches(query, out);

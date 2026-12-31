@@ -1,6 +1,8 @@
 //! What the user does on the page: a press, a text, and what becomes of an answer. What leads forward goes through the
 //! gate ([`super::gate`]).
 
+use std::collections::BTreeSet;
+
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review_doc::{IdentityCandidate, IDENTITY_ID};
 use lazymkv_core::review_flow::{By, Does, Field, QuestionId};
@@ -41,7 +43,7 @@ impl Talk {
         let end = match press {
             Press::Open(step) => self.opens_line(step, out),
             Press::Choose { field, word } => {
-                self.chooses(&field, &word);
+                self.chooses(&field, &word, out);
                 None
             }
             Press::Fold => {
@@ -53,7 +55,7 @@ impl Talk {
                 None
             }
             Press::Back => {
-                self.goes_back();
+                self.goes_back(out);
                 None
             }
             Press::Next if self.can_go_on(out) && self.at != Step::LookItOver => {
@@ -109,8 +111,7 @@ impl Talk {
             | Press::ShowFolder { .. } => None,
         };
         if end.is_none() && !self.waits() {
-            // What the press led to needs none. A show is no answer to it.
-            self.is_awaited = false;
+            // What the press led to needs none, so nobody waits for this one.
             self.renews(out);
         }
         end
@@ -141,40 +142,40 @@ impl Talk {
         if place > here {
             return self.passes(Goal::To(step), Comes::Pressed, out);
         }
-        self.stays();
+        self.stays(out.old);
         self.goes_to(step);
         None
     }
 
-    fn goes_back(&mut self) {
+    fn goes_back(&mut self, out: &mut Out) {
         let Some(flow) = self.flow.as_ref().filter(|_| self.sure.is_none()) else { return };
         let mut before: Vec<QuestionId> = flow.questions().into_iter().map(|question| question.id).collect();
         if let Some(here) = before.iter().position(|id| self.at == Step::Question(id.clone())) {
             before.truncate(here);
         }
         if let Some(id) = before.pop() {
-            self.stays();
+            self.stays(out.old);
             self.goes_to(Step::Question(id));
         }
     }
 
     /// The user leaves the page. It is as it was when they come back (RP-R1).
-    pub(super) fn hides(&mut self) {
-        self.stays();
+    pub(super) fn hides(&mut self, old: &mut BTreeSet<u64>) {
+        self.stays(old);
         self.one_more = None;
     }
 
     // ---- Answers and texts ----
 
     /// An answer is pressed. Only what the page shows can be.
-    fn chooses(&mut self, field: &str, word: &str) {
+    fn chooses(&mut self, field: &str, word: &str, out: &mut Out) {
         let is_shown = self.groups().iter().any(|group| {
             group.field == field && group.answers.iter().any(|answer| answer.word == word)
         });
         if self.sure.is_some() || !is_shown {
             return;
         }
-        self.stays();
+        self.stays(out.old);
         self.clears(field);
         if let Some((name, is_another)) = self.version_so_far(field, word) {
             self.typed.entry(field.to_string()).or_insert(name);
@@ -222,7 +223,7 @@ impl Talk {
     }
 
     /// A text changes. Only a field that is on the page takes one.
-    pub(super) fn types(&mut self, field: &str, text: String) {
+    pub(super) fn types(&mut self, field: &str, text: String, old: &mut BTreeSet<u64>) {
         let has_field = match field {
             SEARCH => self.at == Step::Question(QuestionId::Identity),
             _ => self.groups().iter().any(|group| group.field == field && group.text.is_some()),
@@ -230,7 +231,7 @@ impl Talk {
         if self.sure.is_some() || self.sent.is_some() || !has_field {
             return;
         }
-        self.stays();
+        self.stays(old);
         self.clears(field);
         if field == SEARCH && self.typed.get(SEARCH) != Some(&text) {
             // It is typed after the last answer, also when it was there before that.
@@ -269,7 +270,7 @@ impl Talk {
             return;
         }
         // Whoever looks for another movie does not want to go on with this one.
-        self.stays();
+        self.stays(out.old);
         self.clears(SEARCH);
         let typed = self.typed.get(SEARCH).map(|typed| typed.trim().to_string()).unwrap_or_default();
         if typed.is_empty() {

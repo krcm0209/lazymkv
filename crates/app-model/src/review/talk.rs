@@ -33,9 +33,10 @@
 //! - Once more a `review` or an `identity_search` that was refused as `busy`, 3 seconds later and one time, and the
 //!   `review` that "Try again" stands beside. Never one of the two that change something.
 //!
-//! The document of a show opens the text window only where a press waits for it. One that the app asked for by itself
-//! leads to the status page, where "Answer" stands (RP-E62). A show that is only picked in the list is not asked for
-//! before Next or another way forward is pressed.
+//! A document belongs to the press that waits for it until the user does something else: then one for what is only
+//! picked is called off, and any other counts as one that the app asked for by itself, so that a show's leads to the
+//! status page, where "Answer" stands, and not to the text window (RP-E62). A movie or a show that is only picked in
+//! the list is not asked for before Next or another way forward is pressed.
 //!
 //! Every other event leads to none. So a press sends at most one `review_action` or `discard`. No news of the engine
 //! leads to one, and of its answers only the document that such a press waits for. What an answer leads to by itself
@@ -231,9 +232,6 @@ struct Talk {
     unsure: bool,
     /// So many documents were asked for since the last press.
     by_itself: u8,
-    /// The document that is on its way, or has just come, is what a press waits for that leads on: "Answer", "Try
-    /// again", or a way forward on the page. Only then a show's opens the text window (RP-E62).
-    is_awaited: bool,
 }
 
 /// What the documents that came since the last press brought.
@@ -311,6 +309,9 @@ struct Document {
     with: ReviewWith,
     why: Why,
     goal: Goal,
+    /// A press waits for it that leads on: "Answer", a click on a message, "Try again", or a way forward on the page
+    /// ([`Talk::awaits`]). It does so until the user does something else ([`Talk::stays`]).
+    is_awaited: bool,
     /// The job when it was asked for.
     line: Line,
     turn: Turn,
@@ -337,6 +338,8 @@ enum Comes {
     Pressed,
     /// The document has come that such a press waited for.
     Waited,
+    /// One has come that no press waited for, after answers that the engine did not take.
+    ByItself,
     /// The same, and it was the last look before the answers go out: the files are those that the last page showed.
     Looked,
 }
@@ -432,7 +435,7 @@ impl Reviews {
             Did::Typed { page, field, text } => {
                 let talk = self.shown.as_ref().and_then(|job| self.talks.get_mut(job));
                 if let Some(talk) = talk.filter(|talk| talk.was_here(page)) {
-                    talk.types(&field, text);
+                    talk.types(&field, text, &mut self.old);
                 }
                 return Vec::new();
             }
@@ -504,7 +507,7 @@ impl Reviews {
     /// Another page of the window is shown, or none.
     pub fn hide(&mut self) {
         if let Some(talk) = self.shown.take().and_then(|job| self.talks.get_mut(&job)) {
-            talk.hides();
+            talk.hides(&mut self.old);
         }
     }
 
@@ -518,9 +521,10 @@ impl Reviews {
     }
 
     /// "Answer", or a click on a message, for the disc of `job`. True if its page is shown already: whoever is there
-    /// stays where they are.
+    /// stays where they are, and waits for the document that is on its way (RP-E62).
     pub fn stays_open(&mut self, job: &str) -> bool {
-        self.is_about(job)
+        let talk = self.talks.get_mut(job).filter(|_| self.shown.as_deref() == Some(job));
+        talk.map(Talk::awaits).is_some()
     }
 
     /// Whether the page of a conversation is shown.
@@ -643,7 +647,6 @@ impl Talk {
             sent: None,
             unsure: false,
             by_itself: 0,
-            is_awaited: false,
         }
     }
 }
