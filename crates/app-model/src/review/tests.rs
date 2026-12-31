@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use lazymkv_core::lookup::tmdb::TmdbKind;
+use lazymkv_core::lookup::Kind;
 use lazymkv_core::refusal::RefusalCode;
 use lazymkv_core::review_doc::{IdentityCandidate, FOLDER_ID, IDENTITY_ID};
 use lazymkv_core::review_facts::Fact;
-use lazymkv_core::review_flow::{By, COPIED_ID, DAMAGE_ID, WHOLE_ID};
+use lazymkv_core::review_flow::{By, Missing, COPIED_ID, DAMAGE_ID, WHOLE_ID};
 use lazymkv_core::review_words;
 
 use super::movie::{address, found_nothing, SEARCH};
@@ -123,6 +124,106 @@ fn the_list_names_every_question_and_the_end() {
     let mut videos = Sample { at: Step::LookItOver, ..Sample::opened("dvd-copy") };
     (1..=4).for_each(|video| videos.flow.accept(&row(video)).unwrap());
     assert_eq!((videos.list()[0].under, videos.list()[0].done), ("Answered", true));
+}
+
+// "Answered" stands only where the answers would be taken.
+
+const NEXT: (&str, bool) = ("Next", false);
+const ANSWERED: (&str, bool) = ("Answered", true);
+
+/// What the list says of the first question once the page is at its end.
+fn at_the_end(page: &Sample) -> (&'static str, bool) {
+    let first = Sample { at: Step::LookItOver, ..page.clone() }.list().remove(0);
+    (first.under, first.done)
+}
+
+#[test]
+fn two_videos_as_the_movie_are_no_answer() {
+    let page = Sample::opened("versions").answered(&row(1), "feature").answered(&row(2), "feature");
+    let page = page.answered(&row(3), "not_wanted");
+    assert_eq!(page.flow.missing(), [Missing::SameName(vec![key(1), key(2)])]);
+    assert_eq!(at_the_end(&page), NEXT);
+    assert_eq!(at_the_end(&page.answered(&row(2), "not_wanted")), ANSWERED);
+}
+
+#[test]
+fn no_video_as_the_movie_is_no_answer() {
+    let page = Sample::opened("whole-copy");
+    let page = (1..5).fold(page, |page, number| page.answered(&row(number), "not_wanted"));
+    assert_eq!(page.flow.missing(), [Missing::Video]);
+    assert_eq!(at_the_end(&page), NEXT);
+    assert_eq!(at_the_end(&page.answered(&row(2), "feature")), ANSWERED);
+}
+
+/// Where extras are kept and lazymkv has no favourite, nothing is proposed and each video can stay open. One of them
+/// has to be the movie all the same.
+#[test]
+fn a_look_at_the_videos_is_no_answer() {
+    let mut doc = document("whole-copy");
+    doc.extras_kept = true;
+    doc.titles.iter_mut().for_each(|title| title.seconds = None);
+    let page = Sample::of(doc);
+    assert_eq!(page.asked().your_answer, "Your answer: nothing is chosen yet.");
+    assert_eq!(at_the_end(&page), NEXT);
+    assert_eq!(at_the_end(&page.answered(&row(1), "feature")), ANSWERED);
+}
+
+/// "Another version" is pressed over an answer, and has no name or one that was not taken.
+#[test]
+fn a_version_that_is_not_taken_is_no_answer() {
+    let page = Sample::opened("versions").answered(&row(1), "feature").answered(&row(2), "cut Extended Cut");
+    let page = page.answered(&row(3), "not_wanted");
+    assert_eq!(at_the_end(&page), ANSWERED);
+    let typed = |number: u32, name: &str| {
+        at_the_end(&Sample { typed: BTreeMap::from([(row(number), name.to_string())]), ..page.clone() })
+    };
+    assert_eq!([typed(3, ""), typed(3, "Long"), typed(2, ""), typed(2, "Long")], [NEXT; 4]);
+    // The name that the answer has already is no other answer, and a video without answers takes no version.
+    assert_eq!([typed(2, " Extended Cut "), typed(4, "Long")], [ANSWERED; 2]);
+}
+
+/// Where the user is led for something that is missing.
+#[test]
+fn what_is_missing_belongs_to_its_question() {
+    let of = |name: &str, missing: Missing| {
+        let questions = Sample::opened(name).flow.questions();
+        question_of(&questions, &missing).map(|question| question.id.clone())
+    };
+    let keys = |numbers: &[u32]| numbers.iter().map(|number| key(*number)).collect::<Vec<String>>();
+    assert_eq!(of("unknown", Missing::Identity), Some(QuestionId::Identity));
+    let mut page = Sample::opened("everything").answered(FOLDER_ID, "new");
+    page.flow.accept(&row(1)).unwrap();
+    let mut questions = page.flow.questions();
+    let rows = [
+        (Missing::Folder, Some(QuestionId::Folder)),
+        (Missing::Video, Some(TITLES)),
+        (Missing::SameName(keys(&[1, 2])), Some(TITLES)),
+        (Missing::FileInTheWay(key(1)), Some(QuestionId::Collision(key(1)))),
+        (Missing::OwnSound(key(1)), Some(QuestionId::Sound(key(1)))),
+        (Missing::OwnSound(key(2)), Some(QuestionId::Sound(key(2)))),
+        (Missing::Choice(DAMAGE_ID.to_string()), Some(QuestionId::Damage)),
+        (Missing::Choice(row(1)), Some(TITLES)),
+        // What this disc does not ask, and what no question answers.
+        (Missing::Identity, None),
+        (Missing::FileInTheWay(key(9)), None),
+        (Missing::Choice("t09-00809 title".to_string()), None),
+        (Missing::NoLibraryFolder(Kind::Movie), None),
+    ];
+    for (missing, expected) in rows {
+        assert_eq!(question_of(&questions, &missing).map(|question| question.id.clone()), expected, "{missing:?}");
+    }
+    // Videos that are asked about as one have the first one's key in the question's ID.
+    questions.retain(|question| question.id != QuestionId::Sound(key(2)));
+    let sound = questions.iter_mut().find(|question| question.id == QuestionId::Sound(key(1))).unwrap();
+    sound.titles = keys(&[1, 2]);
+    let theirs = question_of(&questions, &Missing::OwnSound(key(2))).unwrap();
+    assert_eq!(theirs.id, QuestionId::Sound(key(1)));
+    // A show has one question for all of these.
+    let of_a_show = [Missing::Season, Missing::Episodes(keys(&[1])), Missing::Video, Missing::SameName(keys(&[1, 2]))];
+    for missing in of_a_show {
+        assert_eq!(of("a-show", missing.clone()), Some(QuestionId::Episodes), "{missing:?}");
+    }
+    assert_eq!(of("too-short", Missing::Choice(WHOLE_ID.to_string())), Some(TITLES));
 }
 
 /// A disc with one video names none, and the short movie has a line of its own.
@@ -339,6 +440,32 @@ fn the_chosen_movie_always_stands_in_the_list() {
     assert_eq!(group(&asked, IDENTITY_ID).answers.len(), 5);
 }
 
+/// The next search takes the list's place, and the movie that was picked from the one before keeps its name.
+#[test]
+fn a_movie_from_a_search_keeps_its_name() {
+    let lighthouse = candidate(TmdbKind::Movie, 900_010, "Paper Lighthouse", Some(2001));
+    let first = Sample { found: Some(vec![lighthouse.clone()]), ..Sample::opened("unknown") };
+    let picked = Sample { picked: Some(lighthouse), ..first }.answered(IDENTITY_ID, "movie 900010");
+    let second = vec![candidate(TmdbKind::Movie, 900_020, "The Copper Lid", Some(1988))];
+    for (found, others) in [(Some(second), 1), (Some(Vec::new()), 4), (None, 4)] {
+        let page = Sample { found, ..picked.clone() };
+        let asked = page.asked();
+        let answers = &group(&asked, IDENTITY_ID).answers;
+        assert_eq!(answers.len(), 1 + others);
+        let line = (answers[0].word.as_str(), answers[0].head.as_str(), answers[0].more.as_deref(), answers[0].chosen);
+        assert_eq!(line, ("movie 900010", "Paper Lighthouse", Some("2001, movie."), true));
+        let reads = answers[0].look_up_reads.as_deref();
+        assert_eq!(reads, Some("Look up Paper Lighthouse, 2001, in your browser"));
+        assert_eq!(asked.your_answer, "Your answer: this is the movie Paper Lighthouse from 2001.");
+        assert_eq!(page.sign().small, "Paper Lighthouse · question 1 of 1");
+        // Once another one is picked, nothing is left of it.
+        let other = page.answered(IDENTITY_ID, "movie 900004");
+        let asked = other.asked();
+        assert!(group(&asked, IDENTITY_ID).answers.iter().all(|answer| answer.word != "movie 900010"));
+        assert_eq!(asked.your_answer, "Your answer: this is the movie Kettles at Sea.");
+    }
+}
+
 #[test]
 fn a_search_says_what_came_of_it() {
     let page = Sample::opened("unknown");
@@ -547,7 +674,7 @@ fn a_whole_copy_starts_with_the_favourite_alone() {
         assert!(asked.said.iter().any(|said| said.starts_with("Parts of the copy are not right")), "{name}");
         assert_eq!(Sample::opened(name).flow.questions().len(), 1, "{name}");
     }
-    let why = "The videos of a DVD can be played once lazymkv has taken them from the copy.";
+    let why = "These videos can be played once lazymkv has taken them from the copy.";
     let plays = |name: &str| {
         let asked = Sample::opened(name).asked();
         let plays: Vec<bool> = asked.open.iter().map(|group| group.play.is_some()).collect();
@@ -555,7 +682,7 @@ fn a_whole_copy_starts_with_the_favourite_alone() {
     };
     assert_eq!(plays("whole-copy"), (vec![true, true, true, true, false], false));
     assert_eq!(plays("dvd-copy"), (vec![false; 5], true));
-    // A video that is not there for another reason is no DVD's.
+    // Where one video can be played, the others have their own reasons.
     assert_eq!(plays("versions"), (vec![true, true, true, false], false));
 }
 
@@ -568,7 +695,7 @@ fn a_video_without_choices_says_why() {
     let asked = Sample::opened("versions").asked();
     let last = group(&asked, &row(4));
     assert!(last.answers.is_empty() && last.play.is_none());
-    assert_eq!(last.about.last().unwrap(), "lazymkv did not copy this video.");
+    assert_eq!(last.about.last().unwrap(), "lazymkv did not take this video from the copy.");
     // One with answers does not say so.
     let has_it = |group: &Group| group.about.iter().any(|about| about.to_lowercase().contains("this video"));
     assert!(!asked.open[..3].iter().any(has_it));
@@ -588,6 +715,15 @@ fn a_video_is_played_from_the_copy() {
     let mut doc = document("versions");
     doc.titles[0].staged_path = Some(r"D:\copy\title.exe".to_string());
     assert_eq!(Sample::of(doc).asked().open[0].play, None);
+    // The engine finds the path in the disc's own list of files, also for a video that the copy lacks or that was not
+    // taken out of it.
+    for (name, number) in [("whole-copy", 5), ("versions", 4)] {
+        let mut doc = document(name);
+        doc.titles[number - 1].staged_path = doc.titles[0].staged_path.clone();
+        let asked = Sample::of(doc).asked();
+        let plays: Vec<bool> = asked.open.iter().map(|group| group.play.is_some()).collect();
+        assert_eq!(plays, (1..=number).map(|each| each != number).collect::<Vec<bool>>(), "{name}");
+    }
 }
 
 // ---- Your answer ----
@@ -664,7 +800,7 @@ fn a_strange_document_is_still_a_page() {
         change(&mut doc);
         Sample::of(doc)
     };
-    // No video, a video without its row, without a length, and with a word that nobody knows.
+    // No video, and a video without its row and without a length.
     let bare = with("versions", &|doc| {
         doc.titles.truncate(1);
         doc.titles[0].seconds = None;
@@ -672,9 +808,21 @@ fn a_strange_document_is_still_a_page() {
     });
     assert_eq!(bare.asked().open, []);
     assert_eq!(bare.asked().your_answer, "Your answer: nothing is chosen yet.");
+    // An answer of a newer engine, which `core` can only take for an episode's number: a movie has none, so it is left
+    // out, also where it stands or is all there is.
+    let words = |page: &Sample| {
+        let asked = page.asked();
+        group(&asked, &row(1)).answers.iter().map(|answer| answer.word.clone()).collect::<Vec<String>>()
+    };
+    let known = words(&Sample::opened("versions"));
     let unknown_word = with("versions", &|doc| doc.titles[0].items[0].answers.push("hologram".to_string()));
-    let first = group(&unknown_word.asked(), &row(1)).clone();
-    assert!(answer(&first, "hologram").head.len() > 2);
+    assert_eq!((words(&unknown_word), known.len()), (known, 3));
+    let alone = with("versions", &|doc| {
+        doc.titles[0].items[0].answers = vec!["hologram".to_string()];
+        (doc.titles[0].items[0].stands, doc.titles[0].items[0].proposed) = ("hologram".to_string(), None);
+    });
+    assert_eq!(words(&alone), Vec::<String>::new());
+    assert!(!alone.asked().your_answer.contains("video 1"));
     // A video that has no answers and no reason says nothing of it.
     let silent = with("versions", &|doc| doc.titles[0].items[0].answers.clear());
     assert_eq!(group(&silent.asked(), &row(1)).answers, []);

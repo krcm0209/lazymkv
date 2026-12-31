@@ -20,6 +20,7 @@ const USUAL: &[&str] = &[text::VERSION_EXTENDED, text::VERSION_DIRECTOR, text::V
 const NAMED: usize = 3;
 
 pub(super) fn asked(view: &View, question: &Question) -> Asked {
+    let question = &without_episodes(question);
     let doc = view.flow.doc();
     let whole = question.fields.iter().find(|field| field.id == WHOLE_ID);
     let videos = question.fields.iter().filter(|field| field.id != WHOLE_ID);
@@ -36,8 +37,8 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let said = review_words::says(view.flow, question);
     let keys: Vec<&str> = rows.iter().filter_map(|(_, title)| Some(title.as_ref()?.key.as_str())).collect();
     let mut above = under_the_sign(&said, &keys);
-    if is_whole_dvd(doc, rows) {
-        above.push(text::DVD_NOT_PLAYED.to_string());
+    if has_no_file_yet(doc, rows) {
+        above.push(text::PLAYED_ONCE_TAKEN.to_string());
     }
     let mut open = Vec::new();
     open.extend(whole.map(|field| {
@@ -57,6 +58,14 @@ pub(super) fn asked(view: &View, question: &Question) -> Asked {
     let answer = of_the_whole.into_iter().chain(says(view, rows)).collect();
     let (folded, search, foot) = (None, None, Vec::new());
     Asked { said: above, open, folded, search, foot, your_answer: your_answer(answer) }
+}
+
+/// `question` without the answer "an episode". `core` takes a word that it does not know for an episode's number, so on
+/// a movie's disc such an answer is one of a newer engine. This page has no words for it and no field.
+fn without_episodes(question: &Question) -> Question {
+    let mut question = question.clone();
+    question.fields.iter_mut().for_each(|field| field.choices.retain(|choice| choice.does != Does::Episode));
+    question
 }
 
 /// What the chosen answer of `field` does.
@@ -114,14 +123,14 @@ fn how_it_fits(title: &DocTitle) -> Option<String> {
 fn why_no_choices(title: &DocTitle) -> Option<&'static str> {
     match (title.missing_from_copy, title.not_extracted) {
         (true, _) => Some(text::NOT_IN_COPY),
-        (false, true) => Some(text::NOT_COPIED),
+        (false, true) => Some(text::NOT_TAKEN),
         (false, false) => None,
     }
 }
 
-/// Whether the disc is a DVD that was copied whole, so that none of its videos can be played yet: the copy is one file,
-/// and the document has no path for any video that the copy holds.
-fn is_whole_dvd(doc: &ReviewDoc, rows: &[(&Field, Option<&DocTitle>)]) -> bool {
+/// Whether the whole disc was copied and the document has no path for any video that the copy holds, so that none can
+/// be played yet. The copy of a DVD is always like that, since it is one file.
+fn has_no_file_yet(doc: &ReviewDoc, rows: &[(&Field, Option<&DocTitle>)]) -> bool {
     let videos = rows.iter().filter_map(|(_, title)| *title);
     let in_the_copy: Vec<&DocTitle> = videos.filter(|title| !title.missing_from_copy).collect();
     let has_no_file = !in_the_copy.is_empty() && in_the_copy.iter().all(|title| title.staged_path.is_none());

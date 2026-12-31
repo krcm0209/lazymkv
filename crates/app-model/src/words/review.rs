@@ -110,9 +110,9 @@ pub const ONE_CHAPTER: &str = "1 chapter.";
 pub const FITS: &str = "It fits the movie's length.";
 pub const LONGER: &str = "It is {length} longer than the movie.";
 pub const SHORTER: &str = "It is {length} shorter than the movie.";
-/// Under a video that has no answers.
+/// Under a video that has no answers, after a copy of the whole disc.
 pub const NOT_IN_COPY: &str = "This video is not in the copy.";
-pub const NOT_COPIED: &str = "lazymkv did not copy this video.";
+pub const NOT_TAKEN: &str = "lazymkv did not take this video from the copy.";
 /// The field after "This is another version of it, called", and the names that can be picked for it.
 pub const VERSION_NAME: &str = "Name of this version";
 pub const VERSION_EXTENDED: &str = "Extended Cut";
@@ -145,5 +145,5 @@ pub const COPIED: &str = "Copied";
 pub const BUTTON_SHOW_IN_FOLDER: &str = "Show it in its folder";
 /// Windows does not start the player.
 pub const VIDEO_NOT_OPENED: &str = "lazymkv could not open the file.";
-/// A DVD that was copied whole is one image file.
-pub const DVD_NOT_PLAYED: &str = "The videos of a DVD can be played once lazymkv has taken them from the copy.";
+/// The whole disc was copied, and the copy has no file that a player opens. That of a DVD never has: it is one image.
+pub const PLAYED_ONCE_TAKEN: &str = "These videos can be played once lazymkv has taken them from the copy.";

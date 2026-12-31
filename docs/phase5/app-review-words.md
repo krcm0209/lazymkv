@@ -59,7 +59,7 @@ before something is deleted or replaced get their texts here as they are built.
 |---|---|
 | Next | goes on. What you did not touch is answered with lazymkv's guess |
 | Back | goes to the question before |
-| Answer later | leaves the page. Your answers stay until you close the app |
+| Answer later | leaves the page. Your answers stay while the app runs, also with its window closed |
 
 ### When something changes
 
@@ -68,7 +68,7 @@ before something is deleted or replaced get their texts here as they are built.
 | Something changed on this disc. 1 question is new. | lazymkv knows more now, or somebody changed something |
 | Something changed on this disc. {number} questions are new. | the same, with several new questions |
 | Something changed on this disc. Your answers still fit. | the same, and nothing is new |
-| lazymkv is busy at the moment. | too many questions at once; beside it stands "Try again" |
+| lazymkv is busy at the moment. | the app asked for too much in a short time; beside it stands "Try again" |
 | Your answers are kept. | lazymkv does not run or can't be reached; before it stands what the status page says about that |
 | This disc has a question that this app does not know. Restart lazymkv. | lazymkv was updated, and this window is still the old one |
 
@@ -125,7 +125,7 @@ with what was copied."
 | It is {length} longer than the movie. | "It is 14 min longer than the movie." |
 | It is {length} shorter than the movie. | "It is 14 min shorter than the movie." |
 | This video is not in the copy. | the whole disc was copied, and this video is not there; it has no answers |
-| lazymkv did not copy this video. | the video was left on the disc or in the copy; it has no answers |
+| lazymkv did not take this video from the copy. | the whole disc was copied, and this video was not taken from the copy; it has no answers |
 | Name of this version | the field after "This is another version of it, called" |
 | Extended Cut | a usual name that you can pick |
 | Director's Cut | the same |
@@ -159,4 +159,4 @@ out."
 | Copied | in its place after that |
 | Show it in its folder | opens the folder with the file |
 | lazymkv could not open the file. | Windows did not open it |
-| The videos of a DVD can be played once lazymkv has taken them from the copy. | the whole DVD was copied; its videos have no button yet |
+| These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and the copy has no file that a player can open, as with every DVD; the videos have no button yet |

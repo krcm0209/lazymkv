@@ -74,9 +74,9 @@ fn movies(view: &View, field: &Field) -> Vec<AnswerLine> {
     above.into_iter().chain(listed).map(line).collect()
 }
 
-/// What stands for the movie or show `word`, which no list on the page has.
+/// What stands for the movie or show `word`, which the list on the page does not have.
 fn words_of(view: &View, field: &Field, word: &str) -> ChoiceText {
-    let mut listed = view.flow.doc().identity.candidates.iter();
+    let mut listed = view.flow.doc().identity.candidates.iter().chain(view.picked);
     if let Some(movie) = listed.find(|movie| word_of(movie.kind, movie.id) == word) {
         return review_words::found(movie);
     }

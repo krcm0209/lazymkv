@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::review_cuts::hours_and_minutes;
 use lazymkv_core::review_doc::{shown_text, DocTitle, IdentityCandidate, ReviewDoc, IDENTITY_ID};
-use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Question, QuestionId, WHOLE_ID};
+use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, QuestionId, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
 use lazymkv_platform::video_path;
 
@@ -234,6 +234,9 @@ pub(crate) struct View<'a> {
     at: &'a Step,
     /// What the last search brought. It takes the place of the document's list.
     found: Option<&'a [IdentityCandidate]>,
+    /// The movie or show that was last picked from a search, which gives it its name also when a later search does not
+    /// bring it.
+    picked: Option<&'a IdentityCandidate>,
     /// What stands in the text fields and is not taken yet, by field; the search has [`movie::SEARCH`]. An entry for a
     /// video, also an empty one, means that "another version" is chosen there.
     typed: &'a BTreeMap<String, String>,
@@ -258,11 +261,14 @@ pub(crate) struct View<'a> {
 /// The list of the questions, and the end.
 pub(crate) fn list(view: &View) -> Vec<ListLine> {
     let questions = view.flow.questions();
+    let missing = view.flow.missing();
+    let lacking: Vec<&QuestionId> =
+        missing.iter().filter_map(|missing| Some(&question_of(&questions, missing)?.id)).collect();
     let mut all_can_open = true;
     let mut lines: Vec<ListLine> = Vec::new();
     for question in &questions {
         let step = Step::Question(question.id.clone());
-        let (now, done) = (step == *view.at, is_answered(view, question));
+        let (now, done) = (step == *view.at, is_answered(view, question, &lacking));
         let can_open = done || view.reached.contains(&question.id);
         all_can_open &= can_open;
         let under = match (now, done) {
@@ -299,10 +305,33 @@ fn name_of(view: &View, question: &Question) -> String {
     }
 }
 
-/// Whether nothing of `question` is left to answer: each field has an answer, or is a video that takes none, or can
-/// stay open, which is `core`'s to say. The movie takes an answer also where there is none to pick from. A question
-/// that needs no answer at all has it once the page was there.
-fn is_answered(view: &View, question: &Question) -> bool {
+/// The question among `questions` that something missing belongs to. None for what no answer on this page helps with,
+/// as a library folder that is not set, and for a question that is not among them.
+pub(crate) fn question_of<'a>(questions: &'a [Question], missing: &Missing) -> Option<&'a Question> {
+    let is_it = |question: &&Question| match (missing, &question.id) {
+        (Missing::Identity, QuestionId::Identity) | (Missing::Folder, QuestionId::Folder) => true,
+        (Missing::Season | Missing::Episodes(_), QuestionId::Episodes) => true,
+        // A show's sheet asks for the videos and their episodes in one.
+        (Missing::Video | Missing::SameName(_), QuestionId::Titles | QuestionId::Episodes) => true,
+        // Not by the key in the ID: of videos that are asked about as one it has only the first one's.
+        (Missing::FileInTheWay(key), QuestionId::Collision(_)) | (Missing::OwnSound(key), QuestionId::Sound(_)) => {
+            question.titles.contains(key)
+        }
+        (Missing::Choice(id), _) => question.fields.iter().any(|field| field.id == *id),
+        _ => false,
+    };
+    questions.iter().find(is_it)
+}
+
+/// Whether the answers of `question` would be taken as they are: nothing of it is among what `core` misses
+/// (`lacking`), no version is chosen whose name is not taken yet, and nothing is left open. A field has an answer, or
+/// is a video that takes none, or can stay open, which is `core`'s to say. The movie takes an answer also where there
+/// is none to pick from. A question that needs no answer at all has it once the page was there.
+fn is_answered(view: &View, question: &Question, lacking: &[&QuestionId]) -> bool {
+    let is_untaken = |field: &Field| typed_version(view, field).is_some_and(|word| given(field) != Some(word.as_str()));
+    if lacking.contains(&&question.id) || question.fields.iter().any(is_untaken) {
+        return false;
+    }
     let was_there = view.reached.contains(&question.id);
     let has_answer = |field: &Field| given(field).is_some();
     let takes_none = |field: &Field| field.choices.is_empty() && title_with(view.flow.doc(), &field.id).is_some();
@@ -370,11 +399,12 @@ fn known_as(view: &View) -> Option<String> {
     Some(named(view, view.flow.identity()?)?.title)
 }
 
-/// The name of `identity`: from the last search, the document's list, the movie that the document was made for, or the
-/// job's own. None for one that only its address told of, before its document is there.
+/// The name of `identity`: from the last search, the search that it was picked from, the document's list, the movie
+/// that the document was made for, or the job's own. None for one that only its address told of, before its document is
+/// there.
 fn named(view: &View, identity: TmdbIdentity) -> Option<Named> {
     let doc = view.flow.doc();
-    let listed = view.found.unwrap_or_default().iter().chain(&doc.identity.candidates);
+    let listed = view.found.unwrap_or_default().iter().chain(view.picked).chain(&doc.identity.candidates);
     let listed = listed.filter(|each| TmdbIdentity { kind: each.kind, id: each.id } == identity);
     let listed = listed.map(|each| (Some(&each.title), each.year));
     let built = doc.built_for.iter().filter(|built| built.identity == Some(identity));
@@ -460,10 +490,15 @@ struct Chosen<'a> {
 /// What is chosen at `field`: the version whose name is being typed, else the answer, else what is proposed. Next would
 /// take the same.
 fn chosen<'a>(view: &View, field: &'a Field) -> Option<Chosen<'a>> {
-    let typed = view.typed.get(&field.id).and_then(|name| versions::with_name(field, name));
+    let typed = typed_version(view, field);
     let word = typed.or_else(|| given(field).or_else(|| proposed(field)).map(str::to_string))?;
     let choice = choice_of(field, &word);
     Some(Chosen { word, choice })
+}
+
+/// The version whose name is being typed at `field`, as an answer for the `Flow`.
+fn typed_version(view: &View, field: &Field) -> Option<String> {
+    view.typed.get(&field.id).and_then(|name| versions::with_name(field, name))
 }
 
 /// The answer that `field` has. Where the user has to choose, one that was only passed is none.
@@ -534,8 +569,13 @@ fn length(seconds: u32) -> String {
     hours_and_minutes(seconds.saturating_add(30) / 60)
 }
 
-/// The button that plays `title`; None where the document has no file of it, or one that is not opened (RP-R21).
+/// The button that plays `title`; None where the document has no file of it, or one that is not opened (RP-R21). After
+/// a copy of the whole disc the engine takes the path from the disc's own list of files, so a video that the copy
+/// lacks, or that was not taken out of it, can have one too.
 fn play(view: &View, title: &DocTitle) -> Option<PlayLine> {
+    if title.missing_from_copy || title.not_extracted {
+        return None;
+    }
     let path = video_path(title.staged_path.as_deref()?)?;
     let label = match view.flow.doc().titles.len() {
         1 => text::PLAY_MOVIE.to_string(),
