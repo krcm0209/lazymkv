@@ -1,8 +1,8 @@
 # Release 0.1: empty forced-only subtitle tracks that MakeMKV drops without a word
 
 These are the design and the notes of a fix for release 0.1, built on 2026-12-31 on the branch
-`claude/elated-ishizaka-f934b1`. "Ruling" means a decision with its reason and its cost if it is wrong. The owner has
-not ruled on any of them yet.
+`claude/elated-ishizaka-f934b1` (krcm0209/lazymkv#171). "Ruling" means a decision with its reason and its cost if it is
+wrong. The owner accepted all of them, EF-R1 to EF-R9, on 2026-12-31.
 
 A **forced-only stream** here is one that MakeMKV makes itself: it takes a subtitle stream of the disc and keeps only
 the pictures marked as forced. The scan lists it right after the stream it was made from, with the flags 4096 and 2048.
