@@ -1,6 +1,6 @@
 # FFmpeg in mkvmerge's place: notes
 
-These notes belong to the plan [2026-12-28-ffmpeg-replaces-mkvmerge.md](../superpowers/plans/2026-12-28-ffmpeg-replaces-mkvmerge.md) and to the report [avoiding-the-library-sources.md](avoiding-the-library-sources.md). They hold what was decided while building (FM-E1 onwards; the plan's own rulings are FM-R1 to FM-R35, of which FM-R32 is withdrawn), the proof on real rips, and what the new way does not do. None of the rulings FM-E was put to the owner by itself; each says what it costs if it is wrong.
+These notes belong to the plan [2026-12-28-ffmpeg-replaces-mkvmerge.md](../superpowers/plans/2026-12-28-ffmpeg-replaces-mkvmerge.md) and to the report [avoiding-the-library-sources.md](avoiding-the-library-sources.md). They hold what was decided while building (FM-E1 onwards; the plan's own rulings are FM-R1 to FM-R36, of which FM-R32 is withdrawn), the proof on real rips, and what the new way does not do. None of the rulings FM-E was put to the owner by itself; each says what it costs if it is wrong.
 
 ## The first pull request: FFmpeg can do it
 
@@ -112,7 +112,14 @@ For a track without the numbers only FFmpeg's line `invalid as first byte of an 
 
 ### Subtitle tracks without a packet
 
-When no subtitle track of a title has a packet, FFmpeg writes a subtitle file without a block, which `ffprobe` refuses. So where FFmpeg's report says of every one of these tracks that no packet was read and none written, and no line of it tells of a damaged place, lazymkv writes empty listings and does not run `ffprobe`. The title goes on as one that has an empty track beside a full one. In every other case `ffprobe` is run, and when it refuses the file, the title fails.
+A subtitle track from which FFmpeg read no packet is either empty from the start or one that the rip has lost. MakeMKV's number in the header tells the two apart, for each track by itself (FM-R36):
+
+- **MakeMKV wrote packets:** the rip has lost the track, also when the title's other tracks have packets. The title fails in step 10, before anything is listed or decided, and nothing is filed. The user reads `the rip lacks subtitle stream s:0: MakeMKV wrote 1200 packets, ffmpeg could read 0`, with every such track in the one sentence, and then the same words about Retry as for a film ("A hole in the rip" above). Retry copies the subtitles from the same rip again. When the staging share does not answer at that moment, the job waits for it.
+- **MakeMKV wrote none, or the header has no number:** the track is an empty one, and the title goes on.
+
+Fewer packets than MakeMKV's number, but not 0, end nothing here. The check of the finished film counts the tracks that are kept.
+
+When no subtitle track of a title has a packet and none is lost, FFmpeg writes a subtitle file without a block, which `ffprobe` refuses. So where FFmpeg's report says of every one of these tracks that no packet was read and none written, and no line of it tells of a damaged place, lazymkv writes empty listings and does not run `ffprobe`. The title goes on as one that has an empty track beside a full one. In every other case `ffprobe` is run, and when it refuses the file, the title fails.
 
 ### Extras
 
@@ -159,5 +166,5 @@ No test holds the stand-ins' headers and counts against what `mkvmerge` said of 
 - **FM-E22. An older app's change of `tool_paths.mkvmerge` is taken and dropped without a word.** *Cost:* its user is not told that the path does nothing.
 - **FM-E23. `mark_and_text` lives in `lazymkv-core`,** where the problem report needs it, and `lazymkv-tools` passes it on. This changes FM-E2's list only in where the helper stands. *Cost:* none seen.
 - **FM-E24. Of a failed copy the report takes only lines it knows:** those FFmpeg marks as errors (also `[fatal]` and `[panic]`) or warnings, cleaned as every sentence is, and the count lines of the tracks. Every other line stays behind, and so does a line with a byte that is not UTF-8. *Cost:* a line that would have helped may be missing.
-- **FM-E25. That subtitle tracks are empty is taken from FFmpeg's report alone,** never from a refusal of `ffprobe`'s, and all of them have to be named as empty, both as read and as written. *Cost if wrong:* a rip that lost all its subtitles without a word from FFmpeg is read as one with empty tracks. For the kept ones the counts of the finished film still show it.
+- **FM-E25. That subtitle tracks are empty is taken from FFmpeg's report,** never from a refusal of `ffprobe`'s, and all of them have to be named as empty, both as read and as written. A track of which MakeMKV wrote packets is never an empty one (FM-R36). *Cost if wrong:* in a rip without MakeMKV's numbers, a subtitle track that was lost without a word from FFmpeg is read as an empty one, and nothing later shows it.
 - **FM-E26. A full disk is known by FFmpeg's text `No space left on device`.** *Cost if wrong:* where a system or a share gives another error for it, the user reads the exit code, as before. FFmpeg's text was seen on a full disk of a Mac, not on Windows and not on a share.

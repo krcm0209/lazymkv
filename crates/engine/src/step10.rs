@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lazymkv_core::ipc::CANCELLED;
-use lazymkv_core::recording::files::{FileHeader, Packet, PacketsFile, SubsIndexEntry};
+use lazymkv_core::recording::files::{FileHeader, MkvTrack, Packet, PacketsFile, SubsIndexEntry};
 use lazymkv_core::subtitle::bitmap::cap::{cap_reason, time_cap_s};
 use lazymkv_core::subtitle::bitmap::evidence::{
     check_events, frames_json, read_run_json, summary_json, text_counts, whole_records, Markers, RunTotals,
@@ -16,14 +16,14 @@ use lazymkv_core::subtitle::bitmap::evidence::{
 use lazymkv_core::subtitle::text::{is_text_codec, packet_events, READING};
 use lazymkv_platform::write_atomic;
 use lazymkv_tools::{
-    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, met_a_hole, ocr_args, run_worker_limited,
-    with_suffix, Side, ToolCtx, TrackCount, WorkerEnd, WORKER_MEMORY_LIMIT,
+    copy_counts, copy_subtitles, end_reason, evidence_args, ffprobe, makemkv_count, met_a_hole, ocr_args,
+    run_worker_limited, with_suffix, CopyCounts, Side, ToolCtx, TrackCount, WorkerEnd, WORKER_MEMORY_LIMIT,
 };
 use serde_json::{json, Value};
 
 use crate::look::while_looking;
 use crate::staged::{copy_checked, copy_tree_checked, move_checked, UnitError};
-use crate::steps::{code_text, ended_line, exit_file, not_run_line, renamed, run_line, shown};
+use crate::steps::{code_text, ended_line, exit_file, not_run_line, renamed, run_line, shown, RETRY_ONCE};
 
 /// A title that needs step 10 when the engine has no worker beside it (design part 10.7; T5-R8). Def: T5-15.
 /// Use: T5-15.
@@ -82,7 +82,8 @@ struct Summary {
 /// Step 10's extraction and packet lists for one title (design part 10.2 steps 1 and 2; T5-R56). The subtitle copy and
 /// each packet listing run under `ceiling` (`pass_ceiling`, T35-R11, FM-R14). A listing that does not hold as many
 /// packets as the copy wrote fails the title: `ffprobe` can end with 0 after a read error and say nothing (FM-R9).
-/// Where FFmpeg itself says that no track has a packet, each listing is an empty one and `ffprobe` is not run.
+/// Where FFmpeg itself says that no track has a packet, each listing is an empty one and `ffprobe` is not run. A track
+/// of which MakeMKV wrote packets and FFmpeg read none fails the title before that (`lost_tracks`, FM-R36).
 /// Def: T5-14. Use: T5-14, T5-18. Changed: FM-12.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract(
@@ -203,7 +204,12 @@ fn extract_into(
     let report = with_suffix(&out, ".stderr");
     let said = fs::read(&report).map_err(|error| UnitError::Failed(shown(&report, error)))?;
     let said = String::from_utf8_lossy(&said);
-    let written = copy_counts(&said).written;
+    let counts = copy_counts(&said);
+    // Before anything is listed: a listing of such a track would call it an empty one.
+    if let Some(lacks) = lost_tracks(&tracks, &counts) {
+        return Err(UnitError::Failed(lacks + RETRY_ONCE));
+    }
+    let written = counts.written;
     let nothing = no_packet_was_there(&said, &ids);
     if nothing {
         let tracks = tracks.len();
@@ -284,6 +290,19 @@ fn no_packet_was_there(said: &str, ids: &[i64]) -> bool {
         none(u32::try_from(*id).ok().and_then(|id| counts.read.get(&id))) && none(counts.written.get(&new))
     };
     !met_a_hole(said) && (0..).zip(ids).all(of_track)
+}
+
+/// The sentence about the subtitle tracks `tracks` of the rip that it has lost, by the counts of their copy's report:
+/// MakeMKV's tags say more than 0 packets of the track, and FFmpeg read none (FM-R36). None when no track is such a
+/// one; a track without MakeMKV's number never is. Def: FM-R36. Use: `extract_into`.
+fn lost_tracks(tracks: &[&MkvTrack], counts: &CopyCounts) -> Option<String> {
+    let lost = tracks.iter().enumerate().filter_map(|(n, track)| {
+        let wrote = makemkv_count(track).packets.filter(|wrote| *wrote > 0)?;
+        let read = counts.read.get(&u32::try_from(track.id).ok()?)?.packets;
+        (read == 0).then(|| format!("subtitle stream s:{n}: MakeMKV wrote {wrote} packets, ffmpeg could read 0"))
+    });
+    let lost: Vec<String> = lost.collect();
+    (!lost.is_empty()).then(|| format!("the rip lacks {}", lost.join("; ")))
 }
 
 /// The packet listing `path` of the job folder.
@@ -605,6 +624,33 @@ mod tests {
         assert!(!no_packet_was_there(&format!("{hole}{nothing}"), &ids));
         assert!(!no_packet_was_there(&nothing, &[4, 7, 8]), "a track that the report does not name");
         assert!(!no_packet_was_there(&nothing, &[4, 8]), "another track");
+    }
+
+    /// FM-R36: each track by itself is held against MakeMKV's number, and the sentence names all that are lost.
+    #[test]
+    fn a_track_that_makemkv_wrote_and_ffmpeg_could_not_read_is_lost() {
+        let track = |id: i64, tag: Option<&str>| -> MkvTrack {
+            let properties = tag.map_or(json!({}), |number| json!({"tag_number_of_frames": number}));
+            let track = json!({"id": id, "type": "subtitles", "codec": "HDMV PGS", "properties": properties});
+            serde_json::from_value(track).unwrap()
+        };
+        let said = |tags: [Option<&str>; 3], read: [u64; 3]| {
+            let tracks = [track(3, tags[0]), track(4, tags[1]), track(9, tags[2])];
+            let count = |packets: u64| TrackCount { packets, bytes: packets * 10 };
+            let read = [3, 4, 9].into_iter().zip(read.map(count)).collect();
+            lost_tracks(&tracks.iter().collect::<Vec<_>>(), &CopyCounts { read, ..CopyCounts::default() })
+        };
+        let all = "the rip lacks subtitle stream s:0: MakeMKV wrote 1200 packets, ffmpeg could read 0; \
+            subtitle stream s:2: MakeMKV wrote 40 packets, ffmpeg could read 0";
+        assert_eq!(said([Some("1200"), Some("0"), Some("40")], [0, 0, 0]).as_deref(), Some(all));
+        assert_eq!(said([Some("1200"), None, Some("40")], [0, 5, 0]).as_deref(), Some(all));
+        let one = "the rip lacks subtitle stream s:1: MakeMKV wrote 7 packets, ffmpeg could read 0";
+        assert_eq!(said([Some("9"), Some("7"), Some("9")], [9, 0, 9]).as_deref(), Some(one));
+        // Empty from the start, not told by MakeMKV, not a number, and only fewer.
+        assert_eq!(said([Some("0"), None, Some("many")], [0, 0, 0]), None);
+        assert_eq!(said([Some("9"), Some("9"), Some("9")], [9, 8, 1]), None);
+        // A track that the report does not name is not one that FFmpeg read nothing of.
+        assert_eq!(lost_tracks(&[&track(3, Some("9"))], &CopyCounts::default()), None);
     }
 
     /// T5-R10, T5-R58: the cap is spec 14's fixed value; only the harness's override replaces it.

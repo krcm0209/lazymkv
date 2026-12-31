@@ -1388,6 +1388,9 @@ fn a_missing_worker_fails_the_decision_with_ocr_missing() {
 }
 
 const TWO_SUBS: &str = "movie-direct-two-subs";
+/// What stands behind the sentence of a rip that lacks something, or is in another way not as MakeMKV wrote it.
+const RETRY_ONCE: &str =
+    ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be ripped again";
 
 /// Inserts movie-direct and waits until its Decide, or the step before it, fed DecisionDone or DecisionFailed; until
 /// Task 15 a title that needs step 10 fails there with S32's sentence.
@@ -1544,47 +1547,128 @@ fn a_listing_shorter_than_the_copy_decides_nothing() {
     }
 }
 
-/// Makes the subtitle copy's report say that both of its tracks have no packet, in the rip and in the new file, and
-/// `ffprobe` refuse to list a track, as it does with a file in which no track has one ("End of file").
-fn copy_nothing(h: &Harness) {
+/// The subtitle track `n` of `TWO_SUBS` has no packet: the subtitle copy's report says so, of the rip and of the new
+/// file, `ffprobe` lists none, and the worker has nothing to read.
+fn copy_none_of(h: &Harness, n: usize) {
     let path = h.tools().join("evidence-report.txt");
-    let report = fs::read_to_string(&path).unwrap();
-    assert_eq!(report.matches("3 packets").count(), 4);
-    fs::write(&path, report.replace("3 packets", "0 packets").replace("(12000 bytes)", "(0 bytes)")).unwrap();
-    for stream in ["s:0", "s:1"] {
+    let mut report = fs::read_to_string(&path).unwrap();
+    for (stream, done) in [(n + 2, "read"), (n, "muxed")] {
+        let full = format!("#0:{stream} (subtitle): 3 packets {done} (12000 bytes)");
+        assert_eq!(report.matches(&full).count(), 1, "{full}: {report}");
+        report = report.replace(&full, &format!("#0:{stream} (subtitle): 0 packets {done} (0 bytes)"));
+    }
+    fs::write(&path, report).unwrap();
+    fs::write(h.tools().join(format!("packets-s{n}.json")), r#"{"packets": []}"#).unwrap();
+    fs::write(h.tools().join(format!("records-s{n}.txt")), "").unwrap();
+    let path = h.tools().join(format!("run-s{n}.json"));
+    let mut run = json_of(&path);
+    for number in ["events", "distinct", "rows"] {
+        run[number] = json!(0);
+    }
+    fs::write(&path, run.to_string()).unwrap();
+}
+
+/// `copy_none_of` for both tracks, with `ffprobe` refusing to list one, as it does with a file in which no track has a
+/// packet ("End of file").
+fn copy_nothing(h: &Harness) {
+    for (n, stream) in ["s:0", "s:1"].into_iter().enumerate() {
+        copy_none_of(h, n);
         common::change_answer(h, "ffprobe.json", &["-select_streams", stream], |answer| {
             answer["exit_code"] = json!(1);
         });
     }
 }
 
-/// A title whose subtitle tracks are all empty. FFmpeg says so and writes a file without a block, which `ffprobe` would
-/// refuse. So nothing is listed, and the film goes on as with one empty track beside a full one.
+/// Gives the two subtitle tracks of the rip these numbers of MakeMKV's; None leaves a track without one.
+fn makemkv_wrote(h: &Harness, packets: [Option<u64>; 2]) {
+    let mut rip = common::ident_of(&h.tools().join(common::RAW_HEADER));
+    let tracks = rip["tracks"].as_array_mut().unwrap().iter_mut().filter(|track| track["type"] == "subtitles");
+    for (track, packets) in tracks.zip(packets) {
+        if let Some(packets) = packets {
+            track["properties"]["tag_number_of_frames"] = json!(packets.to_string());
+        }
+    }
+    common::write_header(h, common::RAW_HEADER, &rip);
+}
+
+fn is_decided(h: &Harness, id: &str) -> bool {
+    events(h, id).iter().any(|event| matches!(event, Event::DecisionDone { .. }))
+}
+
+/// A title whose subtitle tracks are all empty, by MakeMKV's numbers too or without them. FFmpeg says so and writes a
+/// file without a block, which `ffprobe` would refuse. So nothing is listed, and the film goes on as with one empty
+/// track beside a full one.
 #[test]
 fn subtitle_tracks_that_are_all_empty_are_not_listed() {
-    let h = harness(&[TWO_SUBS], json!({}));
-    copy_nothing(&h);
-    for n in 0..2 {
-        fs::write(h.tools().join(format!("records-s{n}.txt")), "").unwrap();
-        let path = h.tools().join(format!("run-s{n}.json"));
-        let mut run = json_of(&path);
-        for number in ["events", "distinct", "rows"] {
-            run[number] = json!(0);
+    for numbers in [[None, None], [Some(0), Some(0)], [None, Some(0)]] {
+        let h = harness(&[TWO_SUBS], json!({}));
+        copy_nothing(&h);
+        makemkv_wrote(&h, numbers);
+        let id = until_decided(&h);
+        assert!(is_decided(&h, &id), "{numbers:?}: {:?}", h.record(&id).message);
+        assert!(spawns_with(&h, "-select_streams").is_empty(), "ffprobe was asked for a listing");
+        let dir = h.job_dir(&id).join(KEY);
+        for n in 0..2 {
+            assert_eq!(json_of(&dir.join("subs").join(format!("sub-{n}.packets.json"))), json!({"packets": []}));
         }
-        fs::write(&path, run.to_string()).unwrap();
+        assert_eq!(json_of(&dir.join("subs").join("index.json")).as_array().unwrap().len(), 2);
+        assert_eq!(json_of(&dir.join("probe-summary.json"))["ok"], json!(true));
+        let line = format!("{KEY}: ffmpeg found no packet in the 2 subtitle tracks, so there is nothing to list");
+        assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
     }
-    let id = until_decided(&h);
-    let decided = |event: &Event| matches!(event, Event::DecisionDone { .. });
-    assert!(events(&h, &id).iter().any(decided), "{:?}", h.record(&id).message);
-    assert!(spawns_with(&h, "-select_streams").is_empty(), "ffprobe was asked for a listing");
-    let dir = h.job_dir(&id).join(KEY);
-    for n in 0..2 {
-        assert_eq!(json_of(&dir.join("subs").join(format!("sub-{n}.packets.json"))), json!({"packets": []}));
+}
+
+/// One empty track beside a full one goes on as such when MakeMKV counted no packet of it either, or gave no number.
+#[test]
+fn an_empty_subtitle_track_beside_a_full_one_is_an_empty_one() {
+    for numbers in [[None, None], [Some(3), Some(0)], [Some(3), None]] {
+        let h = harness(&[TWO_SUBS], json!({}));
+        copy_none_of(&h, 1);
+        makemkv_wrote(&h, numbers);
+        let id = until_decided(&h);
+        assert!(is_decided(&h, &id), "{numbers:?}: {:?}", h.record(&id).message);
+        assert_eq!(spawns_with(&h, "-select_streams").len(), 2);
     }
-    assert_eq!(json_of(&dir.join("subs").join("index.json")).as_array().unwrap().len(), 2);
-    assert_eq!(json_of(&dir.join("probe-summary.json"))["ok"], json!(true));
-    let line = format!("{KEY}: ffmpeg found no packet in the 2 subtitle tracks, so there is nothing to list");
-    assert_eq!(job_log(&h, &id).matches(&line).count(), 1, "{}", job_log(&h, &id));
+}
+
+/// FM-R36: a track of which MakeMKV wrote packets and FFmpeg read none is one that the rip has lost, and no empty one,
+/// also beside a full one. The title fails before anything is listed or decided. The share may have cut the read
+/// short, so a Retry can mend it.
+#[test]
+fn a_subtitle_track_that_the_rip_has_lost_fails_the_title() {
+    let lacks = |n: usize, wrote: u64| {
+        format!("subtitle stream s:{n}: MakeMKV wrote {wrote} packets, ffmpeg could read 0")
+    };
+    for (lost, numbers, told) in [
+        (vec![0, 1], [Some(1200), Some(40)], format!("{}; {}", lacks(0, 1200), lacks(1, 40))),
+        // The one without a number may be empty. The other is lost.
+        (vec![0, 1], [None, Some(40)], lacks(1, 40)),
+        (vec![1], [Some(3), Some(3)], lacks(1, 3)),
+        (vec![0], [Some(1200), Some(3)], lacks(0, 1200)),
+    ] {
+        let h = harness(&[TWO_SUBS], json!({}));
+        makemkv_wrote(&h, numbers);
+        let names = |n: &usize| [format!("packets-s{n}.json"), format!("records-s{n}.txt"), format!("run-s{n}.json")];
+        let names = lost.iter().flat_map(names).chain(["evidence-report.txt", "ffprobe.json"].map(String::from));
+        let whole: Vec<_> = names.map(|name| h.tools().join(name)).map(|f| (fs::read(&f).unwrap(), f)).collect();
+        if lost.len() == 2 { copy_nothing(&h) } else { copy_none_of(&h, lost[0]) }
+        let id = until_decided(&h);
+        let record = h.record(&id);
+        let failed = State::Failed { class: FailureClass::Unknown, from: Box::new(State::Inspecting) };
+        assert_eq!(record.state, failed, "{numbers:?}, lost {lost:?}");
+        assert_eq!(record.message, Some(format!("the rip lacks {told}{RETRY_ONCE}")));
+        assert!(spawns_with(&h, "-select_streams").is_empty(), "ffprobe was asked for a listing");
+        assert!(!is_decided(&h, &id) && !h.job_dir(&id).join(KEY).join("subs").join("index.json").exists());
+        assert!(files_under(h.library()).is_empty());
+
+        for (bytes, file) in whole {
+            fs::write(file, bytes).unwrap();
+        }
+        let mut c = Client::open(&h);
+        c.snapshot();
+        c.ok("retry", json!({"job": id}));
+        h.wait("the decision", |h| is_decided(h, &id));
+    }
 }
 
 /// Only FFmpeg's own word makes a track an empty one. Where it met a place in the rip that it could not read, the
@@ -4821,9 +4905,6 @@ mod copy_check {
     use super::*;
 
     const DIFFERS: &str = "the finished file differs from the rip: ";
-    /// What stands behind the sentence of a rip that is not as MakeMKV wrote it.
-    const RETRY_ONCE: &str =
-        ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be ripped again";
     /// What `ffmpeg` says of bytes in the rip that it cannot read. It goes on behind them and ends with 0.
     const HOLE: &str =
         "[matroska,webm @ 0x1] [error] 0x00 at pos 123456 (0x1e240) invalid as first byte of an EBML number\n";

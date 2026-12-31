@@ -934,6 +934,12 @@ enum CopyFault {
     Cancelled,
 }
 
+/// What stands behind the sentence of a rip of which FFmpeg read another number of packets than MakeMKV wrote, in the
+/// message of a job that has failed (FM-R35, FM-R36): the share can have cut the read short, so one Retry is worth it.
+/// Def: FM-R36. Use: FM-13, FM-12.
+pub(crate) const RETRY_ONCE: &str =
+    ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be ripped again";
+
 /// A driver's sentence about `file` with `the rip` or `the finished file` in the place of the file's name, since the
 /// rip's may hold the disc's. Def: FM-13. Use: FM-13.
 pub(crate) fn renamed(message: &str, file: &Path, side: Side) -> String {
@@ -4981,10 +4987,7 @@ impl Step<'_> {
                     CopyFault::RipHasHole(message) => {
                         message.push_str(": Retry copies the same rip and fails the same way");
                     }
-                    CopyFault::RipMiscounted(message) => message.push_str(
-                        ". Retry copies the same rip once more: if the numbers stay the same, the disc has to be \
-                         ripped again",
-                    ),
+                    CopyFault::RipMiscounted(message) => message.push_str(RETRY_ONCE),
                     _ => {}
                 }
                 if let Some(said) = fault.sentence() {
