@@ -57,8 +57,10 @@ that never began.
 up". The status page has the line of thanks above its cards, with the button for the next disc. The button "Choose a
 folder for movies" does nothing yet: the set-up has no page to open.
 
-**What nobody sees yet.** "Answer" on the status page still opens the text window (`lazymkvctl review`), and nothing
-else opens the page.
+**The way to the page.** "Answer" on the status page, "Answer the next one" beside the line of thanks, and a click on a
+message about a disc all lead the same way, that of `Event::OpenReview`. The page opens for a movie that asks something
+at that moment. A show keeps the text window (`lazymkvctl review`), and a disc that asks nothing leads to the status
+page. For a message the window comes first, and only then the page.
 
 **What a user sees already.** One sentence of the status page: before a copy is deleted it says "1 older file that
 lazymkv moved aside is deleted too." where replaced files are kept for 0 days. Before, it said that the file stays for
@@ -185,7 +187,7 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 
 - **RP-E31.** A window that closes hides the page about a disc and the line of thanks. (Up to RP-E56 any press on the
   status page took that line away.)
-- **RP-E32.** The text window opens for a show by the function that "Answer" uses. Only what has the form of a job ID
+- **RP-E32.** The text window opens for a show by one function, whatever led there. Only what has the form of a job ID
   gets into a command line.
 
 **The last page and the names**
@@ -253,7 +255,7 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   the unfinished copies, so normally that one file is all there is in it, and a mark would add little. What was tried is
   below.
 - **RP-E53.** While the engine is away, a disc's page that the app had opens as it was left. Any other disc leads to
-  the status page.
+  the status page. An engine that says that it stops is away too.
 - **RP-E54.** The word that a page is shown counts only while the window still shows that page. Else the late word of
   the status page would close a page that a message has just opened. Where there is no window for the page about a disc,
   the session is told that the status page is shown.
@@ -263,10 +265,24 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   takes its place. No press on the status page takes it away, or the cards would jump up by about 100 pixels under the
   mouse. Its own button leads to another page, and the line goes with that. This changes RP-R17 and RP-E31. Added on
   2026-12-31: the line also goes when its own disc asks again, as where the answers could not be saved. "lazymkv goes on
-  with …" is not true then. It does not come back when that question is answered elsewhere.
+  with …" is not true then. It does not come back when that question is answered elsewhere. If the next disc is a show,
+  its button opens the text window, and the line stays.
 - **RP-E57.** "Copied" is said only after the app has read the same text back from the clipboard. Otherwise nothing is
   said, and there is no sentence for it. A second press takes the old "Copied" away first. The word has the number of
   its page, so a late one never lands on another page.
+- **RP-E58.** A disc that looks like a show's is looked at first: the status page stays, its button says "One moment…",
+  and the page or the text window opens once the document is there. What the engine tells of a job does not say for sure
+  what the disc is, and only the document does. A disc looks like a show's when the engine names its episodes or could
+  not map them. That can be wrong in both ways. A movie that was taken for a show gets its page a moment later. A show
+  that does not look like one has the page with "One moment" until the text window opens. If the document does not come,
+  the page opens and says why, with "Try again". Whoever goes on to another page or another disc meanwhile, or closes
+  the window, gets nothing opened, and neither does anybody after the connection was lost.
+- **RP-E59.** "Answer" or a message about the disc whose page is open changes nothing on it: the question, a second
+  question, what was typed, the focus and the place all stay.
+- **RP-E60.** What counts for a message is whether its disc asks something at the moment of the click, whatever the
+  message said. A disc that asks nothing leads to what the status page has of it, as before this page was there.
+- **RP-E61.** The two seconds of SP-E70 hold for what opens a text window, and count from the moment in which it opens.
+  The page about a movie can be opened again at once.
 
 ### Sentences that differ from the plan
 
@@ -399,7 +415,7 @@ the real disc.
 | `Session::review(clock)` | the page as it is now; none while none is open |
 | `Session::status(…).banner` | the line at the top of the status page, and the next disc |
 | `NextDisc::label`, `NextDisc::press` | that button's text, and its press, which goes in as `Event::Pressed` |
-| `Event::OpenReview(job)` | opens a disc's page, or the status page for a disc that the app does not know |
+| `Event::OpenReview(job)` | the one way to a disc's questions; the window has to be there before it (RP-E54) |
 | `Event::Review(Did)` | a press or a text with the page's number, what became of a start, or that a copy is there |
 | `Event::PageShown(Page)` | the window shows this page now; it may come twice |
 | `Command::ShowPage(Page)` | show this page; it comes before the request that belongs to it |
@@ -413,7 +429,6 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 
 **What is to be done**
 
-- "Answer", and a click on a message about a disc that asks, lead to `Event::OpenReview`.
 - The page, the last page, the second question and the line at the top of the status page are drawn. The sample
   `thanks_for_the_answers` has that line with a next disc.
 - A button of this page takes only the first click of a series and no held key, as SP-E70 has it for "Answer". The page
@@ -421,7 +436,6 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 - The focus and the scrolling follow RP-R14 and RP-R15. For both the window compares the place, not the page's number:
   the number is a new one also where only a sentence of the page is new.
 - `review::samples` is there for tests of `app-model` only. The pictures need it too.
-- The text window for a show opens once, also after a double click.
 - A field, a list of answers and a list of steps are shared with the set-up. Whichever comes first builds them.
 - The button "Choose a folder for movies" leads to the set-up's folder step once that page is there.
 - One real disc is answered with Narrator on. It is asked for by name. With it comes a look at whether Explorer's
