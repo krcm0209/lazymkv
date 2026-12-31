@@ -1312,7 +1312,10 @@ For the user:
 - `MakeMKV is still running from before, so I cannot start it again. If it does not end within a few minutes, restart
   the ripping PC. I go on by myself after that.`
 - `The network storage holds on to an old file of this disc, so I cannot delete it. I try again by myself. If that does
-  not help within a few minutes, restart the storage.` That a restart of the storage helps is an assumption.
+  not help within a few minutes, restart the storage.` That a restart of the storage helps is an assumption. What did
+  help, on 2026-12-31: the file was deleted in the storage's own web page. The hung deletion on the ripping PC then
+  returned, and MakeMKV started by itself 14 seconds later, without a restart of anything. The sentence could name that
+  first; the owner decides.
 
 They are on the owner's page too (`docs/phase5/app-status-words.md`).
 
