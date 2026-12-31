@@ -452,13 +452,16 @@ fn a_cancel_during_a_role_fails_the_run_after_the_wait_and_the_clean_up() {
     let started = Instant::now();
     let (end, lines) = d.run_with(&d.commands(), cancel, None);
     watcher.join().unwrap();
+    // The watcher cancels after the first command whatever came of it, and a session that did not start leaves no log.
+    let output = fs::read_to_string(d.run.join("explorer/output.txt")).unwrap_or_default();
+    assert!(output.contains("CMD 1 exit=0\n"), "the first session did not run: {lines:?}\n{output}");
     assert_eq!(outcome(&end), (false, "explore", "cancelled"), "{lines:?}");
     assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
     let record = d.record();
     assert_eq!(record["roles"]["explorer"]["stopped"], "cancel");
     assert_eq!((record["status"].as_str(), record["reason"].as_str()), (Some("failed"), Some("cancelled")));
     assert_eq!(record["sessions_removed"].as_bool(), Some(true));
-    assert!(d.run.join("sessions/explorer-1/e001/log.txt").is_file());
+    assert!(d.run.join("sessions/explorer-1/e001/log.txt").is_file(), "{output}");
     assert!(!d.job().exists());
     assert!(!d.run.join("explorer/cmd").join(command_file_name()).exists());
 }
