@@ -525,31 +525,33 @@ A new branch from a main that holds pull request 2.
 
 ### Task 16: The tests' machines
 
-**Files:** Modify `.github/workflows/{ci,ffmpeg}.yml`, `CONTRIBUTING.md`, `docs/ci.md`.
+**Files:** Modify `.github/workflows/{ci,ffmpeg}.yml`.
 
-- [ ] **Step 0:** `copied_bytes`, `cut_short` and `run_kept` are public for tests alone by then: make them narrower.
-- [ ] **Step 1:** Take out the three installs of MKVToolNix, `LAZYMKV_TEST_MKVMERGE`, the step "Fetch mkvmerge …" and `archive.ps1` from the paths that start `ffmpeg.yml`. `grep -rni "mkvtoolnix\|mkvmerge" .github` gives nothing. Push: green on both systems, layer 2 with as many passed as after Task 14. Commit `ci: no MKVToolNix`.
+- [ ] **Step 1:** Take out MKVToolNix's part of the three installs in `ci.yml` (FFmpeg's stays), `LAZYMKV_TEST_MKVMERGE`, the smoke step "Fetch mkvmerge ..." of `ffmpeg.yml`, both steps "Use main's kept downloads" that then have nothing to do (`ci.yml`'s on Windows, `ffmpeg.yml`'s in the smoke job), and `archive.ps1` from the paths that start `ffmpeg.yml`. The comments of the headers and steps say what is so now; the runner's pin to `ubuntu-24.04` stays, with FFmpeg's package as its reason. `Get-Pinned` stays, `ci.yml` fetches FFmpeg with it.
+- [ ] **Step 2:** `grep -ni "mkvtoolnix\|mkvmerge" .github/workflows/ci.yml .github/workflows/ffmpeg.yml` gives nothing; `actionlint` passes. Push: green on both systems, layer 2 with 16 passed. Commit `ci: no MKVToolNix`.
 
 ### Task 17: The package
 
-**Files:** Modify `packaging/tools.json`, `packaging/release/{assemble,archive,smoke,tree}.ps1`, `{gate,gate-selftest,notes,notes-selftest}.sh`, `fixtures/*.json`, `.github/workflows/release.yml`, `scripts/engine-task.ps1` (its own list of the tree's files), `crates/fake-tools/tests/scripts.rs`, `crates/ctl/src/tests.rs`.
+**Files:** Modify `packaging/tools.json`, `packaging/release/{assemble,archive,smoke,tree}.ps1`, `{gate,gate-selftest}.sh`, `fixtures/*.json`, `packaging/{ffmpeg,menu-runtime}/inputs-digest.sh` (comments), `.github/workflows/release.yml`, `.github/actions/kept-downloads/action.yml`, `scripts/engine-task.ps1` (its own list of the tree's files), `crates/fake-tools/tests/scripts.rs`, `crates/ctl/src/tests.rs` (a comment).
 
-- [ ] **Step 1: Failing tests** in `scripts.rs`: the tree's list has no `resources\mkvmerge.exe` and no `licenses\mkvtoolnix-COPYING.txt`, 29 files in place of 31; the manifest has no `mkvtoolnix` key; the test of MR4-E6 (the lock on `library_sources`) goes with its rule.
-- [ ] **Step 2:** Take out: the `mkvtoolnix` block of the manifest and of each fixture; the fixture `no-library-sources.json` and `library_sources_listed`; `Get-Mkvmerge` and whatever in `archive.ps1` only it used; the source asset and its line in `SOURCES.txt`; `-Mkvmerge` and the tool's own version check in `smoke.ps1` (its self-test row went in Task 14); `resources\mkvmerge.exe` in `engine-task.ps1`. The counts in comments and checks follow.
-- [ ] **Step 3:** `bash packaging/release/gate-selftest.sh` and `bash packaging/release/notes-selftest.sh` on the Mac: PASS. `gate.sh status` names no lock about libraries. Push: the release workflow's dry run ends green, its zip is about 10.6 MB smaller, and its list of assets has no MKVToolNix. Commit `build: the release holds no MKVToolNix`.
+krcm0209/lazymkv#157 puts the desktop app into the release and changes six of these files. Main is merged into the branch after it, before this task is pushed.
+
+- [ ] **Step 1: Failing tests** in `scripts.rs`: the tree's list has no `resources\mkvmerge.exe` and no `licenses\mkvtoolnix-COPYING.txt`, 34 files in place of 36 (without krcm0209/lazymkv#157: 29 in place of 31), and `engine-task.ps1`'s list 13 in place of 14 (12 in place of 13); the manifest has no `mkvtoolnix` key; the test of MR4-E6 (the lock on `library_sources`) goes with its rule.
+- [ ] **Step 2:** Take out: the `mkvtoolnix` block of the manifest and of each fixture; the fixture `no-library-sources.json`, `library_sources_listed` and the cases about it in the gate's self-test; `Get-Mkvmerge`, `Select-TopEntry` and `Get-ArchiveEntries` in `archive.ps1`; in `assemble.ps1` the check MR4-E6, the COPYING file with what only it used, and the source asset with its line in `SOURCES.txt`; the name in `smoke.ps1`'s list of access rights; `resources\mkvmerge.exe` in `engine-task.ps1`; `.mkvtoolnix.library_sources` in the action `kept-downloads`. The counts in comments and checks follow.
+- [ ] **Step 3:** On the Mac: `gate-selftest.sh` prints `66 passed`, `notes-selftest.sh` and the action's own self-test pass, `gate.sh status` says three times `verified`. `grep -rni "mkvtoolnix\|mkvmerge" .github packaging scripts/engine-task.ps1` gives nothing. Push: the release workflow's dry run ends green, its zip is about 10.6 MB smaller, and it has nine assets and `SHA256SUMS`, none of MKVToolNix. Commit `build: the release holds no MKVToolNix`.
 
 ### Task 18: The documents
 
-**Files:** Modify `README.md`, `CONTRIBUTING.md`, `docs/privacy.md`, `docs/phase2/engine.md`, `docs/phase5/what-to-keep.md`, `docs/phase5/app-engine.md`, the two design specs (`2026-10-04-lazymkv-design.md`, `2026-10-21-phase-2-engine-design.md` parts 5.3, 5.7, 5.11, 11.1 to 11.5, 12.1), the report, the notes.
+**Files:** Modify `README.md`, `CONTRIBUTING.md`, `docs/ci.md`, `docs/privacy.md`, `corpus/README.md`, `docs/phase2/engine.md`, `docs/phase5/what-to-keep.md`, `docs/phase5/app-engine.md`, the two design specs (`2026-10-04-lazymkv-design.md`, `2026-10-21-phase-2-engine-design.md`: every place that says what is so now, not parts 5 and 11 alone), the report, the notes. After krcm0209/lazymkv#157, which changes six of them.
 
-- [ ] **Step 1:** Each place that says what lazymkv does *now* says FFmpeg. In the specs an amendment is marked as such with its date; the owner's answer of 2026-12-27 on the libraries' sources gets the line that it is no longer needed. The older spec's two sentences that the chapter count is exact (`2026-10-04-lazymkv-design.md`, the rip's check) get FM-R5's rule. Rulings and notes of finished work keep their words. `CHANGELOG.md` is left alone: only the pull request that raises the version writes it.
-- [ ] **Step 2:** `grep -rni "mkvmerge\|mkvtoolnix" README.md CONTRIBUTING.md docs/privacy.md` gives only what is said about old jobs. Commit `docs: FFmpeg does mkvmerge's work`.
+- [ ] **Step 1:** Each place that says what lazymkv does *now* says FFmpeg. In the specs an amendment is marked as such with its date; the owner's answer of 2026-12-27 on the libraries' sources gets the line that it is no longer needed. The older spec's two sentences that the chapter count is exact (the rip's check) get FM-R5's rule. Rulings and notes of finished work keep their words. `CHANGELOG.md` is left alone: only the pull request that raises the version writes it.
+- [ ] **Step 2:** `grep -rni "mkvmerge\|mkvtoolnix" README.md CONTRIBUTING.md docs/privacy.md docs/ci.md corpus/README.md` gives only what is said about old jobs. Commit `docs: FFmpeg does mkvmerge's work`.
 
 ### Task 19: One disc, start to finish
 
 Needs the owner's yes by name: the package on the mini PC, one disc, and the engine's restart.
 
-- [ ] **Step 1:** Install the dry run's package as the last one was installed (stop the engine first; `ffmpeg.exe` and `ffprobe.exe` must be the new ones). `lazymkvctl selftest`: every line good, no `mkvmerge` line.
+- [ ] **Step 1:** Install the dry run's package as the last one was installed, with the `engine-task.ps1` of the same commit: an older one refuses a package without `resources\mkvmerge.exe` (stop the engine first; `ffmpeg.exe` and `ffprobe.exe` must be the new ones). `lazymkvctl selftest`: every line good, no `mkvmerge` line.
 - [ ] **Step 2:** One disc of the owner's choice goes through by itself and is filed. Note the times of the copy and of the check. The owner plays the file.
 - [ ] **Step 3:** A review of the whole branch. Ask for the merge. After it: tell the session of krcm0209/lazymkv#116 that it is not needed, and ask the owner whether to close it.
 
