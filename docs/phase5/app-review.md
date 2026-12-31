@@ -239,9 +239,13 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
   other folder and says nothing. Only the answer "not found" stops it, and the page then says "lazymkv could not open
   the file." Any other error lets Explorer try, since the user can have a login to the share that the app lacks. This
   changes RP-R21, and it holds for the folder too. A server that is off counts as "not found".
-- **RP-E50.** A second press of the same button starts nothing while the first is on its way, nor in the two seconds
-  after Windows took it. Else a slow share would bring two players. What did not go can be tried again at once, and Play
-  at another track is another press. The line with the path stays through all of it.
+- **RP-E50.** A second press of the same button starts nothing while the first is on its way, nor for at least two
+  seconds after Windows took it. Else a slow share would bring two players. What did not go can be tried again at once,
+  and Play at another track is another press. The line with the path stays through all of it. Windows can hold the look
+  at a file on a share that is gone for minutes, so a start without an answer counts for 60 seconds only. Then a press
+  starts it anew, and what becomes of the first one is not said any more. If the share comes back after that, both can
+  still open. Each start has a number, which its answer brings back, so Play and the folder of one track never take each
+  other's.
 - **RP-E51.** Under a pressed Play the page always says "If Windows asks which app to use, choose your video player."
   Windows asks where no program is set for `.mkv`, and the app does not look whether one is.
 - **RP-E52.** "Show it in its folder" stays as it is, though Explorer does not mark the file in a folder that it shows

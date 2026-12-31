@@ -6,9 +6,13 @@ use std::mem::{discriminant, Discriminant};
 
 use crate::review::Wants;
 
-/// In how many seconds after Windows took it the same button starts the same thing once. Nothing tells when a player
-/// is on the screen.
+/// The same button starts the same thing once until so many seconds after Windows took it, and up to one second more,
+/// since the times are whole seconds. Nothing tells when a player is on the screen.
 const STARTS_ONCE_IN_S: u64 = 2;
+
+/// So many seconds a start counts that has no answer. Windows can hold the look at a file on a share that is gone for
+/// minutes, and nobody would know why the button does nothing.
+const WAITS_FOR_S: u64 = 60;
 
 /// What was started and is not on the screen for sure.
 #[derive(Default)]
@@ -18,6 +22,7 @@ pub(crate) struct Starts(Vec<Start>);
 struct Start {
     id: u64,
     button: Button,
+    asked: u64,
     /// When Windows took it. None before that: a share that sleeps takes up to half a minute to say whether the file is
     /// there.
     went: Option<u64>,
@@ -33,22 +38,24 @@ impl Starts {
             return true;
         };
         // The difference and not the order: the PC's clock can be set back.
-        self.0.retain(|start| start.went.is_none_or(|went| now_unix.abs_diff(went) < STARTS_ONCE_IN_S));
+        self.0.retain(|start| start.went.is_none_or(|went| now_unix.abs_diff(went) <= STARTS_ONCE_IN_S));
         let button = (discriminant(wants), job.clone(), field.clone(), path.clone());
-        let is_new = self.0.iter().all(|start| start.button != button);
-        if is_new {
-            self.0.push(Start { id: *id, button, went: None });
+        if let Some(place) = self.0.iter().position(|start| start.button == button) {
+            let start = &self.0[place];
+            if start.went.is_some() || now_unix.abs_diff(start.asked) < WAITS_FOR_S {
+                return false;
+            }
+            // The new one takes its place, and its own answer counts for nothing from here on.
+            self.0.remove(place);
         }
-        is_new
+        self.0.push(Start { id: *id, button, asked: now_unix, went: None });
+        true
     }
 
     /// The start `id` has its answer: Windows took it, or `went` is false. Then the next press tries again at once.
-    /// Where a player and a folder are on their way from one place, it is for the one that was asked for first.
+    /// False for one that another start has taken the place of: that one's answer is what the page waits for.
     pub fn ended(&mut self, id: u64, went: bool, now_unix: u64) -> bool {
-        let Some(place) = self.0.iter().position(|start| start.id == id) else { return true };
-        let (_, job, field, _) = &self.0[place].button;
-        let is_from_there = |start: &Start| start.went.is_none() && (&start.button.1, &start.button.2) == (job, field);
-        let Some(place) = self.0.iter().position(is_from_there) else { return true };
+        let Some(place) = self.0.iter().position(|start| start.id == id) else { return false };
         if went {
             self.0[place].went = Some(now_unix);
         } else {
