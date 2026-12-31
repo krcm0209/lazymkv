@@ -64,7 +64,8 @@ helper fails too.
 
 ## The new sentences
 
-The owner reads these before the merge. The sentences of the page itself come with 4b.
+The owner accepted these on 2026-12-31. One that changes after the sitting goes to the owner again. The sentences of
+the page itself come with 4b.
 
 | Where | Text |
 |---|---|
@@ -95,7 +96,7 @@ For a share's login `store-secret` asks as `share-login` does. What `share-login
 
 ## Rulings made while it was built
 
-The owner has not ruled on these.
+The owner accepted all 13 on 2026-12-31.
 
 | Ruling | What was decided, and why | If it is wrong |
 |---|---|---|
@@ -136,7 +137,7 @@ engine's own pipe, which now shares its making with this one, passed its tests a
 ## Before the merge
 
 1. The sitting, and what it changes in the table and the sentences above.
-2. The owner reads the new sentences.
+2. The owner reads the new sentences. Done on 2026-12-31, except for what the sitting changes.
 3. A look at the newest statement of Adoptium, whose Java the page on Java names. Its build systems were broken into on
    2026-12-24, and on 2026-12-30 it was still looking into it. It had found no changed release file.
 
