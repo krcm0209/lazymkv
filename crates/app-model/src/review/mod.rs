@@ -328,6 +328,8 @@ pub(crate) struct View<'a> {
     problems: &'a [(String, String)],
     /// The groups where Play was pressed, by their fields.
     played: &'a BTreeSet<String>,
+    /// Those of them where the last try to open the file, or its folder, failed.
+    not_opened: &'a BTreeSet<String>,
     /// The path that was just copied, after the field of the group where that was pressed.
     copied: Option<(&'a str, &'a str)>,
     /// The other tracks are folded open.
@@ -727,6 +729,6 @@ fn play(view: &View, title: &DocTitle, field: &str) -> Option<PlayLine> {
     };
     let copied = view.copied == Some((field, path.as_str()));
     let path = Some(path).filter(|_| view.played.contains(field));
-    let video = title.key.clone();
-    Some(PlayLine { video, label, place: None, copied: copied && path.is_some(), path, failed: false })
+    let (video, failed) = (title.key.clone(), view.not_opened.contains(field));
+    Some(PlayLine { video, label, place: None, copied: copied && path.is_some(), path, failed })
 }

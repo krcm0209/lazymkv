@@ -206,6 +206,7 @@ struct Talk {
     settled: Option<String>,
     problems: Vec<(String, String)>,
     played: BTreeSet<String>,
+    not_opened: BTreeSet<String>,
     copied: Option<Copied>,
     unfolded: bool,
     /// What a new document brought. It is said until the next press on a page that says it, whatever comes after it.
@@ -632,6 +633,7 @@ impl Talk {
             settled: None,
             problems: Vec::new(),
             played: BTreeSet::new(),
+            not_opened: BTreeSet::new(),
             copied: None,
             unfolded: false,
             news: None,

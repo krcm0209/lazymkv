@@ -42,6 +42,7 @@ impl Talk {
             typed: &self.typed,
             problems: &self.problems,
             played: &self.played,
+            not_opened: &self.not_opened,
             copied: self.copied.as_ref().filter(|it| it.is_there).map(|it| (it.field.as_str(), it.path.as_str())),
             unfolded: self.unfolded,
             reached: &self.reached,

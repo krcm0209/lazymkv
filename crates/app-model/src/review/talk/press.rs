@@ -332,12 +332,18 @@ impl Talk {
 
     /// What was said at `field` of the last try to open its file is not true any more.
     fn tries_to_open(&mut self, field: &str) {
+        self.not_opened.remove(field);
         self.problems.retain(|(at, sentence)| at != field || sentence != text::VIDEO_NOT_OPENED);
     }
 
     /// Whether Windows took the video that was to be played or shown in its folder.
     pub(super) fn opened(&mut self, field: &str, went: bool) {
-        if !went && self.has_group(field) {
+        if went {
+            return;
+        }
+        // An answer takes the sentence away, and the file is still not there.
+        self.not_opened.insert(field.to_string());
+        if self.has_group(field) {
             self.stands_at(field, text::VIDEO_NOT_OPENED.to_string());
         }
     }
