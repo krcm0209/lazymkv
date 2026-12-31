@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lazymkv_core::lookup::tmdb::TmdbIdentity;
 use lazymkv_core::review_doc::{shown_text, DocTitle, IdentityCandidate, ReviewDoc, IDENTITY_ID};
-use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, QuestionId, WHOLE_ID};
+use lazymkv_core::review_flow::{By, Choice, Does, Field, Flow, Missing, Question, WHOLE_ID};
 use lazymkv_core::review_words::{self, Said};
 use lazymkv_core::tracks::SubtitleRole;
 use lazymkv_platform::video_path;
@@ -36,6 +36,9 @@ use lazymkv_platform::video_path;
 use crate::status::{with_a_large_letter, PressedDisc, SignText};
 use crate::times::Clock;
 use crate::words::{self, filled, review as text};
+
+/// Which question a [`Step`] leads to.
+pub use lazymkv_core::review_flow::QuestionId;
 
 pub use last::{Block, Lacks, Last, Row, Sure};
 pub use talk::{Banner, Did, Ended, NextDisc, Reviews, Wants};

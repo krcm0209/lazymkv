@@ -1,22 +1,31 @@
-//! The parts that more than one page is put together from, in GPUI's test window: a text field, a list of answers and
-//! a list of steps. The parts hold nothing themselves, so a test holds what a page would, in `Held`. The test window
-//! sets text in a font of its own, 0.6 of its size wide for each letter, which is wider than the app's fonts are.
+//! The parts that the pages with questions are put together from, in GPUI's test window: a text field, a list of
+//! answers and a list of steps, which more than one page has, and the review page's own parts. The parts hold nothing
+//! themselves, so a test holds what a page would, in `Held`. The test window sets text in a font of its own, 0.6 of its
+//! size wide for each letter, which is wider than the app's fonts are.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::Value;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Div, ElementId, FocusHandle, Focusable as _, Hsla, IntoElement as _,
-    MouseButton, ParentElement as _, Pixels, Point, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, point, px, rems,
+    AnyElement, App, AppContext as _, Bounds, Div, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Pixels, Point, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rems,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
+use lazymkv_app_model::review::{
+    self, AnswerLine, Block, Folded, Group, Lacks, Last, PlayLine, Press, QuestionId, Row, TextLine,
+};
 use lazymkv_app_model::samples::samples;
-use lazymkv_ui::parts::{ButtonKind, ListedStep, Shown, answers, button, field, new_field, paragraph, step_list};
+use lazymkv_app_model::words::{filled, review as words};
+use lazymkv_ui::parts::{
+    Around, ButtonKind, ListedStep, Shown, answers, blocks, button, field, folded, group, new_field, paragraph,
+    play_line, step_list,
+};
 use lazymkv_ui::{MainPage, Skin};
 
 #[path = "support/theme.rs"]
@@ -27,19 +36,33 @@ mod window;
 use window::{Drawing, draw, heard, hsla, open, part, press, start};
 
 /// What a page holds for a list: which answers are chosen, what the list has told of so far, to which steps the user
-/// went, and what has the focus when an answer or a step has it.
+/// went, and what has the focus when an answer or a step has it. For the review page's own parts: what was pressed, and
+/// what has the focus when a control has it, by its part and what it does.
 #[derive(Default)]
 struct Held {
     chosen: RefCell<Vec<String>>,
     told: RefCell<Vec<(String, bool)>>,
     gone: RefCell<Vec<usize>>,
     focus: RefCell<BTreeMap<&'static str, FocusHandle>>,
+    pressed: RefCell<Vec<Press>>,
+    places: RefCell<Vec<(String, Press, FocusHandle)>>,
 }
 
 impl Held {
     /// The focus of the answer or the step that this stands for, the same one in each drawing.
     fn focus_of(&self, which: &'static str, cx: &mut App) -> FocusHandle {
         self.focus.borrow_mut().entry(which).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// The focus of the control that does `press` in this part, the same one in each drawing.
+    fn place(&self, part: &str, press: &Press, cx: &App) -> FocusHandle {
+        let mut places = self.places.borrow_mut();
+        if let Some((.., focus)) = places.iter().find(|(other, does, _)| other == part && does == press) {
+            return focus.clone();
+        }
+        let focus = cx.focus_handle();
+        places.push((part.to_owned(), press.clone(), focus.clone()));
+        focus
     }
 
     /// What the list told since the last time that this was asked.
@@ -721,9 +744,19 @@ enum Part {
     /// Answers of which several can be chosen.
     Several,
     Steps,
+    /// A group of the review page with everything that one can have.
+    Group,
+    /// A list of groups that is open.
+    Folded,
+    /// The end of the review page.
+    Blocks,
 }
 
-const PARTS: [Part; 4] = [Part::Field, Part::One, Part::Several, Part::Steps];
+const PARTS: [Part; 7] =
+    [Part::Field, Part::One, Part::Several, Part::Steps, Part::Group, Part::Folded, Part::Blocks];
+
+/// Those that only the review page has. All of their controls have the focus from it.
+const REVIEW_PARTS: [Part; 3] = [Part::Group, Part::Folded, Part::Blocks];
 
 /// One part in a window, and what the test holds for it. A press changes nothing in the part.
 fn open_part(cx: &mut TestAppContext, which: Part, size: (f32, f32), skin: Skin) -> (Rc<Held>, VisualTestContext) {
@@ -747,6 +780,17 @@ fn open_part(cx: &mut TestAppContext, which: Part, size: (f32, f32), skin: Skin)
                     ];
                     steps(1, &listed, &holds, now)
                 }
+                Part::Group => with_around(&holds, now, |around| {
+                    group(&everything(), Some(&state), around, presses(&holds))
+                }),
+                Part::Folded => with_around(&holds, now, |around| {
+                    let groups = vec![Group { text: None, problem: None, ..everything() }];
+                    let list = Folded { name: LONG_LIST.to_owned(), is_open: true, groups };
+                    folded(&list, around, presses(&holds))
+                }),
+                Part::Blocks => with_around(&holds, now, |around| {
+                    div().id("end").child(blocks(&the_end(), around, presses(&holds)))
+                }),
             };
             div().p(rems(SIDE / 16.0)).child(part).into_any_element()
         }
@@ -754,15 +798,33 @@ fn open_part(cx: &mut TestAppContext, which: Part, size: (f32, f32), skin: Skin)
     (held, cx)
 }
 
-/// The role of the part's controls, and how many of them there are.
-fn role_of(which: Part) -> (Role, usize) {
+/// The roles of the part's controls, and how many of them there are.
+fn roles_of(which: Part) -> (&'static [Role], usize) {
     match which {
-        Part::Field => (Role::TextInput, 1),
-        Part::One => (Role::RadioButton, 3),
-        Part::Several => (Role::CheckBox, 3),
+        Part::Field => (&[Role::TextInput], 1),
+        Part::One => (&[Role::RadioButton], 3),
+        Part::Several => (&[Role::CheckBox], 3),
         // The step that is shown now is no button.
-        Part::Steps => (Role::Button, 2),
+        Part::Steps => (&[Role::Button], 2),
+        // Play, "Copy" and "Show it in its folder", three answers, "Look it up" at two of them, and two usual names.
+        // The text field is left out, since it is `Part::Field`.
+        Part::Group => (&[Role::Button, Role::RadioButton], 10),
+        // The button that folds it, and the same but for the names.
+        Part::Folded => (&[Role::Button, Role::RadioButton], 9),
+        // "Change" at three rows, and the button at what is missing.
+        Part::Blocks => (&[Role::Button], 4),
     }
+}
+
+/// The part's controls, from the top to the bottom and from the left to the right.
+fn controls_of(cx: &mut VisualTestContext, which: Part) -> Vec<ElementSnapshot> {
+    let mut all: Vec<_> = roles_of(which).0.iter().flat_map(|role| controls(cx, *role)).collect();
+    let place = |control: &ElementSnapshot| {
+        let [left, top, ..] = edges(control.bounds());
+        (top, left)
+    };
+    all.sort_by(|one, other| place(one).partial_cmp(&place(other)).expect("places are numbers"));
+    all
 }
 
 /// The boxes of the part's controls, each with the place of its focus ring.
@@ -771,7 +833,7 @@ fn boxes(cx: &mut VisualTestContext, which: Part) -> Vec<Edges> {
         // The kit's field is only the line of text inside its box.
         return vec![edges(part(cx, "field-box"))];
     }
-    controls(cx, role_of(which).0).iter().map(|control| edges(control.bounds())).collect()
+    controls_of(cx, which).iter().map(|control| edges(control.bounds())).collect()
 }
 
 /// The page gives the last one the focus. What is above it grows with the text and moves it down, further than the
@@ -788,7 +850,7 @@ fn a_focused_answer_stays_in_view_when_the_text_grows(cx: &mut TestAppContext) {
             // The page goes there in the first one, and the second one shows it there.
             draw(&mut cx);
             draw(&mut cx);
-            let all = controls(&mut cx, role_of(which).0);
+            let all = controls_of(&mut cx, which);
             let has_focus = all.last().is_some_and(|control| control.focused() == Some(true));
             assert!(has_focus, "{which:?}, {text_percent}%: {all:?}");
             let [_, top, _, bottom] = edges(all[all.len() - 1].bounds());
@@ -800,6 +862,9 @@ fn a_focused_answer_stays_in_view_when_the_text_grows(cx: &mut TestAppContext) {
         assert!(first[1] < 0.0, "{which:?}: {first:?}");
     }
 }
+
+/// A window that is high enough for each of the parts, at 200% too.
+const HIGH: f32 = 5000.0;
 
 /// Made-up colors that nothing else has: the focus ring, and the ground under the mouse and of what is pressed.
 const RING: Rgb = Rgb(1, 2, 3);
@@ -829,9 +894,9 @@ fn keeps_the_rules(cx: &mut TestAppContext, which: Part, width: f32, text_percen
     (palette.ring, palette.hover, palette.pressed) = (RING, HOVER, PRESSED);
     // Only the field's box has a frame like this, and only under the mouse.
     let edge = palette.teal;
-    let (_, mut cx) = open_part(cx, which, (width, 2000.0), Skin::new(look, text_percent).with_mouse());
+    let (_, mut cx) = open_part(cx, which, (width, HIGH), Skin::new(look, text_percent).with_mouse());
     let controls = boxes(&mut cx, which);
-    assert_eq!(controls.len(), role_of(which).1, "{at}");
+    assert_eq!(controls.len(), roles_of(which).1, "{at}");
     for control in &controls {
         let [left, top, right, bottom] = *control;
         // The face of 44 px, with 3 px of ring and 3 px of room on each side. GPUI rounds each of these four to whole
@@ -887,17 +952,21 @@ fn has_only_the_colors_of_a_contrast_theme(cx: &mut TestAppContext, which: Part)
     let look = theme::contrast_look();
     let palette = look.palette;
     let its_own = [palette.black, palette.text, palette.teal, palette.hover, palette.ink, palette.disabled].map(hsla);
-    let (_, mut cx) = open_part(cx, which, (600.0, 900.0), Skin::new(look, 100).with_mouse());
+    let (_, mut cx) = open_part(cx, which, (600.0, HIGH), Skin::new(look, 100).with_mouse());
     let controls = boxes(&mut cx, which);
     // All of the part, so with the step that is no control. Its box has a ground of its own.
-    let ([left, top, ..], [.., right, bottom]) = (controls[0], controls[controls.len() - 1]);
-    let [letters, others] = colors(&mut cx, [left, top, right, bottom]);
+    let around = |one: Edges, other: Edges| {
+        [one[0].min(other[0]), one[1].min(other[1]), one[2].max(other[2]), one[3].max(other[3])]
+    };
+    let whole = controls.iter().copied().reduce(around).expect("a part has a control");
+    let [letters, others] = colors(&mut cx, whole);
     assert!(letters.iter().chain(&others).all(|color| its_own.contains(color)), "{letters:?}, {others:?}");
     assert_eq!(letters.contains(&hsla(palette.black)), which == Part::Steps, "{letters:?}");
     for control in controls {
         let [letters, others] = colors(&mut cx, control);
         assert_eq!(letters.is_empty(), which == Part::Field, "{which:?}");
-        assert!(!others.is_empty(), "{which:?}");
+        // A button that looks like a link has only letters, and so has the one that folds a list.
+        assert!(!others.is_empty() || REVIEW_PARTS.contains(&which), "{which:?}");
         assert!(letters.iter().chain(&others).all(|color| its_own.contains(color)), "{letters:?}, {others:?}");
         assert!(!others.contains(&hsla(palette.hover)) && !letters.contains(&hsla(palette.hover)), "{which:?}");
 
@@ -907,5 +976,640 @@ fn has_only_the_colors_of_a_contrast_theme(cx: &mut TestAppContext, which: Part)
         assert!(letters.iter().chain(&others).all(|color| its_own.contains(color)), "{letters:?}, {others:?}");
         assert!(letters.iter().all(|color| *color == hsla(palette.ink)), "{which:?}: {letters:?}");
         cx.update(|window, cx| window.pointer_move(point(px(1.0), px(1.0)), None, cx));
+    }
+}
+
+// ---- The review page's own parts ----
+
+/// Makes a part of the review page as that page does, which keeps what has the focus.
+fn with_around<T>(held: &Held, now: &Drawing, part: impl FnOnce(&Around) -> T) -> T {
+    let focus = |part: &str, press: &Press| held.place(part, press, &*now.cx);
+    part(&Around { in_view: now.in_view, skin: &now.skin, focus: &focus })
+}
+
+/// Takes down each press for the test.
+fn presses(held: &Rc<Held>) -> impl Fn(Press, &mut Window, &mut App) + Clone + use<> {
+    let held = held.clone();
+    move |press, _, _| held.pressed.borrow_mut().push(press)
+}
+
+/// A window with one part of the review page, made by `draws` from a value. The test can change that value, and the
+/// next drawing goes by it.
+fn open_shown<T: 'static>(
+    cx: &mut TestAppContext,
+    size: (f32, f32),
+    value: T,
+    draws: impl Fn(&T, &Around, &Rc<Held>) -> Stateful<Div> + 'static,
+) -> (Rc<Held>, Rc<RefCell<T>>, VisualTestContext) {
+    let (held, value) = (Rc::new(Held::default()), Rc::new(RefCell::new(value)));
+    let (holds, shows) = (held.clone(), value.clone());
+    let cx = open(cx, size, Skin::new(look(None), 100), |_, _| {
+        move |now: &mut Drawing| {
+            let part = with_around(&holds, now, |around| draws(&shows.borrow(), around, &holds));
+            div().p(rems(SIDE / 16.0)).child(part).into_any_element()
+        }
+    });
+    (held, value, cx)
+}
+
+/// The same with a group that has no text field.
+fn open_group(
+    cx: &mut TestAppContext,
+    size: (f32, f32),
+    asked: Group,
+) -> (Rc<Held>, Rc<RefCell<Group>>, VisualTestContext) {
+    open_shown(cx, size, asked, |asked, around, held| group(asked, None, around, presses(held)))
+}
+
+/// The same with the end of the page.
+fn open_end(cx: &mut TestAppContext, size: (f32, f32), end: Last) -> (Rc<Held>, Rc<RefCell<Last>>, VisualTestContext) {
+    open_shown(cx, size, end, |end, around, held| div().id("end").child(blocks(end, around, presses(held))))
+}
+
+const TRACK: &str = "Subtitle track 2, English";
+const KEEP: &str = "Keep it as the usual subtitles.";
+const LEAVE: &str = "Leave it out.";
+
+fn answer(word: &str, head: &str) -> AnswerLine {
+    AnswerLine {
+        word: word.to_owned(),
+        head: head.to_owned(),
+        more: None,
+        guess: false,
+        chosen: false,
+        look_up: None,
+        look_up_reads: None,
+    }
+}
+
+/// A track with two answers.
+fn track() -> Group {
+    let more = Some("It has what the actors say.".to_owned());
+    let usual = AnswerLine { more, guess: true, ..answer("usual", KEEP) };
+    Group {
+        field: "second".to_owned(),
+        head: Some("Second track".to_owned()),
+        name: TRACK.to_owned(),
+        about: vec!["English, 1,410 lines".to_owned()],
+        lines: Vec::new(),
+        play: None,
+        answers: vec![usual, answer("out", LEAVE)],
+        text: None,
+        problem: None,
+    }
+}
+
+const ADDRESSES: [&str; 2] = ["https://example.org/seven-quiet-kettles", "https://example.org/kettles"];
+const LOOK_UPS: [&str; 2] = ["Look up Seven Quiet Kettles, 1994, in your browser", "Look up Kettles in your browser"];
+
+/// The answer with the button that looks it up, the one at this place in [`ADDRESSES`].
+fn with_look_up(answer: AnswerLine, at: usize) -> AnswerLine {
+    AnswerLine { look_up: Some(ADDRESSES[at].to_owned()), look_up_reads: Some(LOOK_UPS[at].to_owned()), ..answer }
+}
+
+const VIDEO: &str = "the-video";
+
+fn play(path: Option<&str>) -> PlayLine {
+    PlayLine {
+        video: VIDEO.to_owned(),
+        label: words::PLAY_MOVIE.to_owned(),
+        place: Some(filled(words::PLACE_OF_SUBTITLES, &[("number", "2")])),
+        path: path.map(str::to_owned),
+        copied: false,
+    }
+}
+
+const NAMES: [&str; 2] = ["Extended Cut", "Director's Cut"];
+
+fn name_of_a_version() -> TextLine {
+    TextLine { label: LABEL, text: String::new(), usual: &NAMES }
+}
+
+const LONG_LIST: &str = "4 more subtitle tracks that lazymkv is sure about, and that you can look at";
+
+/// A group that has everything that one can have, with texts that need more than one line in the smallest window. The
+/// first answer is chosen.
+fn everything() -> Group {
+    let (_, head, below, _) = LONG_ANSWER;
+    let long = AnswerLine { more: below.map(str::to_owned), guess: true, chosen: true, ..answer("long", head) };
+    Group {
+        head: Some("The second one of the subtitle tracks".to_owned()),
+        about: vec![LONG_ABOUT.to_owned(), "English, 1,410 lines".to_owned()],
+        lines: vec!["Where are you going with that kettle at this time of the night?".to_owned(), ARABIC.to_owned()],
+        play: Some(PlayLine { copied: true, ..play(Some(r"C:\Videos\Seven Quiet Kettles\Seven Quiet Kettles.mkv")) }),
+        answers: vec![with_look_up(long, 0), answer("usual", KEEP), with_look_up(answer("out", LEAVE), 1)],
+        text: Some(name_of_a_version()),
+        problem: Some(LONG_PROBLEM.to_owned()),
+        ..track()
+    }
+}
+
+fn row(name: &'static str, text: &str, change: Option<QuestionId>) -> Row {
+    let change = change.map(review::Step::Question);
+    Row { name, text: vec![text.to_owned()], change, replaces: false, of: None }
+}
+
+/// The end of the page: a movie with five rows, of which three can be changed, and something is missing. Two rows have
+/// the same name and lead to the same question.
+fn the_end() -> Last {
+    let file = || Some(QuestionId::Collision(VIDEO.to_owned()));
+    let mut sound = row(words::ROW_SOUND, "English, for 8 speakers. It plays first.", None);
+    sound.text.push("French, for 6 speakers.".to_owned());
+    let rows = vec![
+        row(words::ROW_FOLDER, "Movies, Seven Quiet Kettles (1994)", None),
+        row(words::ROW_VERSION, "The movie. A video of 1 h 58 min is left out.", Some(QuestionId::Titles)),
+        sound,
+        Row { replaces: true, ..row(words::ROW_FILE, words::IS_REPLACED, file()) },
+        Row { of: Some(SHORT_ONE.to_owned()), ..row(words::ROW_FILE, "Both files are kept.", file()) },
+    ];
+    let under = "1994, 2 h 12 min".to_owned();
+    Last {
+        said: vec![words::GOES_TO_LIBRARY.to_owned()],
+        blocks: vec![Block { title: "Seven Quiet Kettles".to_owned(), under, rows }],
+        foot: vec![words::ANSWERS_REMEMBERED.to_owned()],
+        missing: Some(Lacks {
+            text: "Before that: say which folder the movie goes to.".to_owned(),
+            at: Some(review::Step::Question(QuestionId::Folder)),
+            folders: false,
+        }),
+    }
+}
+
+const SHORT_ONE: &str = "the short one";
+
+/// The names of what is in this part in this role, however deep, in a screen reader's order.
+fn names_in<'a>(heard: &'a Value, part: &'a Value, role: &str) -> Vec<&'a str> {
+    let children = part["children"].as_array().into_iter().flatten();
+    let children = children.map(|id| &heard[id.as_str().expect("an id")]);
+    let names = children.flat_map(|child| {
+        let aria = &child["aria"];
+        let own = (aria["role"] == role).then(|| aria["label"].as_str().unwrap_or_default());
+        own.into_iter().chain(names_in(heard, child, role))
+    });
+    names.collect()
+}
+
+/// Whether a screen reader can read this as a text of its own.
+fn is_read(heard: &Value, text: &str) -> bool {
+    in_role(heard, "Label").iter().any(|label| label["aria"]["value"] == text || label["aria"]["label"] == text)
+}
+
+/// Which one of the controls of this role has the focus.
+fn has_focus(cx: &mut VisualTestContext, role: Role) -> Option<usize> {
+    controls(cx, role).iter().position(|control| control.focused() == Some(true))
+}
+
+/// Presses the control of this role at this place, and gives what the page was told.
+fn press_one(cx: &mut VisualTestContext, held: &Held, role: Role, at: usize) -> Vec<Press> {
+    let place = controls(cx, role)[at].bounds().center();
+    click(cx, place);
+    held.pressed.take()
+}
+
+#[gpui_kit::test]
+fn a_group_is_named_and_its_answers_are_in_it(cx: &mut TestAppContext) {
+    start(cx);
+    let (held, asked, mut cx) = open_group(cx, (600.0, 600.0), track());
+    let first = heard(&mut cx);
+    let card = named(&first, "Group", TRACK);
+    assert_eq!(names_in(&first, card, "Heading"), ["Second track"], "{first}");
+    assert_eq!(names_in(&first, card, "RadioGroup"), [TRACK], "{first}");
+    assert_eq!(names_in(&first, card, "RadioButton"), [KEEP, LEAVE], "{first}");
+    assert_eq!(names_in(&first, named(&first, "RadioGroup", TRACK), "RadioButton"), [KEEP, LEAVE], "{first}");
+    assert!(is_read(&first, "English, 1,410 lines"), "{first}");
+    // What lazymkv would answer is told with the answer, and is not chosen for that.
+    let guess = &named(&first, "RadioButton", KEEP)["aria"]["description"];
+    assert_eq!(*guess, format!("{}. It has what the actors say.", words::GUESS));
+    shown(&mut cx, words::GUESS);
+    let chosen = |cx: &mut VisualTestContext| -> Vec<bool> {
+        states(cx, Role::RadioButton).iter().map(|state| state.1).collect()
+    };
+    assert_eq!(chosen(&mut cx), [false, false]);
+
+    // A press tells the page, and which one is chosen is the page's to say.
+    for (at, word) in [(1, "out"), (0, "usual")] {
+        let choose = Press::Choose { field: "second".to_owned(), word: word.to_owned() };
+        assert_eq!(press_one(&mut cx, &held, Role::RadioButton, at), [choose], "{word}");
+        assert_eq!(chosen(&mut cx), [false, false], "{word}");
+    }
+    asked.borrow_mut().answers[1].chosen = true;
+    draw(&mut cx);
+    assert_eq!(chosen(&mut cx), [false, true]);
+
+    // A video that nothing can be answered about has a name all the same, and no list without anything in it.
+    asked.borrow_mut().answers.clear();
+    let then = heard(&mut cx);
+    named(&then, "Group", TRACK);
+    assert!(in_role(&then, "RadioGroup").is_empty() && in_role(&then, "RadioButton").is_empty(), "{then}");
+}
+
+#[gpui_kit::test]
+fn a_link_beside_an_answer_is_no_answer(cx: &mut TestAppContext) {
+    start(cx);
+    let movies = || Group {
+        head: None,
+        about: Vec::new(),
+        name: "Which movie is this?".to_owned(),
+        answers: vec![
+            with_look_up(answer("kettles", "Seven Quiet Kettles"), 0),
+            with_look_up(answer("show", "Kettles"), 1),
+            answer("other", "The Kettles"),
+        ],
+        ..track()
+    };
+    let (held, _, mut wide) = open_group(cx, (700.0, 500.0), movies());
+    let heard = heard(&mut wide);
+    let list = named(&heard, "RadioGroup", "Which movie is this?");
+    let heads = ["Seven Quiet Kettles", "Kettles", "The Kettles"];
+    assert_eq!(names_in(&heard, list, "RadioButton"), heads, "{heard}");
+    for head in heads {
+        assert!(names_in(&heard, named(&heard, "RadioButton", head), "Button").is_empty(), "{heard}");
+    }
+    for name in LOOK_UPS {
+        assert!(can_be_pressed(named(&heard, "Button", name)), "{name}");
+    }
+    let labels = seen(&mut wide).iter().filter(|shown| shown.text() == words::LOOK_IT_UP).count();
+    assert_eq!(labels, 2);
+    let none_is_chosen = |cx: &mut VisualTestContext| states(cx, Role::RadioButton).iter().all(|state| !state.1);
+    for (at, address) in ADDRESSES.into_iter().enumerate() {
+        let link = edges(controls(&mut wide, Role::Button)[at].bounds());
+        let beside = edges(controls(&mut wide, Role::RadioButton)[at].bounds());
+        assert!(link[0] >= beside[2] - 1.0 && (link[1] - beside[1]).abs() <= 1.0, "{link:?} and {beside:?}");
+        assert_eq!(press_one(&mut wide, &held, Role::Button, at), [Press::LookUp(address.to_owned())]);
+        assert!(none_is_chosen(&mut wide), "{address}");
+    }
+
+    // The Tab key comes to the answers, and then to each of the two. The keys there are nothing to the answers.
+    wide.update(|window, cx| window.blur(cx));
+    press(&mut wide, "tab");
+    assert_eq!((has_focus(&mut wide, Role::RadioButton), has_focus(&mut wide, Role::Button)), (Some(0), None));
+    for (at, address) in ADDRESSES.into_iter().enumerate() {
+        press(&mut wide, "tab");
+        assert_eq!((has_focus(&mut wide, Role::RadioButton), has_focus(&mut wide, Role::Button)), (None, Some(at)));
+        for key in ["down", "up", "left", "right"] {
+            press(&mut wide, key);
+        }
+        assert!(held.pressed.take().is_empty());
+        for key in ["enter", "space"] {
+            press(&mut wide, key);
+            assert_eq!(held.pressed.take(), [Press::LookUp(address.to_owned())], "{key}");
+        }
+        assert_eq!(has_focus(&mut wide, Role::Button), Some(at));
+    }
+    assert!(none_is_chosen(&mut wide));
+
+    // In a narrow window it stands below its answer, and above the next one.
+    let (_, _, mut narrow) = open_group(cx, (320.0, 900.0), movies());
+    let answers: Vec<_> = controls(&mut narrow, Role::RadioButton).iter().map(|one| edges(one.bounds())).collect();
+    let links: Vec<_> = controls(&mut narrow, Role::Button).iter().map(|one| edges(one.bounds())).collect();
+    assert_eq!((answers.len(), links.len()), (3, 2));
+    for (at, link) in links.iter().enumerate() {
+        assert!(link[1] >= answers[at][3] - 1.0 && link[3] <= answers[at + 1][1] + 1.0, "{links:?} and {answers:?}");
+        assert!(link[0] >= 0.0 && link[2] <= 320.0, "{link:?}");
+    }
+}
+
+/// The name of the version, which belongs to a chosen answer.
+#[gpui_kit::test]
+fn a_usual_name_goes_into_the_field_as_if_it_was_typed(cx: &mut TestAppContext) {
+    start(cx);
+    let (held, mut made) = (Rc::new(Held::default()), None);
+    let holds = held.clone();
+    let mut cx = open(cx, (600.0, 600.0), Skin::new(look(None), 100), |window, cx| {
+        let state = new_field(LABEL, false, window, cx);
+        made = Some(state.clone());
+        let asked = Group { text: Some(name_of_a_version()), ..track() };
+        move |now: &mut Drawing| {
+            with_around(&holds, now, |around| group(&asked, Some(&state), around, presses(&holds))).into_any_element()
+        }
+    });
+    let state: Entity<InputState> = made.expect("the field");
+    let told = Rc::new(Cell::new(0));
+    let counts = told.clone();
+    cx.update(|_, cx| {
+        let typed = move |_: Entity<InputState>, event: &InputEvent, _: &mut App| {
+            if matches!(event, InputEvent::Change) {
+                counts.set(counts.get() + 1);
+            }
+        };
+        cx.subscribe(&state, typed).detach();
+    });
+    let first = heard(&mut cx);
+    assert_eq!(names_in(&first, named(&first, "Group", TRACK), "TextInput"), [LABEL], "{first}");
+    assert_eq!(names_in(&first, named(&first, "Group", LABEL), "Button"), NAMES, "{first}");
+    let value = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).value());
+    // By the mouse and by the keyboard, and in place of what was there.
+    let second = controls(&mut cx, Role::Button)[1].bounds().center();
+    click(&mut cx, second);
+    assert_eq!(value(&mut cx), NAMES[1]);
+    assert_eq!(told.take(), 1);
+    press(&mut cx, "shift-tab");
+    press(&mut cx, "enter");
+    assert_eq!(value(&mut cx), NAMES[0]);
+    assert_eq!(told.take(), 1);
+    // What is typed is told in the same way.
+    cx.update(|window, cx| {
+        state.focus_handle(cx).focus(window, cx);
+        window.input("s", cx);
+    });
+    assert_ne!(told.take(), 0);
+    // The page hears of it from the field alone, and no answer is chosen by it.
+    assert!(held.pressed.take().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_folded_list_says_that_it_is_folded(cx: &mut TestAppContext) {
+    start(cx);
+    const MORE: &str = "4 more subtitle tracks";
+    let list = Folded { name: MORE.to_owned(), is_open: false, groups: vec![track()] };
+    let draws = |list: &Folded, around: &Around, held: &Rc<Held>| folded(list, around, presses(held));
+    let (held, list, mut cx) = open_shown(cx, (600.0, 700.0), list, draws);
+    let says = |cx: &mut VisualTestContext, is_open: bool| {
+        let heard = heard(cx);
+        let button = named(&heard, "Button", MORE);
+        assert_eq!(button["aria"]["expanded"].as_bool(), Some(is_open), "{heard}");
+        // Windows' screen readers ask for the other state by its name.
+        let other = if is_open { "Collapse" } else { "Expand" };
+        let actions = button["aria"]["on_action"].as_array().expect("what it can be asked for");
+        assert!(actions.iter().any(|action| action == other) && can_be_pressed(button), "{heard}");
+        assert_eq!(in_role(&heard, "RadioButton").len(), if is_open { 2 } else { 0 }, "{heard}");
+        assert_eq!(in_role(&heard, "Group").len(), usize::from(is_open), "{heard}");
+    };
+    says(&mut cx, false);
+    press(&mut cx, "tab");
+    for (key, is_open) in [("enter", true), ("space", false), ("space", true), ("enter", false)] {
+        press(&mut cx, key);
+        assert_eq!(held.pressed.take(), [Press::Fold], "{key}");
+        list.borrow_mut().is_open = is_open;
+        says(&mut cx, is_open);
+        // It is the same button, so it keeps the focus.
+        assert_eq!(has_focus(&mut cx, Role::Button), Some(0), "{key}");
+    }
+    assert_eq!(press_one(&mut cx, &held, Role::Button, 0), [Press::Fold]);
+    // Or it would be folded away again at once.
+    cx.update(|window, cx| window.double_click("fold", cx));
+    assert_eq!(held.pressed.take(), [Press::Fold]);
+}
+
+#[gpui_kit::test]
+fn the_path_can_be_read_and_wraps(cx: &mut TestAppContext) {
+    start(cx);
+    let path = format!(r"C:\Videos\{}.mkv", "m".repeat(236));
+    assert_eq!(path.len(), 250);
+    let draws = |shown: &PlayLine, around: &Around, held: &Rc<Held>| play_line("second", shown, around, presses(held));
+    let (held, line, mut cx) = open_shown(cx, (320.0, 900.0), play(None), draws);
+    // Before the first press nobody asks where the file is.
+    assert_eq!(controls(&mut cx, Role::Button).len(), 1);
+    shown(&mut cx, "In your player this is subtitle track 2.");
+    let plays = Press::Play { field: "second".to_owned(), video: VIDEO.to_owned() };
+    assert_eq!(press_one(&mut cx, &held, Role::Button, 0), [plays]);
+
+    line.borrow_mut().path = Some(path.clone());
+    let first = heard(&mut cx);
+    let said = filled(words::DID_NOT_OPEN, &[("path", &path)]);
+    assert!(said.ends_with(&path) && is_read(&first, &said), "{first}");
+    let [left, top, right, bottom] = edges(shown(&mut cx, &said).bounds());
+    assert!(left >= SIDE - 1.0 && right <= 320.0 - SIDE + 1.0, "from {left} to {right}");
+    // No line has room for more than 29 of its letters, and each is more than 24 px high.
+    assert!(bottom - top > 8.0 * 24.0, "from {top} to {bottom}");
+
+    // "Copy" is pressed last, so it has the focus.
+    let buttons = [words::PLAY_MOVIE, words::BUTTON_COPY, words::BUTTON_SHOW_IN_FOLDER];
+    assert_eq!(controls(&mut cx, Role::Button).iter().map(|one| one.label()).collect::<Vec<_>>(), buttons.map(Some));
+    assert_eq!(press_one(&mut cx, &held, Role::Button, 2), [Press::ShowFolder(path.clone())]);
+    assert_eq!(press_one(&mut cx, &held, Role::Button, 1), [Press::CopyPath(path)]);
+    // It is said once: by the part that is there all the time and says nothing until then.
+    let said_now = |heard: &Value| -> Vec<Option<String>> {
+        in_role(heard, "Status").iter().map(|part| part["aria"]["label"].as_str().map(str::to_owned)).collect()
+    };
+    assert_eq!(said_now(&heard(&mut cx)), [None]);
+    let places = |cx: &mut VisualTestContext| -> Vec<Edges> {
+        controls(cx, Role::Button).iter().map(|one| edges(one.bounds())).collect()
+    };
+    let before = places(&mut cx);
+    line.borrow_mut().copied = true;
+    let then = heard(&mut cx);
+    assert_eq!(said_now(&then), [Some(words::COPIED.to_owned())]);
+    assert!(!is_read(&then, words::COPIED), "{then}");
+    shown(&mut cx, words::COPIED);
+    assert_eq!((places(&mut cx), has_focus(&mut cx, Role::Button)), (before, Some(1)));
+}
+
+const ARABIC: &str = "لم تعد أبدا إلى البيت القديم بعد ذلك اليوم، ولم يسألها أحد عن السبب.";
+
+#[gpui_kit::test]
+fn lines_from_right_to_left_stay_whole(cx: &mut TestAppContext) {
+    start(cx);
+    let lines = ["إلى أين أنت ذاهب؟", "どこへ行くの？", ARABIC, "לאן אתה הולך?", "Put the kettle on."];
+    for width in [1280.0, 320.0] {
+        let asked = Group { lines: lines.map(str::to_owned).to_vec(), ..track() };
+        let (_, _, mut cx) = open_group(cx, (width, 900.0), asked);
+        let heard = heard(&mut cx);
+        // Each is a text of its own, so what is read from the right changes nothing in its neighbors.
+        let mut above = edges(shown(&mut cx, "English, 1,410 lines").bounds())[3];
+        for line in lines {
+            assert!(is_read(&heard, line), "{line} in {heard}");
+            let [left, top, right, bottom] = edges(shown(&mut cx, line).bounds());
+            assert!(top >= above - 1.0, "{width} px: {line} at {top}, and {above}");
+            assert!(left >= SIDE && right <= width - SIDE, "{width} px: {line} from {left} to {right}");
+            // The long one needs more than one line in the narrow window, and nothing else does.
+            assert_eq!(bottom - top > 30.0, line == ARABIC && width == 320.0, "{width} px: {line}, {top} to {bottom}");
+            above = bottom;
+        }
+        assert!(edges(controls(&mut cx, Role::RadioButton)[0].bounds())[1] >= above, "{width} px");
+    }
+}
+
+#[gpui_kit::test]
+fn a_problem_stands_at_its_group(cx: &mut TestAppContext) {
+    start(cx);
+    const OPEN: &str = "Choose what happens with this track.";
+    let other = Group { field: "first".to_owned(), name: "Subtitle track 1, English".to_owned(), ..track() };
+    let draws = |both: &[Group; 2], around: &Around, held: &Rc<Held>| {
+        div().id("both").children(both.iter().map(|asked| group(asked, None, around, presses(held))))
+    };
+    let (_, both, mut cx) = open_shown(cx, (600.0, 900.0), [other, track()], draws);
+    let described = |heard: &Value| {
+        ["Subtitle track 1, English", TRACK]
+            .map(|name| named(heard, "Group", name)["aria"]["description"].as_str().map(str::to_owned))
+    };
+    let coral = look(None).palette.coral;
+    assert_eq!(described(&heard(&mut cx)), [None, None]);
+    assert!(grounds(&mut cx, coral).is_empty());
+
+    both.borrow_mut()[1].problem = Some(OPEN.to_owned());
+    let then = heard(&mut cx);
+    assert_eq!(described(&then), [None, Some(OPEN.to_owned())]);
+    assert!(is_read(&then, OPEN), "{then}");
+    let said = edges(shown(&mut cx, OPEN).bounds());
+    let last_answer = edges(controls(&mut cx, Role::RadioButton)[3].bounds());
+    assert!(said[1] >= last_answer[3], "{said:?} and {last_answer:?}");
+    // The dot of the warning sign beside it, which is there in every color.
+    let dots = grounds(&mut cx, coral);
+    assert!(dots.len() == 1 && dots[0][2] <= said[0] && dots[0][1] >= said[1] && dots[0][3] <= said[3], "{dots:?}");
+}
+
+#[gpui_kit::test]
+fn change_leads_to_its_question(cx: &mut TestAppContext) {
+    start(cx);
+    let (held, last, mut cx) = open_end(cx, (900.0, 1200.0), the_end());
+    let open = |id: QuestionId| Press::Open(review::Step::Question(id));
+    let file = open(QuestionId::Collision(VIDEO.to_owned()));
+    let leads = [
+        ("Change the version", open(QuestionId::Titles)),
+        ("Change the file", file.clone()),
+        ("Change the file of the short one", file),
+        (words::BUTTON_TO_QUESTION, open(QuestionId::Folder)),
+    ];
+    let first = heard(&mut cx);
+    assert_eq!(in_role(&first, "Button").len(), leads.len(), "{first}");
+    for (at, (name, press)) in leads.iter().enumerate() {
+        assert!(can_be_pressed(named(&first, "Button", name)), "{name}");
+        assert_eq!(controls(&mut cx, Role::Button)[at].label(), Some(*name));
+        assert_eq!(press_one(&mut cx, &held, Role::Button, at), [press.clone()], "{name}");
+    }
+    assert_eq!(seen(&mut cx).iter().filter(|shown| shown.text() == words::BUTTON_CHANGE).count(), 3);
+    // Each has a focus of its own, also where two lead to the same question.
+    cx.update(|window, cx| window.blur(cx));
+    for (at, (name, press)) in leads.iter().enumerate() {
+        self::press(&mut cx, "tab");
+        assert_eq!(has_focus(&mut cx, Role::Button), Some(at), "{name}");
+        self::press(&mut cx, "enter");
+        assert_eq!(held.pressed.take(), [press.clone()], "{name}");
+    }
+    // The file that gives way has the warning sign, and so has what is missing.
+    let gives_way = edges(shown(&mut cx, words::IS_REPLACED).bounds());
+    let dots = grounds(&mut cx, look(None).palette.coral);
+    let is_at_it = |dot: &&Edges| dot[2] <= gives_way[0] && dot[1] >= gives_way[1] && dot[3] <= gives_way[3];
+    assert_eq!((dots.len(), dots.iter().filter(is_at_it).count()), (2, 1), "{dots:?} and {gives_way:?}");
+
+    // Where no question helps, the button leads to the folders, or there is none.
+    for (folders, name, press) in
+        [(true, Some(words::BUTTON_TO_FOLDERS), vec![Press::ToFolders]), (false, None, Vec::new())]
+    {
+        let text = "No folder is set for movies.".to_owned();
+        last.borrow_mut().missing = Some(Lacks { text, at: None, folders });
+        draw(&mut cx);
+        shown(&mut cx, "No folder is set for movies.");
+        assert_eq!(controls(&mut cx, Role::Button).get(3).and_then(|button| button.label()), name);
+        if name.is_some() {
+            assert_eq!(press_one(&mut cx, &held, Role::Button, 3), press);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_name_of_a_row_stands_above_its_text_in_a_narrow_window(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, beside) in [(1280.0, true), (320.0, false)] {
+        let rows = vec![row(words::ROW_VERSION, "The movie.", Some(QuestionId::Titles))];
+        let block = Block { title: "Seven Quiet Kettles".to_owned(), under: "1994".to_owned(), rows };
+        let last = Last { said: Vec::new(), blocks: vec![block], foot: Vec::new(), missing: None };
+        let (_, _, mut cx) = open_end(cx, (width, 900.0), last);
+        let [name, text] = [words::ROW_VERSION, "The movie."].map(|text| edges(shown(&mut cx, text).bounds()));
+        let change = edges(controls(&mut cx, Role::Button)[0].bounds());
+        if beside {
+            assert!(text[0] >= name[2] && (text[1] - name[1]).abs() <= 1.0, "{name:?} and {text:?}");
+            assert!(change[0] >= text[2] - 1.0, "{text:?} and {change:?}");
+            // Its letters are on the line of the text.
+            let middle = |[_, top, _, bottom]: Edges| (top + bottom) / 2.0;
+            assert!((middle(change) - middle(text)).abs() <= 1.0, "{text:?} and {change:?}");
+        } else {
+            assert!(text[1] >= name[3] - 1.0 && change[1] >= text[3] - 1.0, "{name:?}, {text:?} and {change:?}");
+        }
+    }
+}
+
+/// The room of 320 px, at 100% and at 200%.
+#[gpui_kit::test]
+fn long_texts_of_the_review_page_wrap(cx: &mut TestAppContext) {
+    start(cx);
+    for (width, text_percent) in [(320.0, 100), (640.0, 200)] {
+        let factor = text_percent as f32 / 100.0;
+        for which in REVIEW_PARTS {
+            let at = format!("{which:?}, {width} px");
+            let (_, mut cx) = open_part(cx, which, (width, HIGH), Skin::new(look(None), text_percent));
+            let seen = seen(&mut cx);
+            let controls = controls_of(&mut cx, which);
+            assert!(seen.len() > controls.len() && controls.len() == roles_of(which).1, "{at}: {seen:?}");
+            for (place, text) in seen.iter().enumerate() {
+                let bounds = edges(text.bounds());
+                let [left, top, right, bottom] = bounds;
+                assert!(left >= SIDE * factor - 1.0 && right <= width - SIDE * factor + 1.0, "{at}: {text:?}");
+                assert!(top >= 0.0 && bottom <= HIGH, "{at}: {text:?}");
+                let other = seen[place + 1..].iter().find(|other| overlap(bounds, edges(other.bounds())));
+                assert!(other.is_none(), "{at}: {text:?} and {other:?}");
+                for control in &controls {
+                    let around = edges(control.bounds());
+                    let is_in = left >= around[0] && top >= around[1] && right <= around[2] && bottom <= around[3];
+                    assert!(is_in || !overlap(bounds, around), "{at}: {text:?} and {control:?}");
+                }
+            }
+            for (place, control) in controls.iter().enumerate() {
+                let bounds = edges(control.bounds());
+                let other = controls[place + 1..].iter().find(|other| overlap(bounds, edges(other.bounds())));
+                assert!(other.is_none(), "{at}: {control:?} and {other:?}");
+            }
+        }
+    }
+}
+
+/// The keyboard goes to the last button of a part. The window is just high enough for that, and then the text grows.
+#[gpui_kit::test]
+fn a_focused_button_of_the_review_page_stays_in_view_when_the_text_grows(cx: &mut TestAppContext) {
+    start(cx);
+    for which in REVIEW_PARTS {
+        let usual = || Skin::new(look(None), 100);
+        let (_, mut high) = open_part(cx, which, (600.0, HIGH), usual());
+        let all = boxes(&mut high, which);
+        let height = all[all.len() - 1][3].ceil() + SIDE;
+        let (_, mut cx) = open_part(cx, which, (600.0, height), usual());
+        let last_has_it = |cx: &mut VisualTestContext| {
+            controls_of(cx, which).last().is_some_and(|control| control.focused() == Some(true))
+        };
+        // The answers of a list are one stop of the Tab key, so there are fewer stops than controls.
+        for _ in 0..all.len() + 1 {
+            if !last_has_it(&mut cx) {
+                press(&mut cx, "tab");
+            }
+        }
+        for text_percent in [100, 150, 200] {
+            cx.update(|_, cx| cx.set_global(Skin::new(look(None), text_percent)));
+            draw(&mut cx);
+            draw(&mut cx);
+            assert!(last_has_it(&mut cx), "{which:?}, {text_percent}%");
+            let all = boxes(&mut cx, which);
+            let [_, top, _, bottom] = all[all.len() - 1];
+            let is_seen = top >= -1.0 && bottom <= height + 1.0;
+            assert!(is_seen, "{which:?}, {text_percent}%: from {top} to {bottom} of {height}");
+        }
+        // The page went down for it, or it would not be seen.
+        let first = boxes(&mut cx, which)[0];
+        assert!(first[1] < 0.0, "{which:?}: {first:?}");
+    }
+}
+
+/// Every button of the app, not only those in lists.
+#[gpui_kit::test]
+fn a_double_click_is_one_press(cx: &mut TestAppContext) {
+    start(cx);
+    let count = Rc::new(Cell::new(0));
+    let counts = count.clone();
+    let mut cx = open(cx, (400.0, 200.0), Skin::new(look(None), 100), |_, _| {
+        move |now: &mut Drawing| {
+            let counts = counts.clone();
+            let press = move |_: &mut Window, _: &mut App| counts.set(counts.get() + 1);
+            button("search", ButtonKind::Second, words::BUTTON_SEARCH, &now.skin, press).into_any_element()
+        }
+    });
+    cx.update(|window, cx| window.double_click("search", cx));
+    assert_eq!(count.take(), 1);
+    // The next click is a press again, and so is each of the keys.
+    let place = controls(&mut cx, Role::Button)[0].bounds().center();
+    click(&mut cx, place);
+    assert_eq!(count.take(), 1);
+    for key in ["enter", "space"] {
+        press(&mut cx, key);
+        assert_eq!(count.take(), 1, "{key}");
     }
 }
