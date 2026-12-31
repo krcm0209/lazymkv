@@ -686,6 +686,17 @@ fn are_at(found: &[Edges], place: Edges) -> bool {
     !found.is_empty() && found.iter().all(same)
 }
 
+/// Each place once. GPUI paints what has round corners in several pieces, and each piece has the bounds of the whole.
+fn each_once(places: impl Iterator<Item = Edges>) -> Vec<Edges> {
+    let mut found = Vec::new();
+    for place in places {
+        if !found.contains(&place) {
+            found.push(place);
+        }
+    }
+    found
+}
+
 /// Where this color is a ground.
 fn grounds(cx: &mut VisualTestContext, ground: Rgb) -> Vec<Edges> {
     let ground = hsla(ground);
@@ -696,7 +707,7 @@ fn grounds(cx: &mut VisualTestContext, ground: Rgb) -> Vec<Edges> {
             let bounds = quad.bounds;
             [bounds.left().0, bounds.top().0, bounds.right().0, bounds.bottom().0].map(|edge| edge / scale)
         });
-        edges.collect()
+        each_once(edges)
     })
 }
 
@@ -712,7 +723,7 @@ fn frames(cx: &mut VisualTestContext, edge: Rgb, wide: f32) -> Vec<Edges> {
             let bounds = quad.bounds;
             [bounds.left().0, bounds.top().0, bounds.right().0, bounds.bottom().0].map(|edge| edge / scale)
         });
-        edges.collect()
+        each_once(edges)
     })
 }
 
