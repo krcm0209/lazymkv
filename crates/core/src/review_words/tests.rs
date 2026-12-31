@@ -1499,6 +1499,14 @@ fn set_ups() -> Vec<SetUp> {
         film
     };
     let named = |stream, role| choices::Movie::of("en", &[full, plain, plain]).calls(stream, role);
+    // It counts as English, and none of its lines is one of the dialogue. The player turns track 3 on.
+    let with_a_nameless_one = || {
+        let nameless: Vec<(u32, &str)> = real::ENG_PGS.iter().filter(|(at, _)| *at != 3).copied().collect();
+        let streams = [choices::FRA_AC3_6CH, &nameless, real::ENG_PGS, real::ENG_PGS];
+        let mut film = choices::Movie::of("fr", &streams);
+        film.events = (2..).zip([choices::other_lines(), choices::dialogue(), choices::for_the_deaf()]).collect();
+        film
+    };
     let mut corrected = set_up(
         "one track for each language, and an earlier answer left out the first one",
         choices::Movie::of("en", &[full, plain]),
@@ -1570,6 +1578,19 @@ fn set_ups() -> Vec<SetUp> {
             },
         ),
         set_up(
+            "the menu calls all sound a commentary, and none is kept in the movie's own language",
+            choices::Movie::of("fr", &[choices::FRA_AC3_6CH, plain, plain])
+                .calls(1, AudioRole::Commentary)
+                .calls(2, AudioRole::Commentary)
+                .calls(3, AudioRole::Commentary),
+            &[(Key::SoundLanguages, "eng")],
+            // An answer that moves the first English one counts too, while none of the other one says anything new.
+            |said| {
+                STAYS.contains(&word_for(said, 1))
+                    || (!["", "default"].contains(&word_for(said, 2)) && ["", "keep"].contains(&word_for(said, 3)))
+            },
+        ),
+        set_up(
             "a commentary plays first for want of the movie's own sound",
             choices::Movie::of("en", &[&commentary, choices::GER_AC3_2CH, real::ENG_PGS]),
             &[(Key::Commentaries, "keep")],
@@ -1587,6 +1608,12 @@ fn set_ups() -> Vec<SetUp> {
             &[(Key::SubtitlesForDeaf, "for_deaf"), (Key::SubtitleLanguages, "every")],
             |said| !["", "sdh"].contains(&word_for(said, 3)) && word_for(said, 2).is_empty(),
         ),
+        set_up(
+            "French sound, and one of the subtitle tracks has no language",
+            with_a_nameless_one(),
+            &[],
+            |_| false,
+        ),
     ]
 }
 
@@ -1598,8 +1625,10 @@ fn set_ups() -> Vec<SetUp> {
 /// since those are refused and nothing is decided. `a_special_track_that_plays_first_is_marked` has both.
 #[test]
 fn filed_is_what_the_decision_makes_of_the_answers() {
+    // Subtitles without a language keep the name of their question here. The next sheet calls them English.
+    let name = |name: &str| name.replace("No language given", "English");
     let words = |tracks: &[(String, bool, Option<String>)]| -> Vec<(String, Option<String>)> {
-        tracks.iter().map(|(name, _, what)| (name.clone(), what.clone())).collect()
+        tracks.iter().map(|(each, _, what)| (name(each), what.clone())).collect()
     };
     let first = |tracks: &[(String, bool, Option<String>)]| tracks.iter().position(|track| track.1);
     for SetUp { what, film, changes, earlier, hangs } in set_ups() {
@@ -1711,6 +1740,14 @@ fn no_track_is_said_to_play_first_when_nobody_knows() {
     for answer in unknown {
         assert_eq!(on(&[answer]), None, "{answer:?}");
     }
+
+    // A track without a language is one of the English ones.
+    let mut nameless = numbered();
+    let tracks = &mut nameless.titles[0].tracks;
+    tracks.iter_mut().find(|track| track.stream == 7).unwrap().first = true;
+    tracks.iter_mut().find(|track| track.stream == 9).unwrap().language = None;
+    let [_, subtitles] = kept(&with_answers(nameless, &[("sub 9", "drop")]), &page::key(1));
+    assert!(subtitles.iter().all(|(_, first, _)| !first), "{subtitles:?}");
 }
 
 #[test]

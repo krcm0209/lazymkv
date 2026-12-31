@@ -218,8 +218,17 @@ fn every_extra_that_goes_to_the_library_is_counted() {
     let one = [(1, "feature"), (2, "not_wanted"), (3, "extra")];
     let said = version(&answered(counted(asks.clone(), 3), one));
     assert_eq!(said, "The movie. A video of 2 h 26 min is left out. 4 videos are extras.");
-    let said = version(&answered(counted(asks, 0), one));
+    let said = version(&answered(counted(asks.clone(), 0), one));
     assert_eq!(said, "The movie. A video of 2 h 26 min is left out. A video of 1 h 58 min is an extra.");
+    // And so does one that stands as an extra and has no answer.
+    (asks.titles[2].items[0].stands, asks.titles[2].items[0].proposed) = ("extra".to_string(), None);
+    let stands = |count: u32| {
+        let page = counted(asks.clone(), count).answered(&row(1), "feature").answered(&row(2), "not_wanted");
+        assert_eq!(page.flow.given(&row(3)), None);
+        version(&page)
+    };
+    assert_eq!(stands(3), "The movie. A video of 2 h 26 min is left out. 4 videos are extras.");
+    assert_eq!(stands(0), said);
 
     // After a whole copy they are taken from it too.
     let whole = |count: u32| answered(counted(document("whole-copy"), count), [
@@ -436,11 +445,12 @@ fn tracks_that_were_not_judged_are_not_listed() {
     let answered = |name: &'static str| (name, THE_OTHERS.to_string(), true);
     assert_eq!(shown(&twins(&[("audio 2", "drop")]), 0), [answered("Sound"), answered("Subtitles")]);
     assert_eq!(shown(&twins(&[]), 0).len(), 3);
-    // Next on a track is no answer about it.
+    // Next on a track is no answer about it, and the engine is not told of one that says what stands.
     let mut doc = document("tracks");
     doc.titles[0].tracks[1].became = lazymkv_core::review_facts::Became::Other;
     let mut page = Sample::of(doc);
     page.flow.accept(&track(1, "audio 1")).unwrap();
+    let page = page.answered(&track(1, "audio 3"), "keep").answered(&track(1, "audio 6"), "as_it_is");
     assert_eq!(shown(&page.last(), 0), [by_itself("Sound", true), by_itself("Subtitles", true)]);
 }
 
@@ -791,6 +801,12 @@ fn deleting_says_what_stays_in_the_library() {
     assert_eq!(outcome(&two), [STAYS, rest]);
     assert_eq!(outcome(&two.clone().answered(&row(2), "not_wanted")), [STAYS]);
     assert_eq!(outcome(&filed(&two, false)), [STAYS]);
+    // The movie is there, and extras would go to the library beside it.
+    let mut doc = document("file-there");
+    doc.extras = serde_json::from_value(json!([{"key": key(20), "scan_title": 20}])).unwrap();
+    let extra = Sample::of(doc);
+    assert_eq!(outcome(&extra), [STAYS, rest]);
+    assert_eq!(outcome(&filed(&extra, false)), [STAYS]);
     // It is another movie, so the one in the library is not this one.
     let guessed = filed(&Sample::opened("guessed"), false);
     assert_eq!(outcome(&guessed.clone().answered(IDENTITY_ID, "movie 900001")), [STAYS]);

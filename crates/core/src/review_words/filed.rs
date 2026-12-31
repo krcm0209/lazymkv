@@ -16,14 +16,16 @@
 //! - that only the menu gave a kept track its kind, and what else it names where nothing on the sheet says so.
 //! - with one track for each language, which one the rules put first: a track with more speakers is taken for it, and
 //!   a less compressed one can stand before that.
-//! - the order: of two tracks that were both left out, of a language that no kept track has (`Languages::of`), and
-//!   where the user gave places in an earlier round.
+//! - where no sound has a language, that a track which the menu left out can come back once the first one goes.
+//! - the order: of two tracks that were both left out, of a language that no kept track has (`Languages::of`), where
+//!   the user gave places in an earlier round, and where every track is kept and what the measures suspect of one ends
+//!   with the track that they were measured against.
 
 use crate::disc::StreamKind;
 use crate::lang::{is_no_language, norm_lang};
-use crate::review_doc::{stands_as, DocTitle, HeldAs, Item, ItemKind};
+use crate::review_doc::{DocTitle, HeldAs, Item, ItemKind};
 use crate::review_facts::{Became, DocTrack, Fact, NoOwnSound};
-use crate::review_flow::{By, Flow, AS_IT_IS, DEFAULT, KEEP};
+use crate::review_flow::{Flow, DEFAULT, KEEP};
 use crate::tracks::audio::AudioDrop;
 use crate::tracks::subtitle::SubtitleDrop;
 use crate::tracks::{SoundKind, SubtitleRole};
@@ -118,10 +120,7 @@ struct Judged<'a> {
 fn judged<'a>(flow: &'a Flow, title: &DocTitle, track: &'a DocTrack) -> Option<Judged<'a>> {
     let kind = if track.kind == StreamKind::Audio { ItemKind::Audio } else { ItemKind::Subtitle };
     let item = title.items.iter().find(|item| item.kind == kind && item.stream == Some(track.stream));
-    let answer = item.and_then(|item| {
-        let given = flow.track_answer(title, item).0.filter(|given| given.by == By::User)?;
-        (given.word != AS_IT_IS && !stands_as(item, &given.word)).then_some((item, given.word.as_str()))
-    });
+    let answer = item.and_then(|item| Some((item, flow.told_of_a_track(title, item)?)));
     let Some((item, word)) = answer else {
         return Some(Judged { track, goes: decided(track)?, said: None, pinned: None, chosen_first: false });
     };
@@ -184,8 +183,14 @@ impl Judged<'_> {
         self.track.order.unwrap_or(u32::MAX)
     }
 
+    /// The language that it counts for. Subtitles without one count as English (`tracks::subtitle::place_of`,
+    /// `tracks::layout::default_subtitle`), and sound without one is in none.
     fn language(&self) -> String {
-        norm_lang(self.track.language.as_deref())
+        let code = self.track.language.as_deref();
+        match self.track.kind {
+            StreamKind::Subtitles if is_no_language(code) => "eng".to_string(),
+            _ => norm_lang(code),
+        }
     }
 
     /// Whether it is a simpler copy that was taken out of another track. One that has its track's kind does not say so,
@@ -344,7 +349,10 @@ impl<'a> Sound<'a> {
     /// left. The user's word can settle that, and then the others go. The sheet does not say which ones those are.
     fn menu_takes(&self, fact: &Fact) -> bool {
         let is_settled = match fact {
-            Fact::MenuOnMain { role: Some(_), .. } => self.changed().any(|each| self.was_in_front(each)),
+            // The main one can be in a language that is not kept. Then it is the movie's own sound only by the answer.
+            Fact::MenuOnMain { role: Some(_), .. } => {
+                self.changed().any(|each| self.was_in_front(each) || (each.is_own() && !each.was_own()))
+            }
             Fact::MenuOnMain { role: None, .. } => self.changed().next().is_some(),
             Fact::NoOwnSound { why: NoOwnSound::MenuSaysCommentary | NoOwnSound::MenuSaysForBlind, .. } => {
                 self.changed().any(Judged::is_own)
@@ -369,8 +377,6 @@ fn subtitles_hang(tracks: &[Judged]) -> bool {
     let is = |goes: Option<Goes>, kind: SubtitleRole| {
         matches!(goes, Some(Goes::Subtitles { role, .. }) if role == kind)
     };
-    // One without a language counts as English.
-    let language = |each: &Judged| norm_lang(Some(each.track.language.as_deref().unwrap_or("eng")));
     let by_the_user = |each: &Judged| match &each.track.became {
         Became::KeptSubtitles { how, .. } => how == "reviewed" || how == "remembered",
         Became::LeftOutSubtitles { why, .. } => {
@@ -384,7 +390,7 @@ fn subtitles_hang(tracks: &[Judged]) -> bool {
     };
     let seen = all.iter().find_map(left_out);
     all.iter().filter(|each| !each.is_changed()).any(|each| {
-        let others: Vec<&Judged> = all.iter().filter(|other| language(other) == language(each)).collect();
+        let others: Vec<&Judged> = all.iter().filter(|other| other.language() == each.language()).collect();
         let hangs = |unwanted: SubtitleRole, wanted: SubtitleRole| {
             let were: Vec<&&Judged> = others.iter().filter(|other| is(decided(other.track), wanted)).collect();
             if left_out(each) == Some(unwanted) {

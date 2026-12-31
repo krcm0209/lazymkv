@@ -327,6 +327,14 @@ impl Flow {
         (own.or_else(of_the_group), true)
     }
 
+    /// What the user answered about the track `item` of `title`, where the engine is told of it: not that it stays as
+    /// it is, and no word that it stands as already. Def: the plan for the review page of a movie, after its first half.
+    /// Use: `review_words::filed`, the desktop app's sentences about the tracks.
+    pub fn told_of_a_track(&self, title: &DocTitle, item: &Item) -> Option<&str> {
+        let given = self.track_answer(title, item).0.filter(|given| given.by == By::User)?;
+        (given.word != AS_IT_IS && !crate::review_doc::stands_as(item, &given.word)).then_some(given.word.as_str())
+    }
+
     // ---- What is missing ----
 
     pub(super) fn is_open_kind(&self, kind: PointKind) -> bool {

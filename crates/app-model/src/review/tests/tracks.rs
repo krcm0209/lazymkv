@@ -1,5 +1,6 @@
 //! Tests of the questions about the sound and the subtitles.
 
+use lazymkv_core::menu::AudioRole;
 use lazymkv_core::review_doc::{DocTitle, Evidence};
 use lazymkv_core::review_facts::Became;
 use lazymkv_core::tracks::audio::AudioDrop;
@@ -301,6 +302,36 @@ fn only_the_answered_tracks_are_named_where_another_one_hangs_on_them() {
     let untouched = says(&page.at(&subtitles));
     assert!(untouched.contains(" are kept"), "{untouched}");
     assert_eq!(says(&hangs.at(&subtitles)), untouched);
+}
+
+/// The engine is not told of an answer that says what stands, so it can change that track all the same.
+#[test]
+fn an_answer_that_says_nothing_new_is_not_named() {
+    let chooses = "lazymkv chooses the others by itself.";
+    let says = |page: &Sample| page.asked().your_answer;
+    // The menu calls the first two commentaries, so what becomes of the second hangs on the answer to the first.
+    let menu = with("tracks", |doc| {
+        let role = Some(AudioRole::Commentary);
+        doc.points[0].facts.push(Fact::MenuOnMain { title: key(1), role });
+        doc.points[0].items.truncate(3);
+    });
+    let both = answered(&menu, &[(1, "keep"), (2, "keep")]);
+    assert_eq!(says(&both), format!("Your answer: the first track is kept. {chooses}"));
+    // Alone it changes nothing, so nothing hangs on it.
+    let alone = answered(&menu, &[(2, "keep")]);
+    assert_eq!(says(&alone), "Your answer: the first track is kept, the second is kept, the third is kept.");
+
+    // "Keep it as it is." on a track that is special, and the same word that a track stands as.
+    let hangs = with("tracks", |doc| is_left_out(&mut doc.titles[0], 3, AudioDrop::Duplicate { of: 2 }));
+    let hangs = answered(&hangs, &[(2, "drop")]);
+    let expected = format!("Your answer: the second track is left out. {chooses}");
+    assert_eq!(says(&hangs), expected);
+    for (stream, word) in [(6, "as_it_is"), (4, "commentary"), (1, "default")] {
+        assert_eq!(says(&answered(&hangs, &[(stream, word)])), expected, "{stream} {word}");
+    }
+    // It is told that a track stays out which could come back by itself (`stands_as`), so nothing hangs any more.
+    let out = answered(&hangs, &[(3, "drop")]);
+    assert_eq!(says(&out), "Your answer: 3 tracks are kept, 3 are left out.");
 }
 
 #[test]

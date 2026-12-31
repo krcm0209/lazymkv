@@ -9,7 +9,7 @@ use lazymkv_core::folders::FolderAnswer;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
 use lazymkv_core::remembered::TitleRole;
 use lazymkv_core::review_doc::{extras_without_a_row, shown_text, DocTitle, HeldAs, Item, ItemKind, PointKind};
-use lazymkv_core::review_flow::{By, Does, Field, Flow, Missing, Question, QuestionId};
+use lazymkv_core::review_flow::{Does, Field, Flow, Missing, Question, QuestionId};
 use lazymkv_core::review_words::{self, FiledTrack, Said};
 use serde_json::Value;
 
@@ -418,11 +418,11 @@ impl<'a> End<'a> {
         [sound, subtitles, left].into_iter().flatten().collect()
     }
 
-    /// Where `core` cannot say which tracks are kept, what the user answered about one of them still counts.
+    /// Where `core` cannot say which tracks are kept, what the user answered about one of them still counts, as far as
+    /// the engine is told of it.
     fn of_unjudged_tracks(&self, title: &DocTitle) -> &'static str {
         let mut tracks = title.items.iter().filter(|item| matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle));
-        let is_answered = |item: &Item| self.view.flow.given(&item.id).is_some_and(|given| given.by == By::User);
-        match tracks.any(is_answered) {
+        match tracks.any(|item| self.view.flow.told_of_a_track(title, item).is_some()) {
             true => text::CHOOSES_OTHER_TRACKS,
             false => text::CHOOSES_TRACKS,
         }
@@ -595,9 +595,9 @@ pub(crate) fn before_deleting(view: &View, found: Option<&Value>, now_unix: u64)
 }
 
 /// Whether `work`, the movie or show that the disc is, is in the library already, and whether a video that the user
-/// keeps is not. A file in the way is one of it, but only once `work` is known: before that the file is one of the
-/// movie that lazymkv guessed. What an earlier copy of the disc brought there is the job's own movie or show, so it
-/// says nothing about another one that the user picked.
+/// keeps, or an extra that would go there beside it, is not. A file in the way is one of it, but only once `work` is
+/// known: before that the file is one of the movie that lazymkv guessed. What an earlier copy of the disc brought there
+/// is the job's own movie or show, so it says nothing about another one that the user picked.
 fn in_library(view: &View, work: Option<TmdbIdentity>) -> (bool, bool) {
     let doc = view.flow.doc();
     if work.is_some_and(|work| Some(work) != doc.identity.tmdb) {
@@ -608,8 +608,9 @@ fn in_library(view: &View, work: Option<TmdbIdentity>) -> (bool, bool) {
     }
     let has_a_file = |title: &DocTitle| title.items.iter().any(|item| item.kind == ItemKind::Collision);
     let is_there = work.is_some() && doc.titles.iter().any(has_a_file);
-    let roles = view.flow.roles_so_far();
-    (is_there, roles.iter().any(|(title, _, role)| is_kept(role.as_ref()) && !has_a_file(title)))
+    let end = End::of(view);
+    let mut kept = end.roles.iter().filter(|(_, _, role)| is_kept(role.as_ref()));
+    (is_there, end.extras().0 > 0 || kept.any(|(title, _, _)| !has_a_file(title)))
 }
 
 /// How long `count` files stay that lazymkv moved aside.

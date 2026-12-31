@@ -163,11 +163,14 @@ impl Tracks<'_> {
     // ---- Your answer ----
 
     /// Which tracks are kept and which are left out, the folded ones too, and which one plays first where the user
-    /// chose that. While the answers can change other tracks, only those with an answer are spoken of. Empty while
-    /// nothing is chosen.
+    /// chose that. While the answers can change other tracks, only those are spoken of whose answer the engine is told:
+    /// it decides on any other one again. Empty while nothing is chosen.
     fn says(&self, view: &View, question: &Question) -> Vec<String> {
         let numbered = || question.fields.iter().zip(1..);
-        let is_answered = |field: &Field| field.given.as_ref().is_some_and(|given| given.by == By::User);
+        let is_answered = |field: &Field| match self.kept {
+            Some(_) => field.given.as_ref().is_some_and(|given| given.by == By::User),
+            None => self.is_told(view, field),
+        };
         let only_the_answered = self.kept.is_none() && question.fields.iter().any(is_answered);
         let spoken_of = numbered().filter(|(field, _)| !only_the_answered || is_answered(field));
         let tracks: Vec<(usize, bool)> =
@@ -184,6 +187,12 @@ impl Tracks<'_> {
         let has_others = only_the_answered && !question.fields.iter().all(is_answered);
         let others = has_others.then(|| text::CHOOSES_THE_OTHERS.to_string());
         kept.into_iter().chain(first).chain(others).collect()
+    }
+
+    /// Whether the engine is told of the answer of `field`.
+    fn is_told(&self, view: &View, field: &Field) -> bool {
+        let of = self.title.zip(self.item(field));
+        of.is_some_and(|(title, item)| view.flow.told_of_a_track(title, item).is_some())
     }
 
     /// Whether the track of `field` is kept: by what the video gets, else by its answer.
