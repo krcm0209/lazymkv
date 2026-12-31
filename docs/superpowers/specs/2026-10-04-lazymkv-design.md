@@ -638,6 +638,8 @@ Messages acted on:
 | 5021, 5050, 5052, 5055, 5095 | key or evaluation problems | `Licence` |
 | 5069, 5070, 5079 | backup failed; completed; completed with hash failures | whole-disc copy result (6.3) |
 
+Changed 2026-12-30: 5050 only says that MakeMKV's free trial runs, so it is no `Licence` message any more, and 5053 is one; the list is 5021, 5052, 5053, 5055 and 5095.
+
 Other projects' logs also show `3303` with `5010` and no titles (the disc's key is unknown to MakeMKV). Not yet verified: no disc of phase 0 produced it, so it stays `Unknown`.
 
 Seen in phase 0 but not acted on: `1002` (a `LIBMKV_TRACE` line), `1003` (debug lines), `1004` (debug log enabled), `1011` (LibreDrive mode), `2023` (the count of read errors of one type), `3006` (opening files on the hard drive), `3007` (direct disc access mode), `3025` (a title shorter than `--minlength`, skipped), `4007` (AV synchronization issues found in a file, printed with `4047`), `5072` (backing up the disc into a folder), `5081` (backup done) and `5085` (content hash table loaded).

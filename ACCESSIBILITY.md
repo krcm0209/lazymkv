@@ -34,7 +34,7 @@ of the app. **Tried by hand** means that a person did it once, on one PC with Wi
 ### The command line, `lazymkvctl`
 
 Today everything is done here, in a PowerShell or Command Prompt window that runs as administrator. Only `share-login`
-needs a window that does not.
+and `store-secret` need a window that does not.
 
 - It prints plain lines of text. It uses no colors, redraws nothing and has no moving signs, so nothing depends on
   seeing them. The size, the font and the colors are those of your console window.
@@ -103,7 +103,8 @@ dark ground and stay the same in GitHub's light and dark themes. No page has bee
   ear, and `watch` prints a new line at each change. The desktop app's status page says much of this in words, but the
   app is in no release yet. Until then the [notifications](#notifications) are the easiest way to follow a disc.
 - **Some commands say nothing when they worked,** such as `settings set`, `secret set`, `retry`, `cancel` and `stop`.
-  Only the exit code tells you. `share-login` shows no sign for the letters of a password while you type it.
+  Only the exit code tells you. `share-login` and `store-secret` show no sign for the letters of a password, a key or
+  an address while you type it.
 - **The number of a job is long.** It has to be typed or pasted into `review`, `retry` and others.
 - **An engine that you start by hand has a window that has to stay open.** Closing it stops the engine at once. Setup
   starts the engine in the background. On a PC where Windows Terminal opens console windows, a minimised window may

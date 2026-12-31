@@ -141,7 +141,7 @@ pub const LINE_WAITING: &str = "Waiting for {what}";
 pub const WAITS_FOR_SPACE: &str = "free space";
 /// A folder on the network does not open.
 pub const WAITS_FOR_SHARE: &str = "the network folder";
-/// MakeMKV needs a new key or a new version, or one that runs has not ended.
+/// MakeMKV needs a key or a new version, or one that runs has not ended.
 pub const WAITS_FOR_MAKEMKV: &str = "MakeMKV";
 /// MakeMKV needs the internet for this disc.
 pub const WAITS_FOR_INTERNET: &str = "the internet";

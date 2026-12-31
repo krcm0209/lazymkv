@@ -4088,7 +4088,7 @@ fn a_second_scan_of_the_copy_that_crashes_keeps_copy_scan_txt_and_a_retry_files(
 fn a_licence_message_in_an_extraction_waits_for_makemkv() {
     let h = copy_harness(None);
     let base = fs::read_to_string(h.tools().join("extract-00.txt")).unwrap();
-    let licence = "MSG:5050,0,0,\"Synthetic licence message\",\"Synthetic licence message\"\n";
+    let licence = "MSG:5052,0,0,\"Synthetic licence message\",\"Synthetic licence message\"\n";
     let at = base.find("MSG:5011,").unwrap();
     fs::write(h.tools().join("extract-licence.txt"), format!("{}{licence}{}", &base[..at], &base[at..])).unwrap();
     change_responses(&h, |responses| {

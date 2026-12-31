@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT,
-    WAIT_OBJECT_0,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
@@ -41,10 +41,8 @@ pub(crate) const PIPE_BUFFER: u32 = 65536;
 /// way; the first with `FILE_FLAG_FIRST_PIPE_INSTANCE`. A client's token is checked, and the next instance created,
 /// before its stream is handed out. Def: T3-11. Use: T3-12, T3-23.
 pub struct PipeServer {
-    /// The name as `CreateNamedPipeW` takes it: `wide(name)`.
-    name: Vec<u16>,
-    /// The name as given, for texts.
-    shown: String,
+    /// The pipe's name.
+    name: String,
     /// `Descriptor::from_sddl(&pipe_sddl(<own user SID>))`, made once in `bind_with`, for every instance.
     descriptor: Descriptor,
     /// The security identifier (SID) `token_verdict` compares a client with.
@@ -87,8 +85,7 @@ impl PipeServer {
     fn bind_with(name: &str, own_user_sid: String, instances: u32) -> io::Result<PipeServer> {
         let descriptor = Descriptor::from_sddl(&pipe_sddl(&own_token()?.user_sid))?;
         let server = PipeServer {
-            name: wide(name),
-            shown: name.to_string(),
+            name: name.to_string(),
             descriptor,
             own_user_sid,
             stop: manual_event()?,
@@ -104,38 +101,24 @@ impl PipeServer {
     /// One more instance of the pipe, overlapped and under the server's descriptor; with `first`, the instance that
     /// claims the name, `ERROR_ACCESS_DENIED` being `AddrInUse` (design part 3.3).
     fn create_instance(&self, first: bool) -> io::Result<OwnedHandle> {
-        let attributes = self.descriptor.attributes();
-        let claim = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        // SAFETY: the name is NUL-terminated and lives in `self`; the attributes point at `self.descriptor`, which
-        // outlives the call.
-        let raw = unsafe {
-            CreateNamedPipeW(
-                self.name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | claim,
-                PIPE_MODE,
-                self.instances,
-                PIPE_BUFFER,
-                PIPE_BUFFER,
-                0,
-                &attributes,
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-            let error = io::Error::last_os_error();
+        pipe_instance(&self.name, &self.descriptor, first, self.instances).map_err(|error| {
             if first && error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                let text = format!("another process holds the pipe {}", self.shown);
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, text));
+                let text = format!("another process holds the pipe {}", self.name);
+                return io::Error::new(io::ErrorKind::AddrInUse, text);
             }
-            return Err(error);
-        }
-        // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
-        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+            error
+        })
     }
 
     /// Waits for a client to connect to `instance` (step 3 of `accept`): Ok(None) on a connection, Ok(Some(code)) on
-    /// a failure with that code, Err when `close` ended the wait. The connect is cancelled, and its end awaited,
-    /// before its OVERLAPPED goes, whatever ended the wait.
-    fn connect(&self, instance: &OwnedHandle, event: &OwnedHandle) -> Result<Option<u32>, Closed> {
+    /// a failure with that code, Err when `stop` was set or `limit` milliseconds had passed. The connect is cancelled,
+    /// and its end awaited, before its OVERLAPPED goes, whatever ended the wait.
+    pub(super) fn connect(
+        instance: &OwnedHandle,
+        event: &OwnedHandle,
+        stop: &OwnedHandle,
+        limit: u32,
+    ) -> Result<Option<u32>, Closed> {
         let handle = raw(instance);
         let overlapped = overlapped_on(event);
         // SAFETY: `instance` is an open overlapped instance; `overlapped` lives on this frame until the connect has
@@ -148,11 +131,11 @@ impl PipeServer {
         match last_error() {
             ERROR_PIPE_CONNECTED => Ok(None),
             ERROR_IO_PENDING => {
-                let woke = wait_any(&[raw(event), raw(&self.stop)]);
+                let woke = wait_any_for(&[raw(event), raw(stop)], limit);
                 if woke == WAIT_OBJECT_0 {
                     return Ok(result_of(handle, &overlapped, false).err());
                 }
-                let failed = (woke != WAIT_OBJECT_0 + 1).then(last_error);
+                let failed = (woke != WAIT_OBJECT_0 + 1 && woke != WAIT_TIMEOUT).then(last_error);
                 cancel(handle, &overlapped);
                 let ended = result_of(handle, &overlapped, true);
                 match failed {
@@ -203,7 +186,7 @@ impl PipeServer {
             return Err(closed_error());
         }
         // 3. The connect; a failure is kept until the next instance exists.
-        let failed = match self.connect(&instance, &event) {
+        let failed = match PipeServer::connect(&instance, &event, &self.stop, INFINITE) {
             Ok(failed) => failed,
             Err(Closed) => return Err(closed_error()),
         };
@@ -235,8 +218,39 @@ impl PipeServer {
     }
 }
 
-/// `close` ran: the accept that met it returns `BrokenPipe`.
-struct Closed;
+/// A new instance of the pipe `name` under `descriptor`, overlapped, with `PIPE_MODE` and `PIPE_BUFFER` each way, of
+/// at most `instances` at once. With `first` it is refused with `ERROR_ACCESS_DENIED` when the name is taken.
+pub(super) fn pipe_instance(
+    name: &str,
+    descriptor: &Descriptor,
+    first: bool,
+    instances: u32,
+) -> io::Result<OwnedHandle> {
+    let name = wide(name);
+    let attributes = descriptor.attributes();
+    let claim = if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    // SAFETY: `name` is NUL-terminated and `attributes` points at `descriptor`; both outlive the call.
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | claim,
+            PIPE_MODE,
+            instances,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            &attributes,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the open instance CreateNamedPipeW just returned, which nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+/// The wait for a client was ended. In `accept` that is `close`, and it returns `BrokenPipe`.
+pub(super) struct Closed;
 
 /// `accept`'s error once `close` ran (Ruling W10).
 fn closed_error() -> io::Error {
@@ -461,8 +475,13 @@ fn is_set(event: HANDLE) -> bool {
 
 /// Waits without end until one of `handles` is set: `WAIT_OBJECT_0` plus the lowest index set, or `WAIT_FAILED`.
 pub(super) fn wait_any(handles: &[HANDLE]) -> WAIT_EVENT {
+    wait_any_for(handles, INFINITE)
+}
+
+/// `wait_any` for at most `limit` milliseconds, then `WAIT_TIMEOUT`.
+fn wait_any_for(handles: &[HANDLE], limit: u32) -> WAIT_EVENT {
     // SAFETY: the array holds `handles.len()` open handles and outlives the call.
-    unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) }
+    unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, limit) }
 }
 
 /// Cancels the operation `overlapped` describes on `handle`; it may have ended already, which the caller's
@@ -489,7 +508,7 @@ fn result_of(handle: HANDLE, overlapped: &UnsafeCell<OVERLAPPED>, wait: bool) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::security::{test_name, HIGH_INTEGRITY_SID, SYSTEM_SID};
     use crate::testutil::{ci_factor, line, within};
@@ -565,7 +584,7 @@ mod tests {
     /// `mask` through `MapGenericMask` with the file mapping (`FILE_GENERIC_READ`, `FILE_GENERIC_WRITE`,
     /// `FILE_GENERIC_EXECUTE`, `FILE_ALL_ACCESS`), so a mask Windows kept generic and one it mapped at creation
     /// compare the same.
-    fn file_mapped(mask: u32) -> u32 {
+    pub(crate) fn file_mapped(mask: u32) -> u32 {
         let mapping = GENERIC_MAPPING {
             GenericRead: FILE_GENERIC_READ,
             GenericWrite: FILE_GENERIC_WRITE,
@@ -582,7 +601,7 @@ mod tests {
     /// as `ConvertSidToStringSidW` writes it, its mask), in order, from one `GetSecurityInfo(handle, SE_KERNEL_OBJECT,
     /// LABEL_SECURITY_INFORMATION)`; the descriptor is freed with `LocalFree`. The discretionary list is read by
     /// `win::read_handle` (Ruling PF3-S10-12-5).
-    fn labels_of(handle: &OwnedHandle) -> Vec<(String, u32)> {
+    pub(crate) fn labels_of(handle: &OwnedHandle) -> Vec<(String, u32)> {
         let (mut sacl, mut descriptor): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
         // SAFETY: the handle is an open instance, whose duplex access holds READ_CONTROL; the owner, group and
         // discretionary list pointers may be null; the call writes the system list, which points into the descriptor
@@ -649,7 +668,7 @@ mod tests {
     /// SecurityImpersonation, TokenImpersonation)`, host.rs's `set_medium_integrity` on the copy (TOKEN_ALL_ACCESS
     /// holds the TOKEN_ADJUST_DEFAULT it needs), `SetThreadToken(null, copy)`. `RevertToSelf` runs in a drop guard, so
     /// a failing `work` leaves no impersonation behind.
-    fn as_medium_integrity<T>(work: impl FnOnce() -> T) -> T {
+    pub(crate) fn as_medium_integrity<T>(work: impl FnOnce() -> T) -> T {
         let mut raw: HANDLE = null_mut();
         // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; the call writes the token's handle
         // to `raw`.

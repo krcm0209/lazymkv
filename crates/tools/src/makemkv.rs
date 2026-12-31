@@ -1579,6 +1579,16 @@ mod tests {
         }
     }
 
+    /// SU-R3: the message that the free trial runs fails no scan. One that it is over does, beside a whole list too.
+    #[test]
+    fn a_scan_in_the_trial_is_a_whole_scan() {
+        let whole = scan_of(&[5050, 3307, 3307, 5011], &["TCOUNT:2"]);
+        assert!(matches!(&whole, ScanOutcome::Done { summary, .. } if summary.trial), "{whole:?}");
+        let failure = Failure { class: FailureClass::Licence, output: None };
+        let over = ScanOutcome::Failed { failure, message: "message 5055".to_string() };
+        assert_eq!(scan_of(&[5050, 5055, 3307, 3307, 5011], &["TCOUNT:2"]), over);
+    }
+
     /// The staging share of the OR-5 tests: not answering, with sentence 13 for the root `S`.
     fn lost_staging() -> StagingHealth {
         StagingHealth { unanswered: Some("S does not answer (gone)".to_string()), out_of_space: false }

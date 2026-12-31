@@ -267,7 +267,8 @@ more, and leaves out each part in which it still finds something.
   path, which a message to your webhook can hold, and it is in the job's records, which are copied to your
   `tuning_root` folder if you keep tuning evidence.
 - **File paths.** TheDiscDB, TMDb and GitHub are never sent one. Your webhook can be, as shown above.
-- **Your MakeMKV key.** lazymkv reads it for one purpose: to remove it from the MakeMKV logs that it keeps.
+- **Your MakeMKV key.** lazymkv reads it for two purposes: to remove it from the MakeMKV logs that it keeps, and to see
+  whether there is a key and whether it changed. It stays on this PC, and lazymkv saves it nowhere.
 - **Your token, webhook addresses and share passwords.** They are kept in Windows Credential Manager. The token goes
   only to TMDb, a webhook address is used only to reach that webhook, and a password goes only to its share. One that
   you only try goes to the same place and is not kept.

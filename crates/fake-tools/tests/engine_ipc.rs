@@ -531,7 +531,8 @@ fn a_secret_the_store_refuses_is_named_and_its_share_not_listed() {
 }
 
 /// OR-3: a share's login the store refuses with 1312, as the elevated half of the mini PC's logon does after a restart,
-/// is answered with where `lazymkvctl share-login` stores it; another secret's 1312, and another code, are not.
+/// is answered with where `lazymkvctl share-login` stores it, and any other secret with where `store-secret` does;
+/// another code is not.
 #[test]
 fn a_share_login_the_store_refuses_with_1312_names_share_login() {
     let h = scripted(vec![]);
@@ -546,11 +547,19 @@ fn a_share_login_the_store_refuses_with_1312_names_share_login() {
          run lazymkvctl share-login \\\\server\\share in a Command Prompt that is not elevated"
     ));
     assert!(!message.contains("sentinel"), "{message}");
-    let message = c.err("secret_set", json!({"name": "tmdb_token", "value": "token-sentinel"}));
-    assert_eq!(message, format!("tmdb_token could not be stored: {refusal}"));
-    h.secrets().refuse_sets("Credential Manager refused the entry: other (os error 5)");
-    let message = c.err("secret_set", json!({"name": name, "value": "user-sentinel-7c1e\npass-sentinel-4b9d"}));
-    assert_eq!(message, format!("{name} could not be stored: Credential Manager refused the entry: other (os error 5)"));
+    for (name, value) in [("tmdb_token", "token-sentinel"), ("webhook_url", "http://homeserver/hook-sentinel")] {
+        let message = c.err("secret_set", json!({"name": name, "value": value}));
+        assert_eq!(message, format!(
+            "{name} could not be stored: {refusal}; an elevated program cannot store it in this Windows session: \
+             run lazymkvctl store-secret {name} in a Command Prompt that is not elevated"
+        ));
+    }
+    let refusal = "Credential Manager refused the entry: other (os error 5)";
+    h.secrets().refuse_sets(refusal);
+    for (name, value) in [(name, "user-sentinel-7c1e\npass-sentinel-4b9d"), ("tmdb_token", "token-sentinel")] {
+        let message = c.err("secret_set", json!({"name": name, "value": value}));
+        assert_eq!(message, format!("{name} could not be stored: {refusal}"));
+    }
 }
 
 /// Task 14, T35-R27: `secret_unset` removes a stored secret, and the snapshot shows it unset.
@@ -3180,7 +3189,7 @@ fn the_engine_runs_the_makemkv_check_at_start_into_the_snapshot() {
     assert_eq!(makemkv["found"], json!("settings"));
     assert_eq!(makemkv["busy"], json!(false));
     let names: Vec<&str> = snapshot["selftest"]["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["makemkvcon", "drive", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
+    assert_eq!(names, ["makemkvcon", "makemkv_key", "drive", "ffprobe", "ffmpeg", "java", "staging_root", "tuning_root",
                        "movies_root", "tv_root", "tmdb_token", "ha_webhook_url", "webhook_url", "menu_runtime",
                        "menu_launcher", "menu_access", "menu_java", "start_at_sign_in"]);
     assert!(h.http().connects().is_empty(), "a start opens no connection (S80)");
@@ -3315,8 +3324,10 @@ fn each_tool_check_reports_the_version_its_stand_in_prints() {
     let words = |selftest: &Value| -> Vec<String> {
         selftest["checks"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(words(&at_start["selftest"])[1..], vec!["not_checked"; 16]);
-    assert_eq!(words(&result)[..5], ["ok"; 5]);
+    // MakeMKV is asked at the start, and the listing says how it is with its key.
+    assert_eq!(words(&at_start["selftest"])[..2], ["ok", "no_key"]);
+    assert_eq!(words(&at_start["selftest"])[2..], vec!["not_checked"; 16]);
+    assert_eq!(words(&result)[..6], ["ok", "no_key", "ok", "ok", "ok", "ok"]);
     assert!(words(&result).iter().all(|word| word != "other" && word != "not_checked"), "{:?}", words(&result));
     let minimum = lazymkv_core::settings::Settings::default().makemkv_min_version;
     assert_eq!(check(&result, "makemkvcon")["minimum"], json!(minimum));

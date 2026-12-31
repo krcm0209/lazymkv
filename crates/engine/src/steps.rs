@@ -2094,15 +2094,15 @@ impl Step<'_> {
 
     /// The drive listing before a makemkvcon call (design part 5.4 step 1): recorded as `drive-list.txt` at the job's
     /// first listing and as `drive-list-<n>.txt` after it (RP-1), with the job.log line `drive listing <n>: <drive> is
-    /// index <index>`. Its (version, licence code) is observed into the engine's MakeMKV state (S79), unless the step
-    /// was cancelled. While another `makemkvcon` runs, the listing is refused and gives `failed(ToolMissing)`, so the
-    /// job waits for its end; so does a listing that was killed and is still there (T35-R32). A listing the exit wait
-    /// killed after its final message gives `failed(Unknown)` with `EXIT_WAIT_PASSED`, the process not having exited
-    /// (design part 5.3, spec 10.4), and one a limit killed `LISTING_PAST_LIMIT`, read from the listing's `kill`
-    /// (review round 1 of pull request 3, R31). A listing that printed no line for `stall_timeout_s` gives
-    /// `failed(Unknown)` with `LISTING_SILENT` (T35-R9, T35-E8). A listing with no DRV line for the job's drive gives
-    /// `failed(Unknown)` with `MakeMKV's drive listing has no drive <drive>` (RP-2). A job's listing has no time limit
-    /// (S57; Ruling W20 bounds only the checks).
+    /// index <index>`. Its (version, licence code), the trial and the stored key are observed into the engine's MakeMKV
+    /// state (S79), unless the step was cancelled or a limit or silence ended the listing. While another `makemkvcon`
+    /// runs, the listing is refused and gives `failed(ToolMissing)`, so the job waits for its end; so does a listing
+    /// that was killed and is still there (T35-R32). A listing the exit wait killed after its final message gives
+    /// `failed(Unknown)` with `EXIT_WAIT_PASSED`, the process not having exited (design part 5.3, spec 10.4), and one a
+    /// limit killed `LISTING_PAST_LIMIT`, read from the listing's `kill` (review round 1 of pull request 3, R31). A
+    /// listing that printed no line for `stall_timeout_s` gives `failed(Unknown)` with `LISTING_SILENT` (T35-R9,
+    /// T35-E8). A listing with no DRV line for the job's drive gives `failed(Unknown)` with `MakeMKV's drive listing
+    /// has no drive <drive>` (RP-2). A job's listing has no time limit (S57; Ruling W20 bounds only the checks).
     fn listing(&self, program: &Path, failed: fn(Failure) -> Event) -> Result<(u32, RunSummary), StepResult> {
         let drive = self.job.record.drive.as_str();
         if drive.is_empty() {
@@ -2128,10 +2128,13 @@ impl Step<'_> {
         self.ended(&name, &listing.run);
         self.keep_debug_log(&name, listing.run.started_unix, &out);
         self.check_cancel()?;
-        let summary = &listing.summary;
-        self.steps.makemkv.observe(summary.version.clone(), summary.licence.as_ref().map(|message| message.code));
-        // A listing killed at its limit or for silence can hold only some of the drives, so it names none.
+        // A listing killed at its limit or for silence can hold only some of the drives, so it names none, and it may
+        // have ended before a message about the key or the trial, so it is not observed, as in the self-test.
         if !matches!(listing.kill, Kill::Limit | Kill::NoLine) {
+            let summary = &listing.summary;
+            let licence = summary.licence.as_ref().map(|message| message.code);
+            let key = self.steps.host.makemkv_app_key();
+            self.steps.makemkv.observe(summary.version.clone(), licence, summary.trial, key.as_deref());
             self.steps.makemkv.drives_listed(&summary.drives);
         }
         let ended = match listing.kill {

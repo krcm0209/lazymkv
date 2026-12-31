@@ -11,23 +11,30 @@ use lazymkv_platform::SecretStore;
 
 use crate::{argument_error, Env};
 
-/// Where `share-login` stores a share's login, and how it hides the password as the owner types it (OR-3): the store
-/// is Credential Manager on Windows, and `echo(false)` turns the console's echo of typed input off, `echo(true)` on
-/// again; `echo` does nothing when standard input is not a console. Def: OR-3. Use: OR-3.
+/// Where `share-login` stores a share's login and `store-secret` any secret, and how they get it (OR-3): the store is
+/// Credential Manager on Windows, and `echo(false)` turns the console's echo of typed input off, `echo(true)` on again;
+/// `echo` does nothing when standard input is not a console. Def: OR-3. Use: OR-3; the app's set-up, task 3.
 pub struct Vault<'a> {
-    /// Where the login is stored.
+    /// Where the login or the secret is stored.
     pub secrets: &'a dyn SecretStore,
     /// Turns the echo of typed input on (true) or off (false).
     pub echo: &'a dyn Fn(bool),
+    /// How `store-secret` gets the value that the app gives it: `win::take_over`.
+    pub take_over: TakeOver<'a>,
 }
+
+/// Takes the value from the pipe of this name, gives it to the store, and answers with what that said.
+/// Def: the app's set-up, task 3. Use: the same.
+pub type TakeOver<'a> = &'a dyn Fn(&str, &mut dyn FnMut(&str) -> Result<(), String>) -> Result<(), String>;
 
 /// The message of exit 4 when this build has no Credential Manager, as on Linux and macOS (OR-3). Def: OR-3.
 /// Use: OR-3.
 pub const NO_VAULT: &str = "lazymkvctl share-login: no Credential Manager exists in this build";
 
 /// The store's refusal that means this logon cannot store a login: Windows' ERROR_NO_SUCH_LOGON_SESSION, which the
-/// elevated half of the mini PC's logon gives after a restart or a sign-out (OR-3).
-const NO_LOGON_SESSION: &str = "(os error 1312)";
+/// elevated half of the mini PC's logon gives after a restart or a sign-out. Def: OR-3. Use: OR-3; the app's set-up,
+/// task 3.
+pub(crate) const NO_LOGON_SESSION: &str = "(os error 1312)";
 
 /// `share-login` (`argv[0]`); returns the exit code: 0 stored, 1 refused, 2 an argument error, 4 no vault (OR-3).
 /// SHARE is read with `share_of`, so a root below the share names it. The user name is read after its prompt on
@@ -35,7 +42,7 @@ const NO_LOGON_SESSION: &str = "(os error 1312)";
 /// line ends at "\n", with one "\r" before it removed and nothing else trimmed; the last line may lack its "\n". The
 /// value `user` "\n" `password` is stored under `share_secret_name(share)`, the entry the engine's share connector
 /// reads. Neither the user name nor the password is printed.
-pub(crate) fn run(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
+pub(crate) fn run(argv: &[String], mut env: Env, vault: Option<Vault>) -> i32 {
     let name = argv[0].as_str();
     let share = match argv[1..] {
         [] => return argument_error(env.err, name, "the following arguments are required: SHARE"),
@@ -49,34 +56,17 @@ pub(crate) fn run(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
         let _ = writeln!(env.err, "{NO_VAULT}");
         return 4;
     };
-    let _ = write!(env.err, "user name for {share}: ");
-    let _ = env.err.flush();
-    let user = match read_line(env.stdin) {
-        Ok(Some(user)) if !user.is_empty() => user,
-        Ok(_) => return refused(env.err, "no user name was given"),
+    let value = match ask_login(&share, &mut env, vault.echo) {
+        Ok(value) => value,
         Err(message) => return refused(env.err, &message),
     };
-    (vault.echo)(false);
-    let _ = write!(env.err, "password (not shown): ");
-    let _ = env.err.flush();
-    let password = read_line(env.stdin);
-    (vault.echo)(true);
-    let _ = writeln!(env.err);
-    let password = match password {
-        Ok(Some(password)) if !password.is_empty() => password,
-        Ok(_) => return refused(env.err, "no password was given"),
-        Err(message) => return refused(env.err, &message),
-    };
-    let value = format!("{user}\n{password}");
-    if let Err(shape) = share_credential(&value) {
-        return refused(env.err, &shape);
-    }
     if let Err(error) = vault.secrets.set(&share_secret_name(&share), &value) {
         refused(env.err, &error);
         if error.contains(NO_LOGON_SESSION) {
             let _ = writeln!(
                 env.err,
-                "lazymkvctl share-login: this prompt cannot store a login; run lazymkvctl share-login in a Command Prompt that is not elevated"
+                "lazymkvctl share-login: this prompt cannot store a login; run lazymkvctl share-login in a Command \
+                 Prompt that is not elevated"
             );
         }
         return 1;
@@ -86,6 +76,30 @@ pub(crate) fn run(argv: &[String], env: Env, vault: Option<Vault>) -> i32 {
         "stored lazymkv's login for {share}; the engine uses it when the share refuses the engine's own access"
     );
     0
+}
+
+/// Asks for the user name and the password of `share`: the two as the value that is stored for it. Err is why there is
+/// none, and holds nothing of what was typed. Def: OR-3. Use: OR-3; the app's set-up, task 3.
+pub(crate) fn ask_login(share: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String> {
+    let _ = write!(env.err, "user name for {share}: ");
+    let _ = env.err.flush();
+    let user = read_line(env.stdin)?.filter(|user| !user.is_empty()).ok_or("no user name was given")?;
+    let password = ask_hidden("password", "no password was given", env, echo)?;
+    let value = format!("{user}\n{password}");
+    share_credential(&value)?;
+    Ok(value)
+}
+
+/// Asks for `what` with the echo off, which is on again however the read ends. Err is `none` when nothing was typed.
+/// Def: OR-3. Use: OR-3; the app's set-up, task 3.
+pub(crate) fn ask_hidden(what: &str, none: &str, env: &mut Env, echo: &dyn Fn(bool)) -> Result<String, String> {
+    echo(false);
+    let _ = write!(env.err, "{what} (not shown): ");
+    let _ = env.err.flush();
+    let typed = read_line(env.stdin);
+    echo(true);
+    let _ = writeln!(env.err);
+    typed?.filter(|typed| !typed.is_empty()).ok_or_else(|| none.to_string())
 }
 
 /// `lazymkvctl share-login: <message>` on `err`, exit 1.
@@ -150,7 +164,7 @@ mod tests {
         let mut input = stdin;
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
         let env = Env { ctx: &ctx, connector: None, stdin: &mut input, out: &mut out, err: &mut err, interactive: true };
-        let vault = Some(Vault { secrets, echo: &echo });
+        let vault = Some(Vault { secrets, echo: &echo, take_over: &|_, _| panic!("share-login takes nothing over") });
         let code = run_with(&argv, env, Parts { vault, ..Parts::default() });
         Ran { code, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap(), echo: calls.into_inner() }
     }

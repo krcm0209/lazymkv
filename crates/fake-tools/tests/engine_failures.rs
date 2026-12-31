@@ -24,6 +24,7 @@ use lazymkv_engine::StepResult;
 use lazymkv_engine::{SHARE_CHECK_MINUTES, SPACE_CHECK_MINUTES, TOOL_CHECK_MINUTES};
 use lazymkv_platform::fakes::StallGate;
 use lazymkv_platform::Reach;
+use lazymkv_tools::makemkv::LISTING_SILENT;
 use lazymkv_tools::track_copy::COPY_STALLED;
 use lazymkv_tools::{ceiling_passed, Limits};
 use serde_json::{json, Value};
@@ -1088,6 +1089,78 @@ fn a_job_waiting_for_makemkv_is_checked_hourly() {
     c.until_state(Some(&id), "Fingerprinted");
     h.settle();
     assert!(h.transitions(&id).iter().any(|line| line.event == Some(Event::MakeMkvChanged)));
+}
+
+/// SU-R4: MakeMKV and its key pass at every hourly look, and nothing changed. So the disc is not read again, hour
+/// after hour, and nobody gets a message. A key that is entered wakes it.
+#[test]
+fn the_hourly_look_wakes_nothing_without_a_change() {
+    let (h, mut c) = watched("movie-direct-licence", limits(|_| {}));
+    insert(&h);
+    let id = id_of(&updates_until(&mut c, "AwaitingMakeMkv")[0]);
+    h.settle();
+    let (lines, sent) = (h.transitions(&id).len(), h.notifications().len());
+    for _ in 0..3 {
+        h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+        armed_again(&h, &[TOOL_CHECK_MINUTES]);
+        assert_eq!(h.state_of(&id), "AwaitingMakeMkv");
+    }
+    assert_eq!((h.transitions(&id).len(), h.notifications().len()), (lines, sent));
+    h.host().set_app_key("T-made-up");
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    c.until_state(Some(&id), "Fingerprinted");
+    let returns = |h: &Harness| {
+        h.transitions(&id).iter().filter(|line| line.event == Some(Event::MakeMkvChanged)).count()
+    };
+    h.wait("the wait after the scan", |h| h.state_of(&id) == "AwaitingMakeMkv");
+    h.settle();
+    assert_eq!(returns(&h), 1);
+    // The scan's own listing knew the key too, so it is nothing new at the next look.
+    h.timers().fire_lasting(TOOL_CHECK_MINUTES);
+    armed_again(&h, &[TOOL_CHECK_MINUTES]);
+    assert_eq!((h.state_of(&id).as_str(), returns(&h)), ("AwaitingMakeMkv", 1));
+}
+
+/// A disc's listing that was killed for silence before MakeMKV spoke of the trial does not say that the trial is over.
+/// So the next whole listing brings no news, and the disc that waits is not read again.
+#[test]
+fn a_listing_that_was_cut_short_says_nothing_of_the_trial() {
+    let scenarios = ["movie-direct", "movie-direct-licence"];
+    let h = Harness::new(Path::new(env!("CARGO_BIN_EXE_fake-tool")), &scenarios, json!({}));
+    let drive = |index: u32| {
+        format!("DRV:{index},2,999,12,\"BD-RE SYNTHETIC DRIVE 1.00\",\"SYNTHETIC_MOVIE\",\"tok{index}\"\n")
+    };
+    let trial = "MSG:5050,0,0,\"Synthetic word about the trial\",\"Synthetic word about the trial\"\n";
+    let list = h.tools().join("drive-list.txt");
+    let listing = fs::read_to_string(&list).unwrap();
+    let lines: Vec<&str> = listing.split_inclusive('\n').collect();
+    let whole = format!("{}{trial}{}{}{}", lines[0], drive(0), drive(1), lines[lines.len() - 1]);
+    fs::write(&list, whole).unwrap();
+    // The checks at the two starts and the first disc's listing are whole; the second disc's ends after its first line.
+    change_responses(&h, "makemkvcon64.json", |responses| {
+        let at = responses.iter().position(|response| answers(response, "disc:9999")).unwrap();
+        let good = responses[at].clone();
+        let mut silent = good.clone();
+        silent["hang_after_line"] = json!(1);
+        responses.splice(at..=at, [good.clone(), good.clone(), good.clone(), silent, good]);
+    });
+    h.set_limits(limits(|limits| limits.no_line = floor()));
+    h.restart();
+    let mut c = Client::open(&h);
+    assert_eq!(c.snapshot()["selftest"]["checks"][1]["code"], json!("trial"));
+    insert(&h);
+    let waits = id_of(&updates_until(&mut c, "AwaitingMakeMkv")[0]);
+    h.settle();
+    h.insert("tok1", "disc-b");
+    h.deliver();
+    let silent = common::job_of(&h, "disc-b");
+    h.wait("the listing is killed", |h| h.state_of(&silent) == "Failed");
+    assert_eq!(h.record(&silent).message.as_deref(), Some(LISTING_SILENT));
+    let result = c.ok("run_selftest", json!({"names": ["makemkv_key"]}));
+    assert_eq!(result["checks"][1]["code"], json!("trial"));
+    h.settle();
+    assert_eq!(h.state_of(&waits), "AwaitingMakeMkv");
+    assert!(!h.transitions(&waits).iter().any(|line| line.event == Some(Event::MakeMkvChanged)), "nothing began");
 }
 
 /// Review Focus 1, T35-R19: a share that answers `reach` but refuses every write. Each timed check returns the job,

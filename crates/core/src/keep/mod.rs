@@ -1,8 +1,9 @@
 //! What is kept of a disc: the user's answers (the what-to-keep design, part 6) as the settings store them and as the
-//! rules read them, today's rules as one set of those answers, the languages of one work in their order (part 9.2), and
-//! the measuring passes that a title needs with them (`passes`, part 10).
+//! rules read them, today's rules as one set of those answers, the languages of one work in their order (part 9.2), the
+//! measuring passes that a title needs with them (`passes`, part 10), and the rules of asking its questions (`asking`).
 //! Pure: nothing here reads a file or a clock.
 
+mod asking;
 mod languages;
 mod passes;
 mod questions;
@@ -11,6 +12,9 @@ mod say_back;
 mod stored;
 mod titles;
 
+pub use asking::{
+    answer_so_far, changed_elsewhere, choices, faults, label, stands_alone, still_possible, stored, with_choice, Choice,
+};
 pub use languages::{own_language, Languages};
 pub use passes::{
     asked_about, counted_events, level_streams, menu_languages, passes, ChecksumsEntry, Due, Entry, FileTracks,
@@ -24,7 +28,7 @@ pub use titles::TitleRow;
 use crate::settings::Settings;
 
 /// Every key of the `keep` group, in the order of the design's part 6. Its JSON is `as_str`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Key {
     /// Everything on the disc, or what the other keys choose.

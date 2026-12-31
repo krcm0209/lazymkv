@@ -47,6 +47,8 @@ pub struct RunSummary {
     pub profile_rejected: Option<String>,
     /// The first licence or key message: Some exactly when `classed` is of class `Licence`.
     pub licence: Option<Message>,
+    /// `MSG:5050` appeared: MakeMKV runs in its free trial. That fails nothing (the set-up's plan, SU-R3).
+    pub trial: bool,
     /// The first message whose code `MESSAGE_CLASSES` names, with its class (T35-R4). Def: T35. Use: T35.
     pub classed: Option<(FailureClass, Message)>,
     /// The index guard's verdict: None until a rip's saving message, then whether the planned title kept its index.
@@ -85,17 +87,21 @@ impl RunSummary {
 
 /// Spec 9.4's licence and key messages: today the rows of `MESSAGE_CLASSES`, each of class `Licence`, which
 /// `LineReader` reports as `LineEvent::Licence`. Def: T5. Use: T5, T35.
-pub const LICENCE_CODES: [u32; 5] = [5021, 5050, 5052, 5055, 5095];
+pub const LICENCE_CODES: [u32; 5] = [5021, 5052, 5053, 5055, 5095];
 
 /// The MakeMKV message codes with the failure class each one gives (T35-R4). A scan fails with the class, and a rip
 /// too unless it is `Licence`, so a new row needs no other change. Def: T35. Use: T35.
 pub const MESSAGE_CLASSES: [(u32, FailureClass); 5] = [
     (5021, FailureClass::Licence),
-    (5050, FailureClass::Licence),
     (5052, FailureClass::Licence),
+    (5053, FailureClass::Licence),
     (5055, FailureClass::Licence),
     (5095, FailureClass::Licence),
 ];
+
+/// The message that the free trial runs, with the days that are left. It has no row in `MESSAGE_CLASSES`, since a disc
+/// is read in the trial as with a key (`RunSummary::trial`; the set-up's plan, SU-R3).
+pub const TRIAL_RUNNING: u32 = 5050;
 
 /// The codes of the operations, each named by a `PRGT` line, in which a call only gets ready: "Scanning CD-ROM devices"
 /// (5018), "Opening Blu-ray disc" (3404) and "Opening DVD disc" (3100). `PRGV` counts from nothing in each operation of
@@ -249,6 +255,7 @@ impl LineReader {
                 events.push(LineEvent::ReadError);
             }
             2019 => self.summary.write_error = true,
+            TRIAL_RUNNING => self.summary.trial = true,
             REGION_MISMATCH => self.summary.region_mismatch = true,
             4047 => self.summary.removed.push(message),
             5005 | 5036 => {
@@ -510,12 +517,35 @@ mod tests {
 
     #[test]
     fn each_licence_code_is_reported() {
-        assert_eq!(LICENCE_CODES, [5021, 5050, 5052, 5055, 5095]);
+        assert_eq!(LICENCE_CODES, [5021, 5052, 5053, 5055, 5095]);
         for code in LICENCE_CODES {
             let (events, summary) = read(Call::Scan, &[msg(code, "key problem", &[])]);
             assert_eq!(events, vec![LineEvent::Licence { code, text: "key problem".to_string() }]);
             assert_eq!(summary.licence.map(|message| message.code), Some(code));
         }
+    }
+
+    /// SU-R3: 5050 says how many days of the free trial are left. It fails nothing.
+    #[test]
+    fn the_running_trial_is_no_licence_message() {
+        let line = msg(5050, "Evaluation version, 30 day(s) out of 30 remaining", &[]);
+        for call in [Call::DriveList, Call::Scan, rip_file(0), Call::Backup] {
+            let (events, summary) = read(call, &[line.clone()]);
+            assert!(events.is_empty());
+            assert_eq!((&summary.licence, &summary.classed), (&None, &None));
+            assert!(summary.trial);
+        }
+        assert_eq!(message_class(TRIAL_RUNNING), None);
+        assert!(!read(Call::Scan, &[msg(5052, "Evaluation period has expired", &[])]).1.trial);
+    }
+
+    /// As MakeMKV 2.1.0 printed it on 2026-12-30 for a Blu-ray, without a key and with a trial that had not begun.
+    #[test]
+    fn a_blu_ray_without_a_key_is_a_licence_problem() {
+        let lines = [msg(5053, "This functionality is shareware.", &[]), msg(5010, "Failed to open disc", &[])];
+        let summary = read(Call::Scan, &lines).1;
+        assert_eq!(summary.licence.map(|message| message.code), Some(5053));
+        assert_eq!(summary.classed.map(|(class, _)| class), Some(FailureClass::Licence));
     }
 
     #[test]
@@ -868,9 +898,9 @@ mod tests {
 
     #[test]
     fn the_first_classed_message_is_kept_with_its_class() {
-        let lines = [msg(5050, "first key problem", &[]), msg(5021, "second key problem", &[])];
+        let lines = [msg(5052, "first key problem", &[]), msg(5021, "second key problem", &[])];
         let summary = read(Call::Scan, &lines).1;
-        let first = Message { code: 5050, text: "first key problem".to_string(), params: Vec::new() };
+        let first = Message { code: 5052, text: "first key problem".to_string(), params: Vec::new() };
         assert_eq!(summary.classed, Some((FailureClass::Licence, first.clone())));
         assert_eq!(summary.licence, Some(first));
         assert_eq!(read(Call::Scan, &[msg(2003, "read error", &[])]).1.classed, None);

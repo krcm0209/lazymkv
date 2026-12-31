@@ -24,6 +24,13 @@ pub fn pipe_sddl(owner_sid: &str) -> String {
     format!("D:P(A;;GRGW;;;{owner_sid})(A;;GRGW;;;SY)S:(ML;;NWNR;;;HI)")
 }
 
+/// The descriptor of the pipe on which the desktop app gives a secret to a helper with ordinary rights (the app's
+/// design, part 9.9): read and write for `user_sid` alone, under a medium label that refuses programs of a lower level.
+/// The app has no entry, since it holds the pipe's own handle. Def: the app's set-up, task 3. Use: `win::hand_over`.
+pub fn secret_pipe_sddl(user_sid: &str) -> String {
+    format!("D:P(A;;GRGW;;;{user_sid})S:(ML;;NWNR;;;ME)")
+}
+
 /// The rights a second start of the desktop app gets on the show event: to set it (EVENT_MODIFY_STATE) and to read who
 /// owns it (READ_CONTROL). The right to wait on it (SYNCHRONIZE) is left out on purpose: each signal ends one wait, so
 /// a program that could wait would take signals away from the app, whose window then would not open.
@@ -333,6 +340,13 @@ mod tests {
     #[test]
     fn the_pipe_descriptor_grants_the_owner_and_system_read_and_write_with_a_high_label() {
         assert_eq!(pipe_sddl(OWN), "D:P(A;;GRGW;;;S-1-5-21-1000-2000-3000-1001)(A;;GRGW;;;SY)S:(ML;;NWNR;;;HI)");
+    }
+
+    /// Nobody but the user has an entry, and the medium label shuts out the user's programs with less than ordinary
+    /// rights.
+    #[test]
+    fn the_hand_over_pipes_descriptor_lets_in_the_user_alone() {
+        assert_eq!(secret_pipe_sddl(OWN), "D:P(A;;GRGW;;;S-1-5-21-1000-2000-3000-1001)S:(ML;;NWNR;;;ME)");
     }
 
     #[test]

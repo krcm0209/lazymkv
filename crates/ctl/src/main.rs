@@ -1,8 +1,10 @@
 //! lazymkvctl's binary (design parts 4.1, 9.5, 9.6). It hands its arguments, context and streams to `lazymkv_ctl::run`.
 //! On Windows the engine commands reach the engine through the named pipe's client (design part 3.3); on Linux and
 //! macOS there is no transport, and they exit 4 with NO_TRANSPORT (S38). `share-login` stores a share's login in
-//! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere. `menu-remove` takes agent mode's set-up
-//! away on Windows (MR3-R22) and exits 4 elsewhere. `setup` answers the Windows installer and exits 4 elsewhere.
+//! Credential Manager on Windows (OR-3) and exits 4 with NO_VAULT elsewhere. `store-secret` stores any secret there,
+//! which the desktop app gives it over a pipe or a person types, and exits 4 elsewhere. `menu-remove` takes agent
+//! mode's set-up away on Windows (MR3-R22) and exits 4 elsewhere. `setup` answers the Windows installer and exits 4
+//! elsewhere.
 fn main() {
     // `setup` runs with raised rights, and a program without them can set this process's variables. So libraries are
     // not looked for by way of PATH, and the folder below which Windows looks for parts of itself, as when `setup` asks
@@ -33,7 +35,11 @@ fn main() {
         let _ = lazymkv_platform::win::set_input_echo(on);
     };
     #[cfg(windows)]
-    let vault = Some(lazymkv_ctl::Vault { secrets: &secrets, echo: &echo });
+    let take_over = |pipe: &str, store: &mut dyn FnMut(&str) -> Result<(), String>| {
+        lazymkv_platform::win::take_over(pipe, store)
+    };
+    #[cfg(windows)]
+    let vault = Some(lazymkv_ctl::Vault { secrets: &secrets, echo: &echo, take_over: &take_over });
     #[cfg(not(windows))]
     let vault = None;
     // `menu-remove` asks the machine whether the launcher beside this program can be changed, and starts it with no

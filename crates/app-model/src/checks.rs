@@ -8,7 +8,7 @@ use crate::words;
 /// A line of the last check, which tells of several rows of the self-test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    /// MakeMKV, the drive and Java.
+    /// MakeMKV, its key, the drive and Java.
     MakeMkv,
     /// The folders of the settings.
     Folders,
@@ -39,7 +39,7 @@ impl Group {
 /// The line that tells of the row `row` of the self-test, None for a row this app does not know.
 pub fn group_of(row: &str) -> Option<Group> {
     match row {
-        "makemkvcon" | "drive" | "java" => Some(Group::MakeMkv),
+        "makemkvcon" | "makemkv_key" | "drive" | "java" => Some(Group::MakeMkv),
         "staging_root" | "tuning_root" | "movies_root" | "tv_root" => Some(Group::Folders),
         "tmdb_token" => Some(Group::MovieNames),
         "ha_webhook_url" | "webhook_url" => Some(Group::Messages),
@@ -177,7 +177,7 @@ mod tests {
     fn every_row_of_the_self_test_has_a_group() {
         let of = |group| CHECK_ROWS.into_iter().filter(|name| group_of(name) == Some(group)).collect::<Vec<_>>();
         assert!(CHECK_ROWS.iter().all(|name| group_of(name).is_some()));
-        assert_eq!(of(Group::MakeMkv), ["makemkvcon", "drive", "java"]);
+        assert_eq!(of(Group::MakeMkv), ["makemkvcon", "makemkv_key", "drive", "java"]);
         assert_eq!(of(Group::Folders), ["staging_root", "tuning_root", "movies_root", "tv_root"]);
         assert_eq!(of(Group::MovieNames), ["tmdb_token"]);
         assert_eq!(of(Group::Messages), ["ha_webhook_url", "webhook_url"]);
@@ -231,6 +231,21 @@ mod tests {
         for code in [CheckCode::NotFound, CheckCode::NotRun] {
             let checks = all_but(&[row("java", code, false)]);
             assert_eq!(verdict(&checks, Group::MakeMkv), Verdict::Ok, "{code:?}");
+        }
+    }
+
+    /// DVDs need no key, and a Blu-ray is read in the free trial. A trial that is over and a refused key stop one.
+    #[test]
+    fn no_key_yet_and_the_free_trial_are_no_problem() {
+        let line = |code, ok| {
+            let key = row("makemkv_key", code, ok);
+            (verdict(&all_but(&[key.clone()]), Group::MakeMkv), title_of_problem(&key))
+        };
+        for code in [CheckCode::NoKey, CheckCode::Trial] {
+            assert_eq!(line(code, true), (Verdict::Ok, None), "{code:?}");
+        }
+        for code in [CheckCode::TrialOver, CheckCode::LicenceRefused] {
+            assert_eq!(line(code, false), (Verdict::Problem, Some("MakeMKV")), "{code:?}");
         }
     }
 

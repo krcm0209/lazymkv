@@ -5,12 +5,15 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 
-use lazymkv_core::keep::{questions, say_back, FirstSubtitles, Keep, Key, Language, Offer, Page, Question, INTRO};
-use lazymkv_core::lang::{find, language_name, LANGUAGE_NAMES};
+use lazymkv_core::keep::{
+    answer_so_far, changed_elsewhere, choices, faults, label, questions, say_back, stands_alone, still_possible, stored,
+    Choice, Keep, Key, Offer, Page, Question, INTRO,
+};
+use lazymkv_core::lang::{find, LANGUAGE_NAMES};
 use lazymkv_core::settings::Settings;
 use lazymkv_dev::Args;
 use lazymkv_platform::IpcConnector;
-use serde_json::{json, Map, Value};
+use serde_json::json;
 
 use crate::engine_cmds::{print_json, print_problem, unrecognized, ENGINE_COMMANDS};
 use crate::peer::{Failure, Peer, UNREADABLE_REPLY};
@@ -132,22 +135,6 @@ fn named_answers(words: &[String]) -> Result<(Vec<Key>, Keep), String> {
     Ok((keys, keep))
 }
 
-/// Why `value` cannot be the answer to `key`, whatever the other answers are: a word that is none of the key's, no
-/// language, or a language that nobody knows. What only the other answers do not allow is not said here.
-fn faults(key: Key, value: &str) -> Vec<String> {
-    let mut alone = Keep::default();
-    match alone.set(key, Some(value)) {
-        Ok(()) => alone.problems(),
-        Err(message) => vec![message],
-    }
-}
-
-/// These keys with their values as the settings store them, null for one that is open.
-fn stored(keep: &Keep, keys: &[Key]) -> Map<String, Value> {
-    let group = json!(keep);
-    keys.iter().map(|key| (key.as_str().to_string(), group[key.as_str()].clone())).collect()
-}
-
 /// `lazymkvctl keep [--json] | keep ask [--all] | keep set KEY=VALUE ...` (`argv[0]` is `keep`). Exits 0; 1 when the
 /// engine refused, cannot read its settings file or is older than the questions, or when the answers were changed while
 /// `keep ask` asked; 2 for an argument error, `keep ask` without a terminal included; 4 when no engine answered or it
@@ -239,7 +226,7 @@ fn save_asked(
     err: &mut dyn Write,
 ) -> Result<Stands, i32> {
     let (mut peer, now) = connected(connector, err)?;
-    if Key::ALL.iter().any(|key| now.keep.value(*key) != before.value(*key)) {
+    if changed_elsewhere(before, &now.keep) {
         let _ = writeln!(err, "{CHANGED_ELSEWHERE}");
         return Err(1);
     }
@@ -334,38 +321,6 @@ fn say_set_up(out: &mut dyn Write, set_up: bool) {
     }
 }
 
-/// One line under a question.
-enum Choice {
-    /// An answer, which gets a letter: the word `Keep::set` takes, its label, and what it gives.
-    Answer { value: String, label: String, gives: &'static str },
-    /// `ANY_LANGUAGE`: the name or the code of a language is an answer too.
-    AnyLanguage,
-}
-
-/// The lines under `question` in the design's order, with the languages that the answers of `keep` leave. "own" is
-/// offered only where it can be kept (KP3-E3).
-fn choices(question: &Question, keep: &Keep) -> Vec<Choice> {
-    let kept = keep.kept_languages(question.key);
-    let mut choices = Vec::new();
-    for offer in question.offers {
-        match (*offer, kept) {
-            (Offer::Answer { value: "own", .. }, Some(kept)) if !kept.contains(&Language::Own) => {}
-            (Offer::Answer { value, label, gives }, _) => {
-                choices.push(Choice::Answer { value: value.to_string(), label: label.to_string(), gives });
-            }
-            (Offer::AnyLanguage, _) | (Offer::KeptLanguages, None) => choices.push(Choice::AnyLanguage),
-            (Offer::KeptLanguages, Some(kept)) => choices.extend(kept.iter().filter_map(|language| match language {
-                Language::Own => None,
-                Language::Code(code) => {
-                    let label = format!("{}.", language_name(code).unwrap_or(code));
-                    Some(Choice::Answer { value: code.clone(), label, gives: "" })
-                }
-            })),
-        }
-    }
-    choices
-}
-
 /// The values of the answers among `choices`, each with its letter.
 fn lettered(choices: &[Choice]) -> Vec<(String, &str)> {
     let values = choices.iter().filter_map(|choice| match choice {
@@ -434,7 +389,7 @@ fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<
     if values.is_empty() {
         return Err(none());
     }
-    if let Some(alone) = values.iter().find(|value| values.len() > 1 && ["every", "none"].contains(*value)) {
+    if let Some(alone) = values.iter().find(|value| values.len() > 1 && stands_alone(value)) {
         let label = label(question, alone);
         return Err(vec![format!("\"{label}\" stands alone: give it without other answers.")]);
     }
@@ -445,31 +400,6 @@ fn typed_answer(question: &Question, choices: &[Choice], typed: &str) -> Result<
     } else {
         Err(faults)
     }
-}
-
-/// One value of `question` in the question's own words, or the name of the language, without a full stop.
-fn label<'a>(question: &Question, value: &'a str) -> &'a str {
-    let own = question.offers.iter().find_map(|offer| match offer {
-        Offer::Answer { value: offered, label, .. } if *offered == value => Some(label.trim_end_matches('.')),
-        _ => None,
-    });
-    own.or_else(|| language_name(value)).unwrap_or(value)
-}
-
-/// The answer to `question` that `keep` holds, in the question's own words without a full stop; None while it is open.
-fn answer_so_far(question: &Question, keep: &Keep) -> Option<String> {
-    let value = keep.value(question.key)?;
-    Some(value.split(',').map(|value| label(question, value)).collect::<Vec<_>>().join(", "))
-}
-
-/// Whether the answers on the languages still allow what `keep` holds for `key`, a question that is shown.
-fn still_possible(keep: &Keep, key: Key) -> bool {
-    let first = match (key, &keep.first_language, &keep.first_subtitles) {
-        (Key::FirstLanguage, Some(first), _) => first,
-        (Key::FirstSubtitles, _, Some(FirstSubtitles::Language(first))) => first,
-        _ => return true,
-    };
-    keep.kept_languages(key).is_none_or(|kept| kept.contains(first))
 }
 
 /// The input ended before the last question was answered.
