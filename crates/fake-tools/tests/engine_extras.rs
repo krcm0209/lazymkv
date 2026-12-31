@@ -21,7 +21,7 @@ use common::{
     with_pace, Client, ProbeHold, FINAL, WAIT,
 };
 use lazymkv_clients::{dischash_url, record_url, season_url, HttpTransport, TransportError};
-use lazymkv_core::ipc::{Notification, CANCELLED};
+use lazymkv_core::ipc::{Notification, CANCELLED, SHARE_HOLDS_A_FILE};
 use lazymkv_core::job::{Event, FailureClass, NotifyEvent, State, Tool};
 use lazymkv_core::keep::News;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -353,6 +353,69 @@ fn a_share_lost_on_an_extra_waits_as_today() {
     h.settle();
     assert_eq!((rips(&h), left_out(&h, &id)), (vec![FILM.to_string()], vec![]));
     h.shares().set_reach(&staging, Reach::Reachable);
+    h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+    wait_filed(&h, &id);
+    h.settle();
+    assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
+    assert_eq!(left_out(&h, &id), []);
+}
+
+/// T35-R36: a share that does not let go of an extra's folder is waited for as a lost one is, and leaves out no extra.
+/// So it is with too little room: the old file in that folder may be what takes it.
+#[test]
+fn a_share_that_holds_an_extra_s_folder_is_waited_for() {
+    for free in [None, Some(100)] {
+        let h = keeping_extras();
+        h.set_share_limit(Duration::from_millis(300));
+        h.restart();
+        let staging = h.staging().to_str().unwrap().to_string();
+        let check = ProbeHold::on(&h, &["stream_disposition", "title_t00.mkv"]);
+        h.insert("tok0", DISC);
+        h.deliver();
+        assert!(check.wait_reached(), "the film was never checked");
+        let gate = h.shares().stall_deletions(&staging);
+        if let Some(free) = free {
+            h.shares().set_free(&staging, free);
+        }
+        check.release();
+        let id = job_of(&h, DISC);
+        h.wait("the job waits", |h| h.state_of(&id).starts_with("Awaiting") || h.state_of(&id) == "Filed");
+        h.settle();
+        let record = h.record(&id);
+        assert_eq!(record.state, State::AwaitingShare { return_to: Box::new(State::Ripping) }, "{:?}", record.message);
+        assert!(record.message.as_ref().is_some_and(|why| why.ends_with(SHARE_HOLDS_A_FILE)), "{:?}", record.message);
+        assert_eq!((rips(&h), left_out(&h, &id)), (vec![FILM.to_string()], vec![]));
+        h.shares().set_free(&staging, u64::MAX);
+        gate.release();
+        h.timers().fire_lasting(SHARE_CHECK_MINUTES);
+        wait_filed(&h, &id);
+        h.settle();
+        assert_eq!(rips(&h), [FILM, EXTRAS[0], EXTRAS[1], EXTRAS[2]]);
+        assert_eq!(left_out(&h, &id), []);
+    }
+}
+
+/// T35-R32: while an old `makemkvcon` runs, an extra's room is not asked for, since that process may hold the old file
+/// in the extra's folder. The job waits for its end and leaves out no extra.
+#[test]
+fn an_extra_s_room_is_not_asked_for_while_makemkv_runs() {
+    let h = keeping_extras();
+    let staging = h.staging().to_str().unwrap().to_string();
+    let check = ProbeHold::on(&h, &["stream_disposition", "title_t00.mkv"]);
+    h.insert("tok0", DISC);
+    h.deliver();
+    assert!(check.wait_reached(), "the film was never checked");
+    h.host().set_running(vec!["makemkvcon64.exe".to_string()]);
+    h.shares().set_free(&staging, 100);
+    check.release();
+    let id = job_of(&h, DISC);
+    h.wait("the job waits", |h| h.state_of(&id).starts_with("Awaiting") || h.state_of(&id) == "Filed");
+    h.settle();
+    let record = h.record(&id);
+    assert_eq!(record.state, State::AwaitingTool { return_to: Box::new(State::Ripping) }, "{:?}", record.message);
+    assert_eq!((rips(&h), left_out(&h, &id)), (vec![FILM.to_string()], vec![]));
+    h.host().set_running(Vec::new());
+    h.shares().set_free(&staging, u64::MAX);
     h.timers().fire_lasting(SHARE_CHECK_MINUTES);
     wait_filed(&h, &id);
     h.settle();

@@ -585,6 +585,10 @@ pub trait ShareConnector: Send + Sync {
     /// a check in it. It does nothing here; a fake share may hold the calls there, as a share that does not answer
     /// would. Def: whole-branch review B1. Use: the engine's bounded listings, the self-test's folder rows.
     fn before_listing(&self, _dir: &Path) {}
+    /// Called on the own thread of a bounded deletion of the staging folder `dir` just before it begins. It does
+    /// nothing here; a fake share may hold the deletion there, as a share does that holds a file in the folder. Def:
+    /// T35-R36. Use: the engine's bounded deletions.
+    fn before_deleting(&self, _dir: &Path) {}
 }
 
 /// Holds the owner's secrets outside the settings files (spec 4.3, design part 4.2). Def: T8. Use: T26.

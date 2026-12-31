@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::{end_hangs_after_10_s, file_with_both_subtitles, file_with_one_subtitle, Client, WAIT};
 use lazymkv_clients::{record_url, search_url, OFFLINE};
 use lazymkv_core::decision::Disposition;
-use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAX_LINE_BYTES};
+use lazymkv_core::ipc::{read_reply, Reply, CANCELLED, MAKEMKV_STAYS, MAX_LINE_BYTES, SHARE_HOLDS_A_FILE};
 use lazymkv_core::job::{Action, Event, Failure, FailureClass, Held, NotifyEvent, State, Tool, WaitReason};
 use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::lookup::tmdb::{TmdbIdentity, TmdbKind};
@@ -1555,6 +1555,48 @@ fn a_retry_whose_slot_delivery_cannot_be_persisted_leaves_the_slot_free() {
     c.ok("retry", json!({"job": a})); // A waits for the slot B holds
     c.ok("cancel", json!({"job": b}));
     c.until_state(Some(&a), "Inspecting");
+}
+
+/// T35-R33: a job that waited because something hung, and now waits for its turn behind another job, no longer says to
+/// restart the PC or the storage: that would end the other job's rip. When its turn comes and its return cannot be
+/// written down, the job waits on, and its sentence is there again.
+#[test]
+fn a_job_in_the_queue_does_not_ask_for_a_restart() {
+    for why in [MAKEMKV_STAYS, SHARE_HOLDS_A_FILE] {
+        let h = scripted(hanging_at("RipTitle", 0)); // A rips
+        let waits = State::AwaitingShare { return_to: Box::new(State::Ripping) };
+        let b = seed(&h, 60, waits.clone());
+        let path = h.job_dir(&b).join("state.json");
+        let mut record: JobRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record.message = Some(format!("made-up sentence; {why}"));
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        h.restart();
+        h.insert("tok0", DISC_A);
+        wait_for_call(&h, "RipTitle", 1);
+        let a = id_of(&h, DISC_A);
+        let mut c = Client::open(&h);
+        let snapshot = c.snapshot();
+        let job = snapshot["jobs"].as_array().unwrap().iter().find(|job| job["id"] == json!(b)).unwrap().clone();
+        assert!(job["sentence"].as_str().unwrap().contains("restart the "), "{job}");
+        // The next update of B, passed over by a read for a reply or still to come.
+        let next_sentence = |c: &mut Client| loop {
+            let passed = c.pushes.pop_front();
+            let push = passed.or_else(|| match read_reply(c.line().expect("a line").trim_end()) {
+                Ok(Reply::Push(push)) => Some(push),
+                _ => None,
+            });
+            if let Some(push) = push.filter(|push| push.kind == "job_update" && push.payload["id"] == json!(b)) {
+                break push.payload["sentence"].clone();
+            }
+        };
+        c.ok("retry", json!({"job": b}));
+        assert_eq!(next_sentence(&mut c), Value::Null);
+        let refused = b.clone();
+        h.refuse_persists(move |record, _| record.id == refused);
+        c.ok("cancel", json!({"job": a}));
+        assert_eq!(next_sentence(&mut c), job["sentence"]);
+        assert_eq!(h.record(&b).state, waits);
+    }
 }
 
 /// Review round 1 (V1, RR1-5): a restart whose EngineRestart line cannot be persisted for a job holding the slot fails

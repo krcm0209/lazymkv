@@ -205,7 +205,9 @@ fn front<'a>(view: &View<'a>, scene: Scene<'a>) -> Front {
             let in_library = view.clock.ahead(job.summary.expected_in_library_unix);
             front.row(words::ROW_LIBRARY, Some(or_no_estimate(in_library)))
         }
-        Scene::Waits(job, reason) => waits(view, view.title(job), &waiting_for(waits_for(reason)), Some(job.since)),
+        Scene::Waits(job, reason) => {
+            waits(view, view.title(job), &waiting_for(waits_for(job, reason)), Some(job.since))
+        }
         Scene::DiscAgain(job) => {
             waits(view, view.title(job), words::LINE_DISC_AGAIN, Some(job.disc_left.unwrap_or(job.since)))
         }

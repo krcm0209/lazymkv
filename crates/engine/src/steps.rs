@@ -30,7 +30,7 @@ use lazymkv_core::decision::{
 };
 use lazymkv_core::disc::{disc, equal_titles, match_in_copy, same_scan_title, Disc, StreamKind, Title, TitleSource};
 use lazymkv_core::folders::{FolderAnswer, FolderHow, WorkFolder};
-use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED};
+use lazymkv_core::ipc::{job_summary, OutputStream, CANCELLED, MAKEMKV_STAYS, SHARE_HOLDS_A_FILE};
 use lazymkv_core::job::{decision_done, Action, Event, Failure, FailureClass, OutputCause, State, Tool};
 use lazymkv_core::keep::repeats::{self, Choice, Copies, Rip, Sums};
 use lazymkv_core::keep::{menu_languages, Answers, Pass, PassesFile, PASSES_FILE};
@@ -79,7 +79,9 @@ use lazymkv_platform::{
     did_not_answer, rename_no_replace, rename_replacing, within, write_atomic, Ejector, Host, Platform, ProcessGuard,
     Reach, SecretStore, ShareConnector, SHARE_CALL_LIMIT,
 };
-use lazymkv_tools::makemkv::{Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT};
+use lazymkv_tools::makemkv::{
+    makemkv_runs, refused, Kill, EXIT_WAIT_PASSED, LISTING_PAST_LIMIT, LISTING_SILENT, SCAN_PAST_LIMIT, SCAN_SILENT,
+};
 use lazymkv_tools::{
     backup_args, copy, copy_counts, copy_final, count_differences, cut_short, drive_list_args, ffprobe, final_args,
     find_tool, has_makemkv_numbers, list_drives, met_a_hole, miscounted, pass_ceiling, picture_seconds, piece_args,
@@ -91,6 +93,7 @@ use lazymkv_tools::{
 use serde_json::{json, Value};
 
 use crate::arrival::{chain_inputs, round_inputs};
+use crate::emptying::{delete_folder, empty_folder, Undeleted};
 use crate::extras::{
     leave_out, left_out_by, left_out_line, open_extras, place_of, read_filing, same_name, show_disc, write_filing,
     Filing, Found, Look as FileLook, Place, FILING_FILE, NO_ROOM, STOPPED,
@@ -875,15 +878,6 @@ fn add_note(note: Note, detail: String) -> impl FnOnce(&mut JobRecord) + Send + 
     }
 }
 
-/// `dir` emptied, or made when absent.
-fn empty_dir(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    fs::create_dir_all(dir)
-}
-
 /// The regular `.mkv` files directly in `dir`, in any ASCII case, sorted (design part 5.6 step 6: a title's staging
 /// folder holds one). Every caller runs after RipTitle made the folder, so a folder that cannot be listed, a missing
 /// one included, and an entry that cannot be read are an Err naming the folder, `<dir>: <error>` (review round 1, V3;
@@ -1585,10 +1579,19 @@ pub(crate) fn shown(path: &Path, error: impl std::fmt::Display) -> String {
 /// `ended <name>: exit <code or none> after <elapsed_ms> ms` from `<out>.exit.json`, or `ended <name>: no exit file
 /// was written` (design part 7.2). Def: T5-14. Use: T5-14, T5-15, T5-17.
 pub(crate) fn ended_line(name: &str, out: &Path) -> String {
+    let left_running =
+        read_json(&with_suffix(out, ".exit.json")).is_some_and(|exit| exit["left_running"] == json!(true));
     match exit_file(out) {
-        Some((code, elapsed_ms)) => format!("ended {name}: exit {} after {elapsed_ms} ms", code_text(code)),
+        Some((code, elapsed_ms)) => ended_text(name, code, elapsed_ms, left_running),
         None => format!("ended {name}: no exit file was written"),
     }
+}
+
+/// The job.log line of a run that ended, and of one whose tool was killed and did not end (T35-R31): then `; it could
+/// not be ended and still runs` follows.
+fn ended_text(name: &str, code: Option<i32>, elapsed_ms: u64, left_running: bool) -> String {
+    let stays = if left_running { "; it could not be ended and still runs" } else { "" };
+    format!("ended {name}: exit {} after {elapsed_ms} ms{stays}", code_text(code))
 }
 
 /// `ended <name>: <error>` for a run that could not be recorded. Def: T5-14. Use: T5-14, T5-15, T5-17.
@@ -1906,9 +1909,9 @@ impl Step<'_> {
         self.log(&run_line(name, program, args));
     }
 
-    /// The job.log line after a run: `ended <name>: exit <code or none> after <elapsed_ms> ms`, from the run.
+    /// The job.log line after a run (`ended_text`), from the run.
     fn ended(&self, name: &str, run: &RunResult) {
-        self.log(&format!("ended {name}: exit {} after {} ms", code_text(run.exit_code), run.elapsed_ms));
+        self.log(&ended_text(name, run.exit_code, run.elapsed_ms, run.left_running));
     }
 
     /// `ended` for a driver that gives no RunResult, from the run's `<out>.exit.json` (removed before the run, so it
@@ -2027,10 +2030,17 @@ impl Step<'_> {
     /// design, part 9.5): the staging root is reached, then asked for the extra's size beside what the movie's remux
     /// still needs there, when the library is on the same volume (`extra_check`, through `with_room`). Before it is
     /// asked, the extra's staging folder `dir` is deleted, so that its first file, which failed its check, does not
-    /// count against it (KP6-E13). Err is the step's result: ShareLost, or SpaceShort, which `or_left_out` turns into
-    /// an extra left out. Ok for a main title, whose room the job's own check has asked for. Def: what-to-keep plan 6,
-    /// T5. Use: `rip_title`, `extract_title`.
-    fn extra_space(&self, plan: Option<&Plan>, key: &str, dir: &Path) -> Result<(), StepResult> {
+    /// count against it (KP6-E13). Err is the step's result: ShareLost, SpaceShort, which `or_left_out` turns into an
+    /// extra left out, or `failed` when a file in `dir` is still held, by a MakeMKV that runs or by the share, since
+    /// the room cannot be told then (T35-R32, T35-R36). Ok for a main title, whose room the job's own check has asked
+    /// for. Def: what-to-keep plan 6, T5. Use: `rip_title`, `extract_title`.
+    fn extra_space(
+        &self,
+        plan: Option<&Plan>,
+        key: &str,
+        dir: &Path,
+        failed: fn(Failure) -> Event,
+    ) -> Result<(), StepResult> {
         let settings = &self.job.settings;
         let (Some(plan), Some(staging)) = (plan, settings.staging_root.as_deref()) else {
             return Ok(());
@@ -2042,8 +2052,12 @@ impl Step<'_> {
         let checked = match shares.reach(staging) {
             Reach::Unreachable(why) => SpaceCheck::lost(unreachable(staging, &why)),
             Reach::Reachable => {
-                // What cannot be deleted here fails the step when it empties the folder itself.
-                let _ = fs::remove_dir_all(dir);
+                self.makemkv_ended(failed)?;
+                // A folder that cannot be deleted for another reason counts, and fails the step when it empties it.
+                match delete_folder(&self.steps.shares, dir) {
+                    Err(error @ Undeleted::Unanswered(_)) => return Err(self.not_emptied(failed, dir, error)),
+                    Ok(()) | Err(Undeleted::Failed(_)) => {}
+                }
                 let volume = volume_of(shares, staging);
                 let shared = library_root(plan, settings).is_some_and(|library| volume_of(shares, library) == volume);
                 let movie = if shared { planned_remux_promise(plan) } else { 0 };
@@ -2080,13 +2094,14 @@ impl Step<'_> {
     /// The drive listing before a makemkvcon call (design part 5.4 step 1): recorded as `drive-list.txt` at the job's
     /// first listing and as `drive-list-<n>.txt` after it (RP-1), with the job.log line `drive listing <n>: <drive> is
     /// index <index>`. Its (version, licence code), the trial and the stored key are observed into the engine's MakeMKV
-    /// state (S79), unless the step was cancelled or a limit or silence ended the listing. A listing the exit wait
-    /// killed after its final message gives `failed(Unknown)` with `EXIT_WAIT_PASSED`, the process not having exited
-    /// (design part 5.3, spec 10.4), and one a limit killed `LISTING_PAST_LIMIT`, read from the listing's `kill`
-    /// (review round 1 of pull request 3, R31). A listing that printed no line for `stall_timeout_s` gives
-    /// `failed(Unknown)` with `LISTING_SILENT` (T35-R9, T35-E8). A listing with no DRV line for the job's drive gives
-    /// `failed(Unknown)` with `MakeMKV's drive listing has no drive <drive>` (RP-2). A job's listing has no time limit
-    /// (S57; Ruling W20 bounds only the checks).
+    /// state (S79), unless the step was cancelled or a limit or silence ended the listing. While another `makemkvcon`
+    /// runs, the listing is refused and gives `failed(ToolMissing)`, so the job waits for its end; so does a listing
+    /// that was killed and is still there (T35-R32). A listing the exit wait killed after its final message gives
+    /// `failed(Unknown)` with `EXIT_WAIT_PASSED`, the process not having exited (design part 5.3, spec 10.4), and one a
+    /// limit killed `LISTING_PAST_LIMIT`, read from the listing's `kill` (review round 1 of pull request 3, R31). A
+    /// listing that printed no line for `stall_timeout_s` gives `failed(Unknown)` with `LISTING_SILENT` (T35-R9,
+    /// T35-E8). A listing with no DRV line for the job's drive gives `failed(Unknown)` with `MakeMKV's drive listing
+    /// has no drive <drive>` (RP-2). A job's listing has no time limit (S57; Ruling W20 bounds only the checks).
     fn listing(&self, program: &Path, failed: fn(Failure) -> Event) -> Result<(u32, RunSummary), StepResult> {
         let drive = self.job.record.drive.as_str();
         if drive.is_empty() {
@@ -2103,7 +2118,10 @@ impl Step<'_> {
             Ok(listing) => listing,
             Err(error) => {
                 self.not_run(&name, &error);
-                return Err(unknown(failed, format!("the drive listing could not run: {error}")));
+                return Err(match refused(error) {
+                    Ok((failure, message)) => with(failed(failure), message),
+                    Err(error) => unknown(failed, format!("the drive listing could not run: {error}")),
+                });
             }
         };
         self.ended(&name, &listing.run);
@@ -2118,12 +2136,21 @@ impl Step<'_> {
             self.steps.makemkv.observe(summary.version.clone(), licence, summary.trial, key.as_deref());
             self.steps.makemkv.drives_listed(&summary.drives);
         }
-        match listing.kill {
-            Kill::ExitWait => return Err(unknown(failed, EXIT_WAIT_PASSED)),
-            Kill::Limit => return Err(unknown(failed, LISTING_PAST_LIMIT)),
-            Kill::NoLine => return Err(unknown(failed, LISTING_SILENT)),
+        let ended = match listing.kill {
+            Kill::ExitWait => Some(EXIT_WAIT_PASSED),
+            Kill::Limit => Some(LISTING_PAST_LIMIT),
+            Kill::NoLine => Some(LISTING_SILENT),
             // Only a rip and a copy are killed for silence, a lost share or read errors.
-            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => {}
+            Kill::None | Kill::LineKill | Kill::Cancel | Kill::Silence | Kill::ShareLost | Kill::ReadErrors => None,
+        };
+        if let Some(why) = ended {
+            // The next listing would be refused because of this one, so the job waits for its end (T35-R32).
+            return Err(if listing.run.left_running {
+                let waits = Failure { class: FailureClass::ToolMissing, output: None };
+                with(failed(waits), format!("{why}; {MAKEMKV_STAYS}"))
+            } else {
+                unknown(failed, why)
+            });
         }
         match listing.index {
             Some(index) => {
@@ -2131,6 +2158,16 @@ impl Step<'_> {
                 Ok((index, listing.summary))
             }
             None => Err(unknown(failed, format!("MakeMKV's drive listing has no drive {drive}"))),
+        }
+    }
+
+    /// Asked before a step touches the files of a title or a copy (T35-R32): Err is the step's result while a MakeMKV
+    /// runs, as `listing` gives it. A `makemkvcon` that Windows could not end holds a file in the folder that the step
+    /// would empty, and the step would fail on that file.
+    fn makemkv_ended(&self, failed: fn(Failure) -> Event) -> Result<(), StepResult> {
+        match makemkv_runs(self.steps.host.as_ref()) {
+            Some((failure, message)) => Err(with(failed(failure), message)),
+            None => Ok(()),
         }
     }
 
@@ -2549,6 +2586,24 @@ impl Step<'_> {
         staging_health_of(self.steps.shares.as_ref(), staging)
     }
 
+    /// The result of a step that could not empty `dir`, a folder of this job on staging, before it writes there. The
+    /// share is probed once, after the failure, on this worker thread.
+    /// - After an error: `failed` classed by the share check (`staging_write_failure`).
+    /// - After a deletion that did not answer: `failed` of a lost share, as for a listing that did not answer
+    ///   (T35-E28), so the job waits and no extra is left out. While the share answers, the message ends in
+    ///   `SHARE_HOLDS_A_FILE`, so the user does not read that the share is gone.
+    ///
+    /// Def: T35-R36.
+    fn not_emptied(&self, failed: impl FnOnce(Failure) -> Event, dir: &Path, error: Undeleted) -> StepResult {
+        let (health, message) = (self.staging_health(), error.shown(dir));
+        if matches!(error, Undeleted::Failed(_)) {
+            let (failure, message) = staging_write_failure(health, message);
+            return with(failed(failure), message);
+        }
+        let why = health.unanswered.unwrap_or_else(|| SHARE_HOLDS_A_FILE.to_string());
+        with(failed(SHARE_LOST), format!("{message}; {why}"))
+    }
+
     /// The first of `roots` that is set and does not answer `reach`, asked in order, as sentence 13; None when every
     /// root that is set answers (T35-R14). Def: T35-10. Use: T35-10.
     fn lost_root(&self, roots: &[Option<&str>]) -> Option<String> {
@@ -2608,7 +2663,7 @@ impl Step<'_> {
         let rip_dir = self.rip_dir(key).ok_or_else(|| unknown(failed, "staging_root is unset"))?;
         let (_, typed) = self.planned_scan().map_err(|error| unknown(failed, error))?;
         let planned = typed.title(title.scan_title).map_err(|error| unknown(failed, error))?;
-        self.extra_space(record.plan.as_ref(), key, &rip_dir)?;
+        self.extra_space(record.plan.as_ref(), key, &rip_dir, failed)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, "rip.txt") {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -2640,11 +2695,9 @@ impl Step<'_> {
         loop {
             stalled.store(false, Ordering::SeqCst);
             erring.store(false, Ordering::SeqCst);
-            if let Err(error) = empty_dir(&rip_dir) {
-                // The share is probed once, after the failure, on this worker thread.
-                let message = format!("{}: {error}", rip_dir.display());
-                let (failure, message) = staging_write_failure(self.staging_health(), message);
-                return Ok(with(failed(failure), message));
+            self.makemkv_ended(failed)?;
+            if let Err(error) = empty_folder(&self.steps.shares, &rip_dir) {
+                return Ok(self.not_emptied(failed, &rip_dir, error));
             }
             let (drive, _) = self.listing(&makemkvcon, failed)?;
             let started_ms = self.steps.host.now_ms();
@@ -2711,8 +2764,8 @@ impl Step<'_> {
         if !extra {
             self.log(&format!("{key}: the title could not be read (try {n}): {reason}"));
         }
-        if let Err(error) = empty_dir(rip_dir) {
-            self.log(&shown(rip_dir, error));
+        if let Err(error) = empty_folder(&self.steps.shares, rip_dir) {
+            self.log(&error.shown(rip_dir));
         }
         if extra {
             return Ok(with(Event::TitleUnreadable, reason));
@@ -3040,8 +3093,8 @@ impl Step<'_> {
             next_title(record).map(|at| record.titles[at].key.clone())
         };
         if let Some(dir) = key.and_then(|key| self.rip_dir(&key)) {
-            if let Err(error) = empty_dir(&dir) {
-                self.log(&format!("{}: {error}", dir.display()));
+            if let Err(error) = empty_folder(&self.steps.shares, &dir) {
+                self.log(&error.shown(&dir));
             }
         }
         Ok(StepResult { event: None, message: None })
@@ -3144,7 +3197,7 @@ impl Step<'_> {
         let copy = copy_dir(staging, self.id);
         let dir = staged_dir(staging, self.id, &plan, title);
         let mut source = self.copy_source(index).map_err(|error| unknown(failed, error))?;
-        self.extra_space(Some(&plan), key, &dir)?;
+        self.extra_space(Some(&plan), key, &dir, failed)?;
         let key_dir = self.job.job_dir.join(key);
         if attempt_left(&key_dir, EXTRACT_OUTPUT) {
             self.move_aside(&key_dir).map_err(|error| unknown(failed, error))?;
@@ -3160,10 +3213,9 @@ impl Step<'_> {
         let piece = title_piece(PaceKind::Extract, Some(&plan), key);
         let mut guarded = false;
         loop {
-            if let Err(error) = empty_dir(&dir) {
-                // The share is probed once, after the failure, on this worker thread.
-                let (failure, message) = staging_write_failure(self.staging_health(), shown(&dir, error));
-                return Ok(with(failed(failure), message));
+            self.makemkv_ended(failed)?;
+            if let Err(error) = empty_folder(&self.steps.shares, &dir) {
+                return Ok(self.not_emptied(failed, &dir, error));
             }
             let started_ms = self.steps.host.now_ms();
             if !self.post_title(key, move |title| title.rip_started_ms = Some(started_ms)) {
@@ -3293,10 +3345,10 @@ impl Step<'_> {
         let staging = self.job.settings.staging_root.as_deref();
         if let (Some(staging), false) = (staging, copy_is_complete(&self.job.job_dir)) {
             let dir = copy_dir(staging, self.id);
-            match fs::remove_dir_all(&dir) {
+            match delete_folder(&self.steps.shares, &dir) {
                 Ok(()) => self.log(&format!("the copy in {} was not complete and is deleted", dir.display())),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => self.log(&shown(&dir, error)),
+                Err(error) if error.is_missing() => {}
+                Err(error) => self.log(&error.shown(&dir)),
             }
         }
         Ok(StepResult { event: None, message: None })
@@ -3518,10 +3570,10 @@ impl Step<'_> {
             return cancelled();
         }
         if !copy_is_complete(&self.job.job_dir) {
-            match fs::remove_dir_all(dir) {
+            match delete_folder(&self.steps.shares, dir) {
                 Ok(()) => self.log(&format!("the copy in {} failed and is deleted", dir.display())),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => self.log(&shown(dir, error)),
+                Err(error) if error.is_missing() => {}
+                Err(error) => self.log(&error.shown(dir)),
             }
         }
         let max = self.job.settings.direct_candidates_max;
@@ -3547,6 +3599,7 @@ impl Step<'_> {
     fn copy_whole(&self, plan: &Plan, program: &Path, flags: &MakemkvFlags, dir: &Path) -> Result<bool, StepResult> {
         let failed = |failure| Event::CopyFailed { failure, second: false };
         let out = self.job.job_dir.join(COPY_OUTPUT);
+        self.makemkv_ended(failed)?;
         // The folder is begun to be emptied only after the marker of a complete copy is gone (T36-R11), so a folder
         // left partly emptied is never taken for a complete copy. CopyDisc comes here for a complete copy only when
         // the staging share answered and its BDMV was not found (`copy_start`).
@@ -3554,9 +3607,8 @@ impl Step<'_> {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(unknown(failed, shown(&out, error))),
             _ => {}
         }
-        if let Err(error) = empty_dir(dir) {
-            let (failure, message) = staging_write_failure(self.staging_health(), shown(dir, error));
-            return Err(with(failed(failure), message));
+        if let Err(error) = empty_folder(&self.steps.shares, dir) {
+            return Err(self.not_emptied(failed, dir, error));
         }
         let (drive, _) = self.listing(program, failed)?;
         let health = || self.staging_health();
@@ -3691,8 +3743,8 @@ impl Step<'_> {
             let Some(dir) = self.rip_dir(&title.key) else {
                 continue;
             };
-            match fs::remove_dir_all(&dir) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => self.log(&shown(&dir, error)),
+            match delete_folder(&self.steps.shares, &dir) {
+                Err(error) if !error.is_missing() => self.log(&error.shown(&dir)),
                 _ => {}
             }
         }

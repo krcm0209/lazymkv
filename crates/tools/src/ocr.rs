@@ -271,7 +271,8 @@ mod tests {
     }
 
     fn result(exit_code: Option<i32>, timed_out: bool, cancelled: bool) -> RunResult {
-        RunResult { exit_code, lines: 0, elapsed_ms: 5, started_unix: 1_790_000_000, timed_out, cancelled, stdout: Vec::new() }
+        RunResult { exit_code, lines: 0, elapsed_ms: 5, started_unix: 1_790_000_000, timed_out, cancelled,
+            left_running: false, stdout: Vec::new() }
     }
 
     /// A kill outranks the exit code: a worker that exits 0 as the cap's kill lands is past its cap all the same.

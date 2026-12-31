@@ -3,6 +3,7 @@
 /// The quick check of a finished file against its rip: the counts of the whole copy and three pieces compared packet by
 /// packet (FM-R16 to FM-R20). Def: FM-5. Use: FM-6, FM-13.
 pub mod copy_check;
+mod ending;
 /// The ffmpeg driver: step 10a's argument lists and its runner (design parts 5.3, 5.7 step 10a; R5-code-27). Def:
 /// T5-13. Use: T5-17.
 pub mod ffmpeg;

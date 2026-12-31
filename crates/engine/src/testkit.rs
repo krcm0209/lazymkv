@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -51,12 +51,12 @@ use lazymkv_core::snapshot::{disc_meta, unit_key_file};
 use lazymkv_core::testsupport::{default_profile_xml, ustar_build};
 use lazymkv_core::VERSION;
 use lazymkv_platform::fakes::{
-    CountingKeepAwake, DriveScript, FakeApp, FakeAutostart, FakeHost, FakeShares, MemoryConnector, MemoryIpc,
-    MemorySecrets, RecordingEjector, ScriptedDrives,
+    kill_handle, CountingKeepAwake, DriveScript, FakeApp, FakeAutostart, FakeHost, FakeShares, MemoryConnector,
+    MemoryIpc, MemorySecrets, RecordingEjector, ScriptedDrives,
 };
 use lazymkv_platform::{
-    native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, Platform,
-    ProcessGuard, ShareConnector, Spawn, TaskState, TEMP_SUFFIX,
+    native_guard, rename_no_replace, rename_replacing, Bounded, DriveEvent, DriveWatcher, GuardedChild, KillHandle,
+    Platform, ProcessGuard, ShareConnector, Spawn, TaskState, TEMP_SUFFIX,
 };
 use lazymkv_tools::{exe_name, list_files, CancelToken, Limits};
 use serde_json::{json, Value};
@@ -161,6 +161,112 @@ pub struct BusyRetry<G: ProcessGuard>(pub G);
 impl<G: ProcessGuard> ProcessGuard for BusyRetry<G> {
     fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
         retry_busy(|| self.0.spawn(spawn))
+    }
+}
+
+/// A tool that cannot be ended, as Windows leaves one whose last thread is stuck in a write to a share that is gone:
+/// the kill succeeds, but the process does not end, so `wait` does not return and its two pipes stay open. Until the
+/// kill, `guard`'s child is the inner guard's own. `free` lets the process end after all, as a restart of the PC does;
+/// the real child is dead since the kill. Every clone is about the same tool. Def: T35-R31. Use: the same.
+#[derive(Clone, Default)]
+pub struct Stuck {
+    killed: Arc<AtomicBool>,
+    freed: Arc<AtomicBool>,
+}
+
+impl Stuck {
+    /// `inner`, whose children cannot be ended.
+    pub fn guard<G: ProcessGuard>(&self, inner: G) -> impl ProcessGuard {
+        StuckGuard { inner, stuck: self.clone() }
+    }
+
+    /// `child`, which cannot be ended.
+    fn child(&self, child: Box<dyn GuardedChild>) -> Box<dyn GuardedChild> {
+        Box::new(StuckChild { inner: child, stuck: self.clone() })
+    }
+
+    /// Whether the tool was killed.
+    pub fn killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
+    }
+
+    /// Lets the tool end.
+    pub fn free(&self) {
+        self.freed.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns at once before the kill, and after it once the tool may end.
+    fn hold(&self) {
+        while self.killed() && !self.freed.load(Ordering::SeqCst) {
+            thread::sleep(POLL);
+        }
+    }
+}
+
+/// `Harness::cannot_end`'s tools, each with the needles of its spawn, which are taken out when that spawn comes.
+type StuckTools = Arc<Mutex<Vec<(Option<Vec<String>>, Stuck)>>>;
+
+/// Whether `spawn`'s arguments hold every one of `needles`, each as a substring of some argument.
+fn asked_for(needles: &[String], spawn: &Spawn) -> bool {
+    needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle.as_str())))
+}
+
+/// The guard of `Stuck::guard`.
+struct StuckGuard<G: ProcessGuard> {
+    inner: G,
+    stuck: Stuck,
+}
+
+impl<G: ProcessGuard> ProcessGuard for StuckGuard<G> {
+    fn spawn(&self, spawn: &Spawn) -> io::Result<Box<dyn GuardedChild>> {
+        Ok(self.stuck.child(self.inner.spawn(spawn)?))
+    }
+}
+
+/// The child of `Stuck::child`.
+struct StuckChild {
+    inner: Box<dyn GuardedChild>,
+    stuck: Stuck,
+}
+
+impl GuardedChild for StuckChild {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(StuckPipe { inner: self.inner.take_stdout(), stuck: self.stuck.clone() })
+    }
+
+    fn take_stderr(&mut self) -> Box<dyn Read + Send> {
+        Box::new(StuckPipe { inner: self.inner.take_stderr(), stuck: self.stuck.clone() })
+    }
+
+    fn killer(&self) -> KillHandle {
+        let (inner, killed) = (self.inner.killer(), Arc::clone(&self.stuck.killed));
+        kill_handle(move || {
+            // Before the kill, so that whoever sees the end that it brings holds.
+            killed.store(true, Ordering::SeqCst);
+            inner.kill()
+        })
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let status = self.inner.wait();
+        self.stuck.hold();
+        status
+    }
+}
+
+/// A pipe of `StuckChild`: its end does not come while the tool is stuck.
+struct StuckPipe {
+    inner: Box<dyn Read + Send>,
+    stuck: Stuck,
+}
+
+impl Read for StuckPipe {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer);
+        if !matches!(read, Ok(1..)) {
+            self.stuck.hold();
+        }
+        read
     }
 }
 
@@ -534,6 +640,8 @@ pub struct Harness {
     lookup_urls: SharedUrls,
     /// `on_spawn`'s actions, shared with the `TestGuard`.
     spawn_hooks: SpawnHooks,
+    /// `cannot_end`'s tools, shared with the `TestGuard`.
+    stuck: StuckTools,
     /// Every `Spawn` the `TestGuard` saw, in order; empty for `new_scripted`.
     spawns: Arc<Mutex<Vec<Spawn>>>,
     /// The stand-in `lazymkvctl` every engine gets as `EngineConfig.ctl`; None when no scenario holds
@@ -743,11 +851,13 @@ impl Harness {
         let waited = WaitedUrls { scenario: urls, ..WaitedUrls::default() };
         let lookup_urls: SharedUrls = Arc::new(Mutex::new(waited));
         let spawn_hooks = SpawnHooks::default();
+        let stuck = StuckTools::default();
         let spawns = Arc::new(Mutex::new(Vec::new()));
         let guard = TestGuard {
             wait: Arc::clone(&lookups_wait),
             urls: Arc::clone(&lookup_urls),
             hooks: Arc::clone(&spawn_hooks),
+            stuck: Arc::clone(&stuck),
             spawns: Arc::clone(&spawns),
             inner: native_guard(),
         };
@@ -761,6 +871,7 @@ impl Harness {
             lookups_wait,
             lookup_urls,
             spawn_hooks,
+            stuck,
             spawns,
             ctl,
             ocr,
@@ -1797,6 +1908,17 @@ impl Harness {
         lock(&self.spawn_hooks).push((needles, Some(Box::new(action))));
     }
 
+    /// Makes the tool of the next spawn whose arguments hold every one of `needles` one that cannot be ended (`Stuck`).
+    /// Whether a `makemkvcon` is listed as running stays the test's own to say (`host().set_running`). The harness's
+    /// end lets the tool go. Only `new`'s `TestGuard` does it. Def: T35-R31. Use: the same.
+    pub fn cannot_end(&self, needles: &[&str]) -> Stuck {
+        self.deliver();
+        let stuck = Stuck::default();
+        let needles = needles.iter().map(|needle| needle.to_string()).collect();
+        lock(&self.stuck).push((Some(needles), stuck.clone()));
+        stuck
+    }
+
     /// Every `Spawn` the harness's `TestGuard` saw, in order (design part 12.2): the stand-in tools' and the relay's
     /// `lazymkvctl`. Empty for `new_scripted`, whose guard is not a `TestGuard`. Def: T3-22. Use: T3-22.
     pub fn spawns(&self) -> Vec<Spawn> {
@@ -2028,6 +2150,7 @@ pub fn patient_limits() -> Limits {
         scan: patient,
         exit_wait: patient,
         after_kill: Duration::from_millis(50),
+        kill_wait: patient,
         stall: patient,
         no_line: patient,
         read_error_rate: 20,
@@ -2105,6 +2228,9 @@ impl Drop for Harness {
     /// would refuse (the folder safety design, part 5).
     fn drop(&mut self) {
         self.unhold_console();
+        for (_, stuck) in lock(&self.stuck).iter() {
+            stuck.free();
+        }
         #[cfg(windows)]
         let native = self.stop_native();
         let engine = lock(&self.engine).take();
@@ -2221,6 +2347,7 @@ impl Folders {
             lookups_wait: runner.lookups_wait,
             lookup_urls: runner.lookup_urls,
             spawn_hooks: runner.spawn_hooks,
+            stuck: runner.stuck,
             spawns: runner.spawns,
             ctl: runner.ctl,
             ocr: runner.ocr,
@@ -2290,6 +2417,7 @@ struct Runner {
     /// The `TestGuard`'s lookup URLs.
     lookup_urls: SharedUrls,
     spawn_hooks: SpawnHooks,
+    stuck: StuckTools,
     /// The `TestGuard`'s list of spawns.
     spawns: Arc<Mutex<Vec<Spawn>>>,
     /// The stand-in `lazymkvctl`, when a scenario holds `lazymkvctl.json`.
@@ -2314,6 +2442,7 @@ impl Runner {
             lookups_wait: Arc::new(AtomicBool::new(true)),
             lookup_urls: SharedUrls::default(),
             spawn_hooks: SpawnHooks::default(),
+            stuck: StuckTools::default(),
             spawns: Arc::default(),
             ctl: None,
             ocr: None,
@@ -2345,6 +2474,8 @@ struct TestGuard {
     urls: SharedUrls,
     /// `Harness::on_spawn`'s actions.
     hooks: SpawnHooks,
+    /// `Harness::cannot_end`'s tools.
+    stuck: StuckTools,
     /// Every spawn asked for, in order (`Harness::spawns`).
     spawns: Arc<Mutex<Vec<Spawn>>>,
     /// `native_guard()`, which starts every spawn.
@@ -2356,10 +2487,7 @@ impl ProcessGuard for TestGuard {
         lock(&self.spawns).push(spawn.clone());
         let action = lock(&self.hooks)
             .iter_mut()
-            .find(|(needles, action)| {
-                action.is_some()
-                    && needles.iter().all(|needle| spawn.args.iter().any(|arg| arg.contains(needle.as_str())))
-            })
+            .find(|(needles, action)| action.is_some() && asked_for(needles, spawn))
             .and_then(|(_, action)| action.take());
         if let Some(action) = action {
             action();
@@ -2379,7 +2507,18 @@ impl ProcessGuard for TestGuard {
                 eprintln!("the scan for {} went on without the answers to its lookups", folder.display());
             }
         }
-        retry_busy(|| self.inner.spawn(spawn))
+        let stuck = lock(&self.stuck)
+            .iter_mut()
+            .find(|(needles, _)| needles.as_ref().is_some_and(|needles| asked_for(needles, spawn)))
+            .map(|(needles, stuck)| {
+                *needles = None;
+                stuck.clone()
+            });
+        let child = retry_busy(|| self.inner.spawn(spawn))?;
+        Ok(match stuck {
+            Some(stuck) => stuck.child(child),
+            None => child,
+        })
     }
 }
 

@@ -9,7 +9,9 @@ use std::path::Path;
 use lazymkv_clients::{reason_text, PendingReason};
 use lazymkv_core::check_text::{check_text, CheckCode};
 use lazymkv_core::decision::only_unmeasured;
-use lazymkv_core::ipc::{job_summary, Plain, SelfTestCheck, CANCELLED};
+use lazymkv_core::ipc::{
+    job_summary, waits_for_makemkv_to_end, Plain, SelfTestCheck, CANCELLED, MAKEMKV_STAYS, SHARE_HOLDS_A_FILE,
+};
 use lazymkv_core::job::{wait_reason, waiting_return, FailureClass, Held, NotifyEvent, State, WaitReason};
 use lazymkv_core::keep::News;
 use lazymkv_core::lookup::name::disc_name;
@@ -210,6 +212,15 @@ fn said(event: &NotifyEvent, about: &About<'_>) -> (Option<String>, Said) {
         NotifyEvent::Waiting { reason: WaitReason::Answers } => wait_words(WaitReason::Answers, id),
         NotifyEvent::Waiting { reason: WaitReason::Lookup } if wants_a_token(details) => {
             token_words().with_details(details)
+        }
+        NotifyEvent::Waiting { reason: WaitReason::Share } if still_runs(details) => {
+            Said::same(SHARE_AND_MAKEMKV).with_details(details)
+        }
+        NotifyEvent::Waiting { reason: WaitReason::Share } if share_holds_a_file(details) => {
+            Said::same(HELD_FILE).with_details(details)
+        }
+        NotifyEvent::Waiting { reason: WaitReason::Tool } if waits_for_makemkv_to_end(details) => {
+            Said::same(MAKEMKV_KEEPS_ON).with_details(details)
         }
         NotifyEvent::Waiting { reason } => wait_words(*reason, id).with_details(details),
         NotifyEvent::Resumed if about.disc_out && record.is_some_and(|record| record.state.is_disc_phase()) => {
@@ -417,6 +428,32 @@ fn token_words() -> Said {
 fn wants_a_token(message: Option<&str>) -> bool {
     let reasons = [PendingReason::NoToken, PendingReason::TokenRefused];
     message.is_some_and(|message| reasons.iter().any(|reason| message.contains(&reason_text(reason))))
+}
+
+/// What a job waits for whose rip hangs in a write to the lost share, where Windows cannot end it (T35-R33). Either
+/// the share or Windows' own connection to it is gone; the restart of the PC mends the second, and ends MakeMKV.
+const SHARE_AND_MAKEMKV: &str = "I cannot reach the network share, and MakeMKV hangs because of it and does not end. \
+Check that the storage is on, then restart the ripping PC. I go on by myself after that.";
+
+/// What a job waits for whose folder on staging cannot be emptied, though the share answers (T35-R36). The details are
+/// the job's message, which begins with that folder.
+const HELD_FILE: &str = "the network storage holds on to an old file of this disc, so I cannot delete it. I try again \
+by myself. If that does not help within a few minutes, delete the folder that the details name in the storage's own \
+web page, or restart the storage.";
+
+/// What a job waits for while another `makemkvcon` runs (T35-R33). It is mostly one that Windows cannot end; after a
+/// restart of the engine nobody can tell it from one that somebody else started, so the words fit both.
+const MAKEMKV_KEEPS_ON: &str = "MakeMKV is still running from before, so I cannot start it again. If it does not end \
+within a few minutes, restart the ripping PC. I go on by myself after that.";
+
+/// Whether the record's message says that the job's `makemkvcon` could not be ended.
+fn still_runs(message: Option<&str>) -> bool {
+    message.is_some_and(|message| message.contains(MAKEMKV_STAYS))
+}
+
+/// Whether the record's message says that the share answers and holds a file of the job.
+fn share_holds_a_file(message: Option<&str>) -> bool {
+    message.is_some_and(|message| message.contains(SHARE_HOLDS_A_FILE))
 }
 
 /// What the job `id`, or a disc that waits for the answers on what to keep, waits for, and what happens next.
@@ -670,7 +707,7 @@ mod tests {
     use lazymkv_clients::{reason_text, PendingReason};
     use lazymkv_core::check_text::{check_text, CheckCode};
     use lazymkv_core::disc::disc;
-    use lazymkv_core::ipc::{Plain, SelfTestCheck, CANCELLED};
+    use lazymkv_core::ipc::{Plain, SelfTestCheck, CANCELLED, MAKEMKV_RUNS, MAKEMKV_STAYS, SHARE_HOLDS_A_FILE};
     use lazymkv_core::job::{FailureClass, Held, NotifyEvent, State, WaitReason};
     use lazymkv_core::keep::{News, Pass};
     use lazymkv_core::lookup::LookupInputs;
@@ -841,6 +878,44 @@ mod tests {
             let detailed = format!("{text} Details: M:/Movies is unreachable: gone");
             assert_eq!(told(waiting(reason), &record), detailed, "{reason:?}");
         }
+    }
+
+    /// T35-R33: a job that waits because a `makemkvcon` cannot be ended says that the PC has to be restarted, in the
+    /// whole text and in its parts. Any other wait keeps its words whatever its details say.
+    #[test]
+    fn a_makemkv_that_does_not_end_is_said_with_the_restart_of_the_pc() {
+        let stays = format!("made-up sentence; {MAKEMKV_STAYS}");
+        let runs = format!("{MAKEMKV_RUNS}: makemkvcon64.exe");
+        let share = "I cannot reach the network share, and MakeMKV hangs because of it and does not end. Check that \
+                     the storage is on, then restart the ripping PC. I go on by myself after that.";
+        let keeps_on = "MakeMKV is still running from before, so I cannot start it again. If it does not end within a \
+                        few minutes, restart the ripping PC. I go on by myself after that.";
+        for (reason, why, said) in [
+            (WaitReason::Share, &stays, share),
+            (WaitReason::Tool, &stays, keeps_on),
+            (WaitReason::Tool, &runs, keeps_on),
+        ] {
+            let text = format!("Casablanca: {said} Details: {why}");
+            assert_eq!(told(waiting(reason), &with_message(film_job(), why)), text);
+            let record = with_message(lighthouse(), why);
+            assert_eq!(parts(waiting(reason), &record), of_the_lighthouse(said, Some(why)));
+        }
+        let other = told(waiting(WaitReason::Space), &with_message(film_job(), &stays));
+        assert!(other.starts_with("Casablanca: there is not enough free space."), "{other}");
+    }
+
+    /// T35-R36: a job that waits because the share holds a file of it does not say that the share is gone.
+    #[test]
+    fn a_share_that_holds_a_file_is_told_from_one_that_is_gone() {
+        let why = format!("S:/staging/job did not answer within 30 s; {SHARE_HOLDS_A_FILE}");
+        let said = "the network storage holds on to an old file of this disc, so I cannot delete it. I try again by \
+                    myself. If that does not help within a few minutes, delete the folder that the details name in the \
+                    storage's own web page, or restart the storage.";
+        let text = format!("Casablanca: {said} Details: {why}");
+        assert_eq!(told(waiting(WaitReason::Share), &with_message(film_job(), &why)), text);
+        let gone = format!("{why}; {MAKEMKV_STAYS}");
+        let text = told(waiting(WaitReason::Share), &with_message(film_job(), &gone));
+        assert!(text.contains("MakeMKV hangs"), "{text}");
     }
 
     #[test]
@@ -1767,6 +1842,9 @@ mod tests {
             with_message(lighthouse(), &reason_text(&PendingReason::NoToken)),
             with_message(lighthouse(), CANCELLED),
             with_message(lighthouse(), &format!("{WRONG_REGION}: made-up sentence")),
+            with_message(lighthouse(), &format!("made-up sentence; {MAKEMKV_STAYS}")),
+            with_message(lighthouse(), &format!("{MAKEMKV_RUNS}: makemkvcon64.exe")),
+            with_message(lighthouse(), SHARE_HOLDS_A_FILE),
             failed_from(State::Ripping, "made-up sentence"),
             failed_from(State::Copying, CANCELLED),
             failed_from(State::Inspecting, "made-up sentence"),

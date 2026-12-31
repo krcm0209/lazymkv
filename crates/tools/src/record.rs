@@ -14,6 +14,8 @@ use lazymkv_core::ipc::OutputStream;
 use lazymkv_core::settings::Settings;
 use lazymkv_platform::{GuardedChild, Host, KillHandle, ProcessGuard, Spawn};
 
+use crate::ending::{wait, Exit, KillClock, Piped};
+
 /// Tells how many milliseconds have passed since a run began (design part 7.2). It is a trait so that the tests of
 /// `tee_lines` can step a clock by hand. Moved from capture. Def: T11. Use: T13, T14, T23.
 pub trait Clock {
@@ -103,6 +105,9 @@ pub struct Limits {
     /// The pause a driver takes after any kill before it returns, so that no `makemkvcon` call starts within this
     /// time of a kill (design part 5.3, S56). Task 13's drivers sleep it; `run_recorded` does not.
     pub after_kill: Duration,
+    /// How long a run waits for its tool to end once it has asked for the kill. A tool that is still there then is
+    /// left running, and the run returns without it (`RunResult::left_running`; T35-R31).
+    pub kill_wait: Duration,
     /// How long a rip's progress may stand still before the staging share is asked and the drive is marked
     /// struggling (`stall_timeout_s`; T35-R6, T35-E5).
     pub stall: Duration,
@@ -120,14 +125,15 @@ pub struct Limits {
 
 impl Limits {
     /// The limits of design part 5.3: 120 s for a header call, the settings' scan and exit-wait minutes, 10 s
-    /// after a kill, the settings' stall seconds and read error rate, and the settings' read error limit minutes
-    /// (PU5-R13). Def: T11. Use: T13, T14, T23.
+    /// after a kill, 90 s for a killed tool to end (T35-R31), the settings' stall seconds and read error rate, and the
+    /// settings' read error limit minutes (PU5-R13). Def: T11. Use: T13, T14, T23.
     pub fn from_settings(settings: &Settings) -> Limits {
         Limits {
             header: Duration::from_secs(120),
             scan: Duration::from_secs(u64::from(settings.scan_timeout_min) * 60),
             exit_wait: Duration::from_secs(u64::from(settings.exit_wait_min) * 60),
             after_kill: Duration::from_secs(10),
+            kill_wait: Duration::from_secs(90),
             stall: Duration::from_secs(u64::from(settings.stall_timeout_s)),
             no_line: Duration::from_secs(u64::from(settings.stall_timeout_s)),
             read_error_rate: settings.read_error_rate,
@@ -241,6 +247,9 @@ pub struct RunResult {
     pub timed_out: bool,
     /// Whether the run was killed because the cancel flag was raised.
     pub cancelled: bool,
+    /// Whether the tool was killed and had not ended `Limits::kill_wait` later. It may run on, with everything it had
+    /// open; its exit code is None (T35-R31).
+    pub left_running: bool,
     /// Every byte the tool wrote to standard output; empty with `Keep::ErrorsOnly`.
     pub stdout: Vec<u8>,
 }
@@ -254,36 +263,54 @@ pub enum LineAction {
     Kill,
 }
 
-/// Kills `child`, trying again every 20 ms until a kill takes or `within` has passed, and then waits for it to end.
-fn reap(child: &mut dyn GuardedChild, killer: &KillHandle, within: Duration) {
-    let deadline = Instant::now() + within;
-    loop {
-        if killer.kill().is_ok() {
-            let _ = child.wait();
-            return;
-        }
-        if Instant::now() >= deadline {
-            return;
-        }
+/// Kills the tool, trying again every 20 ms until a kill takes, and then waits for `child` to end, both no longer than
+/// `kill_clock` allows.
+fn reap(child: Option<Box<dyn GuardedChild>>, killer: &KillHandle, kill_clock: &KillClock) {
+    kill_clock.start();
+    while killer.kill().is_err() && !kill_clock.passed() {
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if let Some(child) = child {
+        let _ = wait(child, kill_clock);
     }
 }
 
 /// Ends a run on every way out of `run_recorded`'s thread scope: when dropped it stops and reaps the tool if still
 /// armed, tells the watchdog to finish, and wakes it.
 struct RunGuard<'a> {
-    child: &'a mut dyn GuardedChild,
+    /// None once `wait` has it.
+    child: Option<Box<dyn GuardedChild>>,
     killer: &'a KillHandle,
+    kill_clock: &'a KillClock,
     done: &'a AtomicBool,
     watchdog: &'a Thread,
-    within: Duration,
     armed: bool,
+}
+
+impl RunGuard<'_> {
+    /// Waits for the tool's end. A wait that failed leaves the tool in an unknown state, so the guard stays armed and
+    /// stops it.
+    fn wait(&mut self) -> io::Result<Exit> {
+        let Some(child) = self.child.take() else {
+            return Err(io::Error::other("the tool was waited for already"));
+        };
+        match wait(child, self.kill_clock) {
+            Ok(exit) => {
+                self.armed = false;
+                Ok(exit)
+            }
+            Err((error, child)) => {
+                self.child = child;
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Drop for RunGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            reap(&mut *self.child, self.killer, self.within);
+            reap(self.child.take(), self.killer, self.kill_clock);
         }
         self.done.store(true, Ordering::SeqCst);
         self.watchdog.unpark();
@@ -305,10 +332,12 @@ fn line_text(line: &[u8]) -> String {
 /// `LineAction::Kill`; of the first two, only the one that came first is recorded.
 ///
 /// A program that cannot start gives `Err` before any run file is written. The exit file holds -1 when the tool had
-/// no exit code. The tool never outlives the call: a run file that cannot be written, or a pipe that cannot be read,
-/// kills it and gives `Err`, and a panic of `on_line` or `on_output` kills it and then goes on panicking. Design
-/// parts 5.3, 7.2. It is `run_recorded_in` with `Spawn { program, args, below_normal, ..Spawn::default() }`, so no
-/// tool it runs gets an extra environment variable (S43). Def: T11, T5-9. Use: T13, T14, T23.
+/// no exit code, and `"left_running":true` when the tool did not end. The tool is never left without a kill: a run file
+/// that cannot be written, or a pipe that cannot be read, kills it and gives `Err`, and a panic of `on_line` or
+/// `on_output` kills it and then goes on panicking. The call waits for the tool's end, after a kill at most
+/// `ctx.limits.kill_wait`: a tool that Windows cannot end is then left running (`left_running`; T35-R31). Design parts
+/// 5.3, 7.2. It is `run_recorded_in` with `Spawn { program, args, below_normal, ..Spawn::default() }`, so no tool it
+/// runs gets an extra environment variable (S43). Def: T11, T5-9. Use: T13, T14, T23.
 pub fn run_recorded(
     ctx: &ToolCtx,
     program: &Path,
@@ -370,26 +399,28 @@ pub fn run_kept(
     let clock = RealClock::start();
     let mut child = ctx.guard.spawn(spawn)?;
     let killer = child.killer();
+    let kill_clock = KillClock::new(ctx.limits.kill_wait);
 
-    let files = (|| -> io::Result<(Box<dyn Write>, Box<dyn Write>, File)> {
+    let opened = (|| -> io::Result<_> {
         let (out_file, timing): (Box<dyn Write>, Box<dyn Write>) = match keep {
             Keep::All => {
                 (Box::new(File::create(out)?), Box::new(File::create(with_suffix(out, ".timing.jsonl"))?))
             }
             Keep::ErrorsOnly => (Box::new(io::sink()), Box::new(io::sink())),
         };
-        Ok((out_file, timing, File::create(with_suffix(out, ".stderr"))?))
+        let stderr_file = File::create(with_suffix(out, ".stderr"))?;
+        let stdout_reader = BufReader::new(Piped::new(child.take_stdout(), &kill_clock)?);
+        let stderr_reader = BufReader::new(Piped::new(child.take_stderr(), &kill_clock)?);
+        Ok((out_file, timing, stderr_file, stdout_reader, stderr_reader))
     })();
-    let (mut out_file, mut timing, mut stderr_file) = match files {
-        Ok(files) => files,
+    let (mut out_file, mut timing, mut stderr_file, mut stdout_reader, stderr_reader) = match opened {
+        Ok(opened) => opened,
         Err(error) => {
             // The tool is already running: it must not be left so when its run cannot be recorded.
-            reap(&mut *child, &killer, ctx.limits.after_kill);
+            reap(Some(child), &killer, &kill_clock);
             return Err(error);
         }
     };
-    let mut stdout_reader = BufReader::new(child.take_stdout());
-    let stderr_reader = BufReader::new(child.take_stderr());
 
     let done = AtomicBool::new(false);
     // Raised by anything that wants the tool dead without being a time limit or a cancel: a `LineAction::Kill`, or a
@@ -401,8 +432,8 @@ pub fn run_kept(
     let mut stdout = Vec::new();
     let (tee, waited, stderr_outcome) = std::thread::scope(|scope| {
         // The tool's standard error is drained on its own thread: a tool that writes a lot to it would otherwise fill
-        // the pipe and stop before it ever closes its standard output. The thread drains to the end of file whatever
-        // happens, and a panic of `on_output` is held back until it has.
+        // the pipe and stop before it ever closes its standard output. The thread drains to the end of file, or to the
+        // end of the wait for a killed tool, whatever happens, and a panic of `on_output` is held back until it has.
         let stderr_thread = scope.spawn(move || -> io::Result<()> {
             let mut reader = stderr_reader;
             let mut failure: Option<io::Error> = None;
@@ -458,6 +489,7 @@ pub fn run_kept(
                     }
                 }
                 if (reason.is_some() || stop.load(Ordering::SeqCst)) && !killed {
+                    kill_clock.start();
                     killed = killer.kill().is_ok();
                 }
                 std::thread::park_timeout(Duration::from_millis(20));
@@ -466,11 +498,11 @@ pub fn run_kept(
         // However this closure ends, the tool is stopped and the watchdog told to finish. A panic of `on_line` or
         // `on_output` below leaves the closure early, and without this the tool would run on and nothing would end.
         let mut guard = RunGuard {
-            child: &mut *child,
+            child: Some(child),
             killer: &killer,
+            kill_clock: &kill_clock,
             done: &done,
             watchdog: watchdog.thread(),
-            within: ctx.limits.after_kill,
             armed: true,
         };
 
@@ -482,6 +514,7 @@ pub fn run_kept(
             }
             if on_line(&text) == LineAction::Kill {
                 stop.store(true, Ordering::SeqCst);
+                kill_clock.start();
                 let _ = killer.kill();
             }
         });
@@ -492,9 +525,7 @@ pub fn run_kept(
             watchdog.thread().unpark();
             let _ = io::copy(&mut stdout_reader, &mut io::sink());
         }
-        let waited = guard.child.wait();
-        // A wait that failed leaves the tool in an unknown state, so the guard stays armed and stops it.
-        guard.armed = waited.is_err();
+        let waited = guard.wait();
         drop(guard);
         let stderr_outcome = stderr_thread.join();
         (tee, waited, stderr_outcome)
@@ -504,17 +535,21 @@ pub fn run_kept(
         Err(payload) => resume_unwind(payload),
     };
     let lines = tee?;
-    let exit_code = waited?;
+    let (exit_code, left_running) = match waited? {
+        Exit::Ended(exit_code) => (exit_code, false),
+        Exit::LeftRunning => (None, true),
+    };
     stderr_result?;
 
     let elapsed_ms = clock.elapsed_ms();
     std::fs::write(
         with_suffix(out, ".exit.json"),
         format!(
-            "{{\"exit_code\":{},\"elapsed_ms\":{},\"lines\":{}}}\n",
+            "{{\"exit_code\":{},\"elapsed_ms\":{},\"lines\":{}{}}}\n",
             exit_code.unwrap_or(-1),
             elapsed_ms,
-            lines
+            lines,
+            if left_running { ",\"left_running\":true" } else { "" }
         ),
     )?;
     Ok(RunResult {
@@ -524,6 +559,7 @@ pub fn run_kept(
         started_unix,
         timed_out: timed_out.load(Ordering::SeqCst),
         cancelled: cancelled.load(Ordering::SeqCst),
+        left_running,
         stdout,
     })
 }
@@ -541,6 +577,7 @@ mod tests {
                 scan: Duration::from_secs(30 * 60),
                 exit_wait: Duration::from_secs(30 * 60),
                 after_kill: Duration::from_secs(10),
+                kill_wait: Duration::from_secs(90),
                 stall: Duration::from_secs(300),
                 no_line: Duration::from_secs(300),
                 read_error_rate: 20,
