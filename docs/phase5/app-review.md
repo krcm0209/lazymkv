@@ -245,8 +245,9 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E51.** Under a pressed Play the page always says "If Windows asks which app to use, choose your video player."
   Windows asks where no program is set for `.mkv`, and the app does not look whether one is.
 - **RP-E52.** "Show it in its folder" stays as it is, though Explorer does not mark the file in a folder that it shows
-  for the first time. lazymkv puts nothing into the user's folders for that, and opens no second window. The button
-  promises the folder, and the right one opens. What was tried is below.
+  for the first time. The button promises the folder, and the right one opens. Each video has a folder of its own among
+  the unfinished copies, so normally that one file is all there is in it, and a mark would add little. What was tried is
+  below.
 - **RP-E53.** While the engine is away, a disc's page that the app had opens as it was left. Any other disc leads to
   the status page.
 - **RP-E54.** The word that a page is shown counts only while the window still shows that page. Else the late word of
@@ -339,11 +340,17 @@ are not. Two runs on GitHub's Windows Server 2025 looked into it.
   `/e`, `/root` (which also opened another folder), the shell's own call for it, and showing the folder above first.
   Text files were not marked either.
 - **What helped each time:** the same line twice, which leaves two windows open. Showing the folder and closing it
-  first. A `desktop.ini` in the folder that names its view.
+  first. A `desktop.ini` in the folder that names its view, together with the System attribute on the folder, without
+  which Windows does not read that file.
 
 The last one points at the cause: it seems that Explorer chooses a view for a folder that it does not know, shows it
 anew, and loses the mark. That is a reading of these results, not a proof. None of the three was taken (RP-E52). The
-second would show and close a window that nobody asked for, and the third would write into the user's library.
+first two show a window that nobody asked for. For the third the engine would have to write a hidden file into the
+folder of each video among the unfinished copies and set the attribute there, and nobody tried that on a share.
+
+In the second run the number of Explorer's processes rose from 3 to 47, one for each start, though the windows were
+closed. That runner works with raised rights. Whether an ordinary PC keeps them was not looked at; it is on the list for
+the real disc.
 
 ## What is known and left as it is
 
@@ -405,5 +412,6 @@ Two buttons of the last page are not among `buttons`. "Go to the question" is `P
 - The text window for a show opens once, also after a double click.
 - A field, a list of answers and a list of steps are shared with the set-up. Whichever comes first builds them.
 - The button "Choose a folder for movies" leads to the set-up's folder step once that page is there.
-- One real disc is answered with Narrator on. It is asked for by name.
+- One real disc is answered with Narrator on. It is asked for by name. With it comes a look at whether Explorer's
+  processes stay after "Play" and "Show it in its folder".
 - A show keeps the text window until the page for shows is built.

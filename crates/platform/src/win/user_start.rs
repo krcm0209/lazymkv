@@ -132,7 +132,7 @@ pub(super) fn invalid(text: &'static str) -> UserStartError {
 
 /// The variables of a new process as the block CreateProcessW takes: `child_environment` of this process's own and
 /// `extra`, with only the last of names equal without regard to ASCII case kept, so a name of `extra` replaces a kept
-/// one. Def: the engine step's task 3. Use: `start_lowered`, `DesktopApp`.
+/// one. Def: the engine step's task 3. Use: `start_lowered_line`, `DesktopApp`.
 pub(super) fn environment_block(extra: &[(String, String)]) -> Result<Vec<u16>, &'static str> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, value) in child_environment(std::env::vars_os(), extra) {
