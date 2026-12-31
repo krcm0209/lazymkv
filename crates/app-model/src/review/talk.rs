@@ -11,20 +11,22 @@
 //!
 //! - `review`, the document:
 //!   - The page of a disc opens, for the first time, after the job changed, while the one that was asked for has not
-//!     come, or where the one in hand names a file that is in the way.
+//!     come, or where the one in hand names a file that is in the way. One for a pick is not asked for again here: it
+//!     was called off when the page was left.
 //!   - The job's line differs from the one that the document was made with, or a connection is new. That is counted: at
 //!     most [`BY_ITSELF`] times until the user presses something. While the page is hidden or somebody types it waits
 //!     for the next press.
 //!   - A press, while the document is an old one.
 //!   - Next, a later line of the list, or the button that sends, when an answer needs another document. A document
-//!     that the engine did not make is asked for once. Where the press waited for one document, and the guess that it
-//!     takes then needs another one, that is counted as above.
+//!     that the engine did not make is asked for once, and once more where the app asked for one by itself since then
+//!     (RP-E77). Where the press waited for one document, and the guess that it takes then needs another one, that is
+//!     counted as above.
 //!   - The button that sends, or "Replace it" at the question that came after it, where the answers replace a file: is
 //!     it still the one that the page showed?
 //!   - The answers or the deletion were refused with `out_of_date`.
 //!   - The answers, the deletion or a search were refused with `answered_already`, while the job's line says that the
 //!     disc still waits (RP-E25).
-//! - `identity_search`: "Search".
+//! - `identity_search`: "Search", unless the same is searched for already.
 //! - `discard_preview`: the question whether to delete the copy opens, or the document is asked for after a new
 //!   connection while it is open.
 //! - `discard`: "Delete" at that question.
@@ -32,6 +34,11 @@
 //!   answers replace a file, the document that this press asked for, if it is the same one.
 //! - Once more a `review` or an `identity_search` that was refused as `busy`, 3 seconds later and one time, and the
 //!   `review` that "Try again" stands beside. Never one of the two that change something.
+//!
+//! A document belongs to the press that waits for it until the user does something else: then one for what is only
+//! picked is called off, and any other counts as one that the app asked for by itself, so that a show's leads to the
+//! status page, where "Answer" stands, and not to the text window (RP-E62). A movie or a show that is only picked in
+//! the list is not asked for before Next or another way forward is pressed.
 //!
 //! Every other event leads to none. So a press sends at most one `review_action` or `discard`. No news of the engine
 //! leads to one, and of its answers only the document that such a press waits for. What an answer leads to by itself
@@ -91,8 +98,10 @@ pub enum Did {
     Pressed { page: u64, press: Press },
     /// The whole text that now stands in a field: that of a video's version, or the search.
     Typed { page: u64, field: String, text: String },
-    /// What became of [`Wants::OpenVideo`], with its job and its field.
-    Opened { job: String, field: String, went: bool },
+    /// What became of a [`Wants::OpenVideo`] or a [`Wants::ShowInFolder`], with its number, its job and its field.
+    Opened { id: u64, job: String, field: String, went: bool },
+    /// The clipboard has the text of a [`Wants::CopyText`], with the page and the field of that.
+    Copied { page: u64, field: String },
 }
 
 /// What has to be done.
@@ -102,10 +111,12 @@ pub enum Wants {
     Send { id: u64, kind: &'static str, payload: Value },
     /// The text window for this job, which asks about a show.
     OpenSheet(String),
-    /// Plays the video at `path`. `job` and `field` are for [`Did::Opened`].
-    OpenVideo { job: String, field: String, path: String },
-    ShowInFolder(String),
-    CopyText(String),
+    /// Plays the video at `path`. The rest is for [`Did::Opened`]. No other start and no request has the number `id`.
+    OpenVideo { id: u64, job: String, field: String, path: String },
+    /// The same for showing it in its folder.
+    ShowInFolder { id: u64, job: String, field: String, path: String },
+    /// Copies `text`. The rest is for [`Did::Copied`], which comes only once the clipboard has it.
+    CopyText { page: u64, field: String, text: String },
     /// Opens this address in the browser.
     LookUp(String),
     /// Opens the folder step of the set-up.
@@ -134,11 +145,16 @@ pub struct NextDisc {
     pub job: String,
     /// What the disc is called within a sentence.
     pub title: String,
+    /// Its button was pressed, and nothing has opened yet (RP-E58).
+    pub waits: bool,
 }
 
 impl NextDisc {
     /// The label of the button that opens its page.
     pub fn label(&self) -> String {
+        if self.waits {
+            return words::BUTTON_ONE_MOMENT.to_string();
+        }
         filled(text::BUTTON_NEXT_DISC, &[("title", &self.title)])
     }
 
@@ -192,7 +208,8 @@ struct Talk {
     settled: Option<String>,
     problems: Vec<(String, String)>,
     played: BTreeSet<String>,
-    copied: Option<String>,
+    not_opened: BTreeSet<String>,
+    copied: Option<Copied>,
     unfolded: bool,
     /// What a new document brought. It is said until the next press on a page that says it, whatever comes after it.
     news: Option<News>,
@@ -257,6 +274,14 @@ enum What {
     Replace(String),
 }
 
+/// The path that was to be copied last, and the field where that was pressed.
+struct Copied {
+    field: String,
+    path: String,
+    /// The app has read it back from the clipboard. Only then the page says so (RP-E57).
+    is_there: bool,
+}
+
 /// Where a press wants to go.
 #[derive(Clone, PartialEq)]
 enum Goal {
@@ -287,6 +312,9 @@ struct Document {
     with: ReviewWith,
     why: Why,
     goal: Goal,
+    /// A press waits for it that leads on: "Answer", a click on a message, "Try again", or a way forward on the page
+    /// ([`Talk::awaits`]). It does so until the user does something else ([`Talk::stays`]).
+    is_awaited: bool,
     /// The job when it was asked for.
     line: Line,
     turn: Turn,
@@ -313,6 +341,8 @@ enum Comes {
     Pressed,
     /// The document has come that such a press waited for.
     Waited,
+    /// One has come that no press waited for, after answers that the engine did not take.
+    ByItself,
     /// The same, and it was the last look before the answers go out: the files are those that the last page showed.
     Looked,
 }
@@ -341,8 +371,10 @@ enum End {
     Taken,
     Deleted,
     NotNeeded,
-    /// It is a show (RP-R9).
+    /// It is a show, and a press waits for it (RP-R9).
     Sheet,
+    /// It is a show, and nobody waits for it (RP-E62).
+    ToStatus,
 }
 
 /// Where a conversation puts its requests and what else it wants, and what it has to know for that.
@@ -390,16 +422,23 @@ impl Reviews {
     /// What the user did.
     pub fn on(&mut self, did: Did, ids: &mut Ids) -> Vec<Wants> {
         let (page, press) = match did {
-            Did::Opened { job, field, went } => {
+            Did::Opened { job, field, went, .. } => {
                 if let Some(talk) = self.talks.get_mut(&job) {
                     talk.opened(&field, went);
+                }
+                return Vec::new();
+            }
+            Did::Copied { page, field } => {
+                let talk = self.shown.as_ref().and_then(|job| self.talks.get_mut(job));
+                if let Some(talk) = talk.filter(|talk| talk.was_here(page)) {
+                    talk.has_copied(&field);
                 }
                 return Vec::new();
             }
             Did::Typed { page, field, text } => {
                 let talk = self.shown.as_ref().and_then(|job| self.talks.get_mut(job));
                 if let Some(talk) = talk.filter(|talk| talk.was_here(page)) {
-                    talk.types(&field, text);
+                    talk.types(&field, text, &mut self.old);
                 }
                 return Vec::new();
             }
@@ -471,13 +510,40 @@ impl Reviews {
     /// Another page of the window is shown, or none.
     pub fn hide(&mut self) {
         if let Some(talk) = self.shown.take().and_then(|job| self.talks.get_mut(&job)) {
-            talk.hides();
+            talk.hides(&mut self.old);
         }
+    }
+
+    /// Shows the page of `job` as it was left, while there is no engine to ask about it. A new connection then goes on
+    /// with it as with any page that is shown. False when nothing of it is known here.
+    pub fn opens_again(&mut self, job: &str) -> bool {
+        self.hide();
+        let is_there = self.talks.get(job).is_some_and(|talk| talk.flow.is_some());
+        self.shown = is_there.then(|| job.to_string());
+        is_there
+    }
+
+    /// "Answer", or a click on a message, for the disc of `job`. True if its page is shown already: whoever is there
+    /// stays where they are, and waits for the document that is on its way (RP-E62).
+    pub fn stays_open(&mut self, job: &str) -> bool {
+        let talk = self.talks.get_mut(job).filter(|_| self.shown.as_deref() == Some(job));
+        talk.map(Talk::awaits).is_some()
     }
 
     /// Whether the page of a conversation is shown.
     pub fn is_shown(&self) -> bool {
         self.shown.as_ref().is_some_and(|job| self.talks.contains_key(job))
+    }
+
+    /// Whether that is the page about the disc of `job`.
+    pub fn is_about(&self, job: &str) -> bool {
+        self.is_shown() && self.shown.as_deref() == Some(job)
+    }
+
+    /// Whether that page has no document yet and waits for it. Until then nobody knows whether the disc is a show's.
+    pub fn waits(&self) -> bool {
+        let talk = self.shown.as_ref().and_then(|job| self.talks.get(job));
+        talk.is_some_and(|talk| talk.flow.is_none() && talk.document.is_some())
     }
 
     /// The page of the conversation that is shown.
@@ -521,6 +587,7 @@ impl Reviews {
         self.shown = None;
         let (sentence, title) = match end {
             End::Sheet => return vec![Wants::OpenSheet(job.to_string()), Wants::Leave(None)],
+            End::ToStatus => return vec![Wants::Leave(None)],
             End::Taken => (text::THANKS, called),
             End::Deleted => (text::COPY_WAS_DELETED, called),
             End::NotNeeded => (text::NEEDS_NO_ANSWER, at_the_start(&called)),
@@ -545,7 +612,7 @@ impl Reviews {
             (None, Some(plain)) => within_a_sentence(shown_text(&plain.about)),
             (None, None) => words::ASK_YOUR_DISC.to_string(),
         };
-        Some(NextDisc { job: job.id.clone(), title })
+        Some(NextDisc { job: job.id.clone(), title, waits: false })
     }
 }
 
@@ -568,6 +635,7 @@ impl Talk {
             settled: None,
             problems: Vec::new(),
             played: BTreeSet::new(),
+            not_opened: BTreeSet::new(),
             copied: None,
             unfolded: false,
             news: None,
@@ -620,6 +688,7 @@ impl fmt::Debug for Did {
             }
             Did::Typed { page, .. } => write!(f, "Typed(on page {page})"),
             Did::Opened { went, .. } => f.debug_struct("Opened").field("went", went).finish_non_exhaustive(),
+            Did::Copied { page, .. } => write!(f, "Copied(on page {page})"),
         }
     }
 }
@@ -632,8 +701,8 @@ impl fmt::Debug for Wants {
             }
             Wants::OpenSheet(_) => "OpenSheet",
             Wants::OpenVideo { .. } => "OpenVideo",
-            Wants::ShowInFolder(_) => "ShowInFolder",
-            Wants::CopyText(_) => "CopyText",
+            Wants::ShowInFolder { .. } => "ShowInFolder",
+            Wants::CopyText { .. } => "CopyText",
             Wants::LookUp(_) => "LookUp",
             Wants::ToFolders => "ToFolders",
             Wants::Leave(_) => "Leave",

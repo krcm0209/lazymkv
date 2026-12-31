@@ -62,13 +62,22 @@ struct Tally {
     /// Presses that lead on, made on a page that is not shown any more.
     late: usize,
     ends: usize,
+    /// Shows that the text window opened for, and those that ended the page while no press waited.
+    windows: usize,
+    unawaited: usize,
+    /// Documents for a show that was picked, which came after the user had done something else.
+    called_off: usize,
 }
 
 /// What happened in a step.
 enum Happened {
+    /// "Answer", or a click on a message, also about the disc whose page is shown.
+    Opened,
     Pressed { page: u64, press: Press },
     Typed { page: u64, field: String, text: String },
     Answered { sent: Sent, answer: Result<Value, Refused>, is_awaited: bool },
+    /// Time went by.
+    Ticked,
     Other,
 }
 
@@ -125,6 +134,12 @@ struct Watcher {
     /// The last page, while nothing but second questions came after it.
     last: Option<Last>,
     last_look: LastLook,
+    /// A press waits for the document that is on its way (RP-E62).
+    waits: bool,
+    /// The last request for a document, by its number, while its answer is to come. True if it is for what was picked.
+    on_its_way: Option<(u64, bool)>,
+    /// Those for what was picked after which the user did something else, so that nothing may come of them.
+    called_off: BTreeSet<u64>,
     /// The document that came in this step is the one that was there.
     is_the_same: bool,
     /// The second question came from "Delete this copy", and not from the answers.
@@ -240,12 +255,22 @@ impl Watcher {
                 }
             }
             Happened::Typed { page, field, text } => self.typed(before, *page, field, text),
+            Happened::Answered { sent, answer, .. } if self.called_off.remove(&sent.id) => {
+                let now = Before::of(desk);
+                let is_as_before = wants.is_empty() && now.has_talk && now.page == before.page;
+                assert!(is_as_before, "something came of a press that was called off: {:?}", self.steps);
+                self.tally.called_off += usize::from(answer.is_ok() && is_for_a_show(sent));
+            }
             Happened::Answered { sent, answer, is_awaited } => self.heard(sent, answer, *is_awaited),
-            Happened::Other => {}
+            Happened::Opened => self.waits = true,
+            Happened::Ticked | Happened::Other => {}
         }
         self.holds_the_end(desk, before, happened, wants);
         if !desk.reviews.talks.contains_key(JOB) {
             self.tally.ends += usize::from(before.page.is_some());
+            let is_left = before.page.is_some() && matches!(happened, Happened::Answered { .. });
+            self.tally.windows += usize::from(opens_a_window(wants));
+            self.tally.unawaited += usize::from(is_left && *wants == [Wants::Leave(None)]);
             let (tally, steps) = (self.tally, std::mem::take(&mut self.steps));
             let (pages, called) = (std::mem::take(&mut self.pages), std::mem::take(&mut self.called));
             let (talks, sent) = (self.talks + 1, self.sent);
@@ -257,6 +282,7 @@ impl Watcher {
         self.holds_the_answers(desk);
         self.holds_what_was_sent(desk, before, counted, &sent);
         self.follows_the_last_look(desk, before, happened, counted, &sent);
+        self.follows_the_press(desk, happened, counted, &sent);
         self.sees(desk);
     }
 
@@ -287,8 +313,8 @@ impl Watcher {
                 Err(_) => LastLook::Failed,
             },
             (_, Some(Press::Again), LastLook::Failed) if asks => LastLook::OnItsWay,
-            (_, Some(Press::Fold | Press::Play { .. } | Press::CopyPath(_) | Press::ShowFolder(_)), look) => look,
-            (_, Some(Press::LookUp(_) | Press::ToFolders), look) => look,
+            (_, Some(Press::Fold | Press::Play { .. } | Press::CopyPath { .. }), look) => look,
+            (_, Some(Press::ShowFolder { .. } | Press::LookUp(_) | Press::ToFolders), look) => look,
             (_, Some(press), _) => {
                 let page = before.page.as_ref().expect("somebody pressed a button on it");
                 match asks && self.sends(page, press) {
@@ -303,12 +329,46 @@ impl Watcher {
         };
     }
 
+    /// Whether a press waits after this step for a document that is on its way. What asks for one by itself waits for
+    /// none, and asks for the one of the disc as it is, whatever is picked.
+    fn follows_the_press(&mut self, desk: &Desk, happened: &Happened, counted: Option<&Press>, sent: &[Sent]) {
+        for sent in sent {
+            let Request::Review { with, .. } = &sent.request else { continue };
+            let is_for_a_pick = self.flow.as_ref().is_some_and(|flow| with != flow.asked());
+            let is_by_a_press = match happened {
+                Happened::Opened | Happened::Ticked => true,
+                Happened::Pressed { .. } => counted.is_some_and(|press| self.waits && !looks_only(press)),
+                // Next had waited for another one, and goes on with it.
+                Happened::Answered { .. } => is_for_a_pick,
+                Happened::Typed { .. } | Happened::Other => false,
+            };
+            self.waits &= is_by_a_press;
+            assert!(self.waits || !is_for_a_pick, "nobody pressed Next for what is picked: {:?}", self.steps);
+            self.on_its_way = Some((sent.id, is_for_a_pick));
+        }
+        if desk.talk().document.is_none() {
+            (self.waits, self.on_its_way) = (false, None);
+        }
+    }
+
+    /// The user does something else than to wait.
+    fn does_something_else(&mut self) {
+        self.waits = false;
+        self.called_off.extend(self.on_its_way.take_if(|(_, is_for_a_pick)| *is_for_a_pick).map(|(id, _)| id));
+    }
+
     fn pressed(&mut self, desk: &Desk, before: &Before, number: u64, press: &Press) {
         let page = before.page.as_ref().expect("somebody pressed a button on it");
-        let looks = matches!(press, Press::Fold | Press::Play { .. } | Press::CopyPath(_) | Press::ShowFolder(_));
         // Who pressed it on an older page did not read what this one says.
-        if number == page.number && !looks && !matches!(press, Press::LookUp(_) | Press::ToFolders) {
+        if number == page.number && !looks_only(press) {
             (self.is_owed, self.is_different) = (false, false);
+        }
+        match press {
+            Press::Next | Press::Send | Press::Again | Press::Sure(true) => self.waits = true,
+            Press::Open(step) if is_later(page, step) => self.waits = true,
+            Press::Delete => {}
+            press if looks_only(press) => {}
+            _ => self.does_something_else(),
         }
         match press {
             Press::Choose { field: at, word } => {
@@ -398,8 +458,10 @@ impl Watcher {
         if field == SEARCH && asked.search.is_some() {
             self.search_counts |= self.search != text;
             self.search = text.to_string();
+            self.does_something_else();
         } else if groups(asked).any(|group| group.field == field && group.text.is_some()) {
             self.names.insert(field.to_string(), text.to_string());
+            self.does_something_else();
         }
     }
 
@@ -603,6 +665,10 @@ impl Watcher {
     /// An end is only what the engine said.
     fn holds_the_end(&self, desk: &Desk, before: &Before, happened: &Happened, wants: &[Wants]) {
         let (steps, job) = (&self.steps, desk.jobs.first());
+        assert!(!opens_a_window(wants) || self.waits, "a text window that nobody waits for: {steps:?}");
+        let is_a_document = matches!(happened, Happened::Answered { sent, answer: Ok(_), .. } if sent.kind == "review");
+        let is_silent = is_a_document && *wants == [Wants::Leave(None)];
+        assert!(!is_silent || !self.waits, "a press that ends without a window and without a word: {steps:?}");
         let says_deleted =
             |want: &Wants| matches!(want, Wants::Leave(Some(said)) if said.text.ends_with("is deleted."));
         if wants.iter().any(says_deleted) {
@@ -662,6 +728,22 @@ impl Watcher {
     }
 }
 
+/// Whether `press` only looks at something, so that whatever waits goes on waiting.
+fn looks_only(press: &Press) -> bool {
+    matches!(press, Press::Fold | Press::Play { .. } | Press::CopyPath { .. })
+        || matches!(press, Press::ShowFolder { .. } | Press::LookUp(_) | Press::ToFolders)
+}
+
+fn opens_a_window(wants: &[Wants]) -> bool {
+    wants.iter().any(|want| matches!(want, Wants::OpenSheet(_)))
+}
+
+/// Whether `sent` asks for the document of a show that was picked.
+fn is_for_a_show(sent: &Sent) -> bool {
+    let identity = if let Request::Review { with, .. } = &sent.request { with.identity } else { None };
+    identity.is_some_and(|identity| identity.kind == TmdbKind::Tv)
+}
+
 /// Whether `step` is a later line of the list than the one where `page` is.
 fn is_later(page: &ReviewPage, step: &Step) -> bool {
     let place = |is_it: &dyn Fn(&ListLine) -> bool| page.list.iter().position(is_it);
@@ -674,7 +756,7 @@ fn changed(doc: &ReviewDoc, dice: &mut Dice) -> ReviewDoc {
     doc.stamp = Some(format!("stamp {}", dice.below(1_000)));
     for _ in 0..=dice.below(2) {
         let title = dice.below(doc.titles.len());
-        match dice.below(9) {
+        match dice.below(10) {
             0 => doc.titles[title].missing_from_copy ^= true,
             1 => puts_another_file(&mut doc),
             2 if !doc.points.is_empty() => {
@@ -695,6 +777,8 @@ fn changed(doc: &ReviewDoc, dice: &mut Dice) -> ReviewDoc {
                 items[item].stands = "something_new".to_string();
             }
             7 => doc.titles[title].seconds = Some(600 + dice.below(9_000) as u32),
+            // The movie's disc is a show's by now.
+            8 => doc.tv = true,
             _ => doc.not_ripped = dice.below(3) as u32,
         }
     }
@@ -735,7 +819,7 @@ fn answer(sent: &Sent, doc: &mut ReviewDoc, is_calm: bool, dice: &mut Dice) -> R
             match with.identity {
                 // A show leads to the text window, which ends the conversation.
                 Some(TmdbIdentity { kind, id }) if kind == TmdbKind::Movie || dice.one_in(3) => {
-                    Ok(json!(made_for(doc.clone(), kind, id)))
+                    Ok(json!(ReviewDoc { tv: kind == TmdbKind::Tv, ..made_for(doc.clone(), kind, id) }))
                 }
                 _ => Ok(json!(doc)),
             }
@@ -828,7 +912,9 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
     let mut dice = Dice(seed);
     let mut desk = Desk::with(std::slice::from_ref(&doc));
     desk.open(&doc);
-    let mut watcher = Watcher { steps: vec![format!("{name}, seed {seed}")], sent: 1, ..Watcher::default() };
+    let steps = vec![format!("{name}, seed {seed}")];
+    let on_its_way = Some((desk.last().id, false));
+    let mut watcher = Watcher { steps, sent: 1, waits: true, on_its_way, ..Watcher::default() };
     watcher.sees(&desk);
     let mut open: Vec<u64> = desk.sent.iter().map(|sent| sent.id).collect();
     if name == TWO_FILES && seed % 2 == 0 {
@@ -924,7 +1010,13 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
                 wants = desk.connect();
                 format!("connected, and the job is {}", if is_gone { "gone" } else { "there" })
             }
+            9 if before.page.is_some() && before.is_live && !desk.jobs.is_empty() && dice.one_in(3) => {
+                assert!(desk.reviews.stays_open(JOB));
+                happened = Happened::Opened;
+                "a message about it".to_string()
+            }
             9 => {
+                happened = Happened::Ticked;
                 let seconds = 1 + dice.below(4) as u64;
                 wants = desk.wait(seconds);
                 format!("{seconds} s")
@@ -992,8 +1084,11 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
                     }
                 }
                 None => {
-                    // The user opens the page again, and the engine asks about the disc once more.
+                    // The user opens the page again, and the engine asks about the disc once more. If it was a show's
+                    // at the end, it is a movie's again most of the time, or nothing else would come after that.
+                    doc.tv &= dice.one_in(3);
                     desk.jobs = vec![held(&doc)];
+                    happened = Happened::Opened;
                     wants = desk.open(&doc);
                     "open".to_string()
                 }
@@ -1008,7 +1103,7 @@ fn converse(name: &str, mut doc: ReviewDoc, seed: u64) -> Tally {
 
 #[test]
 fn nothing_goes_wrong_by_chance() {
-    let mut all = [0; 8];
+    let mut all = [0; 11];
     // Those with a file in the way, and the one whose copy can be deleted and its movie remembered, have the most to
     // lose.
     let often = ["everything", "file-there", "copied-as-a-show"];
@@ -1021,9 +1116,11 @@ fn nothing_goes_wrong_by_chance() {
             _ => RUNS,
         };
         for run in 0..runs {
-            let Tally { answers, replacements, deletions, remembered, texts, lost, late, ends } =
-                converse(name, doc.clone(), run);
-            let these = [answers, replacements, deletions, remembered, texts, lost, late, ends];
+            let tally = converse(name, doc.clone(), run);
+            let Tally { answers, replacements, deletions, remembered, texts, lost, late, .. } = tally;
+            let Tally { ends, windows, unawaited, called_off, .. } = tally;
+            let these = [answers, replacements, deletions, remembered, texts, lost, late];
+            let these = these.into_iter().chain([ends, windows, unawaited, called_off]);
             all.iter_mut().zip(these).for_each(|(all, these)| *all += these);
         }
     }

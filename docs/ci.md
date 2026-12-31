@@ -8,7 +8,7 @@ losing a check.
 | Change | On the pull request | On `main` |
 |---|---|---|
 | Code, or any file no rule names | Tests on Linux and Windows, the menu programs, the notices, the guards | The same, and the tests on macOS |
-| Only the lazymkv design, `docs/phase1/rust-port-tests.md`, `docs/phase5/app-status-words.md` or `docs/phase5/review-words.md`, with or without files no test needs | Tests on Linux, the notices, the guards | Everything |
+| Only the lazymkv design, `docs/phase1/rust-port-tests.md`, `docs/phase5/app-status-words.md`, `docs/phase5/app-review-words.md` or `docs/phase5/review-words.md`, with or without files no test needs | Tests on Linux, the notices, the guards | Everything |
 | Only files no test needs | The guards | Everything |
 | Something the desktop app is built from | The app job too (`app.yml`) | The app job too |
 | Something the release is built from | The Release dry run too, with its install job (`release.yml`) | No dry run; FFmpeg or the menu runtime when its inputs changed |
@@ -28,10 +28,10 @@ To run the tests on all three systems for a branch, macOS included, start the **
 - **It lists what may be skipped, not what must run.** A new file or a new crate is tested without a change here.
 - **The list comes from the tests.** Removing `docs/`, `experiments/`, the readmes and `scripts/` and running every
   test shows which of them a test needs: `scripts/`, the lazymkv design, `rust-port-tests.md`,
-  `app-status-words.md` and `review-words.md`. The design, the port table and the app's words are read as text, so
-  one system is enough. `scripts/` is not on the list: some of its tests run on Windows only.
+  `app-status-words.md`, `app-review-words.md` and `review-words.md`. The design, the port table and the app's words
+  are read as text, so one system is enough. `scripts/` is not on the list: some of its tests run on Windows only.
 - **A test that begins to need a skipped file fails at once.** Each test job deletes the files on the list before it
-  builds, so the test fails on the pull request that adds it. The fix is to take the file off the list. The four
+  builds, so the test fails on the pull request that adds it. The fix is to take the file off the list. The five
   documents that are tested on Linux only have no such check: keep the tests that read them free of Windows.
 - **A few tests read more when the private evidence repository is there.** CI does not have it and skips them, so the
   list is right for CI and says nothing about a run on a developer's machine.
@@ -119,9 +119,9 @@ read for seven days. The 10 GB are nearly always full: on 2026-12-30 an entry th
 
 ## When a download server is down
 
-`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256: MKVToolNix, the source
-archives and Inno Setup, about 75 MB together. The action `.github/actions/kept-downloads` restores them, and a job goes
-to the address only when it has no good copy.
+`main` keeps one copy of each file that `packaging/tools.json` names by its address and SHA-256, but for the models: the
+source archives of FFmpeg, zlib, libbluray and FreeType, and Inno Setup. The action `.github/actions/kept-downloads`
+restores them, and a job goes to the address only when it has no good copy.
 
 - **A copy is checked like a download.** Every use compares the file with its SHA-256 in the manifest, wherever it came
   from. A copy with other bytes is not used.
@@ -141,9 +141,9 @@ These still come from outside on every run that needs them:
 |---|---|---|
 | The Rust toolchain and the crates | static.rust-lang.org, crates.io | Nearly every job |
 | Actions, and the tests' FFmpeg | GitHub | Nearly every job; the tests |
-| MKVToolNix for the tests, the cross-compilers | Ubuntu's package servers | The Linux tests; the builds of FFmpeg and the menu runtime |
+| The cross-compilers | Ubuntu's package servers | The builds of FFmpeg and the menu runtime |
 | The FFmpeg that makes layer 2's input files | Chocolatey | `ffmpeg.yml`, which the Release dry run and a release call |
-| FFmpeg and MKVToolNix | Homebrew | The macOS tests |
+| FFmpeg | Homebrew | The macOS tests |
 
 ## What was tried or looked at and left out
 

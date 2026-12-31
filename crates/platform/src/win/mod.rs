@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 
 use windows_sys::core::HRESULT;
 use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_NOT_FOUND, ERROR_SUCCESS, WAIT_OBJECT_0};
+use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::ErrorReporting::{WerGetFlags, WerSetFlags, WER_FAULT_REPORTING_NO_UI};
 use windows_sys::Win32::System::Registry::{
@@ -55,6 +56,7 @@ mod token;
 mod top_bar;
 mod tray;
 mod user_start;
+mod videos;
 mod window;
 
 pub use app::DesktopApp;
@@ -94,6 +96,7 @@ pub use token::{own_token, real_user_sid, runs_as_the_user};
 pub use top_bar::complete_top_bar;
 pub use tray::WinTray;
 pub use user_start::DesktopStarter;
+pub use videos::start_explorer;
 pub use window::{open_window_menu, restore_window};
 pub(crate) use token::{elevation_type, linked_token, own_session, sid_string, token_of_process, Descriptor};
 #[cfg(test)]
@@ -152,6 +155,15 @@ pub fn hide_crash_window() -> io::Result<()> {
 pub fn pass_front_on() {
     // SAFETY: the call takes a number, here the one that stands for every process.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+/// How often what is on the clipboard has changed, as Windows counts it: another number means that something was
+/// written there since, by whatever program. It does not open the clipboard, so it never waits for a program that has
+/// it open. Always 0 where this process may not use the clipboard.
+/// Def: the review page of a movie, task 15. Use: the desktop app's "Copy".
+pub fn clipboard_changes() -> u32 {
+    // SAFETY: the call takes nothing and returns a number.
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// `text` as UTF-16 code units with a terminating NUL, for the wide-string arguments of Win32 calls (design part

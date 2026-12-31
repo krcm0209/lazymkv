@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use lazymkv_core::disc::{disc, Title};
-use lazymkv_core::recording::files::{rip_label, rip_labels, FileHeader, Selection, SubsIndexEntry};
+use lazymkv_core::recording::files::{rip_label, rip_labels, FileHeader, RipLabel, Selection, SubsIndexEntry};
+use lazymkv_core::recording::header::read_header;
 use lazymkv_core::recording::{read_json, read_text, Encoding, Errors, PathKey, Tree};
 use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::review::ReviewReason;
@@ -20,8 +21,8 @@ use lazymkv_core::robot::{parse, Scan};
 use lazymkv_core::settings::Settings;
 use lazymkv_core::subtitle::align::{events, is_text, load_packets};
 use lazymkv_core::verify::{
-    duration_ok, failure_reviews, read_errors, selected_streams, subs_streams, subtitle_events, verify_rip, ReadError,
-    VerifyReport,
+    duration_ok, failure_reviews, read_errors, removed_scan_streams, selected_streams, subs_streams, subtitle_events,
+    verify_rip, ReadError, VerifyReport,
 };
 use lazymkv_dev::evidence::{skip, DiskTree};
 
@@ -349,6 +350,76 @@ fn every_rip_label_of_the_clone_verifies() {
     for label in seen.iter().filter(|label| !RIP_LABELS.contains(&label.as_str())) {
         skip(&format!("not covered: {label} verifies but has no test in crates/dev/tests/verify.rs"));
     }
+}
+
+/// The label folders at any depth below `dir`, each as the recording that holds its scan.txt and its label: a recorded
+/// job keeps its titles' folders one level further down than a recording of phase 0 does.
+fn every_rip(tree: &DiskTree, dir: &PathKey, scan: Option<&PathKey>, found: &mut Vec<(PathKey, PathKey, RipLabel)>) {
+    let own = dir.join("scan.txt");
+    let own = tree.is_file(&own).then_some(own);
+    let scan = own.as_ref().or(scan);
+    if let Some(scan) = scan {
+        found.extend(rip_labels(tree, dir).into_iter().map(|rip| (scan.clone(), dir.clone(), rip)));
+    }
+    for path in tree.list(dir).iter().filter(|path| tree.is_dir(path)) {
+        every_rip(tree, path, scan, found);
+    }
+}
+
+/// MakeMKV says which forced-only streams it left out only under some of its settings. Without those lines every
+/// recorded rip, in whatever folder of the clone, gives the same report, with one sentence more when streams were left
+/// out. Some of them kept a forced-only stream of a title and lost another.
+#[test]
+fn every_recorded_rip_verifies_the_same_without_the_removal_messages() {
+    let root = evidence();
+    if !root.is_dir() {
+        return skip(&format!("no evidence clone at {}", root.display()));
+    }
+    let (mut rips, mut left_out, mut kept, mut some_kept) = (0, 0, 0, 0);
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "golden" || !root.join(&name).is_dir() {
+            continue;
+        }
+        let tree = DiskTree::open_sub(&root, "corpus/owner", &name).unwrap();
+        let mut found = Vec::new();
+        every_rip(&tree, &PathKey::new(&name), None, &mut found);
+        for (scan, dir, rip) in found {
+            let folder = dir.join(&rip.label);
+            let shown = tree.display(&folder);
+            let Some(log) = RIP_LOG_NAMES.iter().map(|name| folder.join(name)).find(|path| tree.is_file(path)) else {
+                continue;
+            };
+            let scan = parse(&read_text(&tree, &scan, Encoding::Utf8Sig, Errors::Replace).unwrap());
+            let typed = disc(&scan).unwrap();
+            let number = u32::try_from(rip.title).unwrap();
+            let title = typed.title(number).unwrap();
+            let selection = selected_streams(&scan, number, rip.selection).unwrap();
+            let ident = read_header(&tree, &folder).unwrap();
+            let log = read_text(&tree, &log, Encoding::Utf8Sig, Errors::Replace).unwrap();
+            let silent: String = log.split_inclusive('\n').filter(|line| !line.starts_with("MSG:4047,")).collect();
+
+            let said = verify_rip(title, &ident, &selection, Some(&log), typed.is_dvd);
+            let mut report = verify_rip(title, &ident, &selection, Some(&silent), typed.is_dvd);
+            let removed = |log: &str| removed_scan_streams(title, Some(&ident), &selection, Some(log));
+            let named = removed(&log);
+            assert_eq!(removed(&silent), named, "{shown}");
+            let notes = report.unchecked.len();
+            report.unchecked.retain(|sentence| !sentence.starts_with("subtitles: the file lacks the forced-only stream"));
+            assert_eq!(notes - report.unchecked.len(), usize::from(!named.is_empty()), "{shown}");
+            assert_eq!(report, said, "{shown}");
+            let forced_only = title.streams.iter().filter(|stream| {
+                stream.flags.derived_forced_only() && selection.contains(&stream.number) && !named.contains(&stream.number)
+            });
+            let forced_only = forced_only.count();
+            rips += 1;
+            left_out += named.len();
+            kept += forced_only;
+            some_kept += usize::from(forced_only > 0);
+        }
+    }
+    assert!(left_out > 0 && some_kept > 0, "the clone holds rips of both kinds");
+    println!("{rips} rips: {left_out} forced-only streams left out, {kept} kept in {some_kept} rips");
 }
 
 #[test]

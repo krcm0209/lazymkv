@@ -42,10 +42,11 @@ impl Talk {
             typed: &self.typed,
             problems: &self.problems,
             played: &self.played,
-            copied: self.copied.as_deref(),
+            not_opened: &self.not_opened,
+            copied: self.copied.as_ref().filter(|it| it.is_there).map(|it| (it.field.as_str(), it.path.as_str())),
             unfolded: self.unfolded,
             reached: &self.reached,
-            waits: self.search.is_some(),
+            waits: self.is_searching(),
             clock,
         })
     }

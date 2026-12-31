@@ -38,7 +38,7 @@ pub struct SubtitleFacts<'a> {
     /// where the file does not say. They count for a stream that `events` does not have. Empty for the rules from
     /// before the choices. The what-to-keep design, part 10.2 (KP4-R3).
     pub counts: BTreeMap<u32, Option<usize>>,
-    /// Streams MakeMKV removed as empty (MSG:4047 mapped to scan streams).
+    /// Streams MakeMKV removed as empty (`verify::removed_scan_streams`).
     pub removed: BTreeSet<u32>,
     /// TheDiscDB's title when it reconciles (8.7 "the one TheDiscDB describes as subtitles or SDH").
     pub discdb: Option<&'a DiscDbTitle>,
@@ -241,9 +241,9 @@ pub(crate) fn english_or_none(language: Option<&str>) -> bool {
 }
 
 /// Whether 6.4 step 10 runs for `title` as its file holds it: true when the title has two or more English or
-/// no-language subtitle streams (`english_or_none`) that are not in `removed` (MakeMKV's `MSG:4047` removals mapped to
-/// scan streams). Every such stream counts, the derived forced-only streams and the closed captions included; streams
-/// in another language never do. `title` is the title as the rip's file holds it (narrowed to the rip's selection,
+/// no-language subtitle streams (`english_or_none`) that are not in `removed` (the streams MakeMKV
+/// removed, `verify::removed_scan_streams`). Every such stream counts, the derived forced-only streams and the closed
+/// captions included; streams in another language never do. `title` is the title as the rip's file holds it (narrowed to the rip's selection,
 /// `verify::rip_title`), so a stream the rip left out is not counted. Step 10 measures the subtitle evidence and reads
 /// the text only where this holds; a title with exactly one English subtitle stream skips it and keeps that track as
 /// "English" without the text (8.7 "Text"). The one copy of the rule: `decide_subtitles` uses the text rule's decisions

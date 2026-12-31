@@ -1,33 +1,27 @@
 # Assembles lazymkv's Windows release tree, its zip, its Setup file and the other release assets (design parts 11.4 and
-# 11.5, P24; notes D1 and calls 6 to 8; Rulings T6-R9 and T6-R11). It follows design part 11.5's steps 2 to 6 and stops
+# 11.5, P24; notes D1 and calls 6 to 8; Rulings T6-R9 and T6-R11). It follows design part 11.5's steps 4 to 6 and stops
 # before the release itself: release.yml's package job runs it after step 1's build and after its own shell steps have
 # run the release gate (step 3), and only the publish job of a v<version> tag ever makes a draft release of what it
 # writes.
 # It calls no bash, since from PowerShell on a Windows runner that name can resolve to the Windows Subsystem for Linux.
-# Before all of the steps below it refuses a manifest that lists sources in mkvtoolnix.library_sources, since it does
-# not attach them yet (MR4-E6).
 #
-#   1. Fetches the MKVToolNix portable archive and the five source archives (MKVToolNix, FFmpeg, zlib, libbluray,
-#      FreeType) named in packaging/tools.json, from main's kept copies or with curl.exe, and fails unless each SHA-256
-#      (Secure Hash Algorithm 256) is the pinned one.
-#   2. Extracts mkvmerge.exe alone into resources\ with 7-Zip and runs mkvmerge --version from there: its first line
-#      must start "mkvmerge v<manifest version> ". Steps 1 and 2 use archive.ps1 beside this script, which ffmpeg.yml
-#      also uses: its Get-Mkvmerge fetches the portable archive and extracts mkvmerge.exe in one call, so step 2 runs
-#      before step 1 fetches the five source archives.
+#   1. Fetches the four source archives (FFmpeg, zlib, libbluray, FreeType) named in packaging/tools.json, from main's
+#      kept copies or with curl.exe, and fails unless each SHA-256 (Secure Hash Algorithm 256) is the pinned one. It
+#      uses archive.ps1 beside this script, which ci.yml also uses. The number 2 is not used.
 #   3. Copies the minimal FFmpeg build's ffmpeg.exe and ffprobe.exe into resources\; the workflow checked their hashes.
 #   4. Copies the five programs of -Bin, the menu launcher of -MenuLaunch and the desktop app of -App into bin\ and
 #      fails if any of the seven holds the name VCRUNTIME140 or MSVCP140, read as bytes, since the zip carries no Visual
 #      C++ runtime. Copies the menu runtime's three files of -MenuRuntime into menu-runtime\, fails unless each copy has
 #      the SHA-256 that the manifest names for it in menu_runtime.built.files, and writes menu-runtime\runtime.json from
 #      those values. Then writes licenses\ (call 8): lazymkv's LICENSE and the crate notices as bytes; the ocrs models'
-#      part's body as lazymkvctl licenses --models writes it to a file; MKVToolNix's COPYING from its checked source
-#      archive; FFmpeg's two licence files, zlib's LICENSE, the build settings and the mingw-w64 runtime notice from the
-#      FFmpeg artifact; the menu runtime's eight files libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT,
-#      freetype-FTL.TXT, freetype-other-notices.txt, gcc-runtime-copyright.txt, menu-runtime-notice.txt and
-#      menu-runtime-build-settings.txt; and SOURCES.txt, one "<sha256>  <asset name>" line per source archive; and the
-#      desktop app's four texts from the repository, byte for byte: Anton-OFL.txt, Barlow-OFL.txt and Jersey10-OFL.txt,
-#      the licences of its fonts, and app-crate-notices.txt, the notices of its crates (crates\ui). The menu runtime's
-#      artifact holds a mingw-w64 runtime notice too: the two must be equal as bytes, and one is shipped.
+#      part's body as lazymkvctl licenses --models writes it to a file; FFmpeg's two licence files, zlib's LICENSE, the
+#      build settings and the mingw-w64 runtime notice from the FFmpeg artifact; the menu runtime's eight files
+#      libbluray-COPYING.txt, asm-LICENSE.txt, freetype-LICENSE.TXT, freetype-FTL.TXT, freetype-other-notices.txt,
+#      gcc-runtime-copyright.txt, menu-runtime-notice.txt and menu-runtime-build-settings.txt; and SOURCES.txt, one
+#      "<sha256>  <asset name>" line per source archive; and the desktop app's four texts from the repository, byte for
+#      byte: Anton-OFL.txt, Barlow-OFL.txt and Jersey10-OFL.txt, the licences of its fonts, and app-crate-notices.txt,
+#      the notices of its crates (crates\ui). The menu runtime's artifact holds a mingw-w64 runtime notice too: the two
+#      must be equal as bytes, and one is shipped.
 #   5. Call 8's check, on bytes read as UTF-8: lazymkvctl licenses run from the tree exits 0, prints the committed
 #      crates/ctl/crate-notices.txt exactly once, one "Bundled tool licence: <name>" heading for each file of
 #      licenses\ that is not one of the three texts that lazymkvctl carries itself, and none for those three (T6-R9).
@@ -47,11 +41,11 @@
 # name from another build, and it is never read: a build together with other packages can change the launcher's bytes,
 # so it would not be the build that is proven (MR4-R4). Of -MenuRuntime the three files and eight notices are copied;
 # the ninth notice, the mingw-w64 runtime's, is only compared, and FFmpeg's copy is shipped. Its test programs and lists
-# never enter the tree. -Out must not exist or be empty; it ends holding exactly the twelve files of the artifact
-# lazymkv-release-dry-run. The tree, the downloads, the unpacked archives and the copy of Inno Setup go to the folder
-# "<Out>-work" beside it, which must not exist. Where bytes matter, a native program writes its output to a file through
-# cmd.exe and the script reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native
-# output and changes its line ends.
+# never enter the tree. -Out must not exist or be empty; it ends holding exactly the eleven files of the artifact
+# lazymkv-release-dry-run. The tree, the downloads and the copy of Inno Setup go to the folder "<Out>-work" beside it,
+# which must not exist. Where bytes matter, a native program writes its output to a file through cmd.exe and the script
+# reads the file with [IO.File]::ReadAllBytes, because a PowerShell pipeline re-encodes native output and changes its
+# line ends.
 #
 # PowerShell 7 on the hosted Windows runner only; it needs curl.exe, 7z and cargo on PATH.
 # Usage: pwsh -File packaging/release/assemble.ps1 -Bin <dir> -Ffmpeg <dir> -MenuLaunch <dir> -MenuRuntime <dir>
@@ -125,8 +119,7 @@ function Read-Utf8([string]$Path) {
     return $utf8.GetString([IO.File]::ReadAllBytes($Path))
 }
 
-# The pinned archives' functions, shared with ffmpeg.yml's smoke job: Get-Sha256, Get-UrlLeaf, Get-Pinned,
-# Get-ArchiveEntries, Select-TopEntry and Get-Mkvmerge (the review of pull request #21 (X8)).
+# The pinned downloads' functions, shared with ci.yml's Windows tests: Get-Sha256, Get-UrlLeaf and Get-Pinned.
 . (Join-Path $PSScriptRoot 'archive.ps1')
 # What a release tree holds: Get-RuntimeNames, Get-RuntimeText and Get-ReleaseProblem.
 . (Join-Path $PSScriptRoot 'tree.ps1')
@@ -139,16 +132,6 @@ $App = Get-FullPath $App
 $Out = Get-FullPath $Out
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $manifest = [IO.File]::ReadAllText((Join-Path $repo 'packaging\tools.json')) | ConvertFrom-Json
-
-# MR4-E6: the other half of gate.sh's lock on the sources of the libraries inside mkvmerge.exe. The gate reads the list
-# mkvtoolnix.library_sources alone, and this script does not attach what it names, so a list would open a release that
-# lacks the sources. The later piece of work that attaches them puts the attaching in this check's place. An empty list
-# is not null, but it passes as null does: for the gate both mean that the sources are not listed, and it refuses both.
-$librarySources = $manifest.mkvtoolnix.library_sources
-if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {
-    throw ('mkvtoolnix.library_sources lists sources of the libraries inside mkvmerge.exe, and assemble.ps1 ' +
-        'does not attach them yet: a list alone opens no release')
-}
 
 # The workspace version (call 7): lazymkv-engine's version.workspace, read with cargo metadata.
 $cargoToml = Join-Path $repo 'Cargo.toml'
@@ -205,7 +188,6 @@ if (Test-Path -LiteralPath $Out) {
 $work = Join-Path (Split-Path -Parent $Out) ((Split-Path -Leaf $Out) + '-work')
 if (Test-Path -LiteralPath $work) { throw "the work folder $work exists; it must not" }
 $downloads = Join-Path $work 'downloads'
-$unpacked = Join-Path $work 'unpacked'
 $treeName = "lazymkv-$version"
 $tree = Join-Path $work $treeName
 $treeBin = Join-Path $tree 'bin'
@@ -213,22 +195,12 @@ $resources = Join-Path $tree 'resources'
 $licenses = Join-Path $tree 'licenses'
 $treeRuntime = Join-Path $tree 'menu-runtime'
 $treeJava = Join-Path $treeRuntime 'java'
-foreach ($folder in @($downloads, $unpacked, $treeBin, $resources, $treeRuntime, $treeJava, $licenses)) {
+foreach ($folder in @($downloads, $treeBin, $resources, $treeRuntime, $treeJava, $licenses)) {
     New-Folder $folder
 }
 
-# Steps 1 and 2 for the portable archive, by archive.ps1's Get-Mkvmerge (the review of pull request #21 (X8)): the
-# archive is fetched into downloads\ and checked before anything reads it, and mkvmerge.exe alone is extracted into
-# resources\, where its size and its --version line are checked, to run from there outside any installation (ARCH-19).
-$mkvmerge = Get-Mkvmerge $manifest $downloads $resources
-if (@($mkvmerge).Count -ne 1 -or -not (Test-Path -LiteralPath $mkvmerge -PathType Leaf)) {
-    throw "Get-Mkvmerge returned '$mkvmerge', not the one file resources\mkvmerge.exe"
-}
-
-# Step 1 for the five source archives, each checked before anything reads it.
-$mkvVersion = [string]$manifest.mkvtoolnix.version
+# Step 1: the four source archives, each checked before anything reads it.
 $sources = @(
-    [pscustomobject]@{ Pin = $manifest.mkvtoolnix.source; Name = "mkvtoolnix-$mkvVersion.tar.xz" },
     [pscustomobject]@{ Pin = $manifest.ffmpeg.source; Name = "ffmpeg-$($manifest.ffmpeg.version).tar.xz" },
     [pscustomobject]@{ Pin = $manifest.ffmpeg.zlib; Name = "zlib-$($manifest.ffmpeg.zlib.version).tar.xz" },
     [pscustomobject]@{ Pin = $manifest.menu_runtime.libbluray; Name = "libbluray-$libblurayVersion.tar.xz" },
@@ -319,30 +291,6 @@ if ((Get-Item -LiteralPath $modelsText).Length -eq 0) {
     throw "lazymkvctl licenses --models wrote an empty $modelsText"
 }
 
-# MKVToolNix's COPYING from its checked source archive: 7-Zip takes off the xz layer, then reads the tar, since
-# Windows' own tar reads no xz. The source tree holds more than one file named COPYING (bundled libraries carry their
-# own), so the one at <top folder>\COPYING is chosen by rule and extracted by its exact path.
-$mkvSource = Join-Path $downloads "mkvtoolnix-$mkvVersion.tar.xz"
-$xzOut = Join-Path $unpacked 'mkvtoolnix-tar'
-$tarOut = Join-Path $unpacked 'mkvtoolnix'
-& 7z e $mkvSource "-o$xzOut" -y
-if ($LASTEXITCODE -ne 0) { throw "7z could not read the xz layer of $mkvSource (exit $LASTEXITCODE)" }
-$tars = @(Get-ChildItem -LiteralPath $xzOut -File)
-if ($tars.Count -ne 1) { throw "7z wrote $($tars.Count) files from the xz layer of $mkvSource, not one tar" }
-$copyingEntry = Select-TopEntry $tars[0].FullName 'COPYING'
-if ($copyingEntry.Path -ne "mkvtoolnix-$mkvVersion\COPYING") {
-    throw "the MKVToolNix source's top-level COPYING is $($copyingEntry.Path), not mkvtoolnix-$mkvVersion\COPYING"
-}
-& 7z x $tars[0].FullName "-o$tarOut" $copyingEntry.Path -y
-if ($LASTEXITCODE -ne 0) { throw "7z could not extract $($copyingEntry.Path) (exit $LASTEXITCODE)" }
-$copying = Join-Path $tarOut $copyingEntry.Path
-$extracted = @(Get-ChildItem -LiteralPath $tarOut -Recurse -File)
-if ($extracted.Count -ne 1 -or -not (Test-Path -LiteralPath $copying -PathType Leaf)) {
-    throw "7z extracted $($extracted.Count) files into $tarOut, not $($copyingEntry.Path) alone"
-}
-Write-Host "mkvtoolnix-COPYING.txt from $($copyingEntry.Path): SHA-256 $(Get-Sha256 $copying)"
-Copy-Bytes $copying (Join-Path $licenses 'mkvtoolnix-COPYING.txt')
-
 # The FFmpeg artifact's licence files (build.sh names zlib's file LICENSE).
 Copy-Bytes (Join-Path $Ffmpeg 'COPYING.LGPLv2.1') (Join-Path $licenses 'ffmpeg-COPYING.LGPLv2.1.txt')
 Copy-Bytes (Join-Path $Ffmpeg 'LICENSE.md') (Join-Path $licenses 'ffmpeg-LICENSE.md')
@@ -373,13 +321,13 @@ Write-Host -NoNewline $sourceLines
 # Step 5: call 8's check, lazymkvctl licenses run from the assembled tree (T6-R9).
 $repositoryTexts = @('lazymkv-LICENSE.txt', 'ocrs-models.txt', 'crate-notices.txt')
 $appTexts = @('Anton-OFL.txt', 'Barlow-OFL.txt', 'Jersey10-OFL.txt', 'app-crate-notices.txt')
-$bundledTexts = @('mkvtoolnix-COPYING.txt', 'ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md',
+$bundledTexts = @('ffmpeg-COPYING.LGPLv2.1.txt', 'ffmpeg-LICENSE.md',
     'ffmpeg-build-settings.txt', 'zlib-LICENSE.txt', 'mingw-w64-runtime-copyright.txt', 'SOURCES.txt') +
     $runtimeLicences + $appTexts
 $present = @(Get-ChildItem -LiteralPath $licenses -Force | ForEach-Object { $_.Name } | Sort-Object)
 $listed = @(($repositoryTexts + $bundledTexts) | Sort-Object)
 if (($present -join '|') -ne ($listed -join '|')) {
-    throw "licenses\ holds '$($present -join ', ')', not the twenty-two files '$($listed -join ', ')'"
+    throw "licenses\ holds '$($present -join ', ')', not the twenty-one files '$($listed -join ', ')'"
 }
 $check = Join-Path $work 'licenses-from-tree.txt'
 Push-Location -LiteralPath $tree
@@ -438,7 +386,7 @@ Copy-Bytes $modelsText (Join-Path $Out 'ocrs-models.txt')
 [Array]::Sort($names, [StringComparer]::Ordinal)
 [Array]::Sort($wanted, [StringComparer]::Ordinal)
 if (($names -join '|') -ne ($wanted -join '|')) {
-    throw "$Out holds '$($names -join ', ')', not the eleven assets '$($wanted -join ', ')'"
+    throw "$Out holds '$($names -join ', ')', not the ten assets '$($wanted -join ', ')'"
 }
 $sums = ''
 foreach ($name in $names) {

@@ -76,7 +76,7 @@ pub fn runtime_with(tag: &str, result: &str, fault: Option<&str>) -> MenuRoot {
     fs::create_dir_all(root.join("bin")).unwrap();
     // A copy, not a hard link: the hash check reads through `read_plain`, which refuses a file with two links.
     let launcher = root.join(launcher_name());
-    fs::copy(env!("CARGO_BIN_EXE_fake-menu-runtime"), &launcher).unwrap();
+    copy_settled(env!("CARGO_BIN_EXE_fake-menu-runtime"), &launcher);
     fs::write(root.join(DRIVER_NAME), b"").unwrap();
     let runtime_file = scratch.0.join("runtime.json");
     let value = json!({

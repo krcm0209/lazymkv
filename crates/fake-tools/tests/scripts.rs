@@ -19,9 +19,11 @@
 //! so is `packaging/installer/install-test.ps1`, which tries the Setup file in the release's run; the parts that it
 //! knows, and how it presses buttons and keys, are read on every system.
 //! `packaging/release/assemble.ps1`, `packaging/release/smoke.ps1` and `.github/workflows/release.yml` are read as
-//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. On Windows, the parts of the smoke run
-//! that look for a running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes
-//! before it builds them (`.github/scripts/scope.sh prune`).
+//! text on every system, and so is `packaging/ffmpeg/build.sh`'s configure line. For the names that no release may
+//! hold, so are `archive.ps1`, `tree.ps1` and `gate.sh` beside them, the installer's three scripts, the action
+//! `kept-downloads` and the manifest, `packaging/tools.json`. On Windows, the parts of the smoke run that look for a
+//! running `lazymkv.exe` are called beside stand-ins for it. No test reads a file that CI deletes before it builds them
+//! (`.github/scripts/scope.sh prune`).
 
 use std::fs;
 #[cfg(windows)]
@@ -756,19 +758,19 @@ fn the_runtime_files_writer_refuses_a_wrong_value() {
     );
 }
 
-/// MR4-R8: a release tree's 36 files, in ordinal order: 7 in `bin\`, 3 in `resources\`, 4 in `menu-runtime\`, 22 in
+/// MR4-R8: a release tree's 34 files, in ordinal order: 7 in `bin\`, 2 in `resources\`, 4 in `menu-runtime\`, 21 in
 /// `licenses\`, none of them a test program.
 #[cfg(windows)]
 #[test]
-fn the_release_list_holds_thirty_six_files() {
+fn the_release_list_holds_thirty_four_files() {
     let output = define_and_call(
         &release_file("tree.ps1"),
         &["Get-ReleaseFiles", "Get-RuntimeNames"],
         "Get-ReleaseFiles '1.5.0'",
     );
     let files = output.lines().map(str::trim).collect::<Vec<_>>();
-    assert_eq!(files.len(), 36, "{output}");
-    for (folder, count) in [(r"bin\", 7), (r"resources\", 3), (r"menu-runtime\", 4), (r"licenses\", 22)] {
+    assert_eq!(files.len(), 34, "{output}");
+    for (folder, count) in [(r"bin\", 7), (r"resources\", 2), (r"menu-runtime\", 4), (r"licenses\", 21)] {
         assert_eq!(files.iter().filter(|file| file.starts_with(folder)).count(), count, "{folder}: {output}");
     }
     let mut ordered = files.clone();
@@ -819,7 +821,7 @@ fn the_release_holds_the_app_and_its_texts() {
         assert!(code.contains(&line), "assemble.ps1 lacks the line {line}");
     }
     assert!(code.iter().any(|line| line.ends_with("$runtimeLicences + $appTexts")), "the texts are not bundled ones");
-    assert!(assembly.contains("not the twenty-two files"), "the message does not count the texts");
+    assert!(assembly.contains("not the twenty-one files"), "the message does not count the texts");
     for font in ["Anton", "Barlow", "Jersey10"] {
         let text = release_file(&format!("../../crates/ui/assets/fonts/{font}-OFL.txt"));
         assert!(text.is_file(), "{font}");
@@ -1943,37 +1945,35 @@ fn the_setup_file_is_an_asset_of_the_release() {
     assert!(code[wanted].contains("\"lazymkv-$version-setup.exe\""), "{}", code[wanted]);
 }
 
-/// MR4-E6: the gate opens its lock on the sources of the libraries inside `mkvmerge.exe` for a list alone, and the
-/// assembly does not attach these sources yet. So the assembly refuses a list right after it has read the manifest,
-/// before the first folder of the tree is made and before the first download. An empty list passes, since the gate
-/// takes it for none. Textual, on every system.
+/// Nothing in lazymkv runs `mkvmerge`: FFmpeg does its work. So the manifest pins no MKVToolNix, and no script or
+/// workflow that makes, checks or installs a release names it or asks for the sources of its libraries. Textual, on
+/// every system.
 #[test]
-fn the_assembly_refuses_listed_library_sources() {
-    let path = release_file("assemble.ps1");
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let code = code_lines(&text);
-    // The place of the first code line that `matches`.
-    let first = |what: &str, matches: &dyn Fn(&str) -> bool| -> usize {
-        code.iter().position(|line| matches(line)).unwrap_or_else(|| panic!("no code line is {what}"))
+fn a_release_holds_nothing_of_mkvtoolnix() {
+    let read = |name: &str| {
+        let path = release_file(name);
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     };
-    let read = first("the manifest's reading", &|line| line.starts_with("$manifest = "));
-    assert_eq!(
-        code[read + 1..read + 3],
-        [
-            "$librarySources = $manifest.mkvtoolnix.library_sources",
-            "if ($null -ne $librarySources -and @($librarySources).Count -ne 0) {",
-        ],
-        "the check stands right after the manifest's reading"
-    );
-    assert!(code[read + 3].starts_with("throw "), "{}", code[read + 3]);
-    let sentence = code[read + 3..].iter().take_while(|line| **line != "}").copied().collect::<Vec<_>>().join(" ");
-    for part in ["mkvtoolnix.library_sources", "mkvmerge.exe", "does not attach them yet"] {
-        assert!(sentence.contains(part), "the sentence lacks {part}: {sentence}");
+    let manifest: serde_json::Value = serde_json::from_str(&read("../tools.json")).expect("tools.json is JSON");
+    assert!(manifest.get("mkvtoolnix").is_none(), "packaging/tools.json still pins MKVToolNix");
+    for name in [
+        "assemble.ps1",
+        "archive.ps1",
+        "earlier.ps1",
+        "smoke.ps1",
+        "tree.ps1",
+        "gate.sh",
+        "../installer/build.ps1",
+        "../installer/install-test.ps1",
+        "../installer/lazymkv.iss",
+        "../../.github/workflows/release.yml",
+        "../../.github/actions/kept-downloads/action.yml",
+    ] {
+        let text = read(name).to_ascii_lowercase();
+        for word in ["mkvmerge", "mkvtoolnix", "library_sources"] {
+            assert!(!text.contains(word), "{name} still names {word}");
+        }
     }
-    let made = first("the first folder", &|line| line.starts_with("New-Folder "));
-    let fetched = first("the first download", &|line| line.contains("Get-Mkvmerge ") || line.contains("Get-Pinned "));
-    assert!(read + 3 < made, "a folder is made before the check: {}", code[made]);
-    assert!(read + 3 < fetched, "something is fetched before the check: {}", code[fetched]);
 }
 
 /// MR4-R4 and MR4-R6: the release workflow builds the launcher by its own script before the five programs, so no
@@ -2120,6 +2120,57 @@ fn the_release_workflow_runs_each_part_of_the_install_test() {
     at("path: ${{ runner.temp }}/update-setup");
     let publish = job(&release, "publish");
     assert!(publish.contains(&"needs: [package, install, gate-selftest, app]"), "{publish:?}");
+}
+
+/// The publish job makes no draft for a tag that has a release or a draft already, and after `gh release create` it
+/// holds the names of the draft's files to the release folder's: an upload that breaks off can leave a draft that lacks
+/// files, a source archive among them, and with two drafts of a tag the wrong one could be read or published. Each
+/// refusal ends the job and says what to delete by hand; the job deletes nothing. Textual, on every system.
+#[test]
+fn the_publish_job_holds_the_draft_to_the_release_folder() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+    let release = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let publish = job(&release, "publish");
+    // The place of the publish job's first code line that is `whole`.
+    let place = |whole: &str| -> usize {
+        publish.iter().position(|line| *line == whole).unwrap_or_else(|| panic!("publish has no line {whole}"))
+    };
+    let summed = place(r#"(cd "$RUNNER_TEMP/release" && sha256sum --check --strict SHA256SUMS)"#);
+    let gate = place(r#"bash packaging/release/gate.sh publish "$GITHUB_REF" "$versions""#);
+
+    // The look for an earlier release of the tag, the draft, and its names against the folder's, in the step's order.
+    let steps = [
+        place(r#"tags="$(gh release list --limit 100 --json tagName --jq '.[].tagName')""#),
+        place(r#"if grep -qxF -- "$GITHUB_REF_NAME" <<< "$tags"; then"#),
+        place(r#"gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "lazymkv $VERSION" \"#),
+        place(r#"--notes-file "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP"/release/* || created=$?"#),
+        place(r#"if ! names="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"; then"#),
+        place(r#"folder="$RUNNER_TEMP/folder-names.txt""#),
+        place(r#"draft="$RUNNER_TEMP/draft-names.txt""#),
+        place(r#"printf '%s\n' "$names" | LC_ALL=C sort > "$draft""#),
+        place(r#"(cd "$RUNNER_TEMP/release" && printf '%s\n' * | LC_ALL=C sort) > "$folder""#),
+        place(r#"lacking="$(LC_ALL=C comm -23 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"extra="$(LC_ALL=C comm -13 "$folder" "$draft" | paste -sd ' ' -)""#),
+        place(r#"if [ -n "$lacking$extra" ]; then"#),
+        place(r#"if [ "$created" -ne 0 ]; then"#),
+    ];
+    assert!(summed < gate && gate < steps[0], "a draft is made before the gate");
+    assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "the steps' order: {steps:?}");
+    // Without it a create that went well would end the step, since bash refuses a variable that is not set.
+    let none_yet = place("created=0");
+    assert!(steps[1] < none_yet && none_yet < steps[2], "the create's status is not set before it");
+    // The four refusals: each ends the step, and says what to delete by hand and that the job deletes nothing.
+    let [_, there, _, _, unread, .., differ, broke] = steps;
+    for refusal in [there, unread, differ, broke] {
+        assert!(publish[refusal + 1].starts_with("echo \"::error::"), "{}", publish[refusal + 1]);
+        let said = publish[refusal + 2];
+        assert!(said.contains("by hand") && said.ends_with("this job deletes nothing.\""), "{said}");
+        assert_eq!(publish[refusal + 3..refusal + 5], ["exit 1", "fi"]);
+    }
+    assert!(publish[unread + 1].contains("ended with status $created."), "{}", publish[unread + 1]);
+    let code = code_lines(&release);
+    assert!(!code.iter().any(|line| line.contains("gh release delete")), "the workflow deletes a release");
+    assert!(!code.iter().any(|line| line.contains("continue-on-error")), "a failure that does not count");
 }
 
 /// SP-E104: nothing else shows that a real engine starts the real app. Where no `lazymkv.exe` ran before, as on

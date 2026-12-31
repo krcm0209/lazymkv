@@ -34,8 +34,16 @@ struct Problem {
 
 impl Talk {
     /// Goes to `goal`, as far as the gate lets it. If a document has come that a press waited for, another one is asked
-    /// for only so many times, and the answers are sent only after the last look.
+    /// for only so many times, and the answers are sent only after the last look. The press then waits for that one.
     pub(super) fn passes(&mut self, goal: Goal, comes: Comes, out: &mut Out) -> Option<End> {
+        let end = self.goes_through(goal, comes, out);
+        if comes != Comes::ByItself {
+            self.awaits();
+        }
+        end
+    }
+
+    fn goes_through(&mut self, goal: Goal, comes: Comes, out: &mut Out) -> Option<End> {
         let is_pressed = comes == Comes::Pressed;
         if self.flow.is_none() || goal == Goal::Stay {
             return None;
@@ -76,13 +84,13 @@ impl Talk {
             return None;
         }
         if !out.away && self.flow.as_ref().is_some_and(|flow| flow.doc().tv || has_picked_a_show(flow)) {
-            return Some(End::Sheet);
+            return Some(End::of_a_show(comes != Comes::ByItself));
         }
         match goal {
             Goal::Stay => {}
             Goal::Next => self.goes_on(),
-            Goal::Send if comes == Comes::Waited => self.arrives(Step::LookItOver),
-            Goal::Send => self.sends_answers(comes, out),
+            Goal::Send if matches!(comes, Comes::Pressed | Comes::Looked) => self.sends_answers(comes, out),
+            Goal::Send => self.arrives(Step::LookItOver),
             Goal::To(step) => self.arrives(step),
         }
         None
@@ -343,6 +351,7 @@ impl Talk {
             Some(What::Delete { by_answers: false, .. }) | None => None,
         };
         self.closes_second(out);
+        self.stays(out.old);
         let Some(field) = field else { return };
         let at = self.questions().into_iter().find(|question| question.fields.iter().any(|each| each.id == field));
         self.takes_back(&field);
@@ -390,16 +399,25 @@ impl Talk {
 
     // ---- A show ----
 
-    /// Whether the text window goes on with this disc once its document is there: for a show, unless the user picked it
-    /// here and can still have the copy deleted because it was copied as a movie.
-    pub(super) fn leads_to_the_sheet(&self) -> bool {
+    /// Whether the page ends with its new document, which was asked for with `asked`, since the text window goes on
+    /// with a show. Not if the user had picked that show here and can still have the copy deleted because it was copied
+    /// as a movie. What is picked now does not count: it is no more than an answer on the page.
+    pub(super) fn ends_with_a_show(&self, asked: &ReviewWith) -> bool {
         let Some(flow) = &self.flow else { return false };
-        if !has_picked_a_show(flow) {
+        if !asked.identity.is_some_and(|identity| identity.kind == TmdbKind::Tv) {
             return flow.doc().tv;
         }
         let questions = flow.questions();
         let mut copied = questions.iter().flat_map(|question| &question.fields).filter(|field| field.id == COPIED_ID);
         !copied.any(|field| field.choices.iter().any(|choice| choice.does == Does::DeleteAndRemember))
+    }
+}
+
+impl End {
+    /// How the page of a show ends. The text window opens only for a press that waits for it, and so never by itself
+    /// for somebody who went away hours ago (RP-E62).
+    pub(super) fn of_a_show(is_awaited: bool) -> End {
+        if is_awaited { End::Sheet } else { End::ToStatus }
     }
 }
 

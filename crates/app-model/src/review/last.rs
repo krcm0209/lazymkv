@@ -76,7 +76,7 @@ pub struct Lacks {
     pub text: String,
     /// Where "Go to the question" leads.
     pub at: Option<Step>,
-    /// In its place a button leads to the folder step of the set-up, since no question helps (RP-R23).
+    /// No question helps, but the folder step of the set-up. A button leads there once that is built (RP-R23).
     pub folders: bool,
 }
 

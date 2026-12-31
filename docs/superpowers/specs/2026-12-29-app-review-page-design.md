@@ -1,6 +1,6 @@
 # The app's review page (phase 5a)
 
-Status: approved by the owner on 2026-12-29, with the recommended answer to each of the four points in part 13 (RV-1 to RV-4). Reviewed once by a fresh reader, whose findings are worked in. Nothing is built before a plan is approved.
+Status: approved by the owner on 2026-12-29, with the recommended answer to each of the four points in part 13 (RV-1 to RV-4). Reviewed once by a fresh reader, whose findings are worked in. Nothing is built before a plan is approved. The answers in one place (part 12, item 1) and the page for a movie (item 2) are built. Where they went another way in something larger, this document says so at that place. [The page's notes](../../phase5/app-review.md) have every difference, as rulings that begin with RP.
 
 This is the page on which a user answers what lazymkv could not decide. It belongs to the desktop app (`2026-12-27-tray-app-design.md`, "the app's design" below) and shows the review document of the phase 3 and phase 4 designs, which `lazymkvctl review` prints today. "The spec" is `2026-10-04-lazymkv-design.md`.
 
@@ -78,14 +78,14 @@ Anti-goals:
 ### 5.1 How it is opened
 
 - "Answer" on the status page, for one disc. This is the one function of the app's design (its part 14). It takes the job.
-- A click on a Windows message about a question. Any other message opens the status page, as before.
+- A click on a Windows message, if its disc asks something at that moment. *Changed 2026-12-30, with the plan:* what the message said does not count, since a disc can have a question by the time of the click, or none any more. Where it asks nothing, the status page opens at what it has of that disc (RP-E60).
 - "Change something" at a movie or show under "Done today" (part 8.4, RV-3).
 
 The page is about one disc, so it is not in the bar at the top. The bar keeps "Status" lit, and "Back to the status" stands above the list at the left (RC-3).
 
 ### 5.2 Its parts
 
-- **The list at the left** names every question in the order of part 6, with "Answered", "Now" or "Next", and ends with "Look it over". A question that was answered can be opened again. One that was not reached yet can't. In a narrow window the list stands above the question, as in the set-up.
+- **The list at the left** names every question in the order of part 6, with "Answered", "Now" or "Next", and ends with "Look it over". A question that was answered can be opened again. One that was not reached yet can't. In a narrow window the list stands above the question, as in the set-up. A new question then begins at its sign, at the top of what is seen, so that nobody has to scroll past the list each time. The list is above it (RP-E64).
 - **The sign** has the movie's or show's name with "question 2 of 3" in the small line, and the question in the large one. While the name is not known, the small line has the disc's own name, as the drive gave it.
 - **One or two sentences** say what lazymkv found and why it asks.
 - **The answers.** Each starts with what happens: "Keep it", "Leave it out", "Use this folder". The reason or the meaning comes after that.
@@ -104,9 +104,9 @@ The page asks for the plain document, which has the open questions only. "Change
 
 - Nothing is sent before the last page. "Answer later" and closing the window keep the answers in the app's memory until the app ends. They are not written to a file, since they can hold the names of movies and are quickly given again (RC-5).
 - If the job changed meanwhile, the page asks for the document again. Answers stay where the question, its choices and what is proposed are the same. The page says: "Something changed on this disc. 1 question is new."
-- A disc can also go on without an answer: when another disc of the same movie or show is put in the library, lazymkv may know the folder now. The page then says "lazymkv found the answer itself." and leads back to the status.
+- A disc can also go on without an answer: when another disc of the same movie or show is put in the library, lazymkv may know the folder now. The page then says "lazymkv found the answer itself." and leads back to the status. *Since 2026-12-30 the status page says it, with another sentence (part 7).*
 - The page asks for a document when it is opened, after an answer that needs a new one, and when the job changed; never while somebody types. While it waits it says "One moment". The engine works on at most eight such requests at a time; if it refuses for that reason, the page asks once more after a few seconds by itself.
-- If somebody answered the disc in another place, the page says "This disc was answered already." and leads back to the status.
+- If somebody answered the disc in another place, the page says "This disc was answered already." and leads back to the status. *Here too the status page says it (part 7).*
 - While lazymkv is not running, the page stays, its buttons are off, and the sentence of the app's design (its part 7.3) stands above.
 
 ## 6. The questions
@@ -121,7 +121,7 @@ The order is the document's: which movie or show, which folder, which episodes o
 
 When: `identity_unknown`, `identity_ambiguous`.
 
-- The list of what TMDb gave: name, year, "Movie" or "TV show". Notes where they hold: "You added a disc of this show last", "Found by the disc's label". "Look it up" opens its page on TMDb in the browser.
+- The list of what TMDb gave: name, year, "Movie" or "TV show". Notes where they hold: "You added a disc of this show last", "Found by the disc's label". "Look it up" opens its page on TMDb in the browser. A screen reader says "Look it up: Seven Quiet Kettles, 1994, in your browser" for it. The words that are seen are in that name, or nobody could press the button by saying them (WCAG 2.5.3, RP-E69).
 - **Search** with a field and a button. The field takes a name, or the address of a page on themoviedb.org. Up to ten results take the list's place. If TMDb does not answer, the page says so at the field and keeps the list.
 - "None of these" has no choice of its own. Under the list stands: "lazymkv takes names from TMDb. If it is not there, answer later. Anyone can add it on themoviedb.org."
 
@@ -258,7 +258,7 @@ For a disc that was copied whole and whose videos are not chosen yet, this is a 
 
 ### 6.9 There is no folder for movies yet
 
-When the job has no library folder of its kind and none is set. The page says so on "Look it over" with a button to the folder step of the set-up. After that, "Put it in my library" works. An approval takes the folder that is set by then, as today.
+When the job has no library folder of its kind and none is set. The page says so on "Look it over" with a button to the folder step of the set-up. After that, "Put it in my library" works. An approval takes the folder that is set by then, as today. *Added 2026-12-31 (RP-E78):* until the set-up has that step, the sentence stands there without the button.
 
 ## 7. Look it over
 
@@ -268,8 +268,10 @@ The last page says what will happen, one block for each video that is kept:
 
 - the name and the year, the version or the episode, and the folder;
 - the sound tracks and subtitles that are in it, in the order a player lists them, and which plays first;
-- what is left out, in one line;
+- what is left out, in one line. It has numbers only, "1 sound track and 4 subtitle tracks", where the picture also groups them by language (2026-12-30, with the plan);
 - a file that is replaced, with a mark.
+
+Two cases have a sentence in place of the tracks (2026-12-30, with the plan). Where lazymkv has not judged a video's tracks yet, since the user picked another movie or keeps a video that it wanted to leave out: "lazymkv chooses the sound and the subtitles by itself, and asks if it is not sure." And where the user left out the sound track that played first and chose no other: "lazymkv chooses which sound track plays first."
 
 "Change" at each line opens its question. Then **Put it in my library**, "Answer later" and "Delete this copy".
 
@@ -277,13 +279,15 @@ The last page says what will happen, one block for each video that is kept:
 - lazymkv remembers the answers for this disc. One line says so.
 - The button is off while something is still open that would only make lazymkv hold the disc again: no movie or show, no folder of the list, two videos with one name, a file in the way, no library folder. The line names what is missing and leads there. `lazymkvctl` says this today; the engine alone would take such an answer and hold the disc once more.
 - While the engine works on the answer (it may have to ask TMDb), the button is off and says "One moment".
-- Then the status page opens, with "Thank you. lazymkv goes on with Seven Quiet Kettles." announced once. It does not promise more, since a new question can come up (a new movie can already be in the library, for example). If the disc comes back, the page says "One more question about Seven Quiet Kettles". If another disc waits, it offers "Answer the next one: Marmalade Station".
+- Then the status page opens, with "Thank you. lazymkv goes on with Seven Quiet Kettles." at its top, which a screen reader is told once. *Changed 2026-12-31 (RP-E56):* the line stays until another page is shown, the window is closed, the word about another disc takes its place, or this disc asks again. It does not promise more, since a new question can come up (a new movie can already be in the library, for example). If the disc comes back, the page says "One more question about Seven Quiet Kettles". If another disc waits, a button beside the line offers "Answer the next one: Marmalade Station". The same line says "The copy of Seven Quiet Kettles is deleted." after a deletion. It says "Seven Quiet Kettles needs no answer any more." where the disc was answered in another place or lazymkv went on by itself, in place of the two sentences in 5.4. The app can't tell which of the two happened.
 
 The exact name of the file is shown only where the document has it. After a new movie, folder or version was chosen it is not known in the app, and the page then shows the parts it knows and no path (RC-9).
 
 ## 8. The other actions
 
 ### 8.1 Delete this copy
+
+*Changed 2026-12-30, with the plan:* the second question is no dialog. It takes the page's own place, with its two buttons, and "Keep it" has the focus. So it has room for all it says in a small window and with large text, and nothing lies over anything. The question before a file is replaced (6.7) is made the same way, with "Go back" in the place of "Keep it". Where this part and RC-10 say "dialog", that is meant.
 
 `discard`. A dialog says: "Delete the copy of Seven Quiet Kettles? This frees 61.2 GB. To have the movie, you need to put the disc in again and copy it once more." The size comes from `discard_preview`. If it is not known, the sentence leaves it out. If files were moved aside for this disc and are still kept, it says how many: "2 older files that lazymkv moved aside stay until 5 January." The buttons are "Delete" and "Keep it", and the focus is on "Keep it". Today's typed word is not needed: the button names what it does, and the dialog is a second step (RC-10).
 
@@ -297,11 +301,14 @@ The status page uses the same words (RV-2). Its design said "Set aside" before (
 
 - It is started with the user's ordinary rights, as links are (`platform::open_link`), never with the app's raised ones.
 - The path comes only from the engine's document. It is opened only if it is a whole path that ends in `.mkv` (a finished copy) or `.m2ts` (a video of a disc that was copied whole). Anything else is refused.
-- A DVD that was copied whole has no Play button while its videos are not chosen, since that copy is one image file. The page says "The videos of a DVD can be played once lazymkv has taken them from the copy." Until then the lengths have to do.
-- The app cannot see whether the player opened. So under the button stands from the first click on: "Nothing opened? The file is here", with the path, "Copy" and "Show it in its folder". Another player can be used that way too.
+- *Added 2026-12-31 (RP-E49):* before the app starts Explorer, it looks whether the file is there. For a file that is gone Explorer opens some other folder and says nothing. Only the answer "not found" stops it, and the page then says "lazymkv could not open the file." With any other error Explorer still tries, since the user can have a login to the share that the app lacks. The same goes for "Show it in its folder".
+- A DVD that was copied whole has no Play button while its videos are not chosen, since that copy is one image file. The page says "These videos can be played once lazymkv has taken them from the copy." It does not name the DVD, since the document does not say that the disc is one. Until then the lengths have to do.
+- The app cannot see whether the player opened. So under the button stands from the first click on: "If Windows asks which app to use, choose your video player." (RP-E51), and below it "Did the video not open? The file is here:", with the path, "Copy" and "Show it in its folder". It does not say "Nothing opened?", since Windows may open something else. Another player can be used that way too. *Added 2026-12-31 (RP-E80):* where the app could not open the file, only the path stands there, with the two buttons.
 - Where it is sure, the card of a track says how to find it: "In your player this is sound track 2."
 
-Not verified, and to be tried before the page is built around it (part 12): whether a player with ordinary rights reaches the share when only lazymkv was given its login; what Windows' own player does with a 4K disc's file, with its sound formats, and with the subtitles; which program a new PC uses for a file of a whole-disc copy.
+Tried on a real PC on 2026-12-31, before the app could start the player itself. A movie of 84 GB on a share played, and so did a `.mkv` with special signs in its path and a `.m2ts` as in a copy of a whole disc. No program was set for these files there, so Windows asked which one to use. "Show it in its folder" opened the right folder each time, but Explorer does not mark the file in a folder that it shows for the first time (RP-E52). [The notes](../../phase5/app-review.md#the-trial-of-play) have all of it.
+
+Still not verified: whether a player with ordinary rights reaches the share when only lazymkv was given its login, and any other player than Windows Media Player Legacy.
 
 ### 8.3 Try again, copy it again
 
@@ -357,7 +364,7 @@ So the work on `core` starts after they are in main. If one of them comes later,
 The app's design (its part 5.2) holds here. In addition:
 
 - When a question opens, the focus goes to the sign, which reads "Question 2 of 3. Which subtitles are the movie's?".
-- The answers of one track are one group with the track's name, so a screen reader says "Subtitle track 2, English: Keep it, as the usual subtitles".
+- The answers of one track are one group with the track's name, so a screen reader says the track with its answers. *Built:* it says "Second track, English", as it is seen, since a number could be taken for the player's (RP-E33).
 - Choosing an answer changes nothing else on the page but "Your answer". That line is not announced by itself; it is read on the way to Next.
 - The rows of 6.2 are a table with headings. Each field has a name of its own, such as "Episode number for video 3, 47 minutes".
 - A problem stands at its field, and Next leads to the first one (3.3.1, 3.3.3).
@@ -425,14 +432,14 @@ As with the set-up and the status page, you read all the page's texts as one lis
 
 | Document | Change |
 |---|---|
-| The spec, section 11 | "Preview" (the Play button). *Done with the first pull request:* the stamp; who decided is `core::review_flow`'s |
+| The spec, section 11 | "Preview" (the Play button). *Done with the page for a movie.* The stamp; who decided is `core::review_flow`'s. *Done with the first pull request* |
 | The spec, section 13 | the preview that opens a player goes from 5b to 5a (RV-1). *Done with this design* |
 | The spec, 4.5 | `stamp`, `code`. *Done with the first pull request* |
 | The app's design, 8.1 and TC-12 | "Delete this copy" (RV-2) and "Change something" under "Done today" (RV-3). *Done with this design* |
-| The app's design, 10 | a message about a question opens this page |
-| The app's design, 8.1 | "Answered. It goes on in a moment." (RC-14) |
+| The app's design, 10 | a message about a disc that asks something opens this page. *Done with the page for a movie* |
+| The app's design, 8.1 | "Answered. It goes on in a moment." (RC-14). *Built with the status page, said there with the page for a movie* |
 | The app's design, 13.5 and 15 | a question in the test (RV-4); the three pull requests. *Done with this design* |
-| The app's design, 14 | the page is not in the bar |
+| The app's design, 14 | the page is not in the bar. *Done with the page for a movie* |
 | The phase 3 design, 6 | the document's facts and stamp. *Done with the first pull request* |
 
 What is not marked as done changes with the pull request that builds it, not before.
@@ -441,4 +448,6 @@ What is not marked as done changes with the pull request that builds it, not bef
 
 Read in the code of main `f14484e7`: the questions, their order and their answers (`core::review_doc`, `core::review_tv`, `ctl::review_cmd`); that an approval has no protection against an outdated sheet, and that a second answer is merged with the first while the disc waits for its turn; that `review` takes a first episode at any time; that the engine answers a review on a thread of its own and refuses when too many run; that a link is opened with ordinary rights.
 
-Not verified: everything of 8.2; whether a track's place in the staged file is known for sure; how long the document takes when the share is slow, and how large it gets for a disc with very many tracks (about 1 MB at most by estimate).
+What of 8.2 was tried on a real PC stands there.
+
+Not verified: the rest of 8.2; the page with a real disc and with a screen reader (the list is in [the notes](../../phase5/app-review.md#for-the-real-disc)); whether a track's place in the staged file is known for sure; how long the document takes when the share is slow, and how large it gets for a disc with very many tracks (about 1 MB at most by estimate).

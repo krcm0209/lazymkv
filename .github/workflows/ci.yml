@@ -10,17 +10,14 @@ name: CI
 # under a test name, and a native whole job through the real pipe (design parts 12.4 and 12.6, item 3). Tests that need
 # the drive, the share or the owner's desktop session are ignored here and run on the mini PC.
 #
-# Layer 2 (design part 12.1, G1): every runner installs MKVToolNix, pinned (P33, call 20), and an FFmpeg of 7.0 or
-# later (K11). Ubuntu, pinned to ubuntu-24.04 (noble), takes MKVToolNix from apt at its pinned version and a static
+# Layer 2 (design part 12.1, G1): every runner installs an FFmpeg of 7.0 or later (K11). Ubuntu takes a static
 # FFmpeg 7.x build pinned by its URL and its SHA-256 (Secure Hash Algorithm 256) digest, which is checked before
-# anything in it runs, since apt's FFmpeg is 6.1; macOS takes both from Homebrew and checks mkvmerge's version against
-# the pin; Windows takes FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's
-# essentials build, pinned by URL and SHA-256, and the mkvmerge.exe that the release ships, from the archive the
-# manifest names. Homebrew's FFmpeg is its current release, not pinned, and the layer 2 tests' version check holds
-# K11's floor. Each job hands the three programs to the tests as LAZYMKV_TEST_MKVMERGE, LAZYMKV_TEST_FFPROBE and
-# LAZYMKV_TEST_FFMPEG; the layer 2 tests (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a
-# program is missing or older than 7.0, and the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call
-# 24).
+# anything in it runs, since apt's FFmpeg is 6.1; macOS takes it from Homebrew; Windows takes FFmpeg 9.0.2, the
+# release packaging/tools.json builds for the installer, as gyan.dev's essentials build, pinned by URL and SHA-256.
+# Homebrew's FFmpeg is its current release, not pinned, and the layer 2 tests' version check holds K11's floor. Each
+# job hands the two programs to the tests as LAZYMKV_TEST_FFPROBE and LAZYMKV_TEST_FFMPEG; the layer 2 tests
+# (crates/fake-tools/tests/layer2.rs) fail here, instead of skipping, when a program is missing or older than 7.0, and
+# the ffprobe size cross-check fails when ffprobe is missing (T5-R49, call 24).
 #
 # The OCR (optical character recognition) models: the models job restores them from the cache keyed by their
 # SHA-256 pins, and on a miss downloads them once through lazymkv-ocr-models' build script; the other jobs only
@@ -131,9 +128,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-24.04, not ubuntu-latest: by 2026-11-16 ubuntu-latest had moved to 26.04 (resolute), whose apt has no
-        # MKVToolNix 82.0-1build2 (T5-R28's pin is noble's package), so the Linux leg stays on the release the pin was
-        # made for, as ffmpeg.yml's build job does; a newer release goes to the owner with a new pin (P33).
+        # ubuntu-24.04, not ubuntu-latest, as ffmpeg.yml's build job, whose apt packages packaging/tools.json pins at
+        # that release's versions of FFmpeg's compiler and tools: the Linux leg changes release when those pins do, not
+        # when the label moves.
         # scope.sh names the legs: ubuntu-24.04, windows-latest in two parts and, on main and by hand, macos-latest.
         include: ${{ fromJSON(needs.models.outputs.legs) }}
     steps:
@@ -161,14 +158,13 @@ jobs:
           cargo --version
 
       # Layer 2 (design part 12.1, call 20): apt's FFmpeg is 6.1, below K11's 7.0, so ubuntu takes the pinned static
-      # 7.x build, checked before anything in it runs, and MKVToolNix from apt at the pinned version (T5-R28).
-      - name: Install FFmpeg 7.x and MKVToolNix (Linux)
+      # 7.x build, checked before anything in it runs.
+      - name: Install FFmpeg 7.x (Linux)
         if: runner.os == 'Linux'
         shell: bash
         env:
           FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-gpl-7.1.tar.xz
           FFMPEG_SHA256: c1e6caf48923dd8e6bc5e54d51ba70c321175b8162ae9c414c392990e72f0e79
-          MKVTOOLNIX_VERSION: 82.0-1build2
         run: |
           set -euo pipefail
           curl --fail --location --silent --show-error --retry 6 --retry-delay 15 --retry-all-errors \
@@ -178,54 +174,34 @@ jobs:
           tar -xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
           test -x "$RUNNER_TEMP/ffmpeg/bin/ffmpeg"
           test -x "$RUNNER_TEMP/ffmpeg/bin/ffprobe"
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "mkvtoolnix=$MKVTOOLNIX_VERSION"
           echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
           {
-            echo "LAZYMKV_TEST_MKVMERGE=$(command -v mkvmerge)"
             echo "LAZYMKV_TEST_FFPROBE=$RUNNER_TEMP/ffmpeg/bin/ffprobe"
             echo "LAZYMKV_TEST_FFMPEG=$RUNNER_TEMP/ffmpeg/bin/ffmpeg"
           } >> "$GITHUB_ENV"
           "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" -version | sed -n 1p
           "$RUNNER_TEMP/ffmpeg/bin/ffprobe" -version | sed -n 1p
-          mkvmerge --version
 
-      # Homebrew's FFmpeg is above 7.0; its MKVToolNix must be the pinned version, so a formula that moved on fails
-      # here and goes to the owner for a new pin (P33, T5-R28).
-      - name: Install FFmpeg and MKVToolNix (macOS)
+      # Homebrew's FFmpeg is above 7.0.
+      - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
         shell: bash
-        env:
-          MKVTOOLNIX_VERSION: "104.0"
         run: |
           set -euo pipefail
-          brew install ffmpeg mkvtoolnix
+          brew install ffmpeg
           prefix="$(brew --prefix)"
-          first="$("$prefix/bin/mkvmerge" --version | sed -n 1p)"
-          echo "$first"
-          case "$first" in
-            "mkvmerge v$MKVTOOLNIX_VERSION "*) ;;
-            *) echo "Homebrew installed $first, not the pinned MKVToolNix $MKVTOOLNIX_VERSION (P33)" >&2; exit 1 ;;
-          esac
           {
-            echo "LAZYMKV_TEST_MKVMERGE=$prefix/bin/mkvmerge"
             echo "LAZYMKV_TEST_FFPROBE=$prefix/bin/ffprobe"
             echo "LAZYMKV_TEST_FFMPEG=$prefix/bin/ffmpeg"
           } >> "$GITHUB_ENV"
           "$prefix/bin/ffmpeg" -version | sed -n 1p
 
-      - name: Use main's kept downloads (Windows)
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/kept-downloads
-
       # FFmpeg 9.0.2, the release packaging/tools.json builds for the installer, as gyan.dev's essentials build, pinned
       # by URL and SHA-256 (the release asset's digest, equal to the .sha256 gyan.dev publishes) and checked before
       # anything in it runs. Chocolatey's unpinned package had moved to 9.1 by 2026-11-22, whose streamhash muxer
       # writes its format_version 2 by default; parse_streamhash reads both forms since then (the owner's ruling of
-      # 2026-11-22), and the pin keeps the runs reproducible and on the installer's release. mkvmerge.exe comes from the
-      # manifest's MKVToolNix archive, as in ffmpeg.yml and in the release, so main's kept copy serves here too. Whoever
-      # takes mkvtoolnix out of the manifest takes it out here as well.
-      - name: Install FFmpeg and MKVToolNix (Windows)
+      # 2026-11-22), and the pin keeps the runs reproducible and on the installer's release.
+      - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -245,12 +221,9 @@ jobs:
           $ffmpeg = Join-Path $bin 'ffmpeg.exe'
           $ffprobe = Join-Path $bin 'ffprobe.exe'
           if (-not (Test-Path -LiteralPath $ffprobe)) { throw "$ffprobe is not there beside ffmpeg.exe" }
-          $manifest = [IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\packaging\tools.json") | ConvertFrom-Json
-          $mkvmerge = Get-Mkvmerge $manifest "$env:RUNNER_TEMP\mkvtoolnix-download" "$env:RUNNER_TEMP\mkvmerge"
           & $ffmpeg -version | Select-Object -First 1
           & $ffprobe -version | Select-Object -First 1
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          "LAZYMKV_TEST_MKVMERGE=$mkvmerge" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LAZYMKV_TEST_FFPROBE=$ffprobe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LAZYMKV_TEST_FFMPEG=$ffmpeg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 

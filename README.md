@@ -15,7 +15,7 @@ through, and the disc comes out by itself when it is done.
 > [!NOTE]
 > **lazymkv is pre-release software.** Films on UHD and Blu-ray discs work from start to finish today, driven from the
 > command line on Windows. So do TV discs, with your answers where no database maps the disc. The desktop app is only
-> begun, a status page and an icon, and no ready-made download is published yet. See
+> begun: it shows what lazymkv does and asks about a film. No ready-made download is published yet. See
 > [What works today](#what-works-today).
 
 ## Why lazymkv
@@ -35,7 +35,7 @@ through, and the disc comes out by itself when it is done.
   its missing title is read.
 - **It looks after itself.** If the network share drops or the disk fills up, the job waits and carries on by itself.
   Old rips are cleaned up after a few days.
-- **Nothing to hunt down.** mkvmerge, FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
+- **Nothing to hunt down.** FFmpeg and the OCR engine ship inside lazymkv, and nothing is downloaded while it
   runs. MakeMKV is the one program you must install yourself. Java 8 is optional: MakeMKV uses it on some discs to tell
   the real movie from decoys, and agent mode needs it.
 
@@ -78,8 +78,9 @@ rips the disc and gives it back, so you never wait at the drive, and it holds th
        alt="Four ways a job can go: filed when lazymkv is sure; held for review when it is not; waiting when the share, the disk space or the network is in the way; failed when something went wrong. Each sends its own notification.">
 </p>
 
-A review is a short sheet at the command line. It shows what lazymkv found, with lines read from each subtitle track
-so that you can tell a film from its commentary at a glance, and asks only what it could not decide:
+A review is a short sheet at the command line, and for a film also a page of the desktop app. It shows what lazymkv
+found, with lines read from each subtitle track so that you can tell a film from its commentary at a glance, and asks
+only what it could not decide:
 
 ```text
 > lazymkvctl review 3f9a61c20b7d4e58a1c6d2e9f0b47a13-1
@@ -180,7 +181,7 @@ name you type; this is tested on stand-in discs only.
 | Films on UHD and Blu-ray | **Working.** Proven on real discs from insertion to a filed film, including a disc with two cuts, a disc TheDiscDB did not know and a network cable pulled mid-rip. |
 | DVD films | **Built, less proven.** DVDs go through the same steps, but none has been through a full acceptance run yet. |
 | TV discs | **Working, proven on four real discs.** A TV disc that TheDiscDB knows is filed episode by episode into `tv_root`; proven on one Blu-ray and one UHD. Any other TV disc is recognised and ripped, then held with a sheet that suggests an episode for each title (or, for a later disc put in first, asks which episode it starts with), and a title that looks like a special feature, or like a DVD's play-all of other titles, as not wanted; you confirm the show, the season and the episodes with `lazymkvctl review`, and it is filed; proven on the two UHD discs of one season. Changing an episode's number after filing is proven on a real disc too. **Tested on stand-in discs only:** two discs of a season ripped before you review either, a DVD season, a DVD whose play-all is found by its length, a disc with a play-all title and no single episodes, two shows on one disc, and a TV disc where lazymkv finds no title it can plan, which is copied whole instead and answered on the same kind of sheet, with only the titles you name extracted (a DVD is never copied). |
-| Desktop app | **In the release, tried on one real PC.** Setup, which installs it, was tried on GitHub's Windows only. `lazymkv.exe` is a status page and an icon beside the clock. It has no set-up page yet, so settings are made with `lazymkvctl`. |
+| Desktop app | **In the release, tried on one real PC.** Setup, which installs it, was tried on GitHub's Windows only. `lazymkv.exe` is a status page, an icon beside the clock, and a page that asks about a film when lazymkv is not sure of it (not tried with a real disc yet). It has no set-up page yet, so settings are made with `lazymkvctl`. |
 | Download | **Not yet.** No release has been published; the first test release is planned with the first version of the app. Until then you make the Setup file yourself (below). |
 | Start at sign-in | **Built, tried on GitHub's Windows only.** Setup sets it up. No real sign-in has been tried. |
 | Agent mode | **Working, proven on one real disc.** Everything it needs from lazymkv is in the release; you add Java 8 and your agent. Blu-ray and 4K discs with a Java menu only. See [Agent mode](#agent-mode-read-the-discs-own-menu). |
@@ -339,7 +340,7 @@ not part of this repository and is never shipped with lazymkv.
 
 ## Licence
 
-MIT; see [`LICENSE`](LICENSE). The release bundles mkvmerge, a minimal FFmpeg build, and libbluray and FreeType in
+MIT; see [`LICENSE`](LICENSE). The release bundles a minimal FFmpeg build, and libbluray and FreeType in
 agent mode's menu runtime, each under its own licence, the ocrs OCR models, which are CC-BY-SA-4.0, and in the desktop
 app three fonts under the SIL Open Font License and the crates it is built from.
 `lazymkvctl licenses` prints every notice, and `lazymkvctl export-models` writes the model files out.
