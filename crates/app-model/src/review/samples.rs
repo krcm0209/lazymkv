@@ -10,6 +10,7 @@ use lazymkv_core::lookup::name::disc_name;
 use lazymkv_core::review_doc::{IdentityCandidate, ReviewDoc};
 use lazymkv_core::review_flow::{By, Flow, Question, QuestionId};
 
+use super::last::{last, Last};
 use super::{list, question, reads, sign, Asked, ListLine, Step, View};
 use crate::samples::{all_well, at, job, SampleClock, Story};
 use crate::status::{self, disc_of, PressedDisc, SignText};
@@ -134,6 +135,10 @@ impl Sample {
 
     pub(crate) fn reads(&self) -> String {
         reads(&self.view())
+    }
+
+    pub(crate) fn last(&self) -> Last {
+        last(&self.view())
     }
 }
 

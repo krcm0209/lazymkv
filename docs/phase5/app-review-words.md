@@ -6,12 +6,10 @@ where or when it shows.
 
 What a question asks and why, what each answer does and what is still missing is on
 [a page of its own](review-words.md). A few texts are the same as on the status page and are listed
-[there](app-status-words.md): the buttons "Delete this copy" and "Try again", and "One moment" while the app waits.
+[there](app-status-words.md): the buttons "Delete this copy" and "Try again", "One moment" while the app waits, and
+most of the question before a copy is deleted.
 
 A word in braces, such as `{title}`, stands for something that changes. The titles in the examples are made up.
-
-This is not all of it yet. The last page, and the questions before something is deleted or replaced, get their texts
-here as they are built.
 
 ## Around the question
 
@@ -235,3 +233,117 @@ For "Delete this copy." it says "this copy is deleted.", as above.
 | Show it in its folder | opens the folder with the file |
 | lazymkv could not open the file. | Windows did not open it |
 | These videos can be played once lazymkv has taken them from the copy. | the whole disc was copied, and lazymkv knows no file in the copy that a player can open, as with every DVD; the videos have no button yet |
+
+## Look it over
+
+The last page says what will happen, before anything is sent. Each video that goes to your library has a part of its
+own. Above it stands the movie, and under that the year and the length: "1994, 2 h 12 min".
+
+### Around the videos
+
+| Text | When |
+|---|---|
+| This goes to your library. Nothing is sent before you press the button. | above the videos |
+| Nothing is sent before you press the button. | in its place, when no video is chosen yet, or when your answers delete the copy. In the second case "This copy is deleted." stands before it |
+| {video}: {sentence} | above that, when lazymkv has something to say about a video that you leave out: "Video 2: The file that was in the way is gone." |
+| lazymkv remembers your answers for this disc. | under the videos, when lazymkv asked about the disc itself: which movie it is, its videos, its sound or its subtitles |
+| lazymkv takes these videos from the copy now. It may ask about their sound or subtitles after that. | under the videos, when the whole disc was copied |
+| lazymkv takes this video from the copy now. It may ask about its sound or subtitles after that. | the same, for only one video |
+
+### The lines of a video
+
+| Text | When |
+|---|---|
+| Movie | which movie it is: "Seven Quiet Kettles, 1994". Only when lazymkv asked for it |
+| Folder | your library and the folder in it: "Movies, Seven Quiet Kettles (1994)". When you chose another folder than lazymkv had, only the folder: "Seven Quiet Kettles (1995)". When lazymkv looks for the folder once more, it says "lazymkv looks for the folder again.", as above |
+| Version | the movie or another version, and what becomes of the disc's other videos |
+| Sound | the sound tracks that are kept, in the order in which your player lists them |
+| Subtitles | the same for subtitles |
+| Left out | how many tracks are not kept |
+| File | the name of the new file, when lazymkv knows it already |
+| Change | the button at each line that has a question; opens that question |
+| Change the {row} | a screen reader says this for that button: "Change the folder" |
+| Nothing is chosen yet. | in a line whose question has no answer |
+| The movie that you chose. | at "Movie", when lazymkv did not look up its name yet |
+| In your folder for movies. | at "Folder", when lazymkv finds the right folder by itself later |
+| The movie. | at "Version" |
+| The {name}. | the same, for another version: "The Extended Cut." |
+| A video of {length} is left out. | after that, at the first video: what does not go to your library. For more than one it says "2 videos are left out." |
+| A video is left out. | the same, when lazymkv does not know how long it is |
+| A video of {length} is an extra. | the same, for a video that goes beside the movie. For more than one it says "2 videos are extras." |
+| A video is an extra. | the same, when lazymkv does not know how long it is |
+| A video without an answer is kept as an extra, unless it only repeats another video. | you keep extras, the whole disc was copied, and you left a video without an answer |
+
+### The tracks of a video
+
+A track has its language and the number of speakers, or the number of its lines: "English, for 8 speakers." or
+"English, 1,224 lines."
+
+| Text | When |
+|---|---|
+| It plays first. | after the sound track that your player starts with |
+| The player turns it on by itself. | after subtitles that your player shows without being asked |
+| lazymkv chooses which sound track plays first. | under the sound tracks, when you left out the one that played first and chose no other |
+| No sound track is kept. | every sound track is left out |
+| No subtitles are kept. | the video has subtitles, and none is kept |
+| lazymkv chooses the sound and the subtitles by itself, and asks if it is not sure. | in place of the tracks, when lazymkv did not look at them yet for this answer: after a copy of the whole disc, for another movie, or for a video that it wanted to leave out |
+| lazymkv does what you answered, and chooses the other sound and subtitles by itself. | in its place, when you answered about one of the tracks |
+| {sound} and {subtitles} | at "Left out": "2 sound tracks and 1 subtitle track." One of the two can stand alone |
+| {number} sound tracks | in that line |
+| 1 sound track | the same |
+| {number} subtitle tracks | the same |
+| 1 subtitle track | the same |
+
+### The file
+
+| Text | When |
+|---|---|
+| The file that is there is replaced. | after the name of the file, when you chose "The new one." It has a mark |
+| Both files are kept: {name}. | when you chose "Both.": the name of the new file. When lazymkv does not know that name, it says "Both files are kept." |
+
+### The button
+
+| Text | When |
+|---|---|
+| Put it in my library | sends your answers. While they delete the copy, the button says "Delete this copy" |
+| Go on | the same, when the whole disc was copied |
+| Before that: {missing} | beside the button, which waits until this has an answer: "Before that: Pick a folder from the list, or make a new one." |
+| Go to the question | opens the question that has no answer |
+| Choose a folder for movies | in its place, when lazymkv has no folder for movies; opens that step of the set-up |
+
+## Are you sure?
+
+lazymkv asks once more before it deletes a copy or replaces a file.
+
+### Before a copy is deleted
+
+It begins with the texts of the status page: "Delete the copy of Seven Quiet Kettles? This frees 61 GB. To have the
+movie, you need to put the disc in again and copy it once more." When the movie is in your library already, the last
+sentence is "The movie in your library stays."
+
+| Text | When |
+|---|---|
+| To have it in your library, you need to put the disc in again and copy it once more. | in place of the sentence about the movie, while nobody knows whether the disc is a movie or a show |
+| To have what is not there yet, you need to put the disc in again and copy it once more. | after "The movie in your library stays.", when you keep several videos and your library does not have all of them |
+| {count} older files that lazymkv moved aside stay until {day}. | this disc took the place of files in your library, and lazymkv still has the old ones: "2 older files that lazymkv moved aside stay until 5 January." |
+| 1 older file that lazymkv moved aside stays until {day}. | the same, for one file |
+| {count} older files that lazymkv moved aside are deleted too. | the same, when you chose that replaced files are kept for 0 days |
+| 1 older file that lazymkv moved aside is deleted too. | the same, for one file |
+| lazymkv remembers that this disc is the movie {title}. | you chose "Delete this copy and remember the movie." |
+| lazymkv remembers that this disc is the show {title}. | the same, for a show |
+| lazymkv remembers which movie this disc is. | the same, when lazymkv did not look up its name yet |
+| lazymkv remembers which show this disc is. | the same, for a show |
+| Delete | deletes the copy |
+| Keep it | goes back, and nothing is deleted |
+
+### Before a file is replaced
+
+What becomes of the old file stands on [the other page](review-words.md): "The old file is moved aside and kept until
+5 January, then deleted."
+
+| Text | When |
+|---|---|
+| Replace the file that is there? | you chose "The new one." |
+| The file is "{name}". | after that, when the disc has files in the way for more than one video |
+| Replace it | takes your answer |
+| Go back | goes back to the question, and the file stays |

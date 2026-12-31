@@ -304,13 +304,9 @@ fn tracks() -> ReviewDoc {
     doc
 }
 
-/// A file where the movie goes. It is from December 2026, the only month that the clock of the app's samples knows.
+/// A file where the movie goes.
 fn file_there() -> ReviewDoc {
-    let mut doc = page::file_there(0, Some("2160p 2"), Some(DAY + 30 * 86_400));
-    let in_the_way = doc.titles[0].items.iter_mut().find(|item| item.kind == ItemKind::Collision);
-    let file = FileThere { bytes: 58_300_000_000, modified_unix: DAY - 20 * 86_400 };
-    in_the_way.expect("the file in the way").file = Some(file);
-    doc
+    page::file_there(0, Some("2160p 2"), Some(DAY + 30 * 86_400))
 }
 
 /// Every kind of question at once but for the movie, which is known: two folders, two versions with a doubt about the
@@ -523,14 +519,15 @@ fn final_path(folder: &str, role: &str) -> Option<String> {
     Some(format!(r"{MOVIES}\{folder}\{folder} - 2160p{version}.mkv"))
 }
 
-/// The answers that lazymkv offers for `item`, and the file that is at the video's path.
+/// The answers that lazymkv offers for `item`, and the file that is at the video's path. That is from December 2026, the
+/// only month that the clock of the app's samples knows.
 fn as_offered(item: &mut Item, final_path: Option<&str>) {
     match item.kind {
         ItemKind::Collision => {
             let path = final_path.expect("a path that a file can be at");
             item.path = Some(path.to_string());
             item.second_path = Some(path.replace(".mkv", " 2.mkv"));
-            item.file.get_or_insert(FileThere { bytes: 58_300_000_000, modified_unix: DAY - 200 * 86_400 });
+            item.file.get_or_insert(FileThere { bytes: 58_300_000_000, modified_unix: DAY - 20 * 86_400 });
         }
         // Only a track that stands as one of the further kinds offers that word.
         ItemKind::Subtitle => item.answers.retain(|word| word != "special" || item.stands == "special"),

@@ -1,7 +1,9 @@
 //! Tests of the page as one value: the list, the sign, and the questions about the movie, the folder and the versions.
-//! Those about the tracks, a file in the way and a damaged copy are in files of their own.
+//! Those about the tracks, a file in the way and a damaged copy are in files of their own, and so is the last page with
+//! the second question.
 
 mod file;
+mod last;
 mod tracks;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -926,6 +928,7 @@ fn shown_on(page: &Sample) -> Vec<String> {
     let mut shown = vec![sign.small, sign.title, sign.line, page.reads()];
     shown.extend(page.list().into_iter().flat_map(|line| [line.name, line.under.to_string()]));
     if page.at == Step::LookItOver {
+        shown.extend(shown_at_the_end(page));
         return shown;
     }
     let Asked { said, open, folded, search, foot, your_answer } = page.asked();
@@ -943,6 +946,27 @@ fn shown_on(page: &Sample) -> Vec<String> {
         for AnswerLine { head, more, look_up_reads, .. } in answers {
             shown.extend([Some(head), more, look_up_reads].into_iter().flatten());
         }
+    }
+    shown
+}
+
+/// The same of the last page, and of both second questions.
+fn shown_at_the_end(page: &Sample) -> Vec<String> {
+    let Last { said, blocks, foot, missing } = page.last();
+    let mut shown: Vec<String> = said.into_iter().chain(foot).chain(missing.map(|missing| missing.text)).collect();
+    shown.push(super::last::sends(&page.flow).to_string());
+    for Block { title, under, rows } in blocks {
+        shown.extend([title, under]);
+        shown.extend(rows.into_iter().flat_map(|row| [row.change_reads()].into_iter().chain(row.text)));
+    }
+    let found = serde_json::json!({"bytes": 61_200_000_000_u64, "files": 4, "kept_files": 2, "aside_until_unix": 0});
+    let view = page.view();
+    let questions = page.flow.questions();
+    let files = questions.iter().filter(|question| matches!(question.id, QuestionId::Collision(_)));
+    let replaced = files.flat_map(|question| &question.fields).map(|file| super::last::before_replacing(&view, file));
+    let deleted = [None, Some(&found)].map(|found| super::last::before_deleting(&view, found, 0));
+    for Sure { question, said, yes, no, waits: _ } in deleted.into_iter().chain(replaced) {
+        shown.extend([question, yes.to_string(), no.to_string()].into_iter().chain(said));
     }
     shown
 }
@@ -981,5 +1005,5 @@ fn no_word_of_the_program_is_shown() {
             }
         }
     }
-    assert!(texts > 500, "{texts}");
+    assert!(texts > 1_500, "{texts}");
 }

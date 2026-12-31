@@ -194,21 +194,43 @@ impl Asks {
 /// The question before the copy of `disc` is deleted. `found` is the engine's answer to `discard_preview`. What it
 /// does not know is left out, and so is what it says in another way than this app reads: the question matters more.
 fn before_deleting(disc: &PressedDisc, found: &Value) -> String {
-    let number = |key: &str| found.get(key).and_then(Value::as_u64).filter(|number| *number > 0);
+    let Deleting { frees, outcome, aside } = deleting(found, disc.in_library, disc.show);
     let mut said = vec![filled(words::ASK_DELETE, &[("title", &disc.title)])];
-    said.extend(number("bytes").map(|bytes| filled(words::DELETE_FREES, &[("size", &room(bytes))])));
-    let outcome = match (disc.in_library, disc.show) {
+    said.extend(frees);
+    said.push(outcome.to_string());
+    said.extend(aside.map(|(_, sentence)| sentence));
+    said.join(" ")
+}
+
+/// What the deletion of a copy frees, costs and leaves, in the words that this question and the review page's have in
+/// common ([`crate::review`]). That one knows more, and has words of its own for it.
+pub(crate) struct Deleting {
+    /// None where the engine could not count it.
+    pub(crate) frees: Option<String>,
+    /// What the user has to do to have the movie or the episodes, or that the library has them.
+    pub(crate) outcome: &'static str,
+    /// How many files lie beside the copy that lazymkv moved aside, and what is said of them.
+    pub(crate) aside: Option<(u64, String)>,
+}
+
+/// `found` is the engine's answer to `discard_preview`. `in_library`: the movie or the episodes are there already.
+pub(crate) fn deleting(found: &Value, in_library: bool, show: bool) -> Deleting {
+    let number = |key: &str| found.get(key).and_then(Value::as_u64).filter(|number| *number > 0);
+    let outcome = match (in_library, show) {
         (false, false) => words::DELETE_COSTS,
         (false, true) => words::DELETE_COSTS_SHOW,
         (true, false) => words::DELETE_LEAVES,
         (true, true) => words::DELETE_LEAVES_SHOW,
     };
-    said.push(outcome.into());
-    said.extend(number("kept_files").map(|count| match count {
-        1 => words::DELETE_KEEPS_ONE.into(),
+    let stay = |count: u64| match count {
+        1 => words::DELETE_KEEPS_ONE.to_string(),
         _ => filled(words::DELETE_KEEPS, &[("count", &count.to_string())]),
-    }));
-    said.join(" ")
+    };
+    Deleting {
+        frees: number("bytes").map(|bytes| filled(words::DELETE_FREES, &[("size", &room(bytes))])),
+        outcome,
+        aside: number("kept_files").map(|count| (count, stay(count))),
+    }
 }
 
 #[cfg(test)]

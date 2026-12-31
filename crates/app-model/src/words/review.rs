@@ -1,7 +1,8 @@
 //! The words of the review page, on which the user answers the questions about a disc. What a question asks and why,
 //! what each answer does and what is still missing comes from `core` (`review_words`). The buttons "Delete this copy"
 //! and "Try again" and the line "One moment" are the status page's ([`super::BUTTON_DELETE_COPY`],
-//! [`super::BUTTON_TRY_AGAIN`], [`super::SMALL_MOMENT`]).
+//! [`super::BUTTON_TRY_AGAIN`], [`super::SMALL_MOMENT`]), and so is most of the question before a copy is deleted
+//! ([`super::ASK_DELETE`] and what follows it).
 //!
 //! All of them are on the owner's page, `docs/phase5/app-review-words.md`; a test holds the two together. In a
 //! sentence `{video}` is `core`'s name for a video, "Video 2", with a small letter where it is not at the start.
@@ -212,3 +213,108 @@ pub const VIDEO_NOT_OPENED: &str = "lazymkv could not open the file.";
 /// The whole disc was copied, and lazymkv knows no file in the copy that a player can open. For a DVD it never does:
 /// that copy is one image.
 pub const PLAYED_ONCE_TAKEN: &str = "These videos can be played once lazymkv has taken them from the copy.";
+
+// ---- Look it over ----
+
+/// Under the sign of the last page. What `core` found and no question tells of stands before it.
+pub const GOES_TO_LIBRARY: &str = "This goes to your library. Nothing is sent before you press the button.";
+/// In its place where nothing goes to the library.
+pub const NOTHING_IS_SENT: &str = "Nothing is sent before you press the button.";
+/// Before that, what is said about one of several videos that has no block of its own. The sentence is `core`'s.
+pub const ABOUT_A_VIDEO: &str = "{video}: {sentence}";
+/// The lines of a video.
+pub const ROW_MOVIE: &str = "Movie";
+pub const ROW_FOLDER: &str = "Folder";
+pub const ROW_VERSION: &str = "Version";
+pub const ROW_SOUND: &str = "Sound";
+pub const ROW_SUBTITLES: &str = "Subtitles";
+pub const ROW_LEFT_OUT: &str = "Left out";
+pub const ROW_FILE: &str = "File";
+/// At a line that has a question.
+pub const BUTTON_CHANGE: &str = "Change";
+/// The same for a screen reader, with the line's name.
+pub const CHANGE_READS: &str = "Change the {row}";
+/// At a line whose question has no answer.
+pub const NOT_CHOSEN_YET: &str = "Nothing is chosen yet.";
+/// At [`ROW_MOVIE`], for one whose name nobody told the app yet.
+pub const MOVIE_YOU_CHOSE: &str = "The movie that you chose.";
+/// At [`ROW_FOLDER`], where the folder is not known.
+pub const IN_FOLDER_FOR_MOVIES: &str = "In your folder for movies.";
+/// At [`ROW_VERSION`].
+pub const IS_THE_MOVIE: &str = "The movie.";
+pub const IS_THE_VERSION: &str = "The {name}.";
+/// After that at the first video: what becomes of those that are not kept as the movie or a version. For several it is
+/// [`VIDEOS_ARE_LEFT_OUT`] or [`VIDEOS_ARE_EXTRAS`].
+pub const ONE_IS_OUT_OF: &str = "A video of {length} is left out.";
+pub const ONE_IS_OUT: &str = "A video is left out.";
+pub const ONE_IS_EXTRA_OF: &str = "A video of {length} is an extra.";
+pub const ONE_IS_EXTRA: &str = "A video is an extra.";
+pub const OPEN_IS_EXTRA: &str = "A video without an answer is kept as an extra, unless it only repeats another video.";
+/// At a track, after its name.
+pub const TRACK_PLAYS_FIRST: &str = "It plays first.";
+pub const TRACK_IS_TURNED_ON: &str = "The player turns it on by itself.";
+/// Under the sound tracks, where the one that played first is left out and none was chosen.
+pub const CHOOSES_THE_FIRST: &str = "lazymkv chooses which sound track plays first.";
+/// In the place of the tracks where all of them are left out.
+pub const NO_SOUND: &str = "No sound track is kept.";
+pub const NO_SUBTITLES: &str = "No subtitles are kept.";
+/// In the place of the tracks where they were not judged for these answers.
+pub const CHOOSES_TRACKS: &str = "lazymkv chooses the sound and the subtitles by itself, and asks if it is not sure.";
+/// The same where the user answered about one of them.
+pub const CHOOSES_OTHER_TRACKS: &str =
+    "lazymkv does what you answered, and chooses the other sound and subtitles by itself.";
+/// At [`ROW_LEFT_OUT`]: one of the next four, or two of them.
+pub const SOUND_AND_SUBTITLES: &str = "{sound} and {subtitles}";
+pub const SOUND_TRACKS: &str = "{number} sound tracks";
+pub const ONE_SOUND_TRACK: &str = "1 sound track";
+pub const SUBTITLE_TRACKS: &str = "{number} subtitle tracks";
+pub const ONE_SUBTITLE_TRACK: &str = "1 subtitle track";
+/// At [`ROW_FILE`].
+pub const IS_REPLACED: &str = "The file that is there is replaced.";
+pub const BOTH_KEPT_AS: &str = "Both files are kept: {name}.";
+/// Under the videos.
+pub const ANSWERS_REMEMBERED: &str = "lazymkv remembers your answers for this disc.";
+/// The same after a copy of the whole disc.
+pub const TAKES_THESE_VIDEOS: &str =
+    "lazymkv takes these videos from the copy now. It may ask about their sound or subtitles after that.";
+pub const TAKES_THIS_VIDEO: &str =
+    "lazymkv takes this video from the copy now. It may ask about its sound or subtitles after that.";
+/// The button that sends the answers, and in its place after a copy of the whole disc.
+pub const BUTTON_PUT_IN_LIBRARY: &str = "Put it in my library";
+pub const BUTTON_GO_ON: &str = "Go on";
+/// Beside that button while something is missing, which is `core`'s sentence.
+pub const BEFORE_THAT: &str = "Before that: {missing}";
+/// Leads to what is missing.
+pub const BUTTON_TO_QUESTION: &str = "Go to the question";
+/// In its place where no folder is set for movies: opens that step of the set-up.
+pub const BUTTON_TO_FOLDERS: &str = "Choose a folder for movies";
+
+// ---- Are you sure? ----
+
+/// In the place of [`super::DELETE_COSTS`] while nobody knows whether the disc is a movie or a show.
+pub const DELETE_COSTS_UNKNOWN: &str =
+    "To have it in your library, you need to put the disc in again and copy it once more.";
+/// After [`super::DELETE_LEAVES`], where the library does not have all of the disc's videos that are kept.
+pub const DELETE_COSTS_THE_REST: &str =
+    "To have what is not there yet, you need to put the disc in again and copy it once more.";
+/// In the place of [`super::DELETE_KEEPS`] and [`super::DELETE_KEEPS_ONE`], since here the day is known.
+pub const SOME_STAY_UNTIL: &str = "{count} older files that lazymkv moved aside stay until {day}.";
+pub const ONE_STAYS_UNTIL: &str = "1 older file that lazymkv moved aside stays until {day}.";
+/// The same where replaced files are kept for 0 days.
+pub const SOME_ARE_DELETED: &str = "{count} older files that lazymkv moved aside are deleted too.";
+pub const ONE_IS_DELETED: &str = "1 older file that lazymkv moved aside is deleted too.";
+/// The copy is deleted since the disc is something else than what was copied.
+pub const REMEMBERS_MOVIE: &str = "lazymkv remembers that this disc is the movie {title}.";
+pub const REMEMBERS_SHOW: &str = "lazymkv remembers that this disc is the show {title}.";
+/// The same for one whose name nobody told the app yet.
+pub const REMEMBERS_WHICH_MOVIE: &str = "lazymkv remembers which movie this disc is.";
+pub const REMEMBERS_WHICH_SHOW: &str = "lazymkv remembers which show this disc is.";
+/// The buttons of that question.
+pub const BUTTON_DELETE: &str = "Delete";
+pub const BUTTON_KEEP: &str = "Keep it";
+/// Before a file in the library gives way. What becomes of it says `core`.
+pub const ASK_REPLACE: &str = "Replace the file that is there?";
+/// After it where several files are in the way.
+pub const THE_FILE_IS: &str = "The file is \"{name}\".";
+pub const BUTTON_REPLACE: &str = "Replace it";
+pub const BUTTON_GO_BACK: &str = "Go back";

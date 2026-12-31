@@ -6,7 +6,8 @@
 //! What an answer means and what counts without one is `core`'s to say (`review_flow::Flow`), and so are nearly all
 //! sentences (`review_words`); the page's own words are in [`crate::words::review`]. Each kind of question has a file:
 //! [`movie`], [`folder`], [`versions`], [`tracks`] for the sound and the subtitles, and [`file`] for a file in the way
-//! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]).
+//! and a damaged copy. A question of any other kind is shown as `core` describes it ([`plain`]). The end of the page,
+//! and the second question before something is deleted or replaced, are in [`last`].
 //!
 //! The values here hold titles, paths and what somebody typed. None of them goes into a log.
 
@@ -15,6 +16,7 @@
 
 mod file;
 mod folder;
+mod last;
 mod movie;
 #[cfg(any(test, feature = "samples"))]
 pub(crate) mod samples;
@@ -35,6 +37,8 @@ use lazymkv_platform::video_path;
 use crate::status::{with_a_large_letter, PressedDisc, SignText};
 use crate::times::Clock;
 use crate::words::{self, filled, review as text};
+
+pub use last::{Block, Lacks, Last, Row, Sure};
 
 /// Where the page is: at a question, or at its end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +93,10 @@ pub enum Body {
     /// The page waits for the engine and has nothing to show.
     Wait,
     Question(Asked),
+    /// The end, where everything is looked over.
+    Last(Last),
+    /// Before something is deleted or replaced.
+    Sure(Sure),
 }
 
 /// A question.
@@ -391,14 +399,19 @@ struct Named {
     year: Option<i32>,
 }
 
-/// The title of the movie or show, once the document or an answer says which one it is (RP-R25). While that is asked
-/// and has no answer nobody knows it, also where lazymkv has a guess.
+/// The title of the movie or show, once the document or an answer says which one it is (RP-R25).
 fn known_as(view: &View) -> Option<String> {
+    Some(named(view, known(view)?)?.title)
+}
+
+/// The movie or show, once the document or an answer says which one it is. While that is asked and has no answer
+/// nobody knows it, also where lazymkv has a guess.
+fn known(view: &View) -> Option<TmdbIdentity> {
     let is_asked = view.flow.questions().iter().any(|question| question.id == QuestionId::Identity && question.open);
     if is_asked && view.flow.given(IDENTITY_ID).is_none() {
         return None;
     }
-    Some(named(view, view.flow.identity()?)?.title)
+    view.flow.identity()
 }
 
 /// The name of `identity`: from the last search, the search that it was picked from, the document's list, the movie
