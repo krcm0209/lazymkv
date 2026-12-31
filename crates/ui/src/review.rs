@@ -4,7 +4,7 @@
 //!
 //! What is kept here holds titles, paths and typed text. None of it goes into a log.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::rc::Rc;
@@ -29,7 +29,7 @@ use crate::in_view::InView;
 use crate::page::{MainPage, SIGN_CORNER};
 use crate::parts::{
     Around, ButtonKind, Control, ListedStep, blocks, can_have_focus, card_heading, control_row, field,
-    folded_while_said, group, new_field, paragraphs, problem, sign, step_list, waiting_button, warned,
+    folded_while_said, group, group_while_said, new_field, paragraphs, problem, sign, step_list, waiting_button, warned,
 };
 use crate::skin::{Skin, color, rem};
 
@@ -67,6 +67,11 @@ pub(crate) struct Review {
     goes: Option<Goes>,
     /// Somebody pressed something, and what it led to may not be here yet.
     pressed: bool,
+    /// What is new begins with the sign, and the next drawing shows it from there.
+    from_the_sign: bool,
+    /// Whether the key that was pressed last in the search is held down. Windows sends it again and again then, and the
+    /// field tells of Enter each time.
+    is_held: Rc<Cell<bool>>,
     places: Places,
     /// Of the sign, which says what is asked now.
     sign: FocusHandle,
@@ -155,6 +160,8 @@ impl Review {
             lead: Lead::default(),
             goes: None,
             pressed: false,
+            from_the_sign: false,
+            is_held: Rc::default(),
             places: Places::default(),
             sign: cx.focus_handle(),
             opened: 0,
@@ -168,7 +175,19 @@ impl Review {
     /// Has this stand on the page from now on. Whether the window has to be drawn for it.
     pub(crate) fn show(&mut self, page: Option<ReviewPage>) -> bool {
         let before = mem::replace(&mut self.page, page.map(Rc::new));
-        self.is_open && self.comes_after(before)
+        if !self.is_open {
+            return false;
+        }
+        if let Some(page) = &self.page {
+            // Now, and not when it is drawn: another page can come before that.
+            for (name, _, text) in texts_of(page) {
+                let key = (page.job.clone(), name.to_owned());
+                if let Some(field) = self.fields.get_mut(&key).filter(|_| self.open_fields.contains(&key)) {
+                    field.text.comes(text);
+                }
+            }
+        }
+        self.comes_after(before)
     }
 
     /// The window shows this page from now on.
@@ -180,7 +199,9 @@ impl Review {
     /// The window shows another page from now on.
     pub(crate) fn closes(&mut self) {
         self.is_open = false;
+        self.lead = Lead::default();
         self.pressed = false;
+        self.from_the_sign = false;
         self.goes = None;
         self.open_fields.clear();
         self.said = Said::default();
@@ -210,10 +231,11 @@ impl Review {
             self.said.is_over();
             self.said.text.clone_from(news);
         }
-        // The notice stands at the page's top, and the button that led to it at its end. What comes without a press
+        // The notice stands below the sign, and the button that led to it at the page's end. What comes without a press
         // moves nothing.
         if notice.is_some() && self.pressed {
             self.scroll.set_offset(Point::default());
+            self.from_the_sign = true;
         }
         self.pressed &= now.buttons.iter().any(|button| button.waits);
         let draws = goes.is_some() || before.as_ref() != Some(&now);
@@ -252,7 +274,9 @@ impl Review {
                 (self.on_review)(Did::Typed { page: self.number, field: key.1.clone(), text: typed });
             }
             // In the name of a version it does nothing: Next is a button.
-            InputEvent::PressEnter { .. } if key.1 == SEARCH => self.press(self.number, Press::Search, cx),
+            InputEvent::PressEnter { .. } if key.1 == SEARCH && !self.is_held.get() => {
+                self.press(self.number, Press::Search, cx);
+            }
             _ => {}
         }
     }
@@ -274,6 +298,9 @@ impl Review {
         self.number = page.number;
         self.fill_fields(&page, window, cx);
         let goes = self.goes.take();
+        if let Some(goes) = &goes {
+            self.from_the_sign = *goes == Goes::ToTheSign;
+        }
         let focus = goes.as_ref().and_then(|goes| self.focus_of(goes, &page, cx));
         if let Some(focus) = &focus {
             focus.focus(window, cx);
@@ -303,7 +330,6 @@ impl Review {
         let mut open = BTreeSet::new();
         for (name, label, text) in texts_of(page) {
             let key = (page.job.clone(), name.to_owned());
-            let was_there = self.open_fields.contains(&key);
             let field = self.fields.entry(key.clone()).or_insert_with(|| {
                 let state = new_field(label, false, window, cx);
                 let key = key.clone();
@@ -312,13 +338,10 @@ impl Review {
                 });
                 Field { state, text: FieldText::default(), _heard }
             });
-            let takes = if was_there {
-                field.text.comes(text)
-            } else {
+            if !self.open_fields.contains(&key) {
                 field.text.opens(text);
-                true
-            };
-            if takes && field.state.read(cx).value() != text {
+            }
+            if field.text.takes() && field.state.read(cx).value() != text {
                 field.state.update(cx, |state, cx| state.set_value(text, window, cx));
             }
             open.insert(key);
@@ -368,6 +391,8 @@ impl Review {
         cx: &mut Context<MainPage>,
     ) -> Option<Stateful<Div>> {
         let page = self.page.clone()?;
+        // Beside the list the sign is at the page's top.
+        let from_the_sign = mem::take(&mut self.from_the_sign) && !layout::list_beside(width);
         self.places.begin();
         let (view, number) = (cx.weak_entity(), page.number);
         let on_press = move |press: Press, _: &mut Window, cx: &mut App| {
@@ -393,9 +418,12 @@ impl Review {
         let group = can_have_focus(group, &self.sign, false, SIGN_CORNER, skin);
         // It has no digits and no bulbs.
         let digits = Digits { large: String::new(), rows: Vec::new(), lit: page.sign.lit };
-        let sign = in_view
-            .watched(group, &self.sign, skin, window)
-            .child(sign(&page.sign, &digits, None, None, skin));
+        let group = if from_the_sign {
+            in_view.begins_with(group, &self.sign, skin, window)
+        } else {
+            in_view.watched(group, &self.sign, skin, window)
+        };
+        let sign = group.child(sign(&page.sign, &digits, None, None, skin));
         let question = div()
             .debug_selector(|| "question".into())
             .flex()
@@ -531,8 +559,10 @@ impl<F: Fn(Press, &mut Window, &mut App) + Clone + 'static> Parts<'_, F> {
 
     fn group(&self, shown: &Group) -> Stateful<Div> {
         let state = self.review.state(self.page, &shown.field);
-        let is_said = self.review.said.field() == Some(shown.field.as_str());
-        group(shown, state, &self.around, self.on_press.clone()).when(is_said, |group| group.aria_description(""))
+        match self.review.said.field() == Some(shown.field.as_str()) {
+            true => group_while_said(shown, state, &self.around, self.on_press.clone()),
+            false => group(shown, state, &self.around, self.on_press.clone()),
+        }
     }
 
     /// The search for a movie that the list does not have. None before its field is there.
@@ -556,7 +586,10 @@ impl<F: Fn(Press, &mut Window, &mut App) + Clone + 'static> Parts<'_, F> {
             field.aria_description(SharedString::from(said))
         });
         let shown = around.in_view.watched(shown, &state.focus_handle(cx), skin, window);
-        let part = div().id("search").flex().flex_col().gap(rem(12.0));
+        // It hears of a key before the field tells what that did.
+        let held = self.review.is_held.clone();
+        let part = div().id("search").capture_key_down(move |event, _, _| held.set(event.is_held));
+        let part = part.flex().flex_col().gap(rem(12.0));
         Some(part.child(card_heading(2, search.heading)).child(shown))
     }
 
@@ -575,10 +608,12 @@ impl<F: Fn(Press, &mut Window, &mut App) + Clone + 'static> Parts<'_, F> {
             .child(self.buttons())
     }
 
-    /// The buttons at the page's end: what leads back or away at the left, and what goes on at the right.
+    /// The buttons at the page's end: what leads back or away at the left, and what goes on at the right, with "Answer
+    /// later" beside it. That stands at the left where nothing goes on.
     fn buttons(&self) -> Div {
         let buttons = &self.page.buttons;
-        let later = buttons.iter().position(|button| button.press == Press::Later).filter(|at| *at > 0);
+        let later = buttons.iter().position(|button| button.press == Press::Later);
+        let later = later.filter(|at| at + 1 < buttons.len());
         let (left, right) = buttons.split_at(later.unwrap_or(buttons.len()));
         let row = |buttons: &[ReviewButton]| {
             let controls = buttons.iter().map(|asks| {
@@ -592,6 +627,7 @@ impl<F: Fn(Press, &mut Window, &mut App) + Clone + 'static> Parts<'_, F> {
             .flex()
             .flex_wrap()
             .justify_between()
+            .when(left.is_empty(), |both| both.justify_end())
             .gap(rem(BETWEEN_BUTTONS))
             .children([row(left), row(right)].into_iter().flatten())
     }

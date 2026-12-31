@@ -79,17 +79,41 @@ impl InView {
             let up = into_view(ends(bounds.top() - ring, bounds.bottom() + ring), ends(view.top(), view.bottom()));
             let seen = up.abs() < ROUNDING;
             if follows && !seen {
-                let offset = scroll.offset();
-                let to = (offset.y - px(up)).clamp(-scroll.max_offset().y, px(0.0));
-                if to != offset.y {
-                    scroll.set_offset(point(offset.x, to));
-                    // This drawing has its places already, and asks in vain for another one before it is done.
-                    window.defer(cx, |window, _| window.refresh());
-                }
+                go_up(&scroll, px(up), window, cx);
             }
             if let Some(last) = last.borrow_mut().as_mut() {
                 *last = Last { focus: last.focus.clone(), offset: scroll.offset().y, seen: seen || follows };
             }
         })
+    }
+
+    /// The same for a part that what is new on the page begins with. It stands at the top of what is seen after this
+    /// drawing, as far as the page goes, whether it has the focus or not.
+    pub(crate) fn begins_with<T: ParentElement>(
+        &self,
+        part: T,
+        focus: &FocusHandle,
+        skin: &Skin,
+        window: &Window,
+    ) -> T {
+        let (scroll, last, has_focus) = (self.scroll.clone(), self.last.clone(), focus.is_focused(window));
+        let ring = px(RING / 2.0 * skin.factor());
+        part.on_prepaint(move |bounds, window, cx| {
+            go_up(&scroll, bounds.top() - ring - scroll.bounds().top(), window, cx);
+            if let Some(last) = last.borrow_mut().as_mut().filter(|_| has_focus) {
+                *last = Last { focus: last.focus.clone(), offset: scroll.offset().y, seen: true };
+            }
+        })
+    }
+}
+
+/// Moves the page up by this much, below zero for down, but not beyond its ends.
+fn go_up(scroll: &ScrollHandle, up: Pixels, window: &Window, cx: &mut App) {
+    let offset = scroll.offset();
+    let to = (offset.y - up).clamp(-scroll.max_offset().y, px(0.0));
+    if to != offset.y {
+        scroll.set_offset(point(offset.x, to));
+        // This drawing has its places already, and asks in vain for another one before it is done.
+        window.defer(cx, |window, _| window.refresh());
     }
 }

@@ -146,6 +146,8 @@ impl MainPage {
     /// for whoever uses the mouse. When there is none, the page is shown from its top.
     pub fn lead_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = item(self.shown.status(), key) else {
+            // From another page the focus goes to the sign. On the status page it stays where it is.
+            self.show_page(Page::Status, window, cx);
             return self.show(Page::Status, cx);
         };
         let focus = self.places.entry(place.clone()).or_insert_with(|| cx.focus_handle()).clone();

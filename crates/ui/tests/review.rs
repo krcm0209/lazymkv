@@ -1095,8 +1095,8 @@ fn stops(page: &ReviewPage) -> Vec<String> {
     stops.map(|[_, name, _]| name).collect()
 }
 
-/// The page with this many tracks. The made-up disc has fewer, so its last one is there several times, each with a field
-/// of its own.
+/// The page with this many tracks. The made-up disc has fewer, so its last one is there several times, each with a
+/// field of its own.
 fn with_tracks(mut page: ReviewPage, count: usize) -> ReviewPage {
     let Body::Question(asked) = &mut page.body else { panic!("no question") };
     let open = asked.open.len();
@@ -1128,7 +1128,8 @@ fn a_disc_with_thirty_tracks_can_be_walked_through(cx: &mut TestAppContext) {
                     assert!(left.any(|stop| stop == part), "{name}: {}, {part}", group.name);
                 }
             }
-            assert!(name != "many_tracks_unfolded" || groups(asked).filter(|group| group.play.is_some()).count() == 30);
+            let plays = groups(asked).filter(|group| group.play.is_some()).count();
+            assert!(name != "many_tracks_unfolded" || plays == 30, "{plays}");
         }
         let mut opened = Opened::at(cx, (640.0, 480.0), 200, page);
         opened.cx.update(|window, cx| window.blur(cx));

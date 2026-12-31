@@ -35,6 +35,18 @@ pub fn group(
     around: &Around,
     on_press: impl Fn(Press, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
+    let shown = group_while_said(group, typed, around, on_press);
+    shown.when_some(group.problem.as_ref(), |group, problem| group.aria_description(SharedString::from(problem)))
+}
+
+/// The same while a screen reader says the group's problem by itself. The group does not have it as its description
+/// then, or it would be said twice.
+pub(crate) fn group_while_said(
+    group: &Group,
+    typed: Option<&Entity<InputState>>,
+    around: &Around,
+    on_press: impl Fn(Press, &mut Window, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
     let skin = around.skin;
     let palette = &skin.look.palette;
     let head = group.head.as_ref().map(|head| card_heading(2, head));
@@ -62,7 +74,6 @@ pub fn group(
         .id(SharedString::from(&group.field))
         .role(Role::Group)
         .aria_label(SharedString::from(&group.name))
-        .when_some(group.problem.as_ref(), |group, problem| group.aria_description(SharedString::from(problem)))
         .flex()
         .flex_col()
         // It is as high as the highest one beside it.
@@ -194,8 +205,7 @@ pub fn folded(
     folded_while_said(folded, None, around, on_press)
 }
 
-/// The same while a screen reader says the problem of the group `said` by itself. That group does not have it as its
-/// description then, or it would be said twice.
+/// The same while a screen reader says the problem of the group `said` by itself.
 pub(crate) fn folded_while_said(
     folded: &Folded,
     said: Option<&str>,
@@ -218,9 +228,9 @@ pub(crate) fn folded_while_said(
         );
     let row = around.control("folded", &Press::Fold, row);
     let groups = is_open.then(|| {
-        let groups = folded.groups.iter().map(|each| {
-            let is_said = said == Some(each.field.as_str());
-            group(each, None, around, on_press.clone()).when(is_said, |group| group.aria_description(""))
+        let groups = folded.groups.iter().map(|each| match said == Some(each.field.as_str()) {
+            true => group_while_said(each, None, around, on_press.clone()),
+            false => group(each, None, around, on_press.clone()),
         });
         div().flex().flex_col().gap(rem(16.0)).children(groups)
     });

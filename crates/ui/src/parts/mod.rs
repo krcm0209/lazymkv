@@ -46,7 +46,7 @@ pub use entry::entry;
 pub(crate) use field::typing;
 pub use field::{field, new_field};
 pub(crate) use focused::can_have_focus;
-pub(crate) use group::folded_while_said;
+pub(crate) use group::{folded_while_said, group_while_said};
 pub use group::{folded, group};
 pub use live::Live;
 pub use picture::Picture;
