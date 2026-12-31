@@ -29,6 +29,7 @@ use demo as build;
 #[cfg(all(windows, not(feature = "demo")))]
 use release as build;
 
+pub use in_view::InView;
 pub use page::MainPage;
 pub use skin::{Skin, register};
 #[cfg(windows)]

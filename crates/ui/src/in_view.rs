@@ -16,8 +16,11 @@ use crate::skin::Skin;
 const ROUNDING: f32 = 1.0;
 
 /// Scrolls the page to what has the focus. The page calls [`begin`](InView::begin) at each drawing, and then passes
-/// every part that can have the focus and that scrolls through [`watched`](InView::watched).
-pub(crate) struct InView {
+/// every part that can have the focus and that scrolls through [`watched`](InView::watched). A part that draws its own
+/// rows later in the same drawing takes a clone along, made after `begin`: all clones remember in one place what had
+/// the focus, but each goes on with what `begin` said before it was made.
+#[derive(Clone)]
+pub struct InView {
     scroll: ScrollHandle,
     last: Rc<RefCell<Option<Last>>>,
     /// Whether the page goes to what has the focus in this drawing.
@@ -33,7 +36,7 @@ struct Last {
 
 impl InView {
     /// For the page that this handle scrolls.
-    pub(crate) fn new(scroll: &ScrollHandle) -> InView {
+    pub fn new(scroll: &ScrollHandle) -> InView {
         InView { scroll: scroll.clone(), last: Rc::default(), follows: false }
     }
 
@@ -41,7 +44,7 @@ impl InView {
     /// what was seen in the last drawing. Whoever scrolled away from it wants to see something else, and a page that
     /// moves while the mouse presses a button on it would lose the click. `given` says that the page itself moved the
     /// focus since then, which counts as the same.
-    pub(crate) fn begin(&mut self, lead: bool, given: bool, window: &Window, cx: &App) {
+    pub fn begin(&mut self, lead: bool, given: bool, window: &Window, cx: &App) {
         let offset = self.scroll.offset().y;
         let focus = window.focused(cx);
         let mut last = self.last.borrow_mut();
@@ -56,7 +59,7 @@ impl InView {
 
     /// `part`, which has the focus ring and this handle. When it has the focus, the page goes to it or remembers
     /// whether it is seen.
-    pub(crate) fn watched<T: ParentElement>(&self, part: T, focus: &FocusHandle, skin: &Skin, window: &Window) -> T {
+    pub fn watched<T: ParentElement>(&self, part: T, focus: &FocusHandle, skin: &Skin, window: &Window) -> T {
         if !focus.is_focused(window) {
             return part;
         }

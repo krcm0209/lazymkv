@@ -13,6 +13,7 @@ use lazymkv_app_model::colors::Rgb;
 
 use super::button::RING;
 use super::mark::{Mark, mark};
+use crate::in_view::InView;
 use crate::skin::{Skin, color, rem};
 
 /// The side of the picture before an answer, how wide its line is, and the room between it and the words, in pixels at
@@ -37,6 +38,10 @@ pub struct Shown {
     pub mark: Option<SharedString>,
     /// Whether it is chosen now.
     pub chosen: bool,
+    /// What has the focus when this answer has it. The page keeps one for each of its answers, by what the answer
+    /// stands for and not by its place, so the focus stays with it when others come or go. With it the page can also
+    /// give the answer the focus.
+    pub focus: FocusHandle,
 }
 
 /// The answers to `question`, one below the other. Of `several` more than one can be chosen: they are check boxes, and
@@ -46,18 +51,26 @@ pub struct Shown {
 /// Nothing is chosen until somebody chooses. The Tab key only comes to the list, and while no answer is chosen the
 /// first press of an arrow chooses the first one. The kit's own radio buttons are not used, since a chosen one takes no
 /// press: `on_choose` is told of that press too. It gets the answer's value and whether it is chosen from now on. The
-/// list itself keeps nothing but the focus, so the page draws it again with what is chosen then.
+/// list itself keeps nothing, so the page draws it again with what is chosen then.
 ///
-/// `question` is the list's name for a screen reader, and is not shown.
+/// `question` is the list's name for a screen reader, and is not shown. `in_view` is that of the page, after it began
+/// this drawing: the answer that has the focus stays in view when the text grows.
 pub fn answers(
     id: impl Into<ElementId>,
     question: &str,
     several: bool,
     answers: &[Shown],
+    in_view: &InView,
     skin: &Skin,
     on_choose: impl Fn(&str, bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let rows = Rows { several, answers: answers.into(), skin: *skin, on_choose: Rc::new(on_choose) };
+    let rows = Rows {
+        several,
+        answers: answers.into(),
+        in_view: in_view.clone(),
+        skin: *skin,
+        on_choose: Rc::new(on_choose),
+    };
     let list = div().id(id).aria_label(SharedString::from(question)).flex().flex_col().child(rows);
     if several {
         list.role(Role::Group)
@@ -67,27 +80,22 @@ pub fn answers(
     }
 }
 
-/// The answers of a list. GPUI keeps each one's focus by the ids around this.
+/// The answers of a list.
 #[derive(IntoElement)]
 struct Rows {
     several: bool,
     answers: Rc<[Shown]>,
+    in_view: InView,
     skin: Skin,
     on_choose: Rc<dyn Fn(&str, bool, &mut Window, &mut App)>,
 }
 
 impl RenderOnce for Rows {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Rows { several, answers, skin, on_choose } = self;
-        // By what an answer stands for, so the focus stays with it when others come or go.
-        let focus = answers.iter().map(|answer| {
-            let key = (ElementId::from(answer.value.clone()), "focus");
-            window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone()
-        });
-        let focus: Rc<[FocusHandle]> = focus.collect();
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Rows { several, answers, in_view, skin, on_choose } = self;
         // Where the Tab key stops in a list of radio buttons: at the one that has the focus, so that the next press
         // leaves the list, or else at the chosen one, or else at the first.
-        let focused = focus.iter().position(|focus| focus.is_focused(window));
+        let focused = answers.iter().position(|answer| answer.focus.is_focused(window));
         let stop = focused.or_else(|| answers.iter().position(|answer| answer.chosen)).unwrap_or(0);
         let rows = answers.iter().enumerate().map(|(at, answer)| {
             let (value, chosen, on_choose) = (answer.value.clone(), answer.chosen, on_choose.clone());
@@ -96,13 +104,15 @@ impl RenderOnce for Rows {
             // The mark first, since it is short and helps to choose.
             let about = [&answer.mark, &answer.below].into_iter().flatten();
             let about: Vec<&str> = about.map(|text| text.as_ref()).collect();
-            row_button(answer.value.clone().into(), answer.head.clone(), row(several, answer, &skin), &skin, press)
+            let row = row(several, answer, &skin);
+            let row = row_button(answer.value.clone().into(), answer.head.clone(), row, &skin, press)
                 .role(role)
-                .track_focus(&focus[at])
+                .track_focus(&answer.focus)
                 .tab_stop(several || at == stop)
                 .aria_toggled(Toggled::from(chosen))
                 .when(!several, |row| row.aria_position_in_set(at))
-                .when(!about.is_empty(), |row| row.aria_description(about.join(". ")))
+                .when(!about.is_empty(), |row| row.aria_description(about.join(". ")));
+            in_view.watched(row, &answer.focus, &skin, window)
         });
         // The faces stand on the lines of what is around them, not the boxes of their focus rings.
         let rows = div().flex().flex_col().m(rem(-RING)).children(rows);
@@ -118,11 +128,11 @@ impl RenderOnce for Rows {
                 "up" | "left" if !several => answers.len() - 1,
                 _ => return,
             };
-            let Some(at) = focus.iter().position(|focus| focus.is_focused(window)) else { return };
+            let Some(at) = answers.iter().position(|answer| answer.focus.is_focused(window)) else { return };
             cx.stop_propagation();
             let one_is_chosen = answers.iter().any(|answer| answer.chosen);
             let to = if one_is_chosen { (at + step) % answers.len() } else { 0 };
-            focus[to].focus(window, cx);
+            answers[to].focus.focus(window, cx);
             if !answers[to].chosen {
                 on_choose(&answers[to].value, true, window, cx);
             }

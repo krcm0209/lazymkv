@@ -118,8 +118,9 @@ impl RenderOnce for TextBox {
             .text_color(color(palette.text))
             .when(skin.mouse_here, |face| face.group_hover("field-box", |style| style.border_color(edge)))
             .child(Input::new(&state));
-        // The kit scrolls to the innermost of its own elements around what gets the focus. With this one that is the
-        // box and its ring, and not only the line of text. It is nothing to a screen reader, which is given the text.
+        // The kit scrolls to the innermost of its own controls around what gets the focus. The line of text is none of
+        // them. `InputBase` is one, by its `a11y_disabled`, so the box and its ring come into view. To a screen reader
+        // the box is nothing, since that is given the text.
         InputBase::new("box")
             .role(RoleOverride::Presentational)
             .debug_selector(|| "field-box".into())

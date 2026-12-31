@@ -3,15 +3,16 @@
 //! sets text in a font of its own, 0.6 of its size wide for each letter, which is wider than the app's fonts are.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::private::serde_json::Value;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Div, ElementId, Focusable as _, Hsla, IntoElement as _, MouseButton,
-    ParentElement as _, Pixels, Point, Role, Stateful, StatefulInteractiveElement as _, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px, rems,
+    AnyElement, App, AppContext as _, Bounds, Div, ElementId, FocusHandle, Focusable as _, Hsla, IntoElement as _,
+    MouseButton, ParentElement as _, Pixels, Point, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, point, px, rems,
 };
 use lazymkv_app_model::colors::{Look, Rgb, look};
 use lazymkv_app_model::samples::samples;
@@ -23,16 +24,24 @@ mod theme;
 #[path = "support/window.rs"]
 mod window;
 
-use window::{draw, heard, hsla, open, part, press, start};
+use window::{Drawing, draw, heard, hsla, open, part, press, start};
 
-/// What a page holds for a list: which answers are chosen, and what the list has told of so far.
+/// What a page holds for a list: which answers are chosen, what the list has told of so far, to which steps the user
+/// went, and what has the focus when an answer or a step has it.
 #[derive(Default)]
 struct Held {
     chosen: RefCell<Vec<String>>,
     told: RefCell<Vec<(String, bool)>>,
+    gone: RefCell<Vec<usize>>,
+    focus: RefCell<BTreeMap<&'static str, FocusHandle>>,
 }
 
 impl Held {
+    /// The focus of the answer or the step that this stands for, the same one in each drawing.
+    fn focus_of(&self, which: &'static str, cx: &mut App) -> FocusHandle {
+        self.focus.borrow_mut().entry(which).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
     /// What the list told since the last time that this was asked.
     fn told(&self) -> Vec<(String, bool)> {
         self.told.take()
@@ -61,7 +70,7 @@ fn list(
     several: bool,
     answers_of: &[Answer],
     held: &Rc<Held>,
-    skin: &Skin,
+    drawing: &mut Drawing,
 ) -> Stateful<Div> {
     let shown: Vec<Shown> = answers_of
         .iter()
@@ -71,10 +80,11 @@ fn list(
             below: below.map(Into::into),
             mark: mark.map(Into::into),
             chosen: held.chosen.borrow().iter().any(|chosen| chosen == value),
+            focus: held.focus_of(value, drawing.cx),
         })
         .collect();
     let held = held.clone();
-    answers(id, question, several, &shown, skin, move |value, chosen, window, _| {
+    answers(id, question, several, &shown, drawing.in_view, &drawing.skin, move |value, chosen, window, _| {
         held.told.borrow_mut().push((value.to_owned(), chosen));
         let mut now = held.chosen.borrow_mut();
         now.retain(|other| several && other != value);
@@ -90,7 +100,7 @@ fn open_list(cx: &mut TestAppContext, several: bool) -> (Rc<Held>, VisualTestCon
     let held = Rc::new(Held::default());
     let holds = held.clone();
     let cx = open(cx, (600.0, 600.0), Skin::new(look(None), 100), |_, _| {
-        move |skin: &Skin| list("answers", QUESTION, several, &ANSWERS, &holds, skin).into_any_element()
+        move |now: &mut Drawing| list("answers", QUESTION, several, &ANSWERS, &holds, now).into_any_element()
     });
     (held, cx)
 }
@@ -149,9 +159,9 @@ fn a_field_has_a_role_and_a_name(cx: &mut TestAppContext) {
         let mut cx = open(cx, (600.0, 400.0), Skin::new(look(None), 100), |window, cx| {
             let state = new_field(LABEL, hidden, window, cx);
             made = Some(state.clone());
-            move |skin: &Skin| {
+            move |now: &mut Drawing| {
                 let problem = paragraph("problem", PROBLEM).into_any_element();
-                let field = field(&state, LABEL, Some(ABOUT), vec![problem], Vec::new(), skin);
+                let field = field(&state, LABEL, Some(ABOUT), vec![problem], Vec::new(), &now.skin);
                 // Of the hidden one the page says the problem in place of what the field is about.
                 if hidden { field.aria_description(PROBLEM).into_any_element() } else { field.into_any_element() }
             }
@@ -180,7 +190,7 @@ fn a_field_has_a_role_and_a_name(cx: &mut TestAppContext) {
 
 /// The status page, below a part that has a place of its own above it. No page has one of the parts yet, so this is
 /// how the page's own rule for the keys meets them.
-fn above_the_page<S: Fn(&Skin) -> AnyElement + 'static>(
+fn above_the_page<S: Fn(&mut Drawing) -> AnyElement + 'static>(
     cx: &mut TestAppContext,
     make: impl FnOnce(&mut Window, &mut App) -> S,
 ) -> VisualTestContext {
@@ -188,9 +198,9 @@ fn above_the_page<S: Fn(&Skin) -> AnyElement + 'static>(
         let upper = make(window, cx);
         let (_, status) = samples().into_iter().find(|(name, _)| *name == "set_up_open").expect("the made-up state");
         let page = cx.new(|cx| MainPage::new(status, |_| (), window, cx));
-        move |skin: &Skin| {
+        move |now: &mut Drawing| {
             let below = div().flex_1().min_h_0().child(page.clone());
-            div().size_full().flex().flex_col().child(upper(skin)).child(below).into_any_element()
+            div().size_full().flex().flex_col().child(upper(now)).child(below).into_any_element()
         }
     });
     // A little down, so that every key has somewhere to go.
@@ -216,7 +226,7 @@ fn typing_does_not_scroll_the_page(cx: &mut TestAppContext) {
     let mut cx = above_the_page(cx, |window, cx| {
         let state = new_field(LABEL, false, window, cx);
         made = Some(state.clone());
-        move |skin: &Skin| field(&state, LABEL, None, Vec::new(), Vec::new(), skin).into_any_element()
+        move |now: &mut Drawing| field(&state, LABEL, None, Vec::new(), Vec::new(), &now.skin).into_any_element()
     });
     let state = made.expect("the field");
     let before = place(&mut cx);
@@ -253,7 +263,7 @@ fn a_key_that_the_answers_take_does_not_scroll_the_page(cx: &mut TestAppContext)
         let held = Rc::new(Held::default());
         let holds = held.clone();
         let mut cx = above_the_page(cx, |_, _| {
-            move |skin: &Skin| list("answers", QUESTION, several, &ANSWERS, &holds, skin).into_any_element()
+            move |now: &mut Drawing| list("answers", QUESTION, several, &ANSWERS, &holds, now).into_any_element()
         });
         press(&mut cx, "tab");
         let before = place(&mut cx);
@@ -330,9 +340,9 @@ fn two_lists_on_one_page_are_two_named_groups(cx: &mut TestAppContext) {
     let held = [(); 2].map(|()| Rc::new(Held::default()));
     let [first, second] = held.clone();
     let mut cx = open(cx, (600.0, 900.0), Skin::new(look(None), 100), |_, _| {
-        move |skin: &Skin| {
-            let first = list("first", "First track", false, &ANSWERS, &first, skin);
-            let second = list("second", "Second track", false, &ANSWERS, &second, skin);
+        move |now: &mut Drawing| {
+            let first = list("first", "First track", false, &ANSWERS, &first, now);
+            let second = list("second", "Second track", false, &ANSWERS, &second, now);
             div().child(first).child(second).into_any_element()
         }
     });
@@ -398,27 +408,72 @@ fn several_answers_are_check_boxes(cx: &mut TestAppContext) {
     assert_eq!((held.told(), chosen(&mut cx)), (told_of("usual", true), vec![true, false, true]));
 }
 
-/// The step that is shown now is the one with this place.
-fn step(name: &'static str, under: &'static str, at: usize, now: usize, can_go: bool) -> ListedStep {
-    ListedStep { name: name.into(), under: under.into(), now: at == now, done: at < now, can_go }
+const NEW: Answer = ("signs", "Keep it for the signs in the movie.", None, None);
+
+/// The page keeps what has the focus by what an answer stands for, and not by its place in the list.
+#[gpui_kit::test]
+fn the_focus_stays_with_its_answer_when_others_come_or_go(cx: &mut TestAppContext) {
+    start(cx);
+    for (several, role) in [(false, Role::RadioButton), (true, Role::CheckBox)] {
+        let held = Rc::new(Held::default());
+        let there = Rc::new(RefCell::new(ANSWERS.to_vec()));
+        let (holds, shows) = (held.clone(), there.clone());
+        let mut cx = open(cx, (600.0, 600.0), Skin::new(look(None), 100), |_, _| {
+            move |now: &mut Drawing| {
+                let answers_of = shows.borrow().clone();
+                list("answers", QUESTION, several, &answers_of, &holds, now).into_any_element()
+            }
+        });
+        let has_focus = |cx: &mut VisualTestContext| states(cx, role).iter().position(|state| state.0);
+        // The page gives an answer the focus, which chooses nothing.
+        cx.update(|window, cx| held.focus_of("hearing", cx).focus(window, cx));
+        draw(&mut cx);
+        assert_eq!((has_focus(&mut cx), held.told()), (Some(1), Vec::new()), "{role:?}");
+        let [usual, hearing, out] = ANSWERS;
+        for (those, at) in [(vec![NEW, usual, hearing, out], 2), (vec![hearing, out], 0), (vec![NEW, hearing], 1)] {
+            *there.borrow_mut() = those;
+            draw(&mut cx);
+            assert_eq!(has_focus(&mut cx), Some(at), "{role:?}");
+        }
+        assert!(held.told().is_empty(), "{role:?}");
+        // The keyboard goes on from there.
+        press(&mut cx, "space");
+        assert_eq!(held.told(), told_of("hearing", true), "{role:?}");
+        press(&mut cx, if several { "shift-tab" } else { "up" });
+        assert_eq!(has_focus(&mut cx), Some(0), "{role:?}");
+        assert_eq!(held.told(), if several { Vec::new() } else { told_of("signs", true) }, "{role:?}");
+    }
+}
+
+/// The steps of the tests: the name, how it is with the step, and whether the user can go to it.
+type Step = (&'static str, &'static str, bool);
+
+/// These steps as a list, of which the one at this place is shown now and those before it are done. `held` has where
+/// the user went.
+fn steps(shown_now: usize, steps: &[Step], held: &Rc<Held>, drawing: &mut Drawing) -> Stateful<Div> {
+    let listed = steps.iter().enumerate().map(|(at, &(name, under, can_go))| {
+        let (now, done, focus) = (at == shown_now, at < shown_now, held.focus_of(name, drawing.cx));
+        ListedStep { name: name.into(), under: under.into(), now, done, can_go, focus }
+    });
+    let listed: Vec<ListedStep> = listed.collect();
+    let held = held.clone();
+    step_list("Questions", &listed, drawing.in_view, &drawing.skin, move |at, _, _| held.gone.borrow_mut().push(at))
 }
 
 #[gpui_kit::test]
 fn a_step_that_cannot_be_opened_is_no_button(cx: &mut TestAppContext) {
     start(cx);
-    let gone: Rc<RefCell<Vec<usize>>> = Rc::default();
-    let goes = gone.clone();
+    // The user is at the one that is shown now, so that is no button, also where the page says that they can go to it.
+    const STEPS: [Step; 4] = [
+        ("Which movie?", "Answered", true),
+        ("Which version?", "Answered", true),
+        ("Subtitles", "Now", true),
+        ("Look it over", "Next", false),
+    ];
+    let held = Rc::new(Held::default());
+    let holds = held.clone();
     let mut cx = open(cx, (400.0, 500.0), Skin::new(look(None), 100), |_, _| {
-        move |skin: &Skin| {
-            let steps = [
-                step("Which movie?", "Answered", 0, 2, true),
-                step("Which version?", "Answered", 1, 2, true),
-                step("Subtitles", "Now", 2, 2, false),
-                step("Look it over", "Next", 3, 2, false),
-            ];
-            let goes = goes.clone();
-            step_list("Questions", &steps, skin, move |at, _, _| goes.borrow_mut().push(at)).into_any_element()
-        }
+        move |now: &mut Drawing| steps(2, &STEPS, &holds, now).into_any_element()
     });
     let heard = heard(&mut cx);
     let items = named(&heard, "List", "Questions")["children"].as_array().expect("the steps").len();
@@ -426,7 +481,7 @@ fn a_step_that_cannot_be_opened_is_no_button(cx: &mut TestAppContext) {
     for name in ["Which movie?, Answered", "Which version?, Answered"] {
         assert!(can_be_pressed(named(&heard, "Button", name)), "{name}");
     }
-    // The one that is shown now is told of as that, and no other.
+    // The one that is shown now is told of as that, on the element that has its name, and no other.
     for (name, selected) in [("Subtitles, Now", Some(true)), ("Look it over, Next", None)] {
         let step = named(&heard, "ListItem", name);
         assert_eq!((step["aria"]["selected"].as_bool(), can_be_pressed(step)), (selected, false), "{name}");
@@ -442,7 +497,7 @@ fn a_step_that_cannot_be_opened_is_no_button(cx: &mut TestAppContext) {
         press(&mut cx, "tab");
         assert_eq!(has_focus(&mut cx), Some(at));
     }
-    assert!(gone.take().is_empty());
+    assert!(held.gone.take().is_empty());
     // A key that is held down is one press.
     cx.update(|window, cx| {
         window.key_down("enter", false, cx);
@@ -450,15 +505,15 @@ fn a_step_that_cannot_be_opened_is_no_button(cx: &mut TestAppContext) {
         window.key_down("enter", true, cx);
         window.key_up("enter", cx);
     });
-    assert_eq!(gone.take(), [1]);
+    assert_eq!(held.gone.take(), [1]);
     for (name, expected) in [("Which movie?", Some(0)), ("Subtitles", None), ("Look it over", None)] {
         let place = shown(&mut cx, name).bounds().center();
         click(&mut cx, place);
-        assert_eq!(gone.take(), Vec::from_iter(expected), "{name}");
+        assert_eq!(held.gone.take(), Vec::from_iter(expected), "{name}");
     }
     // Two clicks in quick succession are one press, too.
     cx.update(|window, cx| window.double_click(("go", 0_usize), cx));
-    assert_eq!(gone.take(), [0]);
+    assert_eq!(held.gone.take(), [0]);
 }
 
 /// The texts in the window as they are at rest. What stands in a button is there twice, one exactly over the other,
@@ -509,13 +564,14 @@ fn long_names_wrap(cx: &mut TestAppContext) {
         let mut cx = open(cx, (width, 3000.0), Skin::new(look(None), text_percent), |window, cx| {
             let state = new_field(LONG_LABEL, false, window, cx);
             let held = Rc::new(Held::default());
-            move |skin: &Skin| {
+            move |now: &mut Drawing| {
                 let problem = paragraph("problem", LONG_PROBLEM).into_any_element();
-                let search = button("search", ButtonKind::Second, LONG_BUTTON, skin, |_, _| ()).into_any_element();
-                let field = field(&state, LONG_LABEL, Some(LONG_ABOUT), vec![problem], vec![search], skin);
-                let list = list("answers", QUESTION, false, &[LONG_ANSWER, ANSWERS[2]], &held, skin);
-                let steps = [step(LONG_STEP, LONG_UNDER, 0, 1, true), step(LONG_LABEL, LONG_ABOUT, 1, 1, false)];
-                let steps = step_list("Questions", &steps, skin, |_, _, _| ());
+                let search = button("search", ButtonKind::Second, LONG_BUTTON, &now.skin, |_, _| ());
+                let (lines, beside) = (vec![problem], vec![search.into_any_element()]);
+                let field = field(&state, LONG_LABEL, Some(LONG_ABOUT), lines, beside, &now.skin);
+                let list = list("answers", QUESTION, false, &[LONG_ANSWER, ANSWERS[2]], &held, now);
+                let listed = [(LONG_STEP, LONG_UNDER, true), (LONG_LABEL, LONG_ABOUT, false)];
+                let steps = steps(1, &listed, &held, now);
                 let page = div().flex().flex_col().gap(rems(1.0)).p(rems(SIDE / 16.0));
                 page.child(field).child(list).child(steps).into_any_element()
             }
@@ -565,10 +621,10 @@ fn what_stands_at_the_right_goes_below_where_there_is_no_room(cx: &mut TestAppCo
         let mut cx = open(cx, (width, 900.0), Skin::new(look(None), 100), |window, cx| {
             let state = new_field(LABEL, false, window, cx);
             let held = Rc::new(Held::default());
-            move |skin: &Skin| {
-                let search = button("search", ButtonKind::Second, "Search", skin, |_, _| ()).into_any_element();
-                let field = field(&state, LABEL, None, Vec::new(), vec![search], skin);
-                let list = list("answers", QUESTION, false, &ANSWERS, &held, skin);
+            move |now: &mut Drawing| {
+                let search = button("search", ButtonKind::Second, "Search", &now.skin, |_, _| ()).into_any_element();
+                let field = field(&state, LABEL, None, Vec::new(), vec![search], &now.skin);
+                let list = list("answers", QUESTION, false, &ANSWERS, &held, now);
                 div().p(px(SIDE)).child(field).child(list).into_any_element()
             }
         });
@@ -669,43 +725,80 @@ enum Part {
 
 const PARTS: [Part; 4] = [Part::Field, Part::One, Part::Several, Part::Steps];
 
-/// One part in a window. A press changes nothing in it.
-fn open_part(cx: &mut TestAppContext, which: Part, size: (f32, f32), skin: Skin) -> VisualTestContext {
-    open(cx, size, skin, |window, cx| {
+/// One part in a window, and what the test holds for it. A press changes nothing in the part.
+fn open_part(cx: &mut TestAppContext, which: Part, size: (f32, f32), skin: Skin) -> (Rc<Held>, VisualTestContext) {
+    let held = Rc::new(Held::default());
+    let holds = held.clone();
+    let cx = open(cx, size, skin, |window, cx| {
         let state = new_field(LABEL, false, window, cx);
-        move |skin: &Skin| {
+        move |now: &mut Drawing| {
             let part = match which {
-                Part::Field => field(&state, LABEL, Some(ABOUT), Vec::new(), Vec::new(), skin),
+                Part::Field => field(&state, LABEL, Some(ABOUT), Vec::new(), Vec::new(), &now.skin),
                 Part::One | Part::Several => {
-                    // The first one is chosen, so that both pictures are there.
-                    let chosen = RefCell::new(vec![ANSWERS[0].0.to_owned()]);
-                    let held = Rc::new(Held { chosen, ..Held::default() });
-                    list("answers", QUESTION, which == Part::Several, &ANSWERS, &held, skin)
+                    // The first one is chosen, whatever was pressed, so that both pictures are there.
+                    *holds.chosen.borrow_mut() = vec![ANSWERS[0].0.to_owned()];
+                    list("answers", QUESTION, which == Part::Several, &ANSWERS, &holds, now)
                 }
                 Part::Steps => {
-                    let steps = [
-                        step("Which movie?", "Answered", 0, 1, true),
-                        step("Subtitles", "Now", 1, 1, true),
-                        step("Look it over", "Next", 2, 1, true),
+                    let listed = [
+                        ("Which movie?", "Answered", true),
+                        ("Subtitles", "Now", true),
+                        ("Look it over", "Next", true),
                     ];
-                    step_list("Questions", &steps, skin, |_, _, _| ())
+                    steps(1, &listed, &holds, now)
                 }
             };
             div().p(rems(SIDE / 16.0)).child(part).into_any_element()
         }
-    })
+    });
+    (held, cx)
+}
+
+/// The role of the part's controls, and how many of them there are.
+fn role_of(which: Part) -> (Role, usize) {
+    match which {
+        Part::Field => (Role::TextInput, 1),
+        Part::One => (Role::RadioButton, 3),
+        Part::Several => (Role::CheckBox, 3),
+        // The step that is shown now is no button.
+        Part::Steps => (Role::Button, 2),
+    }
 }
 
 /// The boxes of the part's controls, each with the place of its focus ring.
 fn boxes(cx: &mut VisualTestContext, which: Part) -> Vec<Edges> {
-    let role = match which {
+    if which == Part::Field {
         // The kit's field is only the line of text inside its box.
-        Part::Field => return vec![edges(part(cx, "field-box"))],
-        Part::One => Role::RadioButton,
-        Part::Several => Role::CheckBox,
-        Part::Steps => Role::Button,
-    };
-    controls(cx, role).iter().map(|control| edges(control.bounds())).collect()
+        return vec![edges(part(cx, "field-box"))];
+    }
+    controls(cx, role_of(which).0).iter().map(|control| edges(control.bounds())).collect()
+}
+
+/// The page gives the last one the focus. What is above it grows with the text and moves it down, further than the
+/// window shows, so the page has to follow.
+#[gpui_kit::test]
+fn a_focused_answer_stays_in_view_when_the_text_grows(cx: &mut TestAppContext) {
+    start(cx);
+    let height = 320.0;
+    for (which, last) in [(Part::One, "out"), (Part::Several, "out"), (Part::Steps, "Look it over")] {
+        let (held, mut cx) = open_part(cx, which, (600.0, height), Skin::new(look(None), 100));
+        cx.update(|window, cx| held.focus_of(last, cx).focus(window, cx));
+        for text_percent in [100, 150, 200] {
+            cx.update(|_, cx| cx.set_global(Skin::new(look(None), text_percent)));
+            // The page goes there in the first one, and the second one shows it there.
+            draw(&mut cx);
+            draw(&mut cx);
+            let all = controls(&mut cx, role_of(which).0);
+            let has_focus = all.last().is_some_and(|control| control.focused() == Some(true));
+            assert!(has_focus, "{which:?}, {text_percent}%: {all:?}");
+            let [_, top, _, bottom] = edges(all[all.len() - 1].bounds());
+            let is_seen = top >= -1.0 && bottom <= height + 1.0;
+            assert!(is_seen, "{which:?}, {text_percent}%: from {top} to {bottom}");
+        }
+        // The page went down for it, or it would not be seen.
+        let first = boxes(&mut cx, which)[0];
+        assert!(first[1] < 0.0, "{which:?}: {first:?}");
+    }
 }
 
 /// Made-up colors that nothing else has: the focus ring, and the ground under the mouse and of what is pressed.
@@ -736,9 +829,9 @@ fn keeps_the_rules(cx: &mut TestAppContext, which: Part, width: f32, text_percen
     (palette.ring, palette.hover, palette.pressed) = (RING, HOVER, PRESSED);
     // Only the field's box has a frame like this, and only under the mouse.
     let edge = palette.teal;
-    let mut cx = open_part(cx, which, (width, 2000.0), Skin::new(look, text_percent).with_mouse());
+    let (_, mut cx) = open_part(cx, which, (width, 2000.0), Skin::new(look, text_percent).with_mouse());
     let controls = boxes(&mut cx, which);
-    assert_eq!(controls.len(), if which == Part::Field { 1 } else { 3 }, "{at}");
+    assert_eq!(controls.len(), role_of(which).1, "{at}");
     for control in &controls {
         let [left, top, right, bottom] = *control;
         // The face of 44 px, with 3 px of ring and 3 px of room on each side. GPUI rounds each of these four to whole
@@ -794,8 +887,14 @@ fn has_only_the_colors_of_a_contrast_theme(cx: &mut TestAppContext, which: Part)
     let look = theme::contrast_look();
     let palette = look.palette;
     let its_own = [palette.black, palette.text, palette.teal, palette.hover, palette.ink, palette.disabled].map(hsla);
-    let mut cx = open_part(cx, which, (600.0, 900.0), Skin::new(look, 100).with_mouse());
-    for control in boxes(&mut cx, which) {
+    let (_, mut cx) = open_part(cx, which, (600.0, 900.0), Skin::new(look, 100).with_mouse());
+    let controls = boxes(&mut cx, which);
+    // All of the part, so with the step that is no control. Its box has a ground of its own.
+    let ([left, top, ..], [.., right, bottom]) = (controls[0], controls[controls.len() - 1]);
+    let [letters, others] = colors(&mut cx, [left, top, right, bottom]);
+    assert!(letters.iter().chain(&others).all(|color| its_own.contains(color)), "{letters:?}, {others:?}");
+    assert_eq!(letters.contains(&hsla(palette.black)), which == Part::Steps, "{letters:?}");
+    for control in controls {
         let [letters, others] = colors(&mut cx, control);
         assert_eq!(letters.is_empty(), which == Part::Field, "{which:?}");
         assert!(!others.is_empty(), "{which:?}");
@@ -806,10 +905,7 @@ fn has_only_the_colors_of_a_contrast_theme(cx: &mut TestAppContext, which: Part)
         cx.update(|window, cx| window.pointer_move(corner, None, cx));
         let [letters, others] = colors(&mut cx, control);
         assert!(letters.iter().chain(&others).all(|color| its_own.contains(color)), "{letters:?}, {others:?}");
-        // The number of the step that is shown now has a ground of its own.
-        let on_highlight = |color: &&Hsla| **color == hsla(palette.ink);
-        let numbers = letters.iter().filter(|color| !on_highlight(color)).count();
-        assert!(numbers <= usize::from(which == Part::Steps), "{which:?}: {letters:?}");
+        assert!(letters.iter().all(|color| *color == hsla(palette.ink)), "{which:?}: {letters:?}");
         cx.update(|window, cx| window.pointer_move(point(px(1.0), px(1.0)), None, cx));
     }
 }
