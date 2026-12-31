@@ -5,6 +5,7 @@ use lazymkv_app_model::colors::Rgb;
 
 use crate::skin::{Skin, color};
 
+mod answers;
 mod bar;
 mod bulbs;
 mod button;
@@ -12,6 +13,7 @@ mod card;
 mod carpet;
 mod digits;
 mod entry;
+mod field;
 mod fitted;
 mod focused;
 mod live;
@@ -20,23 +22,27 @@ mod picture;
 mod running;
 mod scrollbar;
 mod sign;
+mod step_list;
 mod steps;
 #[cfg(test)]
 mod testing;
 mod ticket;
 
+pub use answers::{Shown, answers};
 pub(crate) use bar::bar;
 pub use button::{ButtonKind, button, waiting_button};
 pub(crate) use button::{RING, button_row};
 pub use card::{card, paragraph};
 pub use carpet::carpet;
 pub use entry::entry;
+pub use field::{field, new_field};
 pub(crate) use focused::can_have_focus;
 pub use live::Live;
 pub use picture::Picture;
 pub(crate) use running::running;
 pub use scrollbar::{SCROLLBAR, Scrollbar};
 pub use sign::{GLOW_REACH, Sign, sign};
+pub use step_list::{ListedStep, step_list};
 pub use steps::{checks, steps};
 pub use ticket::ticket;
 
