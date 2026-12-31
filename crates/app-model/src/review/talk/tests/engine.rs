@@ -144,6 +144,40 @@ fn a_changed_disc_keeps_what_fits() {
     assert_eq!(desk.step(), at_question(QuestionId::Collision(key(1))));
 }
 
+/// The open question is gone, and the one after it takes no answer, since the copy lacks each of its videos. It opens
+/// all the same, once: only then do "Change" and "Go to the question" on the last page lead back to it.
+#[test]
+fn a_question_without_an_answer_is_seen_before_the_last_page_names_it() {
+    let which_version = at_question(QuestionId::Titles);
+    let mut ways = Vec::new();
+    for name in ["whole-copy", "too-short-beside"] {
+        let mut doc = asks_which_movie(name);
+        doc.titles.iter_mut().for_each(|title| title.missing_from_copy = true);
+        let mut desk = Desk::of(doc.clone());
+        assert_eq!(desk.step(), at_question(QuestionId::Identity), "{name}");
+        doc.points.remove(0);
+        desk.told(changes);
+        desk.comes(&doc);
+
+        // Next leads on from it.
+        let seen = desk.to_the_end(&[]);
+        let last = desk.end();
+        let rows = last.blocks.iter().flat_map(|block| &block.rows);
+        let change = rows.filter_map(|row| Some(("Change", row.change.clone()?)));
+        let go_to = last.missing.iter().filter_map(|missing| Some(("Go to the question", missing.at.clone()?)));
+        for (button, step) in change.chain(go_to).filter(|(_, step)| *step == which_version) {
+            assert!(desk.page().offers(&Press::Open(step.clone())), "{name}: {button} leads nowhere");
+            desk.press(Press::Open(step));
+            assert_eq!(desk.step(), which_version, "{name}: {button}");
+            desk.next();
+            assert_eq!(desk.step(), Step::LookItOver, "{name}: {button}");
+            ways.push(button);
+        }
+        assert_eq!(seen, [which_version.clone()], "{name}");
+    }
+    assert!(ways.contains(&"Change") && ways.contains(&"Go to the question"), "{ways:?}");
+}
+
 /// The user picks another movie. What that settles is no news of the disc.
 #[test]
 fn another_movie_is_no_news_of_the_disc() {

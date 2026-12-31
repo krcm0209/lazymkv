@@ -61,7 +61,8 @@ impl Talk {
     }
 
     /// Next: the first question after this one that has no answer or says something new, else the first one before it,
-    /// else the end. One before it that offers no answer is not opened again.
+    /// else the end. One before it that offers no answer is opened once, since the last page can lead back to it, and
+    /// not again.
     pub(super) fn goes_on(&mut self) {
         let questions = self.questions();
         let here = questions.iter().position(|question| self.is_here(question));
@@ -69,7 +70,8 @@ impl Talk {
         let (before, after) = questions.split_at(after);
         let next = after.iter().find(|question| self.is_open(question));
         let next = next.or_else(|| {
-            let mut before = before.iter().filter(|question| !self.is_here(question) && can_be_answered(question));
+            let is_held_back = |question: &Question| self.reached.contains(&question.id) && !can_be_answered(question);
+            let mut before = before.iter().filter(|question| !self.is_here(question) && !is_held_back(question));
             before.find(|question| self.is_open(question))
         });
         self.goes_to(next.map_or(Step::LookItOver, |question| Step::Question(question.id.clone())));

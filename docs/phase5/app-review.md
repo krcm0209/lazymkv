@@ -112,7 +112,8 @@ The plan's own rulings are RP-R1 to RP-R25. These add to them or change them. Th
 - **RP-E9.** An answer that a newer engine offers and the page has no words for is not shown. If a question has no
   other, the page says "This disc has a question that this app does not know. Restart lazymkv."
 - **RP-E10.** Before the answers are sent, the page opens each question that is new or was never open and has no answer.
-  Nobody approves what they had no chance to see.
+  Nobody approves what they had no chance to see. A question that takes no answer opens once too, before the last page,
+  so that "Change" and "Go to the question" there always lead to it. That is so where the copy lacks each video.
 
 **Tracks**
 
@@ -253,7 +254,8 @@ design (8.2) the one about a DVD.
   lost connections. It keeps a record of its own and compares what is sent with that. The code was broken in 24 ways to
   try it, and it failed each time. It prints the name and the seed of each conversation, so that one that fails can be
   gone through again. Once it went through 25 times as many conversations. Three checks of the test itself turned out
-  to be too strict, and the "Change" without an effect came up that is named below.
+  to be too strict, and "Change" on the last page led nowhere in one case, which is fixed (RP-E10). The case of
+  RP-E48 did not come by chance, so some conversations begin with it.
 - `a_page_open_over_night_keeps_its_connection` puts 5,000 messages through the app's pipe while a page is open.
 - `the_list_of_words_is_the_programs` holds [the list of words](app-review-words.md) and the program together.
 
@@ -296,8 +298,8 @@ after.
 - Between the document that is asked for last and the moment in which the engine moves the file that is replaced,
   another file can still take its place (RP-E47). The engine compares only the path. That file is moved aside and kept
   as any other one.
-- No test compares two tracks for equally many speakers. The comment above
-  `filed_is_what_the_decision_makes_of_the_answers` names one open case of two.
+- `filed_is_what_the_decision_makes_of_the_answers`, which holds `filed` against the engine's decision, has no two
+  tracks for equally many speakers.
 - `has_a_row` in `last.rs` repeats a rule of `core`'s `extras_without_a_row`.
 - "Change" on the last page can lead nowhere: where a question is gone and the one behind it was never open and has no
   answer to choose, as for videos that the copy lacks. The button that sends opens that question.
