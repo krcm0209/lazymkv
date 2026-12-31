@@ -1613,17 +1613,18 @@ fn reading_piece(key: &str, events: Option<u64>) -> Work {
 }
 
 /// Whether step 10 runs for the planned title (design part 5.7 step 10): `step10_runs` over the scan title narrowed to
-/// `Selection::All`'s streams, less the streams that the MSG:4047 lines of `rip_log` removed. Before the title is there
-/// it has no log.
+/// `Selection::All`'s streams, less the streams that the rip left out (`removed_scan_streams` over the file's `header`
+/// and `rip_log`). Before the title is there it has neither.
 pub(crate) fn step10_due(
     scan: &Scan,
     typed: &Disc,
     planned: &PlannedTitle,
+    header: Option<&FileHeader>,
     rip_log: Option<&str>,
 ) -> Result<bool, String> {
     let title = typed.title(planned.title)?;
     let selection = selected_streams(scan, planned.title, Selection::All)?;
-    Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(rip_log, &selection)))
+    Ok(step10_runs(&rip_title(title, &selection), &removed_scan_streams(title, header, &selection, rip_log)))
 }
 
 /// The bytes of the job's disc, as the `meta.json` in `job_dir` has them.
@@ -4173,9 +4174,11 @@ impl Step<'_> {
         Some(MapWanted { audio_lang, pg_lang })
     }
 
-    /// `step10_due` with the title's log (the rip's or the extraction's, `title_log`).
+    /// `step10_due` with the staged file's header and the title's log (the rip's or the extraction's, `title_log`). A
+    /// header that cannot be read makes no stream removed; the steps that need it say what is wrong with it.
     fn needs_step10(&self, scan: &Scan, typed: &Disc, planned: &PlannedTitle) -> Result<bool, String> {
-        step10_due(scan, typed, planned, self.title_log(&planned.key).as_deref())
+        let header = staged_header(&self.job.job_dir, &planned.key).ok();
+        step10_due(scan, typed, planned, header.as_ref(), self.title_log(&planned.key).as_deref())
     }
 
     /// One title's decision document (design parts 5.7 step 11, 6.4): `decide_doc` over `engine_decide_inputs` with the

@@ -3,9 +3,9 @@
 //! within 2 s (on a DVD from 2 s shorter to 1% longer), the chapter count (fewer chapters than the scan's is a note),
 //! and the tracks as an ordered match on type, output codec (attributes 41 and 42), language and channels, with a
 //! text-converted caption track expected right after the audio and the tracks MakeMKV removed (`MSG:4047`, counted over
-//! the selection) not expected; a codec the table does not know is not compared, and the report says so. Read errors
-//! (`MSG:2003`) are carried with their count and offsets, never the drive's name. `verify_final` checks the remuxed
-//! file against the layout of 8.10, each track's codec and channels against the scan stream it comes from, and its
+//! the selection, or without that message the forced-only streams the file lacks: `verify/removed.rs`) not expected; a
+//! codec the table does not know is not compared, and the report says so. Read errors (`MSG:2003`) are carried with
+//! their count and offsets, never the drive's name. `verify_final` checks the remuxed file against the layout of 8.10, each track's codec and channels against the scan stream it comes from, and its
 //! chapters against the staged file's. A report's pairs map file track ids back to scan streams, so the subtitle
 //! evidence of 6.4 step 10 and the text rule's decisions are keyed by scan stream. Built on `reconcile`'s row builders
 //! (`expected_rows`, `removed_streams`), which stay the phase 0 rule, untouched (RP6). Written from the spec (RP20); no
@@ -18,13 +18,17 @@ use serde_json::Value;
 use crate::codec::{file_codec_names, Family};
 use crate::disc::{Flags, Stream, StreamKind, Title, DURATION_MATCH_S};
 use crate::lang::norm_lang;
-use crate::reconcile::{expected_rows, removed_streams};
+use crate::reconcile::expected_rows;
 use crate::recording::files::{FileHeader, MkvTrack, Packet, Selection, SubsIndexEntry};
 use crate::recording::{read_text, Encoding, Errors, PathKey, Tree};
 use crate::review::{sorted_unique, ReviewReason};
 use crate::robot::{parse, Scan};
 use crate::subtitle::align::{events, is_text, load_packets};
 use crate::tracks::layout::{Layout, OutputTrack};
+
+mod removed;
+
+pub use removed::removed_scan_streams;
 
 /// The scan streams a rip with `selection` kept, in scan order: the `stream` of every row of
 /// `reconcile::expected_rows(scan, title, selection)` (3D video, attribute 6 containing "MVC", left out; Eng's filter of
@@ -222,10 +226,12 @@ pub struct VerifyReport {
     /// MSG:4047 indices at or beyond the selection's length, sorted (they fail nothing, as in `reconcile`).
     pub unknown_removed: Vec<i64>,
     /// One sentence per difference, in track order ("track 3: forced expected true, file false", "track 2: codec expected
-    /// DTS-HD Master Audio, file AC-3"), then the duration ("duration: expected 5400 s, file 5320.0 s"), then the chapters.
+    /// DTS-HD Master Audio, file AC-3"), then missing forced-only tracks that nothing tells apart
+    /// (`removed::Removed`), then the duration ("duration: expected 5400 s, file 5320.0 s"), then the chapters.
     pub mismatches: Vec<String>,
     /// One sentence per comparison not made, in track order: the codec of a track whose scan codec the codec table does
-    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"), then a
+    /// not know ("track 1: codec not compared, the codec table does not know the scan's codec (file Opus)"), then the
+    /// forced-only streams that count as removed without a message (`removed::Removed`), then a
     /// rip's fewer chapters (`rip_chapters`). They fail nothing, so a correct rip of such a title is neither ripped
     /// again nor held (6.2 step 7).
     pub unchecked: Vec<String>,
@@ -403,16 +409,16 @@ fn duration_sentence(expected_seconds: f64, file_seconds: f64) -> String {
 
 /// 6.2 step 7: duration_ok against the title's seconds; chapters `ident.chapters.first().map_or(0, |c| c.num_entries)`
 /// compared with `title.chapters` by rip_chapters (fewer is an `unchecked` sentence); the ordered match of
-/// expected_tracks (removed from `reconcile::removed_streams` of `rip_log`) against ident.tracks on type, codec (any of
+/// expected_tracks (without what the rip left out, `removed::removed`) against ident.tracks on type, codec (any of
 /// `codecs`; an `unchecked` sentence, not a difference, for a codec the table does not know), language (`norm_lang` of
 /// property `language` on both sides; not on video) and channels (property `audio_channels`); read_errors of `rip_log`.
 /// `selection` is selected_streams' result for the rip's profile; `dvd` is the disc's
-/// `Disc::is_dvd`. Without a rip log nothing is removed and no read error is known.
+/// `Disc::is_dvd`. Without a rip log no read error is known.
 pub fn verify_rip(title: &Title, ident: &FileHeader, selection: &[u32], rip_log: Option<&str>, dvd: bool) -> VerifyReport {
-    let removed = rip_log.map(removed_streams).unwrap_or_default();
+    let removed = removed::removed(title, Some(ident), selection, rip_log);
     let selected = i64::try_from(selection.len()).unwrap_or(i64::MAX);
-    let unknown_removed: Vec<i64> = removed.iter().copied().filter(|&index| index >= selected).collect();
-    let expected = expected_tracks(title, selection, &removed);
+    let unknown_removed: Vec<i64> = removed.positions.iter().copied().filter(|&index| index >= selected).collect();
+    let expected = expected_tracks(title, selection, &removed.positions);
     let matched = match_tracks(
         &expected,
         &ident.tracks,
@@ -422,6 +428,7 @@ pub fn verify_rip(title: &Title, ident: &FileHeader, selection: &[u32], rip_log:
     );
     let tracks_ok = matched.mismatches.is_empty();
     let mut mismatches = matched.mismatches;
+    mismatches.extend(removed.unclear);
     let expected_seconds = title.seconds.map_or(0.0, f64::from);
     let file_seconds = file_duration(ident);
     let duration_passes = title.seconds.is_some() && duration_ok(expected_seconds, file_seconds, dvd);
@@ -432,6 +439,7 @@ pub fn verify_rip(title: &Title, ident: &FileHeader, selection: &[u32], rip_log:
     }
     let entries = chapter_entries(ident);
     let mut unchecked = matched.unchecked;
+    unchecked.extend(removed.unsaid);
     let chapters_ok = match rip_chapters(title.chapters, entries) {
         RipChapters::Met => true,
         RipChapters::Fewer => {
@@ -596,17 +604,6 @@ pub fn stream_of_track(report: &VerifyReport, track_id: i64) -> Option<u32> {
     report.pairs.iter().find(|(_, track)| *track == Some(track_id)).map(|(stream, _)| *stream)
 }
 
-/// The scan streams MakeMKV removed (6.2 step 7): each MSG:4047 index of reconcile::removed_streams(rip_log) counts the
-/// selection in scan order; an index beyond it names no stream. Spec 6.2 step 7 "Removed streams", 9.4 message 4047.
-pub fn removed_scan_streams(rip_log: Option<&str>, selection: &[u32]) -> BTreeSet<u32> {
-    rip_log
-        .map(removed_streams)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|index| usize::try_from(index).ok().and_then(|i| selection.get(i).copied()))
-        .collect()
-}
-
 /// subs/index.json's `n` to the scan stream, through each entry's `track_id` and `stream_of_track`; entries without a
 /// track_id or a pair are left out, so a report whose track match failed maps none. Spec 6.4 step 10, 8.7.
 pub fn subs_streams(index: &[SubsIndexEntry], report: &VerifyReport) -> BTreeMap<i64, u32> {
@@ -719,6 +716,7 @@ mod tests {
 
     use serde_json::{json, Value};
 
+    use crate::codec::output_codec;
     use crate::disc::{disc, Flags, StreamKind, Title};
     use crate::recording::files::{FileHeader, Selection, SubsIndexEntry};
     use crate::recording::header::file_header;
@@ -1430,24 +1428,197 @@ mod tests {
         assert!(report.ok, "{:?}", report.mismatches);
     }
 
+    /// A forced-only stream MakeMKV made from the subtitle stream before it, in attribute 22.
+    const TWIN: &str = "6144";
+
+    /// A Blu-ray title 0 of one video, one English sound and these subtitle streams (language, attribute 22), from
+    /// stream 2 on; one chapter; 0:10:00.
+    fn subtitled_title(subtitles: &[(&str, &str)]) -> Title {
+        let fixed: [Vec<(u32, &str)>; 2] = [
+            vec![(1, "Video"), (5, "V_MPEG4/ISO/AVC"), (6, "Mpeg4"), (7, "Mpeg4 AVC High@L4.1")],
+            vec![(1, "Audio"), (3, "eng"), (5, "A_AC3"), (6, "DD"), (7, "Dolby Digital"), (14, "2")],
+        ];
+        let listed = subtitles.iter().map(|&(language, flags)| {
+            vec![(1, "Subtitles"), (3, language), (5, "S_HDMV/PGS"), (6, "PGS"), (7, "HDMV PGS Subtitles"), (22, flags)]
+        });
+        let attributes: Vec<Vec<(u32, &str)>> = fixed.into_iter().chain(listed).collect();
+        let streams: Vec<(u32, &[(u32, &str)])> = (0..).zip(attributes.iter().map(Vec::as_slice)).collect();
+        title_of(&parse(&scan_text(&[(1, "Blu-ray disc")], &[(0, &[(8, "1"), (9, "0:10:00")], &streams)])), 0)
+    }
+
+    /// The report on a file of `subtitled_title(subtitles)` that holds the video, the sound and these PGS tracks
+    /// (language, `SOURCE_ID`; None where the header has no such tag), from track 2 on.
+    fn subtitled_report(subtitles: &[(&str, &str)], held: &[(&str, Option<&str>)], rip_log: Option<&str>) -> VerifyReport {
+        let title = subtitled_title(subtitles);
+        let selection: Vec<u32> = title.streams.iter().map(|stream| stream.number).collect();
+        verify_rip(&title, &subtitled_file(held), &selection, rip_log, false)
+    }
+
+    /// The file `subtitled_report` reads.
+    fn subtitled_file(held: &[(&str, Option<&str>)]) -> FileHeader {
+        let mut tracks = vec![
+            track(0, "video", "AVC/H.264/MPEG-4p10", json!({"language": "eng", "tag_source_id": "001011"})),
+            track(1, "audio", "AC-3", json!({"language": "eng", "audio_channels": 2, "tag_source_id": "001100"})),
+        ];
+        for (id, (language, source)) in (2..).zip(held) {
+            let mut properties = json!({"language": language});
+            if let Some(source) = source {
+                properties["tag_source_id"] = json!(source);
+            }
+            tracks.push(track(id, "subtitles", "HDMV PGS", properties));
+        }
+        file(tracks, &[1], 600_000_000_000)
+    }
+
+    /// Two English subtitles and a Spanish one, each with its forced-only stream (3, 5 and 7).
+    const TWO_ENGLISH: [(&str, &str); 6] =
+        [("eng", "0"), ("eng", TWIN), ("eng", "0"), ("eng", TWIN), ("spa", "0"), ("spa", TWIN)];
+
     #[test]
-    fn without_a_rip_log_no_track_is_removed() {
+    fn forced_only_tracks_missing_without_a_message_count_as_removed() {
+        // What a freshly installed MakeMKV leaves out without a line in the log; the same file as `bluray_report`'s.
         let title = title_of(&bluray_scan(), 0);
-        let report = verify_rip(&title, &file(bluray_tracks(), &[22], BLURAY_NS), &[0, 1, 2, 3, 4, 5, 6, 7], None, false);
+        for rip_log in [Some(""), None] {
+            let report = verify_rip(&title, &file(bluray_tracks(), &[22], BLURAY_NS), &[0, 1, 2, 3, 4, 5, 6, 7], rip_log, false);
+            let said = bluray_report(bluray_tracks());
+            assert!(report.ok, "{:?}", report.mismatches);
+            assert_eq!(
+                report.unchecked,
+                ["subtitles: the file lacks the forced-only streams 5, 7, and no message says so; they count as empty"]
+            );
+            assert_eq!(VerifyReport { unchecked: vec![], ..report }, said);
+        }
+    }
+
+    #[test]
+    fn an_eng_rip_without_a_message_counts_its_forced_only_track_as_removed() {
+        let title = title_of(&bluray_scan(), 0);
+        let report = verify_rip(&title, &file(bluray_eng_tracks(), &[22], BLURAY_NS), &[0, 3, 4, 5], Some(""), false);
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs, [(0, Some(0)), (3, Some(1)), (4, Some(2))]);
+    }
+
+    #[test]
+    fn every_forced_only_track_missing_pairs_two_subtitles_of_one_language_in_order() {
+        let sources = [("eng", Some("0012A0")), ("eng", Some("0012A1")), ("spa", Some("0012A2"))];
+        let report = subtitled_report(&TWO_ENGLISH, &sources, Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(2, Some(2)), (4, Some(3)), (6, Some(4))]);
+        // The plain tracks are all there, so nothing but their order is needed.
+        let report = subtitled_report(&TWO_ENGLISH, &sources.map(|(language, _)| (language, None)), Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(2, Some(2)), (4, Some(3)), (6, Some(4))]);
+    }
+
+    #[test]
+    fn a_forced_only_track_that_is_there_is_known_by_the_source_it_shares() {
+        // Languages and codecs alone allow stream 3 or stream 5 as the English forced-only track that stayed.
+        let first = [("eng", Some("0012A0")), ("eng", Some("0012A0")), ("eng", Some("0012A1")), ("spa", Some("0012A2"))];
+        let report = subtitled_report(&TWO_ENGLISH, &first, Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(2, Some(2)), (3, Some(3)), (4, Some(4)), (6, Some(5))]);
+        let second = [("eng", Some("0012A0")), ("eng", Some("0012A1")), ("eng", Some("0012A1")), ("spa", Some("0012A2"))];
+        let report = subtitled_report(&TWO_ENGLISH, &second, Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(2, Some(2)), (4, Some(3)), (5, Some(4)), (6, Some(5))]);
         assert_eq!(
-            report.pairs,
-            vec![(0, Some(0)), (1, Some(1)), (2, Some(2)), (3, Some(3)), (4, Some(4)), (5, Some(5)), (6, None), (7, None)]
+            report.unchecked,
+            ["subtitles: the file lacks the forced-only streams 3, 7, and no message says so; they count as empty"]
         );
+    }
+
+    #[test]
+    fn a_language_alone_shows_which_forced_only_track_is_there() {
+        let subtitles = [("eng", "0"), ("eng", TWIN), ("spa", "0"), ("spa", TWIN)];
+        let report = subtitled_report(&subtitles, &[("eng", None), ("spa", None), ("spa", None)], Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(2, Some(2)), (4, Some(3)), (5, Some(4))]);
+        assert_eq!(
+            report.unchecked,
+            ["subtitles: the file lacks the forced-only stream 3, and no message says so; it counts as empty"]
+        );
+    }
+
+    #[test]
+    fn forced_only_tracks_nothing_tells_apart_are_a_question_and_no_guess() {
+        // Without sources, or with the blank ones of a problem report, stream 3 or stream 5 may be the one that stayed.
+        for source in [None, Some(""), Some(" ")] {
+            let held = [("eng", source), ("eng", source), ("eng", source), ("spa", source)];
+            let report = subtitled_report(&TWO_ENGLISH, &held, Some(""));
+            assert!(!report.tracks_ok && !report.ok);
+            assert_eq!(
+                report.mismatches.last().map(String::as_str),
+                Some("subtitles: the file lacks 2 of the 3 forced-only tracks, and nothing shows which")
+            );
+            assert_eq!(report.unchecked, Vec::<String>::new());
+            assert_eq!(report.pairs.len(), 8, "no stream counts as removed");
+        }
+    }
+
+    #[test]
+    fn a_missing_subtitle_that_is_not_forced_only_still_fails() {
+        // The first English subtitle and its forced-only track, but neither of the second pair: by languages alone this
+        // is the two English subtitles, so the shared source is what shows the loss.
+        let subtitles = [("eng", "0"), ("eng", TWIN), ("eng", "0"), ("eng", TWIN)];
+        let report = subtitled_report(&subtitles, &[("eng", Some("0012A0")), ("eng", Some("0012A0"))], Some(""));
+        assert!(!report.tracks_ok && !report.ok);
         assert_eq!(
             report.mismatches,
-            [
-                "track 5: language expected eng, file spa",
-                "stream 6 (subtitles): missing from the file",
-                "stream 7 (subtitles): missing from the file",
-            ]
+            ["stream 4 (subtitles): missing from the file", "stream 5 (subtitles): missing from the file"]
         );
-        assert_eq!(report.read_errors, Vec::<ReadError>::new());
+        // More tracks are missing than there are forced-only streams.
+        let report = subtitled_report(&subtitles, &[("eng", Some("0012A0"))], Some(""));
         assert!(!report.ok);
+        assert_eq!(report.pairs.len(), 6);
+        // The Spanish subtitle is missing and its forced-only track is not.
+        let held = [("eng", Some("0012A0")), ("eng", Some("0012A1")), ("eng", Some("0012A1"))];
+        assert!(!subtitled_report(&TWO_ENGLISH, &held, Some("")).ok);
+        // Without forced-only streams nothing may be missing.
+        assert!(!subtitled_report(&[("eng", "0"), ("spa", "0")], &[("eng", None)], Some("")).ok);
+    }
+
+    #[test]
+    fn a_forced_only_track_whose_own_subtitle_is_lost_passes_for_it() {
+        // A known limit (EF-R9). Track 2 is stream 3, whose own subtitle, stream 2, is lost: nothing before it has its
+        // source, so it reads as stream 2. No recorded rip lacks a subtitle whose forced-only track is there.
+        let held = [("eng", Some("0012A0")), ("eng", Some("0012A1")), ("spa", Some("0012A2"))];
+        let report = subtitled_report(&TWO_ENGLISH, &held, Some(""));
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2], (2, Some(2)));
+    }
+
+    #[test]
+    fn a_log_that_names_a_removal_is_the_whole_answer() {
+        // The log names stream 3 (output track #3) alone, and the file lacks 5 and 7 too.
+        let held = [("eng", Some("0012A0")), ("eng", Some("0012A1")), ("spa", Some("0012A2"))];
+        let report = subtitled_report(&TWO_ENGLISH, &held, Some(removal(3).as_str()));
+        assert!(!report.ok);
+        assert_eq!(report.pairs.iter().map(|(stream, _)| *stream).collect::<Vec<_>>(), [0, 1, 2, 4, 5, 6, 7]);
+        assert_eq!(report.unchecked, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_missing_sound_track_fails_beside_removed_forced_only_tracks() {
+        let mut tracks = bluray_tracks();
+        tracks.remove(2);
+        let title = title_of(&bluray_scan(), 0);
+        let report = verify_rip(&title, &file(tracks, &[22], BLURAY_NS), &[0, 1, 2, 3, 4, 5, 6, 7], Some(""), false);
+        assert!(!report.tracks_ok && !report.ok);
+        assert_eq!(report.mismatches.last().map(String::as_str), Some("stream 6 (subtitles): missing from the file"));
+    }
+
+    #[test]
+    fn a_text_caption_keeps_its_place_when_forced_only_tracks_are_missing() {
+        // The converted captions are listed last and stand first among the file's subtitles.
+        let mut title = subtitled_title(&[("eng", "0"), ("eng", TWIN), ("eng", "0")]);
+        let captions = title.streams.last_mut().unwrap();
+        captions.output_codec = Some(TEXT_OUTPUT.to_string());
+        captions.file_codec = output_codec(TEXT_OUTPUT);
+        let mut ident = subtitled_file(&[("eng", Some("0012A1")), ("eng", Some("0012A0"))]);
+        ident.tracks[2].codec = "SubRip/SRT".to_string();
+        let report = verify_rip(&title, &ident, &[0, 1, 2, 3, 4], Some(""), false);
+        assert!(report.ok, "{:?}", report.mismatches);
+        assert_eq!(report.pairs[2..], [(4, Some(2)), (2, Some(3))]);
     }
 
     #[test]
@@ -2388,12 +2559,26 @@ mod tests {
 
     #[test]
     fn removed_scan_streams_counts_msg_4047_over_the_selection() {
-        let selection = [0, 1, 2, 5, 6];
+        let (title, selection) = (title_of(&bluray_scan(), 0), [0, 1, 2, 5, 6]);
+        let of = |log: Option<String>| removed_scan_streams(&title, None, &selection, log.as_deref());
         // Output track #3 is the fourth selected stream: scan stream 5.
-        assert_eq!(removed_scan_streams(Some(removal(3).as_str()), &selection), BTreeSet::from([5]));
+        assert_eq!(of(Some(removal(3))), BTreeSet::from([5]));
         // Output track #9 is beyond the five selected streams: it names no stream.
-        assert_eq!(removed_scan_streams(Some(removal(9).as_str()), &selection), BTreeSet::new());
-        // Without a rip log nothing was removed.
-        assert_eq!(removed_scan_streams(None, &selection), BTreeSet::new());
+        assert_eq!(of(Some(removal(9))), BTreeSet::new());
+        // Without a rip log and a file nothing was removed.
+        assert_eq!(of(None), BTreeSet::new());
+    }
+
+    #[test]
+    fn removed_scan_streams_reads_the_file_when_no_message_names_a_removal() {
+        let title = title_of(&bluray_scan(), 0);
+        let of = |ident: &FileHeader, selection: &[u32], log: Option<String>| {
+            removed_scan_streams(&title, Some(ident), selection, log.as_deref())
+        };
+        let whole = file(bluray_tracks(), &[22], BLURAY_NS);
+        assert_eq!(of(&whole, &[0, 1, 2, 3, 4, 5, 6, 7], Some(String::new())), BTreeSet::from([5, 7]));
+        assert_eq!(of(&whole, &[0, 1, 2, 3, 4, 5, 6, 7], None), BTreeSet::from([5, 7]));
+        assert_eq!(of(&whole, &[0, 1, 2, 3, 4, 5, 6, 7], Some(removal(5))), BTreeSet::from([5]));
+        assert_eq!(of(&file(bluray_eng_tracks(), &[22], BLURAY_NS), &[0, 3, 4, 5], None), BTreeSet::from([5]));
     }
 }

@@ -511,8 +511,8 @@ fn judge_recording(
 }
 
 /// One rip label as 6.4 step 10 and 8.7 read it: rip_label's title and selection, the rip verified against the scan
-/// (`verify_rip` over `selected_streams`, with its rip log), the events of subs/ keyed by scan stream, MSG:4047's
-/// removals mapped to scan streams (`verify::removed_scan_streams`), the text rule's decisions when the OCR text is
+/// (`verify_rip` over `selected_streams`, with its rip log), the events of subs/ keyed by scan stream, the scan
+/// streams MakeMKV removed (`verify::removed_scan_streams`), the text rule's decisions when the OCR text is
 /// there, and `decide_subtitles` with them over the title as the rip's file holds it (`verify::rip_title`, the one
 /// narrowing `lazymkv-dev decide` applies too), so the 8.7 column is what decide files for the same rip. The text is
 /// passed unchanged: `decide_subtitles` uses it only where the app reads it (6.4 step 10, 8.7 "Text": a file holding two
@@ -545,7 +545,7 @@ fn read_rip(
         return Err(format!("{label}: the rip does not verify against the scan: {}", report.mismatches.join("; ")));
     }
     let events = subtitle_events(evidence, &folder.join("subs"), &report, settings.sub_clear_max_bytes)?;
-    let removed = removed_scan_streams(rip_log.as_deref(), &selection);
+    let removed = removed_scan_streams(&title, Some(&ident), &selection, rip_log.as_deref());
     let text = text_decisions(evidence, text, dir, label, &report, settings);
     let decision = {
         let facts = SubtitleFacts {
