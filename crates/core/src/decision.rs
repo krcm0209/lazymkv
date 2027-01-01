@@ -318,14 +318,8 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
 
     // 8.6 and 8.7, with the owner's Override tracks for this title (spec 11; Overrides holds them as entries keyed by
     // title and stream, and `audio_of` and `subtitles_of` give one title's by stream), which win over the remembered ones.
-    let reviewed_audio = overrides.and_then(|given| given.audio_of(title.number));
-    let reviewed_subtitles = overrides.and_then(|given| given.subtitles_of(title.number));
     let mut audio_facts = inputs.audio.clone();
     let mut subtitle_facts = inputs.subtitles.clone();
-    if overrides.is_some() {
-        audio_facts.reviewed = reviewed_audio.as_ref();
-        subtitle_facts.reviewed = reviewed_subtitles.as_ref();
-    }
     // Spec 5: answers remembered for another list of streams would land on other streams, so none is applied.
     if inputs.remembered_differs {
         audio_facts.remembered = None;
@@ -337,8 +331,14 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
     // present at planning this is the same set (a re-plan with the same overrides computes it too, Open point 32).
     let wanted = wanted_of(plan, record);
     let answers = settings.answers()?;
-    let audio = decide_audio(title, &wanted, &audio_facts, &answers);
-    let subtitles = decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings);
+    let audio = match overrides {
+        Some(given) => sound_as_said(title, &wanted, audio_facts, given, &answers),
+        None => decide_audio(title, &wanted, &audio_facts, &answers),
+    };
+    let subtitles = match overrides {
+        Some(given) => subtitles_as_said(title, &wanted, subtitle_facts, given, &answers, settings),
+        None => decide_subtitles(title, &wanted, &subtitle_facts, &answers, settings),
+    };
     let track_layout = layout(title, &wanted, &audio, &subtitles, &answers);
 
     // 8.9: the resolution label, the edition (8.4), the final path; spec 11's keep both adds the next free copy label
@@ -469,6 +469,88 @@ pub fn decide(inputs: &DecisionInputs<'_>) -> Result<FileDecision, String> {
         read_errors: inputs.read_errors.clone(),
         disposition: outcome,
     })
+}
+
+/// `decide_audio` with the user's answers to the tracks of `title`, and with the tracks that they left as they stood
+/// (`Overrides.stays`, RP-E82). Those words ask for nothing new, so the decision is made without them first. A track
+/// that is something else in it gets the user's word as an answer, and the decision is made again, until each of them
+/// is what the user said. An answer from the start would do more than hold its track: it takes a place among the
+/// others, and it settles what the menu left open, so that other tracks go (`tracks::audio`).
+fn sound_as_said(
+    title: &Title,
+    wanted: &Wanted,
+    facts: AudioFacts<'_>,
+    given: &Overrides,
+    answers: &Answers,
+) -> AudioDecision {
+    let mut reviewed = given.audio_of(title.number).unwrap_or_default();
+    let mut stays = given.stays.audio_of(title.number);
+    // One track plays first, and an answer that gives another one the place counts before one that had it.
+    let is_first = |action: &AudioOverride| matches!(action, AudioOverride::Keep { default: true, .. });
+    let has_first = reviewed.values().any(is_first);
+    loop {
+        let reviewed_now = (!reviewed.is_empty()).then_some(&reviewed);
+        let decision = decide_audio(title, wanted, &AudioFacts { reviewed: reviewed_now, ..facts.clone() }, answers);
+        let is_so = |stream: u32, word: &AudioOverride| {
+            let kept = decision.kept.iter().find(|track| track.stream == stream);
+            match word {
+                AudioOverride::Keep { default, .. } => {
+                    kept.is_some_and(|track| track.kind.is_none() && (track.default || !default || has_first))
+                }
+                AudioOverride::Commentary => kept.is_some_and(|track| track.kind == Some(SoundKind::Commentary)),
+                AudioOverride::Drop => kept.is_none(),
+            }
+        };
+        let lost: Vec<u32> = stays.iter().filter(|(stream, word)| !is_so(**stream, word)).map(|(at, _)| *at).collect();
+        if lost.is_empty() {
+            return decision;
+        }
+        for stream in lost {
+            let word = match stays.remove(&stream) {
+                // It stays where the rules place it, since the place it had was counted among other tracks.
+                Some(AudioOverride::Keep { default, .. }) => {
+                    AudioOverride::Keep { order: None, default: default && !has_first }
+                }
+                Some(word) => word,
+                None => continue,
+            };
+            reviewed.insert(stream, word);
+        }
+    }
+}
+
+/// The same for the subtitles. An answer from the start would have the subtitles in question weighed again, which the
+/// file has settled (`tracks::subtitle`, KP3-E23).
+fn subtitles_as_said(
+    title: &Title,
+    wanted: &Wanted,
+    facts: SubtitleFacts<'_>,
+    given: &Overrides,
+    answers: &Answers,
+    settings: &Settings,
+) -> SubtitleDecision {
+    let mut reviewed = given.subtitles_of(title.number).unwrap_or_default();
+    let mut stays = given.stays.subtitles_of(title.number);
+    loop {
+        let reviewed_now = (!reviewed.is_empty()).then_some(&reviewed);
+        let facts = SubtitleFacts { reviewed: reviewed_now, ..facts.clone() };
+        let decision = decide_subtitles(title, wanted, &facts, answers, settings);
+        let is_so = |stream: u32, word: &SubtitleOverride| {
+            let kept = decision.kept.iter().find(|track| track.stream == stream);
+            match word {
+                SubtitleOverride::Keep { role } => kept.is_some_and(|track| track.role == *role && !track.commentary),
+                SubtitleOverride::Commentary => kept.is_some_and(|track| track.commentary),
+                SubtitleOverride::Drop => kept.is_none(),
+            }
+        };
+        let lost: Vec<u32> = stays.iter().filter(|(stream, word)| !is_so(**stream, word)).map(|(at, _)| *at).collect();
+        if lost.is_empty() {
+            return decision;
+        }
+        for stream in lost {
+            reviewed.extend(stays.remove(&stream).map(|word| (stream, word)));
+        }
+    }
 }
 
 /// The languages of the work that a title is filed under: from the original language of `record`, the TMDb record that
@@ -1491,7 +1573,8 @@ mod tests {
 
     /// The owner's Resolve collision answering `path` with `action`.
     fn answered(path: &str, action: Collision) -> Overrides {
-        Overrides { collision: vec![CollisionAnswer { path: path.to_string(), action }], ..Overrides::default() }
+        let collision = vec![CollisionAnswer { path: path.to_string(), action, file: None }];
+        Overrides { collision, ..Overrides::default() }
     }
 
     /// Title 0's plain final path under `settings()` with the film's record.

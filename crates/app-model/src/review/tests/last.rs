@@ -449,13 +449,16 @@ fn tracks_that_were_not_judged_are_not_listed() {
     let answered = |name: &'static str| (name, THE_OTHERS.to_string(), true);
     assert_eq!(shown(&twins(&[("audio 2", "drop")]), 0), [answered("Sound"), answered("Subtitles")]);
     assert_eq!(shown(&twins(&[]), 0).len(), 3);
-    // Next on a track is no answer about it, and the engine is not told of one that says what stands.
+    // Next on a track is no answer about it, and the engine is not told of "Keep it as it is.".
     let mut doc = document("tracks");
     doc.titles[0].tracks[1].became = lazymkv_core::review_facts::Became::Other;
     let mut page = Sample::of(doc);
     page.flow.accept(&track(1, "audio 1")).unwrap();
-    let page = page.answered(&track(1, "audio 3"), "keep").answered(&track(1, "audio 6"), "as_it_is");
-    assert_eq!(shown(&page.last(), 0), [by_itself("Sound", true), by_itself("Subtitles", true)]);
+    let page = page.answered(&track(1, "audio 6"), "as_it_is");
+    assert_eq!(shown(&page.clone().last(), 0), [by_itself("Sound", true), by_itself("Subtitles", true)]);
+    // It is told of a word that says what stands, which then stays so (RP-E82).
+    let page = page.answered(&track(1, "audio 3"), "keep");
+    assert_eq!(shown(&page.last(), 0), [answered("Sound"), answered("Subtitles")]);
 }
 
 /// The engine asks no more about a copy that the user wants to use, so the page says what they said of it.

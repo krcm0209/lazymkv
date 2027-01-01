@@ -1954,7 +1954,7 @@ fn a_misspelt_key_is_refused_naming_it() {
     let (h, mut c, id, _) = held_two_subs();
     let before = h.transitions(&id).len();
     assert_eq!(c.err("review_action", json!({"job": id, "action": "approve", "overrides": {"subtitle": []}})),
-               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder)");
+               "overrides: unknown key \"subtitle\" (identity, season, titles, audio, subtitles, collision, folder, stays)");
     assert_unchanged(&h, &id, before);
 }
 
@@ -2171,9 +2171,13 @@ fn refinalise_without_an_answer_is_refused() {
     let empty = json!({"job": id, "action": "refinalise", "overrides": {}, "labels": []});
     assert_eq!(c.err("review_action", empty), refused);
     // Naming a track with the word it stands as asks for nothing either.
-    let (key, _, stream, stands) = kept_subtitle(&h, &id);
+    let (key, title, stream, stands) = kept_subtitle(&h, &id);
     let named = json!({"job": id, "action": "refinalise", "named": {format!("{key} sub {stream}"): stands}});
     assert_eq!(c.err("review_action", named), refused);
+    // Neither does leaving the track as it stands (RP-E82).
+    let stays = json!({"subtitles": [{"title": title, "stream": stream, "action": "keep", "role": stands}]});
+    let left = json!({"job": id, "action": "refinalise", "overrides": {"stays": stays}});
+    assert_eq!(c.err("review_action", left), refused);
     assert_still_filed(&h, &id, &target, &before);
 }
 

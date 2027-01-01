@@ -52,7 +52,7 @@ use lazymkv_core::reconcile::RIP_LOG_NAMES;
 use lazymkv_core::record::{FiledFile, JobRecord, TitleRecord, SESSIONS_FILE_FORMAT};
 use lazymkv_core::recording::files::{FfprobeStreams, FileHeader, Selection};
 use lazymkv_core::recording::header::{file_header, header_in, HEADER, OLD_HEADER};
-use lazymkv_core::remembered::{Collision, Remembered};
+use lazymkv_core::remembered::{Collision, CollisionAnswer, Remembered};
 use lazymkv_core::review::{sorted_unique, Note, Noted, ReviewReason};
 use lazymkv_core::review_doc::{not_copied, FOLDER_ID};
 use lazymkv_core::review_tv::keeps_extras;
@@ -112,6 +112,7 @@ use crate::owner::{action_tag, panic_text, JobContext, Outbox, StepResult, StepR
 use crate::pace::opening_ms;
 use crate::passes::{self, Runs};
 use crate::restart::READ_BACK_LINE;
+use crate::review_build::file_there;
 use crate::review_store::{self, ReviewFile, Reviewed};
 use crate::room::{with_room, RoomDesk};
 use crate::selftest::{below_its_minimum, tool_version, version_args, JudgedTools, MakeMkv, VersionRun};
@@ -5117,8 +5118,9 @@ impl Step<'_> {
     ///
     /// Replace (phase 3 design, part 6.7; Def: P3-T11. Use: P3-T16): for a title whose final path has a `Replace`
     /// answer in the job's review.json, and only then, `replace_existing` moves the file found at exactly that path
-    /// into the job's `replaced` folder just before the rename; a rename that still finds a file is a collision. A
-    /// review.json that cannot be read gives FileFailed { Unknown } with its error, before anything is renamed.
+    /// into the job's `replaced` folder just before the rename; a rename that still finds a file is a collision, and so
+    /// is another file than the one that the answer is for (RP-E83). A review.json that cannot be read gives
+    /// FileFailed { Unknown } with its error, before anything is renamed.
     /// Ruling T32-E22: once a file was moved aside, a rename that fails for any reason but a file at the path puts it
     /// back with `put_back_with` (never replacing) and logs one job.log line, and the step fails as before; a put-back
     /// that fails, and a hold for a file that appeared at the path after the move, end their sentence and job.log line
@@ -5297,11 +5299,12 @@ impl Step<'_> {
                 }
             }
             self.check_cancel()?;
-            let moved = match answers.collision_for(&path.path) {
+            let replaces = answers.collision_answer(&path.path).filter(|answer| answer.action == Collision::Replace);
+            let moved = match replaces {
                 // T33-R7: a replace answer never applies to the job's own file, which `place_with` replaces. A file
                 // that cannot be read is not moved aside either: `place_with` meets the same error and fails the step.
-                Some(Collision::Replace) if matches!(is_own(target, &own), Ok(false)) => {
-                    self.replace_existing(key, &path.root, target, &partial)?
+                Some(answer) if matches!(is_own(target, &own), Ok(false)) => {
+                    self.replace_existing(key, path, target, &partial, answer)?
                 }
                 _ => None,
             };
@@ -6245,12 +6248,12 @@ impl Step<'_> {
     /// `<data>/remembered/<fingerprint>.json`, which a later job of the same disc applies. `remember` of the plan, the
     /// scan the plan was made from, the titles' decisions and the job's copy of the remembered file its plan applied
     /// builds it (T33-R12), `Store::write_remembered` replaces the file, never one of a newer format.
-    /// No answer writes nothing, unless a review of the job asked something or the user named something in it: what
-    /// was asked and left as it stood is decided too (the what-to-keep design, plan 3, KP3-R9). For a job with a group
-    /// of answers a question about tracks counts also when it named none (`ask_about_tracks`). The library folder is
-    /// no decision about the disc: neither its answer nor its ID counts, or is remembered (LF-R12). An Err of either is
-    /// the one job.log line `remember: <error>` and nothing else: the job is filed whether or not the file is written,
-    /// and no event or record edit follows from it.
+    /// No answer writes nothing, nor do tracks that are left as they stand (RP-E82), unless a review of the job asked
+    /// something or the user named something in it: what was asked and left as it stood is decided too (the
+    /// what-to-keep design, plan 3, KP3-R9). For a job with a group of answers a question about tracks counts also when
+    /// it named none (`ask_about_tracks`). The library folder is no decision about the disc: neither its answer nor its
+    /// ID counts, or is remembered (LF-R12). An Err of either is the one job.log line `remember: <error>` and nothing
+    /// else: the job is filed whether or not the file is written, and no event or record edit follows from it.
     fn remember_answers(&self, plan: &Plan, review: &ReviewFile) {
         let has_group = self.job.settings.keep.is_some();
         let about_tracks = |each: &Reviewed| has_group && review_store::ask_about_tracks(&each.reasons);
@@ -6259,7 +6262,7 @@ impl Step<'_> {
             each.asked.iter().any(about_the_disc) || each.named.keys().any(about_the_disc) || about_tracks(each)
         };
         let decided = review.reviews.iter().any(is_decided);
-        if review.overrides.about_the_disc().is_empty() && !decided {
+        if review.overrides.about_the_disc().ask_nothing_new() && !decided {
             return;
         }
         let built = self.remembered_decision(plan, review);
@@ -6409,31 +6412,38 @@ impl Step<'_> {
         Ok(event(Event::FileCollided { reasons }))
     }
 
-    /// Replace (phase 3 design, part 6.7): the file at exactly `target`, the title `key`'s final path under the library
-    /// root `root`, moved by `move_aside` into `<staging root>\<job id>\replaced\`, before the partial file `partial`
-    /// is renamed in. Only a regular file is moved: nothing at `target` (a NotFound on a library share that still
-    /// answers `reach`) moves nothing and makes no folder, and anything else there is left for the rename to meet as a
-    /// collision. The staging share is asked `reach` first, as `file` asks the library's. Every failure is FileFailed
-    /// { Unknown } naming the paths, and leaves the library file and the partial file as they were (`move_aside`'s
-    /// errors). The moved file is never deleted here. Ok is the moved file's path, None when nothing was moved.
-    /// Def: P3-T11. Use: P3-T16.
+    /// Replace (phase 3 design, part 6.7): the file at exactly `target`, the title `key`'s final path `path`, moved by
+    /// `move_aside` into `<staging root>\<job id>\replaced\`, before the partial file `partial` is renamed in. Only a
+    /// regular file is moved: nothing at `target` (a NotFound on a library share that still answers `reach`) moves
+    /// nothing and makes no folder, and anything else there is left for the rename to meet as a collision. Another file
+    /// than the one that `answer` is for (its `file`, RP-E83) is not moved either: the job is held again (`collided`).
+    /// The staging share is asked `reach` first, as `file` asks the library's. Every failure is FileFailed { Unknown }
+    /// naming the paths, and leaves the library file and the partial file as they were (`move_aside`'s errors). The
+    /// moved file is never deleted here. Ok is the moved file's path, None when nothing was moved. Def: P3-T11. Use:
+    /// P3-T16.
     fn replace_existing(
         &self,
         key: &str,
-        root: &str,
+        path: &NamedPath,
         target: &Path,
         partial: &Path,
+        answer: &CollisionAnswer,
     ) -> Result<Option<PathBuf>, StepResult> {
         let failed = |failure| Event::FileFailed { failure };
         let (shown, stays) = (target.display(), partial.display());
         let tail = format!("{shown} was not moved and the partial file {stays} was not renamed");
         match fs::symlink_metadata(target) {
-            Ok(meta) if meta.is_file() => {}
+            Ok(meta) if meta.is_file() => {
+                if answer.file.as_ref().is_some_and(|file| *file != file_there(&meta)) {
+                    let sentence = format!("{} holds another file than the one that was to be replaced", path.path);
+                    return Err(self.collided(key, &path.path, &sentence)?);
+                }
+            }
             Ok(_) => return Ok(None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // A share that stopped answering reports a missing path as NotFound.
-                if let Reach::Unreachable(why) = self.steps.shares.reach(root) {
-                    let head = library_unanswered(root, &why);
+                if let Reach::Unreachable(why) = self.steps.shares.reach(&path.root) {
+                    let head = library_unanswered(&path.root, &why);
                     let message = format!("{key}: {head}; {tail}, and a retry once the share answers files it");
                     return Err(unknown(failed, message));
                 }

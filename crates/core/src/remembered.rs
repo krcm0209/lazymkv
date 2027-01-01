@@ -21,6 +21,7 @@ use crate::folders::{usable, FolderAnswer};
 use crate::keep::{Answers, Cuts, Keep};
 use crate::lang::Wanted;
 use crate::lookup::tmdb::TmdbIdentity;
+use crate::review_doc::FileThere;
 use crate::settings::{same_path, Settings};
 use crate::tracks::audio::{decide_audio, AudioFacts};
 use crate::tracks::subtitle::directors_comments;
@@ -229,6 +230,11 @@ pub struct CollisionAnswer {
     /// shares).
     pub path: String,
     pub action: Collision,
+    /// The file that was shown at the path, which `Replace` is for: another one that has its place by then is not
+    /// moved aside (RP-E83). None, and not written, for the other actions, where the file could not be read, and in the
+    /// answers of an older program. Without it `Replace` is for any file at the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileThere>,
 }
 
 /// The signature of `streams[index]` (position counts earlier streams with the same kind, language, codec and channels).
@@ -556,6 +562,35 @@ pub struct SubtitleTrackOverride {
     pub action: SubtitleOverride,
 }
 
+/// What the user said of tracks that stood so already, such as "Keep it." for one that is kept, in the form of the
+/// answers that would say it (RP-E82). It asks for nothing new, so an entry counts only where all else would make
+/// something else of its track: then the track is decided by it (`decision::decide`). The place of a "keep" is the one
+/// that the track had, and is not read. Use: `Overrides.stays`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Stays {
+    /// One entry per scan title and stream, sorted by both, as in `Overrides`.
+    pub audio: Vec<AudioTrackOverride>,
+    pub subtitles: Vec<SubtitleTrackOverride>,
+}
+
+impl Stays {
+    pub fn is_empty(&self) -> bool {
+        *self == Stays::default()
+    }
+
+    /// The entries of the scan title `title`, by its stream numbers.
+    pub fn audio_of(&self, title: u32) -> BTreeMap<u32, AudioOverride> {
+        let own = self.audio.iter().filter(|entry| entry.title == title);
+        own.map(|entry| (entry.stream, entry.action.clone())).collect()
+    }
+
+    pub fn subtitles_of(&self, title: u32) -> BTreeMap<u32, SubtitleOverride> {
+        let own = self.subtitles.iter().filter(|entry| entry.title == title);
+        own.map(|entry| (entry.stream, entry.action.clone())).collect()
+    }
+}
+
 /// The owner's review decisions on one job (spec 11 Set identity, Assign titles, Override tracks, Resolve collision); each
 /// sets the confidence it covers to 1.00 (8.8). Assign titles and Override tracks are lists of entries keyed by the scan's
 /// title number (and stream number) of this job, sorted by those keys, one entry per key: lists, not integer-keyed maps,
@@ -579,11 +614,16 @@ pub struct Overrides {
     /// Which folder of the library the film or show goes in (LF-R1). None, and not written, until the user says so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<FolderAnswer>,
+    /// The tracks that the user said to leave as they stood. Not written when there are none. A track can have an
+    /// answer of an earlier round too, and then the entry here is the later word (`merged`).
+    #[serde(skip_serializing_if = "Stays::is_empty")]
+    pub stays: Stays,
 }
 
 /// The keys of an answers object, in the order the refusal names them (phase 3 design, part 6.4). Def: P3-T2. Use: P3-T7,
 /// P3-T8.
-pub const OVERRIDE_KEYS: [&str; 7] = ["identity", "season", "titles", "audio", "subtitles", "collision", "folder"];
+pub const OVERRIDE_KEYS: [&str; 8] =
+    ["identity", "season", "titles", "audio", "subtitles", "collision", "folder", "stays"];
 
 /// Reads an answers object arriving as JSON over a pipe: strictly, so a misspelt key is refused naming it rather than
 /// ignored (a key left out is the empty answer), and any other defect is refused with serde's text. Each of these
@@ -639,7 +679,12 @@ impl Overrides {
     /// separators and a trailing separator aside, `settings::same_path`); None when no answer names it.
     /// Spec 7, 11. Def: PR #3 review (F5). Use: T13.
     pub fn collision_for(&self, path: &str) -> Option<Collision> {
-        self.collision.iter().find(|answer| same_path(&answer.path, path)).map(|answer| answer.action)
+        self.collision_answer(path).map(|answer| answer.action)
+    }
+
+    /// The same with the file that it is for. Use: the engine's File step.
+    pub fn collision_answer(&self, path: &str) -> Option<&CollisionAnswer> {
+        self.collision.iter().find(|answer| same_path(&answer.path, path))
     }
 
     /// The answers after a later round: `later`'s identity and season when it has them, and each of its entries replacing the
@@ -649,40 +694,65 @@ impl Overrides {
     /// `default: false`, kept at its order (final review, K-I1). A later identity drops an earlier folder, which was
     /// picked for another film or show, unless the earlier answers name the same identity (LF-R8): without one they
     /// cannot tell which film or show it was picked for. Phase 3 design, part 6.4. Def: P3-T2. Use: P3-T7, P3-T8.
+    ///
+    /// What the user said to leave as it stood is merged in the same way. A later answer to such a track ends it. The
+    /// other way round both are kept, since the answer can say more, such as the place: the later word then counts only
+    /// where the answer does not give it. A later "default" counts the same in both lists (RP-E82).
     pub fn merged(&self, later: &Overrides) -> Overrides {
-        let new_default: BTreeSet<u32> = later
+        // The track of each title that plays first by the later answers. One that says something new counts before one
+        // that stood so.
+        let first: BTreeMap<u32, u32> = later
+            .stays
             .audio
             .iter()
+            .chain(&later.audio)
             .filter(|entry| matches!(entry.action, AudioOverride::Keep { default: true, .. }))
-            .map(|entry| entry.title)
+            .map(|entry| (entry.title, entry.stream))
             .collect();
-        let mut earlier_audio = self.audio.clone();
-        for entry in earlier_audio.iter_mut().filter(|entry| new_default.contains(&entry.title)) {
-            if let AudioOverride::Keep { default, .. } = &mut entry.action {
-                *default = false;
+        let without_first = |entries: &[AudioTrackOverride]| {
+            let mut entries = entries.to_vec();
+            for entry in &mut entries {
+                let is_another = first.get(&entry.title).is_some_and(|stream| *stream != entry.stream);
+                if let AudioOverride::Keep { default, .. } = &mut entry.action {
+                    *default &= !is_another;
+                }
             }
-        }
+            entries
+        };
+        let same_sound = |a: &AudioTrackOverride, b: &AudioTrackOverride| (a.title, a.stream) == (b.title, b.stream);
+        let same_subtitles =
+            |a: &SubtitleTrackOverride, b: &SubtitleTrackOverride| (a.title, a.stream) == (b.title, b.stream);
+        let mut earlier_stays =
+            Stays { audio: without_first(&self.stays.audio), subtitles: self.stays.subtitles.clone() };
+        earlier_stays.audio.retain(|entry| !later.audio.iter().any(|answer| same_sound(answer, entry)));
+        earlier_stays.subtitles.retain(|entry| !later.subtitles.iter().any(|answer| same_subtitles(answer, entry)));
         let same_work = later.identity.is_none() || later.identity == self.identity;
         let earlier_folder = self.folder.as_ref().filter(|_| same_work);
         Overrides {
             identity: later.identity.clone().or_else(|| self.identity.clone()),
             season: later.season.or(self.season),
             titles: merge_entries(&self.titles, &later.titles, |e| e.title, |a, b| a.title == b.title),
-            audio: merge_entries(
-                &earlier_audio,
-                &later.audio,
-                |e| (e.title, e.stream),
-                |a, b| (a.title, a.stream) == (b.title, b.stream),
-            ),
-            subtitles: merge_entries(
-                &self.subtitles,
-                &later.subtitles,
-                |e| (e.title, e.stream),
-                |a, b| (a.title, a.stream) == (b.title, b.stream),
-            ),
+            audio: merge_entries(&without_first(&self.audio), &later.audio, |e| (e.title, e.stream), same_sound),
+            subtitles: merge_entries(&self.subtitles, &later.subtitles, |e| (e.title, e.stream), same_subtitles),
             collision: merge_entries(&self.collision, &later.collision, |e| e.path.clone(), |a, b| same_path(&a.path, &b.path)),
             folder: later.folder.as_ref().or(earlier_folder).cloned(),
+            stays: Stays {
+                audio: merge_entries(&earlier_stays.audio, &later.stays.audio, |e| (e.title, e.stream), same_sound),
+                subtitles: merge_entries(
+                    &earlier_stays.subtitles,
+                    &later.stays.subtitles,
+                    |e| (e.title, e.stream),
+                    same_subtitles,
+                ),
+            },
         }
+    }
+
+    /// Whether the answers ask for nothing new: what the user leaves as it stands changes nothing alone. A filed job is
+    /// not filed again for that (RP-E82). Use: `review_doc::answers_given`, the
+    /// engine's `refinalise` and `remember_answers`.
+    pub fn ask_nothing_new(&self) -> bool {
+        Overrides { stays: Stays::default(), ..self.clone() }.is_empty()
     }
 
     /// The answers without the folder, which says where the film or show goes and nothing about the disc: a `folder`
@@ -729,13 +799,72 @@ mod tests {
     #[test]
     fn an_unknown_key_in_the_answers_is_refused_naming_it() {
         let refused = overrides_from_value(&serde_json::json!({"subtitle": []})).unwrap_err();
-        let keys = "identity, season, titles, audio, subtitles, collision, folder";
+        let keys = "identity, season, titles, audio, subtitles, collision, folder, stays";
         assert_eq!(refused, format!("overrides: unknown key \"subtitle\" ({keys})"));
         assert_eq!(overrides_from_value(&serde_json::json!([1])).unwrap_err(), "overrides: not an object");
         assert_eq!(overrides_from_value(&serde_json::json!({})).unwrap(), Overrides::default());
         assert!(overrides_from_value(&serde_json::json!({"audio": [{"title": 0, "stream": 1, "action": "louder"}]}))
             .unwrap_err()
             .starts_with("overrides: "));
+    }
+
+    /// What stands is written under a key of its own, which is as strict, and only where the user said it.
+    #[test]
+    fn what_the_user_keeps_as_it_stands_reads_and_writes() {
+        let given = serde_json::json!({"stays": {
+            "audio": [{"title": 0, "stream": 1, "action": "keep", "order": 0, "default": true}],
+            "subtitles": [{"title": 0, "stream": 9, "action": "commentary"}],
+        }});
+        let read = overrides_from_value(&given).unwrap();
+        let first = AudioOverride::Keep { order: Some(0), default: true };
+        assert_eq!(read.stays.audio, [AudioTrackOverride { title: 0, stream: 1, action: first }]);
+        let commentary = SubtitleTrackOverride { title: 0, stream: 9, action: SubtitleOverride::Commentary };
+        assert_eq!(read.stays.subtitles, [commentary]);
+        assert!(!read.is_empty() && read.audio.is_empty() && read.subtitles.is_empty());
+        assert_eq!(serde_json::to_value(&read).unwrap()["stays"], given["stays"]);
+        let refused = overrides_from_value(&serde_json::json!({"stays": {"sound": []}})).unwrap_err();
+        assert!(refused.starts_with("overrides: ") && refused.contains("sound"), "{refused}");
+        // Neither is written where the user said nothing of the kind.
+        let action = Collision::Replace;
+        let collision = vec![CollisionAnswer { path: "made up".to_string(), action, file: None }];
+        let written = serde_json::to_string(&Overrides { collision, ..Overrides::default() }).unwrap();
+        assert!(!written.contains("stays") && !written.contains("file"), "{written}");
+    }
+
+    /// An answer to a track ends what the user said before of leaving it as it stood. What is said later is kept beside
+    /// the answer.
+    #[test]
+    fn a_later_word_for_a_track_ends_what_it_was_to_stay_as() {
+        let json = |value| overrides_from_value(&value).unwrap();
+        let track = |stream: u32, action: &str| serde_json::json!({"title": 0, "stream": stream, "action": action});
+        let kept = |stream: u32, first: bool| {
+            serde_json::json!({"title": 0, "stream": stream, "action": "keep", "order": 0, "default": first})
+        };
+        let regular = |stream: u32| {
+            serde_json::json!({"title": 0, "stream": stream, "action": "keep", "role": "regular"})
+        };
+        let stays = |audio, subtitles| json(serde_json::json!({"stays": {"audio": audio, "subtitles": subtitles}}));
+        let says = |audio, subtitles| json(serde_json::json!({"audio": audio, "subtitles": subtitles}));
+        let list = |entries: &[&serde_json::Value]| serde_json::json!(entries);
+        let none = || list(&[]);
+
+        // An answer to a track that was to stay.
+        let earlier = stays(list(&[&kept(1, false), &kept(2, false)]), list(&[&regular(8), &regular(9)]));
+        let later = says(list(&[&track(2, "drop")]), list(&[&track(9, "drop")]));
+        let merged = earlier.merged(&later);
+        assert_eq!(merged.stays, stays(list(&[&kept(1, false)]), list(&[&regular(8)])).stays);
+        assert_eq!((&merged.audio, &merged.subtitles), (&later.audio, &later.subtitles));
+        // A track that is to stay as the sheet has it, after an answer to it. That one can say more, such as the place.
+        let earlier = says(list(&[&kept(1, true), &track(2, "drop")]), list(&[&track(9, "commentary")]));
+        let later = stays(list(&[&kept(1, true), &kept(2, false)]), list(&[&regular(9)]));
+        let merged = earlier.merged(&later);
+        assert_eq!((merged.audio, merged.subtitles, merged.stays), (earlier.audio, earlier.subtitles, later.stays));
+        // One track plays first, by the later word.
+        let earlier = says(list(&[&kept(2, true)]), none());
+        let merged = earlier.merged(&stays(list(&[&kept(1, true)]), none()));
+        assert_eq!(merged.audio, says(list(&[&kept(2, false)]), none()).audio);
+        let merged = stays(list(&[&kept(2, true)]), none()).merged(&stays(list(&[&kept(1, true)]), none()));
+        assert_eq!(merged.stays, stays(list(&[&kept(1, true), &kept(2, false)]), none()).stays);
     }
 
     #[test]
@@ -761,7 +890,7 @@ mod tests {
         let identity = Overrides { identity: Some(film), ..Overrides::default() };
         let ignored = TitleOverrideEntry { title: 0, role: TitleRole::Ignored };
         let titles = Overrides { titles: vec![ignored], ..Overrides::default() };
-        let collision = CollisionAnswer { path: "made up".to_string(), action: Collision::KeepBoth };
+        let collision = CollisionAnswer { path: "made up".to_string(), action: Collision::KeepBoth, file: None };
         let collisions = Overrides { collision: vec![collision], ..Overrides::default() };
         assert!(identity.change_the_plan() && titles.change_the_plan());
         assert!(!collisions.change_the_plan() && !Overrides::default().change_the_plan());
@@ -1355,8 +1484,13 @@ mod tests {
                 SubtitleTrackOverride { title: 0, stream: 5, action: forced.clone() },
                 SubtitleTrackOverride { title: 0, stream: 6, action: SubtitleOverride::Drop },
             ],
-            collision: vec![CollisionAnswer { path: r"\\nas\media\Movies\Film\Film.mkv".to_string(), action: Collision::KeepBoth }],
+            collision: vec![CollisionAnswer {
+                path: r"\\nas\media\Movies\Film\Film.mkv".to_string(),
+                action: Collision::KeepBoth,
+                file: None,
+            }],
             folder: None,
+            stays: Stays::default(),
         };
         let text = json_of(&overrides);
         assert_eq!(
@@ -1388,7 +1522,11 @@ mod tests {
         assert_eq!(overrides.collision_for(r"\\nas\media\Movies\Other\Other.mkv"), None);
         assert!(!overrides.discards());
         let discarded = Overrides {
-            collision: vec![CollisionAnswer { path: "/srv/Film.mkv".to_string(), action: Collision::Discard }],
+            collision: vec![CollisionAnswer {
+                path: "/srv/Film.mkv".to_string(),
+                action: Collision::Discard,
+                file: None,
+            }],
             ..Overrides::default()
         };
         assert!(discarded.discards());

@@ -6,7 +6,8 @@
 //! The decision runs again with the answers, and what it makes of one track can hang on another one: the same track
 //! twice, one track for each language, a simpler copy, what the disc's menu says, subtitles of one kind alone. So
 //! there is no list as soon as an answer can bring back a track that nobody answered, or take one away, by what the
-//! sheet shows (`sound_hangs`, `subtitles_hang`). The rest is left, and there the list can be wrong:
+//! sheet shows (`sound_hangs`, `subtitles_hang`). A track that the user said to leave as it stands is answered: the
+//! decision holds it (RP-E82). The rest is left, and there the list can be wrong:
 //! - that two tracks are the same one, unless one is left out for that. Once the user keeps the one, the other can go;
 //!   its sound is in the file all the same.
 //! - that a copy is one, where the disc, TheDiscDB or the menu gives it a kind of its own. One that has its track's
@@ -23,7 +24,7 @@
 
 use crate::disc::StreamKind;
 use crate::lang::{is_no_language, norm_lang};
-use crate::review_doc::{DocTitle, HeldAs, Item, ItemKind};
+use crate::review_doc::{stands_as, DocTitle, HeldAs, Item, ItemKind};
 use crate::review_facts::{Became, DocTrack, Fact, NoOwnSound};
 use crate::review_flow::{Flow, DEFAULT, KEEP};
 use crate::tracks::audio::AudioDrop;
@@ -109,6 +110,8 @@ struct Judged<'a> {
     goes: Goes,
     /// The user's answer, where it says something else than the decision did.
     said: Option<&'a str>,
+    /// Whether the user's answer is what the decision did, which then stays so.
+    held: bool,
     /// The place among the kept sound tracks that an answer gives, from 0 (`AudioOverride::Keep`).
     pinned: Option<u32>,
     /// Whether the user gave it the first place.
@@ -121,12 +124,17 @@ fn judged<'a>(flow: &'a Flow, title: &DocTitle, track: &'a DocTrack) -> Option<J
     let kind = if track.kind == StreamKind::Audio { ItemKind::Audio } else { ItemKind::Subtitle };
     let item = title.items.iter().find(|item| item.kind == kind && item.stream == Some(track.stream));
     let answer = item.and_then(|item| Some((item, flow.told_of_a_track(title, item)?)));
-    let Some((item, word)) = answer else {
-        return Some(Judged { track, goes: decided(track)?, said: None, pinned: None, chosen_first: false });
+    let as_decided = || {
+        Some(Judged { track, goes: decided(track)?, said: None, held: false, pinned: None, chosen_first: false })
     };
+    let Some((item, word)) = answer else { return as_decided() };
+    let chosen_first = word == DEFAULT;
+    if stands_as(item, word) {
+        return Some(Judged { held: true, chosen_first, ..as_decided()? });
+    }
     let goes = answered(item, word);
     let pinned = (goes == Goes::Sound(None)).then(|| item.order_if_kept.unwrap_or(u32::MAX));
-    Some(Judged { track, goes, said: Some(word), pinned, chosen_first: word == DEFAULT })
+    Some(Judged { track, goes, said: Some(word), held: false, pinned, chosen_first })
 }
 
 fn decided(track: &DocTrack) -> Option<Goes> {
@@ -159,6 +167,11 @@ impl Judged<'_> {
 
     fn is_changed(&self) -> bool {
         self.said.is_some()
+    }
+
+    /// Whether the user said nothing of it, so that an answer to another track can move it.
+    fn is_open(&self) -> bool {
+        !self.is_changed() && !self.held
     }
 
     /// Whether it is the movie's own sound with the answers.
@@ -237,9 +250,8 @@ impl<'a> Sound<'a> {
         self.0.iter().filter(|each| each.is_changed())
     }
 
-    /// The tracks without an answer that says something new.
     fn open(&self) -> impl Iterator<Item = &Judged<'a>> {
-        self.0.iter().filter(|each| !each.is_changed())
+        self.0.iter().filter(|each| each.is_open())
     }
 
     fn find(&self, stream: u32) -> Option<&Judged<'a>> {
@@ -330,7 +342,7 @@ impl<'a> Sound<'a> {
             let [from, copy] = pair else { return false };
             let is_special = matches!(copy.goes, Goes::Sound(Some(kind)) if kind != SoundKind::SimplerCopy);
             let can_be_one = is_special
-                && !copy.is_changed()
+                && copy.is_open()
                 && decided(from.track) == Some(copy.goes)
                 && copied_from(&self.0, copy) == Some(from.stream())
                 && from.track.codec != copy.track.codec;
@@ -389,7 +401,7 @@ fn subtitles_hang(tracks: &[Judged]) -> bool {
         _ => None,
     };
     let seen = all.iter().find_map(left_out);
-    all.iter().filter(|each| !each.is_changed()).any(|each| {
+    all.iter().filter(|each| each.is_open()).any(|each| {
         let others: Vec<&Judged> = all.iter().filter(|other| other.language() == each.language()).collect();
         let hangs = |unwanted: SubtitleRole, wanted: SubtitleRole| {
             let were: Vec<&&Judged> = others.iter().filter(|other| is(decided(other.track), wanted)).collect();

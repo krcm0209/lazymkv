@@ -28,7 +28,7 @@ use crate::plan::{Mode, Plan, PlannedRole, PlannedTitle};
 use crate::record::{JobRecord, TitleRecord};
 use crate::refusal::{Refusal, RefusalCode};
 use crate::remembered::{
-    AudioOverride, AudioTrackOverride, By, Collision, CollisionAnswer, Overrides, SubtitleOverride,
+    AudioOverride, AudioTrackOverride, By, Collision, CollisionAnswer, Overrides, Stays, SubtitleOverride,
     SubtitleTrackOverride, TitleOverrideEntry, TitleRole,
 };
 use crate::review::{sorted_unique, Note, Noted, ReviewReason};
@@ -3120,11 +3120,13 @@ pub(crate) fn standing_role(item: &Item) -> Result<TitleRole, Refusal> {
 /// `IDENTITY_ID` takes `movie <id>`, `tv <id>` or a number of `DocIdentity.candidates` counted from 1 (T34-R11,
 /// T43-R7). On a show's sheet `SEASON_ID` takes `review_tv::season_answer`'s season into `Overrides.season`, and a
 /// title's episode item `review_tv::episode_answer`'s role, read with the answered season, else the sheet's; the
-/// other titles are named by `naming_every_title`. A word equal to the item's `stands` gives nothing, and so does an
-/// episode answer whose role is the one its line stands as, but beside a season answer of another season, where it
-/// is kept so that `review_tv::check_episodes` does not take the title as left out (T43-E62); a later pair for the
-/// same item replaces an earlier one. On a sheet with folders `FOLDER_ID` takes a number of `DocFolder.found`, counted
-/// from 1, or `new` into `Overrides.folder` (`folder_answer`).
+/// other titles are named by `naming_every_title`. A word equal to the item's `stands` changes nothing: a
+/// track is held by it as it stands (`Overrides.stays`, RP-E82; left out for a filed job without another answer), and
+/// for any other item it gives nothing. Nor does an episode answer whose role is the one its line stands as, but
+/// beside a season answer of another season, where it is kept so that `review_tv::check_episodes` does not take the
+/// title as left out (T43-E62); a later pair for the same item replaces an earlier one. On a sheet with folders
+/// `FOLDER_ID` takes a number of `DocFolder.found`, counted from 1, or `new` into `Overrides.folder`
+/// (`folder_answer`).
 /// Err `no item "<id>" on this sheet` (for an extra that the sheet only counts `title <n> is an extra and takes no
 /// answer here`), `"<word>" is not an answer for <id> (<the item's words>)`, or the episode or season answer's refusal.
 /// An answer to an item of a grouped track point's first title is first repeated for the group's other titles
@@ -3139,8 +3141,8 @@ pub fn answers_of(doc: &ReviewDoc, words: &[(String, String)]) -> Result<Answers
 
 /// `answers_of` for `words` of which Enter gave the ones for the IDs in `by_enter`: they are answers as the others are,
 /// but the user named nothing by them (KP3-E1). `Answers.named` leaves out these IDs and the ones that a group's answer
-/// from Enter is repeated for. The overrides, the labels and the refusals are the same. Use: `answers_of`,
-/// `review_flow`.
+/// from Enter is repeated for, and no track is held by them (`Overrides.stays`). The other overrides, the labels and
+/// the refusals are the same. Use: `answers_of`, `review_flow`.
 pub(crate) fn answers_given(
     doc: &ReviewDoc,
     words: &[(String, String)],
@@ -3182,6 +3184,7 @@ pub(crate) fn answers_given(
     // An episode answer with no season of its own is of the answered season, else of the sheet's.
     let read_in = season.or(doc.show.as_ref().and_then(|show| show.season));
     let mut overrides = Overrides { identity, season, folder: library_folder, ..Overrides::default() };
+    let mut stays = Stays::default();
     let mut labels = Vec::new();
     let mut named: BTreeSet<u32> = BTreeSet::new();
     for (title, item) in doc.titles.iter().flat_map(|title| title.items.iter().map(move |item| (title, item))) {
@@ -3189,36 +3192,30 @@ pub(crate) fn answers_given(
         // Enter's word is what stands and nothing more (KP3-E1); a typed one can say more by it (`stands_as`).
         let stands = if of_the_user.contains_key(&item.id) { stands_as(item, word) } else { word == item.stands };
         if item.kind != ItemKind::Episode && stands {
+            // The user's own word for a track holds it as it stands. It corrects no verdict, so it is no label.
+            match item.kind {
+                _ if !of_the_user.contains_key(&item.id) => {}
+                ItemKind::Audio => stays.audio.push(sound_answer(item, word)?),
+                ItemKind::Subtitle => stays.subtitles.push(subtitle_answer(item, word)?),
+                _ => {}
+            }
             continue;
         }
         let label = |kind| ReviewLabel { title: item.title, stream: item.stream.unwrap_or_default(), kind, label: word.to_string() };
         match item.kind {
             ItemKind::Audio => {
-                let order = item.order_if_kept.ok_or_else(|| format!("item {} has no place among the kept tracks", item.id))?;
-                let action = match word {
-                    "default" => AudioOverride::Keep { order: Some(order), default: true },
-                    "keep" => AudioOverride::Keep { order: Some(order), default: false },
-                    "commentary" => {
-                        labels.push(label(LabelKind::Audio));
-                        AudioOverride::Commentary
-                    }
-                    _ => AudioOverride::Drop,
-                };
-                overrides.audio.push(AudioTrackOverride { title: item.title, stream: stream_of(item)?, action });
+                let answer = sound_answer(item, word)?;
+                if answer.action == AudioOverride::Commentary {
+                    labels.push(label(LabelKind::Audio));
+                }
+                overrides.audio.push(answer);
             }
             ItemKind::Subtitle => {
-                let action = match SubtitleRole::ALL.into_iter().find(|role| role.as_str() == word) {
-                    Some(role) => {
-                        labels.push(label(LabelKind::Subtitle));
-                        SubtitleOverride::Keep { role }
-                    }
-                    None if word == "commentary" => {
-                        labels.push(label(LabelKind::Subtitle));
-                        SubtitleOverride::Commentary
-                    }
-                    None => SubtitleOverride::Drop,
-                };
-                overrides.subtitles.push(SubtitleTrackOverride { title: item.title, stream: stream_of(item)?, action });
+                let answer = subtitle_answer(item, word)?;
+                if answer.action != SubtitleOverride::Drop {
+                    labels.push(label(LabelKind::Subtitle));
+                }
+                overrides.subtitles.push(answer);
             }
             ItemKind::Title => {
                 let role = match word {
@@ -3245,7 +3242,8 @@ pub(crate) fn answers_given(
             ItemKind::Collision => {
                 let action = word.parse::<Collision>()?;
                 let path = item.path.clone().ok_or_else(|| format!("item {} names no path", item.id))?;
-                overrides.collision.push(CollisionAnswer { path, action });
+                let file = item.file.filter(|_| action == Collision::Replace);
+                overrides.collision.push(CollisionAnswer { path, action, file });
             }
         }
     }
@@ -3256,11 +3254,40 @@ pub(crate) fn answers_given(
             overrides.titles.push(TitleOverrideEntry { title: item.title, role: standing_role(item)? });
         }
     }
+    if doc.held != HeldAs::Filed || !overrides.ask_nothing_new() {
+        overrides.stays = stays;
+    }
     overrides.titles.sort_by_key(|entry| entry.title);
-    overrides.audio.sort_by_key(|entry| (entry.title, entry.stream));
-    overrides.subtitles.sort_by_key(|entry| (entry.title, entry.stream));
+    for sound in [&mut overrides.audio, &mut overrides.stays.audio] {
+        sound.sort_by_key(|entry| (entry.title, entry.stream));
+    }
+    for subtitles in [&mut overrides.subtitles, &mut overrides.stays.subtitles] {
+        subtitles.sort_by_key(|entry| (entry.title, entry.stream));
+    }
     overrides.collision.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Answers { overrides, labels, named: of_the_user })
+}
+
+/// What `word` answers for a sound track. A "keep" and a "default" keep it at its `order_if_kept`.
+fn sound_answer(item: &Item, word: &str) -> Result<AudioTrackOverride, Refusal> {
+    let order = item.order_if_kept.ok_or_else(|| format!("item {} has no place among the kept tracks", item.id))?;
+    let action = match word {
+        "default" => AudioOverride::Keep { order: Some(order), default: true },
+        "keep" => AudioOverride::Keep { order: Some(order), default: false },
+        "commentary" => AudioOverride::Commentary,
+        _ => AudioOverride::Drop,
+    };
+    Ok(AudioTrackOverride { title: item.title, stream: stream_of(item)?, action })
+}
+
+/// The same for a subtitle track.
+fn subtitle_answer(item: &Item, word: &str) -> Result<SubtitleTrackOverride, Refusal> {
+    let action = match SubtitleRole::ALL.into_iter().find(|role| role.as_str() == word) {
+        Some(role) => SubtitleOverride::Keep { role },
+        None if word == "commentary" => SubtitleOverride::Commentary,
+        None => SubtitleOverride::Drop,
+    };
+    Ok(SubtitleTrackOverride { title: item.title, stream: stream_of(item)?, action })
 }
 
 /// What `word` answers for the folder: `new`, or the place of a folder in the list, from 1. None when it is what stands
@@ -3515,7 +3542,8 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
     let mut once = |id: &str| if named.insert(id.to_string()) { Ok(()) } else { Err(named_twice(id)) };
     // The `default` answer of each title so far: a second one for the same title is refused (final review, K-I1).
     let mut defaults: BTreeMap<u32, String> = BTreeMap::new();
-    for entry in &overrides.audio {
+    let said = overrides.audio.iter().map(|entry| (entry, true));
+    for (entry, is_new) in said.chain(overrides.stays.audio.iter().map(|entry| (entry, false))) {
         let word = match entry.action {
             AudioOverride::Keep { default: true, .. } => "default",
             AudioOverride::Keep { default: false, .. } => "keep",
@@ -3525,7 +3553,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
         let id = track_id(doc, entry.title, "audio", entry.stream);
         offered(doc, &id, word)?;
         once(&id)?;
-        if word == "default" {
+        if word == "default" && is_new {
             if let Some(first) = defaults.insert(entry.title, id.clone()) {
                 let message =
                     format!("the answers make both {first} and {id} the default; a title has one default track");
@@ -3533,7 +3561,7 @@ pub fn check_after(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) 
             }
         }
     }
-    for entry in &overrides.subtitles {
+    for entry in overrides.subtitles.iter().chain(&overrides.stays.subtitles) {
         let word = match entry.action {
             SubtitleOverride::Keep { role } => role.as_str(),
             SubtitleOverride::Commentary => "commentary",
@@ -3577,10 +3605,12 @@ fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> R
         false => overrides.clone(),
     };
     let named = earlier.merged(&named);
+    // What the user leaves as it stood is the later word for its track (`Overrides::merged`), so it is found first.
+    let sound: Vec<AudioTrackOverride> = named.stays.audio.iter().chain(&named.audio).cloned().collect();
     for title in &doc.titles {
         let as_it_is_filed =
             doc.held == HeldAs::Filed && sound_with(title, &named.audio).all(|(_, answer)| answer.is_none());
-        if as_it_is_filed || !is_wanted(title, &named.titles) || !without_own_sound(title, &named.audio) {
+        if as_it_is_filed || !is_wanted(title, &named.titles) || !without_own_sound(title, &sound) {
             continue;
         }
         let special = |(item, answer): (&Item, Option<&AudioOverride>)| match answer {
@@ -3588,7 +3618,7 @@ fn check_sound(doc: &ReviewDoc, earlier: &Overrides, overrides: &Overrides) -> R
             None => item.stands != "drop" && item.special,
         };
         let others = doc.titles.iter().any(|other| other.key != title.key && is_wanted(other, &named.titles));
-        let mut refusal = match sound_with(title, &named.audio).any(special) {
+        let mut refusal = match sound_with(title, &sound).any(special) {
             true => only_special_sound(&title.key),
             false => no_sound(&title.key, others),
         };
@@ -3642,10 +3672,12 @@ fn is_wanted(title: &DocTitle, entries: &[TitleOverrideEntry]) -> bool {
 /// collision answer (sentence 15), then no title answer (sentence 11). The first is about the first track answered; a
 /// collision answer names a path, which has no item here.
 fn copy_refusals(doc: &ReviewDoc, overrides: &Overrides) -> Result<(), Refusal> {
-    let tracks = !overrides.audio.is_empty() || !overrides.subtitles.is_empty() || !overrides.collision.is_empty();
-    if tracks {
-        let sound = overrides.audio.first().map(|entry| track_id(doc, entry.title, "audio", entry.stream));
-        let subtitle = || overrides.subtitles.first().map(|entry| track_id(doc, entry.title, "sub", entry.stream));
+    let stays = &overrides.stays;
+    let sound = overrides.audio.iter().chain(&stays.audio).next();
+    let subtitle = overrides.subtitles.iter().chain(&stays.subtitles).next();
+    if sound.is_some() || subtitle.is_some() || !overrides.collision.is_empty() {
+        let sound = sound.map(|entry| track_id(doc, entry.title, "audio", entry.stream));
+        let subtitle = || subtitle.map(|entry| track_id(doc, entry.title, "sub", entry.stream));
         return Err(Refusal { about: sound.or_else(subtitle), ..tracks_after_copy(&doc.job) });
     }
     if overrides.titles.is_empty() {
@@ -4720,7 +4752,7 @@ pub(crate) mod tests {
             ..Overrides::default()
         };
         let at_path = |times: usize| Overrides {
-            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }; times],
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }; times],
             ..Overrides::default()
         };
         let named = |kind: TmdbKind| {
@@ -5328,7 +5360,7 @@ pub(crate) mod tests {
                 let decision = decide_it(0, None);
                 let plain = decision.path.clone().unwrap().path;
                 let overrides = Overrides {
-                    collision: vec![CollisionAnswer { path: plain.clone(), action: Collision::KeepBoth }],
+                    collision: vec![CollisionAnswer { path: plain.clone(), action: Collision::KeepBoth, file: None }],
                     ..Overrides::default()
                 };
                 let with = |decision: FileDecision| {
@@ -5597,7 +5629,7 @@ pub(crate) mod tests {
         assert!(!question(collision).contains(" r "), "{}", question(collision));
         assert_eq!(letter_word(collision, "r"), None);
         let replace = Overrides {
-            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace }],
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace, file: None }],
             ..Overrides::default()
         };
         assert_eq!(
@@ -5605,7 +5637,7 @@ pub(crate) mod tests {
             Err("\"replace\" is not an answer for t00-00801 collision (keep_both)".to_string())
         );
         let keep_both = Overrides {
-            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }],
             ..Overrides::default()
         };
         assert_eq!(check(&doc, &keep_both), Ok(()));
@@ -5730,7 +5762,7 @@ pub(crate) mod tests {
         let disc = film_disc();
         let doc = nothing_at_the_path(&disc, &BTreeMap::new(), &only_the_final_path());
         let keep_both = Overrides {
-            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }],
             ..Overrides::default()
         };
         assert_eq!(check(&doc, &keep_both), Err(format!("no collision with \"{FINAL}\" on this sheet")));
@@ -5931,11 +5963,17 @@ pub(crate) mod tests {
                 ReviewLabel { title: SCAN_TITLE, stream: 33, kind: LabelKind::Subtitle, label: "commentary".to_string() },
             ]
         );
-        // The word that stands changes nothing and is named all the same.
+        // The word that stands asks for nothing new and corrects no verdict. It says that the track stays so.
         let stands = words(&[("t00-00801 sub 9", "regular")]);
-        let only_named =
-            Answers { overrides: Overrides::default(), labels: vec![], named: stands.iter().cloned().collect() };
-        assert_eq!(answers_of(&doc, &stands).unwrap(), only_named);
+        let action = SubtitleOverride::Keep { role: SubtitleRole::Regular };
+        let subtitles = vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 9, action }];
+        let overrides = Overrides { stays: Stays { audio: vec![], subtitles }, ..Overrides::default() };
+        let as_it_stands = Answers { overrides, labels: vec![], named: stands.iter().cloned().collect() };
+        assert_eq!(answers_of(&doc, &stands).unwrap(), as_it_stands);
+        assert_eq!(check(&doc, &as_it_stands.overrides), Ok(()));
+        // Enter only passes it.
+        let by_enter = BTreeSet::from(["t00-00801 sub 9".to_string()]);
+        assert_eq!(answers_given(&doc, &stands, &by_enter).unwrap().overrides, Overrides::default());
         // A drop says what the owner wants, not what the track is: no label.
         let dropped = answers_of(&doc, &words(&[("t00-00801 sub 9", "drop")])).unwrap();
         assert!(dropped.labels.is_empty());
@@ -5963,11 +6001,80 @@ pub(crate) mod tests {
         decided(&mut colliding).reviews = vec![ReviewReason::PathCollision];
         let collided = sheet(&colliding, &disc, false);
         let both = answers_of(&collided, &words(&[("t00-00801 collision", "keep_both")])).unwrap();
-        assert_eq!(both.overrides.collision, vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }]);
+        let action = Collision::KeepBoth;
+        assert_eq!(both.overrides.collision, vec![CollisionAnswer { path: FINAL.to_string(), action, file: None }]);
         assert!(both.labels.is_empty());
         assert_eq!(check(&collided, &both.overrides), Ok(()));
         assert_eq!(check(&doc, &answers.overrides), Ok(()));
         assert_eq!(check(&all, &audio.overrides), Ok(()));
+    }
+
+    /// A filed job is filed again only for something new. What stays is said beside it, and gives nothing alone.
+    #[test]
+    fn what_stays_is_no_reason_to_file_again() {
+        let disc = film_disc();
+        let mut filed = record(&disc);
+        (filed.state, filed.filed_unix) = (State::Filed, Some(1_800_001_000));
+        decided(&mut filed).reviews = vec![];
+        let doc = sheet(&filed, &disc, true);
+        let stays = [("t00-00801 audio 1", "default"), ("t00-00801 sub 9", "regular")];
+        let alone = answers_of(&doc, &words(&stays)).unwrap();
+        assert_eq!((alone.overrides, alone.named.len()), (Overrides::default(), 2));
+        let given = [&stays[..], &[("t00-00801 audio 8", "drop")]].concat();
+        let beside = answers_of(&doc, &words(&given)).unwrap().overrides;
+        let action = AudioOverride::Keep { order: Some(0), default: true };
+        assert_eq!(beside.stays.audio, [AudioTrackOverride { title: SCAN_TITLE, stream: 1, action }]);
+        assert_eq!((beside.audio.len(), beside.stays.subtitles.len()), (1, 1));
+        assert_eq!(check(&doc, &beside), Ok(()));
+    }
+
+    /// The entries of what stays are checked as the answers are, but that two of a title may have the first place: the
+    /// one that is new has it.
+    #[test]
+    fn what_stays_is_checked_as_an_answer_is() {
+        let disc = film_disc();
+        let doc = doc_of_all(&disc);
+        let first = |stream| AudioTrackOverride {
+            title: SCAN_TITLE,
+            stream,
+            action: AudioOverride::Keep { order: Some(0), default: true },
+        };
+        let sound = |audio| Overrides { stays: Stays { audio, subtitles: vec![] }, ..Overrides::default() };
+        let subtitles = |entries: Vec<(u32, SubtitleOverride)>| {
+            let entry = |(stream, action)| SubtitleTrackOverride { title: SCAN_TITLE, stream, action };
+            let subtitles = entries.into_iter().map(entry).collect();
+            Overrides { stays: Stays { audio: vec![], subtitles }, ..Overrides::default() }
+        };
+        assert_eq!(check(&doc, &Overrides { audio: vec![first(8)], ..sound(vec![first(1)]) }), Ok(()));
+        let twice = Err("the answers name t00-00801 audio 1 twice".to_string());
+        assert_eq!(check(&doc, &sound(vec![first(1), first(1)])), twice);
+        assert_eq!(check(&doc, &Overrides { audio: vec![first(1)], ..sound(vec![first(1)]) }), twice);
+        let elsewhere = AudioTrackOverride { title: 7, ..first(1) };
+        assert_eq!(check(&doc, &sound(vec![elsewhere])), Err("no item \"title 7 audio 1\" on this sheet".to_string()));
+        let further = SubtitleOverride::Keep { role: SubtitleRole::Further };
+        assert!(check(&doc, &subtitles(vec![(9, further)])).unwrap_err().contains("is not an answer for"));
+        // After a copy of the whole disc no track is known yet.
+        let mut copied = doc;
+        copied.held = HeldAs::AfterCopy;
+        let refused = super::check(&copied, &sound(vec![first(1)])).unwrap_err();
+        let about = refused.about.as_deref();
+        assert_eq!((refused.code, about), (Some(RefusalCode::TracksLater), Some("t00-00801 audio 1")));
+    }
+
+    /// "Replace" is for the file that was shown (RP-E83). The other answer moves none, so it names none.
+    #[test]
+    fn replace_names_the_file_that_was_shown() {
+        let disc = film_disc();
+        let mut colliding = record(&disc);
+        decided(&mut colliding).reviews = vec![ReviewReason::PathCollision];
+        let mut doc = sheet(&colliding, &disc, false);
+        let id = "t00-00801 collision";
+        let given = |doc: &ReviewDoc, word| answers_of(doc, &words(&[(id, word)])).unwrap().overrides.collision;
+        assert_eq!(given(&doc, "replace")[0].file, None);
+        let file = Some(FileThere { bytes: 5, modified_unix: 6 });
+        doc.titles.iter_mut().flat_map(|title| &mut title.items).find(|item| item.id == id).unwrap().file = file;
+        assert_eq!(given(&doc, "replace")[0].file, file);
+        assert_eq!(given(&doc, "keep_both")[0].file, None);
     }
 
     const ELEVEN: &str = "t00-00801 sub 11";
@@ -6041,10 +6148,17 @@ pub(crate) mod tests {
     fn the_word_commentary_is_an_answer_for_a_special_track_not_called_so() {
         const LETTERS: &str = "track 11 is:  r regular   s SDH   f forced   c commentary (dropped)   d drop";
         let eng = Some("eng");
-        let only_named = |word: &str| Answers {
-            overrides: Overrides::default(),
-            labels: vec![],
-            named: words(&[(ELEVEN, word)]).into_iter().collect(),
+        let as_it_stands = |word: &str| {
+            let action = match SubtitleRole::ALL.into_iter().find(|role| role.as_str() == word) {
+                Some(role) => SubtitleOverride::Keep { role },
+                None => SubtitleOverride::Commentary,
+            };
+            let subtitles = vec![SubtitleTrackOverride { title: SCAN_TITLE, stream: 11, action }];
+            Answers {
+                overrides: Overrides { stays: Stays { audio: vec![], subtitles }, ..Overrides::default() },
+                labels: vec![],
+                named: words(&[(ELEVEN, word)]).into_iter().collect(),
+            }
         };
         for (role, commentary, stands, own_letter) in [
             (SubtitleRole::Special, true, "commentary", None),
@@ -6062,11 +6176,11 @@ pub(crate) mod tests {
                 None => format!("{LETTERS}     [Enter = c]"),
             };
             assert_eq!(question(eleven), asked);
-            // The word that stands is no answer.
-            assert_eq!(answers_of(&doc, &words(&[(ELEVEN, stands)])).unwrap(), only_named(stands));
+            // The word that stands asks for nothing new.
+            assert_eq!(answers_of(&doc, &words(&[(ELEVEN, stands)])).unwrap(), as_it_stands(stands));
             let said = answers_of(&doc, &words(&[(ELEVEN, "commentary")])).unwrap();
             if commentary {
-                assert_eq!(said, only_named("commentary"));
+                assert_eq!(said, as_it_stands("commentary"));
                 continue;
             }
             assert_eq!(
@@ -6111,7 +6225,11 @@ pub(crate) mod tests {
         };
         assert_eq!(check(&doc, &eleven), Err("no item \"t00-00801 sub 11\" on this sheet".to_string()));
         let elsewhere = Overrides {
-            collision: vec![CollisionAnswer { path: "M:/Movies/G (2001)/G (2001).mkv".to_string(), action: Collision::Replace }],
+            collision: vec![CollisionAnswer {
+                path: "M:/Movies/G (2001)/G (2001).mkv".to_string(),
+                action: Collision::Replace,
+                file: None,
+            }],
             ..Overrides::default()
         };
         assert!(check(&doc, &elsewhere).is_err());
@@ -6119,7 +6237,7 @@ pub(crate) mod tests {
             Overrides { audio: vec![AudioTrackOverride { title: 7, stream: 1, action: AudioOverride::Drop }], ..Overrides::default() };
         assert_eq!(check(&doc, &other_title), Err("no item \"title 7 audio 1\" on this sheet".to_string()));
         let discard = Overrides {
-            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Discard }],
+            collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Discard, file: None }],
             ..Overrides::default()
         };
         let mut colliding = record(&disc);
@@ -6271,7 +6389,8 @@ pub(crate) mod tests {
         let given = [("t00-00801 audio 8", "keep")];
         assert_eq!(item(&all, given[0].0).stands, "keep");
         let answers = answers_of(&all, &words(&given)).unwrap();
-        assert_eq!(answers, Answers { overrides: Overrides::default(), labels: vec![], named: named(&given) });
+        assert!(answers.overrides.ask_nothing_new() && answers.labels.is_empty());
+        assert_eq!(answers.named, named(&given));
         // A word that changes something, the identity, and the later of two words for one item.
         let given = [(IDENTITY_ID, "movie 2"), ("t00-00801 sub 9", "sdh"), ("t00-00801 sub 9", "drop")];
         let answers = answers_of(&all, &words(&given)).unwrap();
@@ -6328,8 +6447,8 @@ pub(crate) mod tests {
         let collided = sheet(&colliding, &disc, false);
         let twice = Overrides {
             collision: vec![
-                CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth },
-                CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace },
+                CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None },
+                CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace, file: None },
             ],
             ..Overrides::default()
         };
@@ -9143,7 +9262,7 @@ Files as: M:/Movies/F (2000)/F (2000) - 2160p.mkv
         assert_eq!(check(&doc, &audio_only), Err(tracks.to_string()));
         let subtitles = vec![SubtitleTrackOverride { title: SECOND, stream: 9, action: SubtitleOverride::Drop }];
         assert_eq!(check(&doc, &Overrides { subtitles, ..Overrides::default() }), Err(tracks.to_string()));
-        let collision = vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }];
+        let collision = vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }];
         assert_eq!(check(&doc, &Overrides { collision, ..Overrides::default() }), Err(tracks.to_string()));
         // One title named is enough: the others need no role on this sheet.
         assert_eq!(check(&doc, &roles(vec![entry(SECOND, TitleRole::Feature)])), Ok(()));

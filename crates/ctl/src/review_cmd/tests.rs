@@ -4,8 +4,8 @@ use lazymkv_core::folders::{FolderAnswer, FoundFolder};
 use lazymkv_core::ipc::{error_line, reply_error, reply_ok};
 use lazymkv_core::refusal::{Refusal, RefusalCode};
 use lazymkv_core::remembered::{
-    overrides_from_value, AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, SubtitleOverride,
-    SubtitleTrackOverride,
+    overrides_from_value, AudioOverride, AudioTrackOverride, Collision, CollisionAnswer, Overrides, Stays,
+    SubtitleOverride, SubtitleTrackOverride,
 };
 use lazymkv_core::review_doc::{
     self, BuiltFor, DocFolder, DocIdentity, DocTitle, Evidence, FirstEpisode, HeldAs, IdentityCandidate, Item,
@@ -318,11 +318,18 @@ fn named_in(request: &Value) -> Vec<(String, String)> {
     named.into_iter().collect()
 }
 
-/// `request` without what the user named: the guided questions and the printed line give the same answers, but Enter
-/// names nothing, and every word of the line is typed (KP3-E1).
+/// `request` without what the user named and what they leave as it stands: the guided questions and the printed line
+/// give the same answers, but Enter names and holds nothing, and every word of the line is typed (KP3-E1, RP-E82).
 fn but_for_named(request: &Value) -> Value {
     let mut request = request.clone();
-    request["payload"].as_object_mut().unwrap().remove("named");
+    let payload = request["payload"].as_object_mut().unwrap();
+    payload.remove("named");
+    if let Some(Value::Object(mut overrides)) = payload.remove("overrides") {
+        overrides.remove("stays");
+        if Value::Object(overrides.clone()) != serde_json::to_value(Overrides::default()).unwrap() {
+            payload.insert("overrides".to_string(), Value::Object(overrides));
+        }
+    }
     request
 }
 
@@ -401,7 +408,8 @@ fn enter_keeps_every_item_and_yes_approves_unchanged() {
 }
 
 /// KP3-R9: a typed word is the user's answer also when it is what stands, and is sent as `named`; Enter names nothing.
-/// Nothing more is printed for it.
+/// One for a track is sent as an answer too, which holds it as it stands (RP-E82), so it is in the line that gives the
+/// answers again. It changes nothing, so it is not listed.
 #[test]
 fn a_typed_word_that_stands_is_sent_as_named() {
     let named = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -419,11 +427,17 @@ fn a_typed_word_that_stands_is_sent_as_named() {
     assert_eq!(entered["payload"], json!({"job": JOB, "action": "approve"}));
     let (typed, out) = sent(&doc, &guided, "k\n\ny\n");
     let keeps = json!({"t00-00801 audio 1": "keep"});
-    assert_eq!(typed["payload"], json!({"job": JOB, "action": "approve", "named": keeps}));
-    assert_eq!(out, printed);
+    let action = AudioOverride::Keep { order: Some(0), default: false };
+    let audio = vec![AudioTrackOverride { title: 2, stream: 1, action }];
+    let holds = Overrides { stays: Stays { audio, subtitles: vec![] }, ..Overrides::default() };
+    let approval = json!({"job": JOB, "action": "approve", "overrides": holds, "named": keeps});
+    assert_eq!(typed["payload"], approval);
+    let again = format!("lazymkvctl review {JOB} --answer \"{KEY} audio 1=keep\" --yes\n");
+    assert_eq!(out, printed.replace(&format!("lazymkvctl review {JOB} --yes\n"), &again));
+    assert!(out.contains(&again), "{out}");
     // The same with `--answer`, and beside an answer that changes a track.
     let (typed, _) = sent(&doc, &["review", JOB, "--answer", "audio 1=keep", "--yes"], "");
-    assert_eq!(typed["payload"], json!({"job": JOB, "action": "approve", "named": keeps}));
+    assert_eq!(typed["payload"], approval);
     let (typed, _) = sent(&doc, &guided, "k\nd\ny\n");
     assert_eq!(answers_in(&typed).0.audio.len(), 1);
     assert_eq!(named_in(&typed), named(&[("t00-00801 audio 1", "keep"), ("t00-00801 audio 8", "drop")]));
@@ -615,7 +629,7 @@ fn replace_asks_for_the_word_replace() {
         review(&["review", JOB], &doc, vec![Say::Ok(Value::Null)], "r\nreplace\ny\n", true);
     assert_eq!((code, err.as_str()), (0, ""));
     let replaced = Overrides {
-        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace }],
+        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::Replace, file: None }],
         ..Overrides::default()
     };
     assert_eq!(answers_in(&requests[1]), (replaced, vec![]));
@@ -627,7 +641,7 @@ fn replace_asks_for_the_word_replace() {
     let question = review_doc::question(&doc.titles[0].items[0]);
     assert_eq!(out.matches(&question).count(), 2, "{out}");
     let kept = Overrides {
-        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }],
         ..Overrides::default()
     };
     assert_eq!(answers_in(&requests[1]), (kept, vec![]));
@@ -646,7 +660,7 @@ fn a_collision_that_offers_only_keep_both_refuses_the_letter_r() {
     assert_eq!(out.matches("That is not one of the choices.").count(), 1, "{out}");
     assert!(!out.contains("Type replace to go on"), "{out}");
     let kept = Overrides {
-        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth }],
+        collision: vec![CollisionAnswer { path: FINAL.to_string(), action: Collision::KeepBoth, file: None }],
         ..Overrides::default()
     };
     assert_eq!(answers_in(&requests[1]), (kept, vec![]));
@@ -3112,6 +3126,9 @@ fn the_letter_e_asks_each_title() {
     let heading = "To give these answers again without the questions:\n";
     let line = out.split(heading).nth(1).and_then(|rest| rest.lines().next()).unwrap_or_else(|| panic!("{out}"));
     assert!(line.contains("--answer \"t01-00802 sub 4=regular\""), "{line}");
+    // On the line a word holds its track, which Enter does not. So Enter's word is on it only where the first title's
+    // answer would else be repeated (RP-E82).
+    assert!(!line.contains("sub 5"), "{line}");
     let words = shell_words(line);
     let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let (code, _, err, requests) = review(&argv, &doc, vec![Say::Ok(Value::Null)], "", false);
@@ -4210,6 +4227,26 @@ fn a_groups_answer_after_a_first_episode_is_printed_for_every_title() {
     assert_eq!((code, err.as_str()), (0, ""), "{again}");
     // The guided run asked one sheet more, so the two requests differ in their IDs alone.
     assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
+}
+
+/// The same after `e`: the line's sheet starts the group with a title that is the last one here. So its answer would be
+/// repeated onto the titles that were passed with Enter, and the line gives those their word too (RP-E82).
+#[test]
+fn one_titles_answer_after_a_first_episode_does_not_reach_the_others_on_the_line() {
+    let asks = grouped(later_disc_doc(), [2, 1, 0]);
+    let given = grouped(given_first_doc(9), [0, 1, 2]);
+    let then = vec![Say::Ok(value_of(&given)), Say::Ok(Value::Null)];
+    let stdin = "\n\n9\n\n\n\ne\n\n\n\n\nd\n\ny\n";
+    let (code, out, err, guided) = review(&["review", JOB], &asks, then, stdin, true);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(subtitles_in(&guided[2]), vec![(1, 4, SubtitleOverride::Drop)]);
+    let line = printed_line(&out);
+    let words = shell_words(&line);
+    let argv: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let (code, again, err, requests) = review(&argv, &asks, vec![Say::Ok(Value::Null)], "", false);
+    assert_eq!((code, err.as_str()), (0, ""), "{again}");
+    assert_eq!(but_for_named(&requests[1])["payload"], but_for_named(&guided[2])["payload"], "{line}");
+    assert!(!line.contains("sub 5"), "{line}");
 }
 
 /// An episodes point that takes no answers is asked no first episode.

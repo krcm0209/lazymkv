@@ -450,7 +450,7 @@ fn control_and_hiding_characters_of_a_name_are_not_printed() {
         assert!(line.starts_with(&format!("the file at {shown}:")), "{line:?}");
     }
     let given = answers_of(&doc, &words(&[(&item.id, "replace")])).unwrap().overrides;
-    let exact = CollisionAnswer { path: path.path.clone(), action: Collision::Replace };
+    let exact = CollisionAnswer { path: path.path.clone(), action: Collision::Replace, file: None };
     assert_eq!((given.collision.as_slice(), doc.titles[0].final_path.as_ref()), (&[exact][..], Some(&path.path)));
     // The refusal of an answer for it too.
     let elsewhere = doc_of(&filed_job(&disc), &disc, None);

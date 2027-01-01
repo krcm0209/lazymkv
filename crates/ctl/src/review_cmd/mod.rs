@@ -406,6 +406,7 @@ impl Session<'_> {
     ///
     /// - a show's line, always, since one that is named names them all (T43-R11);
     /// - a title with a proposal, whose word is an answer also when it equals what stands (T44-R7);
+    /// - a word that was typed for a track, which holds it as it stands (RP-E82): it is in the line, but not listed;
     /// - each track of a group that was asked title by title, or the line would repeat the first one's (T43-E27).
     ///
     /// The answer of a group that was asked as one is said for its first title alone, which `review_tv::expand_groups`
@@ -432,7 +433,7 @@ impl Session<'_> {
             let of_a_group = groups.iter().find(|(_, _, own)| own == id);
             match (item.kind, of_a_group) {
                 (ItemKind::Episode, _) | (_, Some((false, _, _))) => true,
-                (_, _) if stands(item, given) => is_proposal(item),
+                (_, _) if stands(item, given) && !holds(item, given) => is_proposal(item),
                 (_, Some((true, first, _))) => first == id || with_a_first || !is_sent(first),
                 (_, None) => true,
             }
@@ -443,22 +444,41 @@ impl Session<'_> {
         said
     }
 
-    /// `said` for the line that gives the answers again, where every word counts as typed. A word from Enter that would
-    /// be an answer there (`review_doc::stands_as`) is left out. None when that leaves a track of a group without its
-    /// word and the group's first title has one, which would then be repeated onto the track
-    /// (`review_tv::expand_groups`).
+    /// `said` for the line that gives the answers again, where every word counts as typed and so holds its track
+    /// (`holds`), as Enter does not. So a track's word from Enter is left out, but where the group's first title has a
+    /// typed one, which would then be repeated onto the track (`review_tv::expand_groups`). On a sheet built with a
+    /// first episode any title of the group can be the first one of the line's sheet (`said`). None when such a word
+    /// would be an answer on the line (`review_doc::stands_as`).
     fn as_typed(&self, said: Vec<(String, Given)>) -> Option<Vec<(String, String)>> {
-        let says_more = |(id, given): &(String, Given)| {
-            self.item(id).is_some_and(|item| stands(item, given) && !review_doc::stands_as(item, &given.word))
-        };
-        let (left_out, kept): (Vec<_>, Vec<_>) = said.into_iter().partition(says_more);
         let doc = self.flow.doc();
         let groups = doc.points.iter().flat_map(|point| point.group.iter().map(move |key| (point, key)));
-        let has = |said: &[(String, Given)], id: &str| said.iter().any(|(each, _)| each == id);
-        let repeated = groups
-            .flat_map(|(point, key)| review_tv::group_items(doc, point, key))
-            .any(|(first, id)| has(&left_out, &id) && has(&kept, &first));
-        (!repeated).then(|| kept.into_iter().map(|(id, given)| (id, given.word)).collect())
+        let of_groups: Vec<(String, String)> =
+            groups.flat_map(|(point, key)| review_tv::group_items(doc, point, key)).collect();
+        let by_enter = |(id, given): &(String, Given)| {
+            given.by == By::Proposal && self.item(id).is_some_and(|item| is_track(item) && stands(item, given))
+        };
+        let is_typed = |id: &str| said.iter().any(|each| each.0 == id && !by_enter(each));
+        let with_a_first = doc.show.as_ref().is_some_and(|show| show.first == Some(FirstEpisode::Given));
+        let is_needed = |id: &str| {
+            let firsts: Vec<&String> = of_groups.iter().filter(|(_, own)| own == id).map(|(first, _)| first).collect();
+            of_groups.iter().any(|(first, own)| {
+                firsts.contains(&first) && (own == first || with_a_first) && is_typed(own)
+            })
+        };
+        let mut words = Vec::new();
+        for each in &said {
+            let (id, given) = each;
+            if by_enter(each) {
+                if !is_needed(id) {
+                    continue;
+                }
+                if !self.item(id).is_some_and(|item| review_doc::stands_as(item, &given.word)) {
+                    return None;
+                }
+            }
+            words.push((id.clone(), given.word.clone()));
+        }
+        Some(words)
     }
 
     /// The sheet of `fetch_sheet`. Err is the exit code, after the failure was printed.
@@ -545,6 +565,15 @@ fn stands(item: &Item, given: &Given) -> bool {
         By::Proposal => given.word == item.stands,
         By::User => review_doc::stands_as(item, &given.word),
     }
+}
+
+/// Whether `given` was typed for a track, which it then holds also where that stands so already (RP-E82).
+fn holds(item: &Item, given: &Given) -> bool {
+    given.by == By::User && is_track(item)
+}
+
+fn is_track(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::Audio | ItemKind::Subtitle)
 }
 
 /// Whether `item` is a title item with a proposal this lazymkvctl knows (T44-R6): `feature` or `cut`. Any other

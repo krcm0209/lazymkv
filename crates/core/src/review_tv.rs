@@ -1272,10 +1272,11 @@ pub fn group_items(doc: &ReviewDoc, point: &Point, key: &str) -> Vec<(String, St
 /// T43-R19 for the one-line form: an answer to an item of a group's first title, repeated for every other title of
 /// the group that has no answer of its own at that position. An answer to an item of the group's first title is the
 /// group's. A pair for another title of the group is that title's own, wherever it stands in `words`, and blocks the
-/// repeat for that position, also when its word is what stands (which `answers_of` then turns into no override). So a
-/// caller that asks each title by itself must give each title its pair, its standing word included (T43-E27). Each
-/// repeat follows the answer it repeats, so a later answer to the same item still wins. Every other pair is kept as it
-/// is, in its order. Def: phase 4 pull request 3, Task 6. Use: `review_doc::answers_of`, Task 10.
+/// repeat for that position, also when its word is what stands (which `answers_of` then turns into an answer that
+/// changes nothing). So a caller that asks each title by itself must give each title its pair, its standing word
+/// included (T43-E27). Each repeat follows the answer it repeats, so a later answer to the same item still wins. Every
+/// other pair is kept as it is, in its order. Def: phase 4 pull request 3, Task 6. Use: `review_doc::answers_of`,
+/// Task 10.
 pub fn expand_groups(doc: &ReviewDoc, words: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (id, word) in words {
@@ -5751,7 +5752,12 @@ Files as: M:\Shows\Made Up (2005) {tmdb-900401}\Season 01\Made Up (2005) - S01E0
         let named = |given: &[(&str, &str)], by_enter: &[&str]| -> Vec<(String, String)> {
             let by_enter = by_enter.iter().map(|id| id.to_string()).collect();
             let answers = answers_given(&doc, &words(given), &by_enter).unwrap();
-            assert_eq!(answers.overrides, answers_of(&doc, &words(given)).unwrap().overrides);
+            let typed = answers_of(&doc, &words(given)).unwrap().overrides;
+            let stays = answers.overrides.stays.clone();
+            assert_eq!(answers.overrides, Overrides { stays: stays.clone(), ..typed });
+            // Only a word of the user's own holds a track that stands so.
+            let stands = answers.named.values().filter(|word| *word == "regular").count();
+            assert_eq!((stays.subtitles.len(), stays.audio.len()), (stands, 0));
             answers.named.into_iter().collect()
         };
         // The word that stands is repeated as any other.

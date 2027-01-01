@@ -16,7 +16,7 @@ use crate::plan::tv::Episode;
 use crate::plan::PlannedRole;
 use crate::record::JobRecord;
 use crate::remembered::{
-    overrides_from_value, AudioOverride, Collision, Overrides, SubtitleOverride, TitleOverrideEntry,
+    overrides_from_value, AudioOverride, Collision, Overrides, Stays, SubtitleOverride, TitleOverrideEntry,
 };
 use crate::review::ReviewReason;
 use crate::review_doc::tests::choices::{self, Movie};
@@ -738,7 +738,13 @@ fn next_counts_as_the_proposal_and_a_click_as_the_user_s_word() {
                 item.id == *id && !crate::review_doc::stands_as(item, &word) && item.stands == word
             });
             if !says_more && field.id != IDENTITY_ID {
-                assert_eq!(next.get("overrides"), clicked.get("overrides"), "{name}: {id}");
+                // A click on what stands holds the track as it stands, and Next does not (RP-E82).
+                let new = |payload: &Value| -> Overrides {
+                    let given = payload.get("overrides").map(|given| overrides_from_value(given).unwrap());
+                    Overrides { stays: Stays::default(), ..given.unwrap_or_default() }
+                };
+                assert_eq!(new(&next), new(&clicked), "{name}: {id}");
+                assert!(next.pointer("/overrides/stays").is_none(), "{name}: {id}");
             }
             assert!(!named_in(&next).contains_key(id), "{name}: {id}");
             assert_eq!(named_in(&clicked).get(id), Some(&word), "{name}: {id}");

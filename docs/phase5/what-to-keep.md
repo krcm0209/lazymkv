@@ -227,7 +227,8 @@ expected value of today's rules changed, but for the stored word "commentary". A
   wrote keeps a track out after a correction; a track in a language not chosen that is called a commentary leaves the
   sheet; and a commentary known by a mark reads later as if the user had said so.
 - On the sheet, "commentary (dropped)" is wrong where the track may stay. An answer "drop" for a track that is left out
-  already is not stored, although it can matter once the other kind comes back (KP2-E16).
+  already is not stored, although it can matter once the other kind comes back (KP2-E16). (It is stored since
+  krcm0209/lazymkv#174, and counts then: RP-E82 of [the review page's notes](app-review.md).)
 - Pull request 4 tells a track that nobody measured from an empty one, and counts in other languages.
 - Pull request 6 gives the TV rules the answers, and the extras.
 
